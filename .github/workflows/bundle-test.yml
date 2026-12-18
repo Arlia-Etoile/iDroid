@@ -6,7 +6,11 @@ on:
   workflow_dispatch:
 jobs:
   bundle:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +28,6 @@ jobs:
           tar -cf bundle.tar -C build/gpu/bundle reims-graphics.bundle
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-bundle
+          name: ios-bundle-${{ matrix.os }}
           path: bundle.tar
           retention-days: 3
