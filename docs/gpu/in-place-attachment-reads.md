@@ -83,6 +83,16 @@ and restores `in_place_first_pending` so its load-to-first-read barrier is prese
 Consecutive reads whose preceding draws all have the flag need no additional barrier.
 A pass that reads no attachment, such as Mercury's wallpaper mesh, gains no barrier.
 
+On ARM's proprietary Mali driver (`Core::raster_order_all`) every pipeline made against an
+ordered subpass takes the colour-blend flag, whether or not it reads an input attachment.
+No draw is then left unflagged, so `in_place_unflagged` records no barrier; the first read of
+each rendering instance keeps its load-to-read barrier (`in_place_first_pending`). On Mali each
+`BY_REGION` barrier after a non-reading draw drained the tile's fragment work before a Core
+Animation material or blur layer, while the flag on non-reading pipelines measured no cost
+(Mercury included). Dropping the first-read barrier as well left horizontal streaks in a video
+layer read in place on a Mali-G925 (Douyin), so it stays. Qualcomm keeps the
+gating above. `M2V_RASTER_ORDER_READERS_ONLY` (any value) restores it on Mali.
+
 This is the remaining ordering fix from [PR #1613](https://github.com/tiann/iDroid/pull/1613),
 by Marne Kismann. That PR reports stale reads on an Adreno 830 with two colours at 48 × 48
 pixels after blending draws without the flag, while the same workload at 300 × 300 passed.
@@ -232,6 +242,8 @@ and already stay on GMEM on Adreno 840 (verified 0 errors in standalone testing)
 - **In-pass barriers**: `in_place_first_pending` preserves the load-to-first-read barrier
   per rendering instance. With raster order, `in_place_unflagged` also requires one before
   the first read after draws without the flag; reading-only stretches add none.
+  On Mali (`raster_order_all`) every ordered pipeline is flagged, so only the first-read
+  barrier is recorded.
 
 ### Optional Future Bandwidth Optimization: `TRANSIENT_ATTACHMENT`
 
