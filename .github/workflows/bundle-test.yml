@@ -1,0 +1,29 @@
+# Test only: builds the iOS guest Metal bundle on a GitHub-hosted Mac, for a device test.
+name: bundle test
+on:
+  push:
+    branches: ['test/**']
+  workflow_dispatch:
+jobs:
+  bundle:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$X/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Bundle
+        run: |
+          scripts/gpu-sources.sh reims-vgpu
+          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle || echo "build-gpu.sh exited $?"
+          test -f build/gpu/bundle/reims-graphics.bundle/reims-graphics
+          tar -cf bundle.tar -C build/gpu/bundle reims-graphics.bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-bundle
+          path: bundle.tar
+          retention-days: 3
