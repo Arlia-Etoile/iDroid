@@ -47,6 +47,7 @@ struct Fake {
   std::vector<WorkloadIncrease> workload_increases;
   std::vector<size_t> asked;                        // each session's threads, as asked for
   std::vector<std::vector<int32_t>> made;           // each create attempt
+  std::vector<int64_t> made_targets;                // target passed to each create attempt
   std::vector<std::vector<int32_t>> set_to;         // each setThreads'
   std::vector<std::string> log;
   std::map<int32_t, std::string> guests;  // iOS's threads that stand, by id, with their names
@@ -85,10 +86,11 @@ bool seam_guest_comm(int32_t tid, char (&comm)[64]) {
   snprintf(comm, sizeof comm, "%s\n", it->second.c_str());
   return true;
 }
-void* seam_create(void*, const int32_t* tids, size_t size, int64_t) {
+void* seam_create(void*, const int32_t* tids, size_t size, int64_t target) {
   ++g->creates;
   g->asked.push_back(size);
   g->made.emplace_back(tids, tids + size);
+  g->made_targets.push_back(target);
   if (has_refused_tid(tids, size)) {
     if (g->drop_refused_tid_on_next_scan) {
       g->threads.erase(std::remove(g->threads.begin(), g->threads.end(), g->refuse_tid),
@@ -1572,6 +1574,25 @@ void test_guest_prioritizes_springboard_without_starving_apps() {
         "newest SpringBoard stays protected past 128-guest roster limit");
 }
 
+
+void test_session_creates_with_panel_target() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {10, 11};
+  fake.guests[200] = "backboardd";
+  fake.guests[201] = "Maps";
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(200, true);
+  hint.add_guest(201, false);
+  // 120 Hz panel (8.333 ms period) -> 75% target = 6,249,999 ns passed directly to createSession.
+  const int64_t period_120hz = 8333333;
+  const int64_t want_target = (period_120hz * 3) / 4;
+  hint.report(4000000, period_120hz);
+  check(fake.made_targets.size() == 2 && fake.made_targets[0] == want_target &&
+            fake.made_targets[1] == want_target,
+        "host and guest sessions pass 75% panel refresh target to createSession");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -1609,6 +1630,7 @@ int main() {
   test_same_tid_activity_and_tier_precedence();
   test_refused_same_tid_rotation_keeps_session_size();
   test_reporter_handoff_with_vgpu_ticks();
+  test_session_creates_with_panel_target();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;
