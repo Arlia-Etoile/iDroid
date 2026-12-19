@@ -117,6 +117,7 @@ HOST_TESTS="
   coalitionpolicytest
   systemeventtest
   diskimagetest
+  methodreplytest
   mmaptailtest
   workqueue_pending
   sandboxtest
@@ -277,6 +278,7 @@ if [ -x "$CXX" ]; then
   link_test coalitionpolicytest tests/host/coalitionpolicytest.cpp "$OBJ/proc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test systemeventtest tests/host/systemeventtest.cpp
   link_test diskimagetest  -Wl,--wrap=opendir tests/host/diskimagetest.cpp "$OBJ/diskimage.o" "$OBJ/bsd_fs.o" "$OBJ/sandbox.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
+  link_test methodreplytest tests/host/methodreplytest.cpp
   link_test mmaptailtest tests/host/mmaptailtest.cpp
   link_test workqueue_pending tests/host/workqueue_pending.cpp
   link_test sandboxtest    tests/host/sandboxtest.cpp
@@ -593,6 +595,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/diskimagetest ]; then
     -Wl,--wrap=opendir tests/host/diskimagetest.cpp kernel/diskimage.cpp kernel/bsd_fs.cpp kernel/sandbox.cpp kernel/path.cpp kernel/darwin.cpp \
     kernel/shm.cpp kernel/counter.cpp kernel/proc.cpp kernel/cred.cpp kernel/commpage.cpp \
     -o build/host/diskimagetest
+fi
+# Portable method-reply layout regression; honor prebuilt host binaries.
+if [ "$TARGET" = local ] && [ ! -x build/host/methodreplytest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/methodreplytest.cpp -o build/host/methodreplytest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/mmaptailtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

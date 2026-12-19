@@ -707,6 +707,86 @@ void initial_exit(Interrupted interrupted) {
                     "ok standalone initial process exits before task port watcher");
 }
 
+// The initial process dies without on_exit (a host kill). A surviving direct child finds
+// that out only when it cleans up a child of its own (finish_cleanup): a sibling with an
+// EVFILT_PROC subscription on the initial process must be woken then, on its own word,
+// since nothing else wakes it while the survivor lives on.
+void initial_killed_watcher() {
+  pid_t initial = ::fork();
+  check(initial >= 0, "killed initial fork");
+  if (!initial) {
+    shm::init(); p::init_first(100); ipc::init(100);
+    const pid_t initial_host = getpid();
+    Child survivor = reserve_child(false);
+    Child watcher = reserve_child(false);
+    int ready[2], seen[2];
+    check(!pipe(ready) && !pipe(seen), "killed initial pipes");
+    watcher.host = ::fork();
+    check(watcher.host >= 0, "initial watcher fork");
+    if (!watcher.host) {
+      alarm(8);
+      p::g_self = watcher.slot; ipc::become_task(watcher.task);
+      uint32_t execs, forks;
+      bool exited;
+      int32_t status;
+      check(p::watch_proc(100, &execs, &forks, &exited, &status, nullptr) && !exited,
+            "watcher subscribes to the initial process");
+      byte(ready[1], true);
+      // As kevent's process watcher: load the word, read the table, sleep if nothing changed.
+      std::atomic<uint32_t>& word = p::self().wake_seq;
+      bool woken = true;
+      for (;;) {
+        const uint32_t seq = word.load();
+        {
+          shm::Hold h(p::g->lock);
+          if (p::g->procs[0].exited) break;
+        }
+        if (!shm::wait_raw(&word, seq, 5000LL * 1000 * 1000)) { woken = false; break; }
+      }
+      byte(seen[1], true);
+      _exit(woken ? 0 : 1);
+    }
+    survivor.host = ::fork();
+    check(survivor.host >= 0, "initial survivor fork");
+    if (!survivor.host) {
+      alarm(8);
+      close(seen[1]);
+      p::g_self = survivor.slot; ipc::become_task(survivor.task);
+      while (getppid() == initial_host) usleep(1000);
+      Child grand = child(false, false);
+      byte(grand.go, true); close(grand.go);
+      host_ended(grand);
+      p::poll_children();  // its cleanup finds the initial process gone
+      bool gone;
+      {
+        shm::Hold h(p::g->lock);
+        gone = p::g->procs[0].exited;
+      }
+      byte(seen[0], false);  // stay alive and quiet until the watcher has its answer
+      waitpid(grand.host, nullptr, 0);
+      _exit(gone ? 0 : 1);
+    }
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[watcher.slot].host_pid = watcher.host;
+      p::g->procs[survivor.slot].host_pid = survivor.host;
+    }
+    byte(ready[0], false);
+    raise(SIGKILL);  // no on_exit: nothing marks this process exited
+    _exit(1);
+  }
+  int st;
+  check(waitpid(initial, &st, 0) == initial && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL,
+        "initial process killed by the host");
+  // The outer test process is a subreaper and inherits both.
+  for (int i = 0; i < 2; ++i) {
+    check(waitpid(-1, &st, 0) > 0, "survivor and watcher exited");
+    check(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+          "an unreported initial death, found by a survivor's cleanup, wakes its watcher");
+  }
+  puts("ok an unreported initial death wakes the initial process's watchers");
+}
+
 void* start_observer(void*) {
   check(!p::start_reaper(), "observer retry succeeds");
   return nullptr;
@@ -1264,6 +1344,7 @@ int main(int argc, char** argv) {
     initial_exit(Interrupted::Neither);
     initial_exit(Interrupted::Parent);
     initial_exit(Interrupted::Child);
+    initial_killed_watcher();
     guest_abort();
     silent_termination();
     for (int i = 0; i < 8; ++i) killed_after_exit_report();

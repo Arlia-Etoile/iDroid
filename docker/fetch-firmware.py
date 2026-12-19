@@ -27,6 +27,7 @@ DEVICES = {
         ),
         "members": {
             "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
+            "141-08824-252.dmg": 8965061,
             "141-09773-235.dmg.aea": 2415919104,
             "141-10327-223.dmg.aea": 8388608000,
         },

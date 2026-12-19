@@ -604,8 +604,8 @@ compatible store ops (`VK_ATTACHMENT_STORE_OP_DONT_CARE` on uninterrupted end,
 or `VK_ATTACHMENT_STORE_OP_STORE` on interruption) after the draws. A barrier,
 feedback layout move, or copy that interrupts rendering flushes with the
 original stores before the next load. The initial zero clear, subpass ordering
-and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, stand-in or copy-out resolves,
-`StoreAndMultisampleResolve` and layered rendering keep their stores. Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
+and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, source attachment stand-ins or YCbCr targets,
+`StoreAndMultisampleResolve` and layered rendering keep their stores (`MultisampleResolve` passes with stand-in or copy-out resolves still discard the `Memoryless` multisample source while keeping the resolved image's store). Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 
 When the decoder can bound every draw by the union of its scissors, both
 dynamic rendering and render pass objects can clip a scratch colour clear to

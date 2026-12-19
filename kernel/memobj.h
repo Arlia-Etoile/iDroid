@@ -32,6 +32,9 @@ Ledger ledger_of(uint64_t index);
 
 // A port naming entry `index` is gone (its last send right was released).
 void port_gone(uint64_t index);
+// Current zero-port orphan counters and backing file length (for host tests).
+void dead_counters(int32_t* entries, int64_t* bytes);
+uint64_t backing_file_size(uint64_t index);
 
 // mach_vm_map of a memory entry (by its index, the kobject data). Returns a kern_return_t.
 int map_entry(uint64_t index, uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags,

@@ -44,6 +44,13 @@ inline constexpr int AT_FDCWD_ = -2;
 inline constexpr int AT_EACCESS_ = 0x10;
 inline constexpr int AT_SYMLINK_NOFOLLOW_ = 0x20;
 inline constexpr int AT_REMOVEDIR_ = 0x80;
+// The bits fstatat, and fchmodat and fchownat, take for flags: AT_SYMLINK_NOFOLLOW 0x20,
+// AT_SYMLINK_NOFOLLOW_ANY 0x800, AT_RESOLVE_BENEATH 0x2000 and AT_UNIQUE 0x8000, and of
+// fstatat alone AT_REALDEV 0x200 and AT_FDONLY 0x400. XNU answers EINVAL for any other bit
+// (AT_EACCESS, AT_SYMLINK_FOLLOW and AT_REMOVEDIR are other calls'), before the name is
+// looked at.
+inline constexpr uint32_t AT_STAT_FLAGS_ = 0xae20;
+inline constexpr uint32_t AT_ATTR_FLAGS_ = 0xa820;
 // Apple's rm sends this private flag for directories it may remove without
 // materialising their dataless contents (Darwin AT_REMOVEDIR_DATALESS).
 inline constexpr int AT_REMOVEDIR_DATALESS_ = 0x100;

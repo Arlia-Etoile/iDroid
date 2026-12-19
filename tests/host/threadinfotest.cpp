@@ -6,6 +6,7 @@
 // plus short-buffer, unknown-flavor, retired-thread, and invalid-kobject error handling.
 //   scripts/test-host.sh
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -193,7 +194,23 @@ bool mac() { return false; }
 }  // namespace identity
 
 namespace iokit {
-bool serve(mig::Kobj, const mig::Request&, mig::ReplySpec&) { return false; }
+static int direct_count;
+// Exercise the real MIG writer with both the legacy and the direct IOKit path.
+bool serve(mig::Kobj, const mig::Request& rq, mig::ReplySpec& out) {
+  if (rq.id != 2865 && rq.id != 2866) return false;
+  const uint8_t bytes[] = {9, 0, 1};
+  const uint64_t scalar = 0x1122334455667788ull;
+  if (rq.remote == 1) {
+    out.inband(bytes, sizeof bytes);
+    out.u32(1);
+    out.u64(scalar);
+    out.u64(0);
+  } else {
+    out.method_output(bytes, sizeof bytes, &scalar, 1, 0);
+    if (out.method.written) ++direct_count;
+  }
+  return true;
+}
 }  // namespace iokit
 
 namespace kevent {
@@ -315,6 +332,32 @@ static void* peer_main(void* arg) {
   return nullptr;
 }
 
+static void check_method_replies() {
+  for (uint32_t id : {2865u, 2866u}) {
+    for (unsigned cap = 0; cap <= 80; ++cap) {
+      uint8_t reply[2][80];
+      memset(reply, 0xa5, sizeof reply);
+      uint32_t sizes[2]{};
+      iokit::direct_count = 0;
+      for (int i = 0; i < 2; ++i) {
+        mig::Request rq{};
+        rq.id = id;
+        rq.local = 0x2003;
+        rq.remote = i + 1;
+        trap::Ctx ctx{};
+        uint64_t notifier = 0;
+        mig::serve(ctx, mig::Kobj::kIoConnect, rq, reply[i], cap, &sizes[i], &notifier);
+      }
+      if (sizes[0] != 64 || sizes[1] != sizes[0] || memcmp(reply[0], reply[1], 80) ||
+          iokit::direct_count != (cap >= 64)) {
+        check(false, "IOConnect reply and trailer");
+        return;
+      }
+    }
+  }
+  check(true, "IOConnect reply and trailer");
+}
+
 // Both os_proc_available_memory and TASK_VM_INFO use the same RSS budget.
 // A missing MemAvailable must not publish zero or skip the host cap.
 static void check_budget(long available, int expected_level, bool capped) {
@@ -338,6 +381,7 @@ static void check_budget(long available, int expected_level, bool capped) {
 }
 
 int main() {
+  check_method_replies();
   constexpr uint32_t kSelfPort = 0x5003;
   constexpr uint64_t kSelfTsd = 0x16f012340ull;
   prctl(PR_SET_NAME, "twoyi-test", 0, 0, 0);

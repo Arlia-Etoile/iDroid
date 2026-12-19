@@ -765,7 +765,18 @@ static void test_pinned_open(const std::string& top) {
   // A FIFO open that waits for a reader holds nothing.
   std::string fifo_dir = volumes + "/Fifo", fifo = fifo_dir + "/p";
   mkdir(fifo_dir.c_str(), 0755);
-  mkfifo(fifo.c_str(), 0644);
+  if (mkfifo(fifo.c_str(), 0644) != 0) {
+    // Some Android policies deny shell a FIFO in /data/local/tmp (avc: denied { create } ...
+    // tclass=fifo_file): EACCES, and nothing to wait on. Anything else fails the test.
+    if (errno == EACCES) {
+      printf("skip a FIFO open under /Volumes (EACCES: no FIFO in %s)\n", fifo_dir.c_str());
+    } else {
+      check(false, "create a FIFO under /Volumes");
+    }
+    rmdir(fifo_dir.c_str());
+    diskimage::g_fwprep = nullptr;
+    return;
+  }
   std::atomic<bool> opened{false}, pinned{false}, done{false};
   std::thread writer([&] {
     char n[1024] = "";

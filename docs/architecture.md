@@ -52,13 +52,14 @@ preparation step, compiled both as `libfwprep.so` for the Android app and as a h
 (`build/host/fwprep`) for computer-side scripts:
 
 1. **Firmware download / import (`SetupActivity`, `FirmwareDownload.java`).** The app
-   downloads the three IPSW members it needs (the device tree, the System volume, and the OS
-   cryptex — ~11 GB) from Apple's CDN via HTTP byte ranges, resumable and verified against
+   downloads the IPSW members it needs (the device tree, the System volume, the OS cryptex
+   and the small App cryptex — ~11 GB) from Apple's CDN via HTTP byte ranges, resumable and verified against
    the ZIP's CRCs, into `files/firmware/` (or reads them directly from a local IPSW on the
    phone).
 2. **Unpacking (`fwprep install`).** Reads the APFS images directly out of the AEA archives
    (using the key from the URL Apple embeds in them) and unpacks the System volume and OS
-   cryptex into the root directory. The AEA reader passes authenticated plaintext buffers
+   cryptex into the root directory, and the App cryptex (Safari's settings pane and its
+   daemons) where `System/Cryptexes/App` points. The AEA reader passes authenticated plaintext buffers
    directly to its cache. It recycles an evicted buffer only after the last reader has
    finished copying from it. The APFS reader keeps parsed nodes with their validated
    blocks and inflates complete zlib chunks directly into the worker's output buffer.

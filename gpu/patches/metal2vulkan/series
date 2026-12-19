@@ -96,4 +96,6 @@ Runtime-keep-split-fetches-in-pass-across-disjoint-d.patch
 Runtime-honour-scissor-bounds-for-final-scratch-disc.patch
 Runtime-restart-when-a-fetch-adds-a-colour-attachmen.patch
 Runtime-run-a-submitted-handler-once-a-command-buffe.patch
+Runtime-throttle-cold-boot-pipeline-cache-rewrites.patch
+Runtime-discard-Memoryless-MSAA-source-attachments-o.patch
 Runtime-order-every-Mali-own-inputs-pipeline-with-no.patch

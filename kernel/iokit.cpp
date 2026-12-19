@@ -5239,14 +5239,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       uint64_t ool_out = rd.u64();
       uint64_t ool_written = 0;
       auto method_reply = [&](const void* data, uint32_t size, std::span<const uint64_t> values) {
-        // Swaps and GPU calls take this path every frame. Reserve both counts, the padded
-        // in-band result, the scalars and the OOL size once, after the method sized its reply.
-        const size_t padded = (size_t{size} + 3) & ~size_t{3};
-        out.payload.reserve(4 + padded + 4 + 8 * scalar_out + 8);
-        out.inband(data, size);
-        out.u32(scalar_out);
-        if (scalar_out) out.append(values.data(), 8 * scalar_out);
-        out.u64(ool_written);
+        out.method_output(data, size, values.data(), scalar_out, ool_written);
       };
       if (event_port) {
         scalar_out = std::min(scalar_out, gpulink::kScalars);

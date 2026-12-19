@@ -65,6 +65,20 @@ bool event_state(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, in
   *status = 0;
   return true;
 }
+// Registration and the watcher's batched reads, from the per-pid stubs above (the word above
+// stands in for this process's own; nothing follows a process here).
+bool watch_proc(int32_t pid, uint32_t* execs, uint32_t* forks, bool* exited, int32_t* status, ExitWatch** watch) {
+  return event_state(pid, execs, forks, exited, status, watch);
+}
+void unwatch_proc(int32_t) {}
+void event_states(EventState* st, int n) {
+  for (int i = 0; i < n; ++i)
+    st[i].found = event_state(st[i].pid, &st[i].execs, &st[i].forks, &st[i].exited, &st[i].status, &st[i].watch);
+}
+void signal_posts_all(int32_t pid, uint32_t (&out)[32]) {
+  out[0] = 0;
+  for (int s = 1; s < 32; ++s) out[s] = signal_posts(pid, s);
+}
 }  // namespace proc
 
 namespace threads {

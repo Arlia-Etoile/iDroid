@@ -52,3 +52,5 @@ bundle-preserve-OpenGL-ES-clip-and-window-depth-on-i.patch
 reims-vgpu-c-use-jemalloc-on-Android.patch
 Pipeline-creates-are-kept-and-made-again-ahead-of-th.patch
 graphics-show-a-present-once-its-writers-are-submitt.patch
+Texture-descriptor-checks-name-the-texture-type-only.patch
+copied-cache-clean-chunks-in-CPU-base-when-Shared-re.patch

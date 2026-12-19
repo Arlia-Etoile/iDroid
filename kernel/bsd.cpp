@@ -1450,8 +1450,17 @@ Sys do_fcntl(const uint64_t* a) {
     case 45:   // F_RDAHEAD
     case 51:   // F_FULLFSYNC
     case 85:   // F_BARRIERFSYNC
-    case 101:  // F_SPECULATIVE_READ
+    case 101: { // F_SPECULATIVE_READ
+      // Hints about a file's own reading and writing: accepted and not acted on, but of a
+      // file only. XNU answers EBADF for a descriptor that is not open and for one that is
+      // no file's (a pipe, a socket).
+      struct stat st;
+      if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
+      if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(fd))) return Sys::fail(d::EBADF_);
+      // The two that name a range to read ahead are EINVAL of a directory, which has none.
+      if ((cmd == 44 || cmd == 101) && S_ISDIR(st.st_mode)) return Sys::fail(d::EINVAL_);
       return Sys::ok();
+    }
     case 68: { // F_SETSTATICCONTENT: advisory storage hint used by CoreMedia's FigFile cache
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
@@ -3065,6 +3074,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_fstatat64: {
       char hp[path::kMax];
+      if (static_cast<uint32_t>(a[3]) & ~d::AT_STAT_FLAGS_) return Sys::fail(d::EINVAL_);
       bool follow = !(a[3] & d::AT_SYMLINK_NOFOLLOW_);
       struct stat st;
       bool have_st = false;
@@ -3076,9 +3086,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_access: case B_faccessat: {
       char hp[path::kMax];
-      int e = n == B_access ? path::resolve(gstr(a[0]), true, hp)
-                            : at_path(static_cast<int64_t>(a[0]), a[1], true, hp);
+      // faccessat's flags: AT_EACCESS, and AT_SYMLINK_NOFOLLOW, which asks about a
+      // link itself and not what it names (a link that names nothing is there). XNU takes
+      // AT_SYMLINK_NOFOLLOW_ANY (0x800), AT_RESOLVE_BENEATH (0x2000) and AT_UNIQUE (0x8000)
+      // as well; any other bit is EINVAL before the path is looked at.
+      const uint32_t aflags = n == B_faccessat ? static_cast<uint32_t>(a[3]) : 0;
+      if (aflags & ~(d::AT_EACCESS_ | d::AT_SYMLINK_NOFOLLOW_ | 0x800u | 0x2000u | 0x8000u)) return Sys::fail(d::EINVAL_);
+      // A name that ends in a slash asks for the directory it names: a last link is
+      // followed whatever the flags say, and what is found has to be a directory. The
+      // resolver drops the slash, so it is looked for here.
+      const char* asked = gstr(n == B_access ? a[0] : a[1]);
+      if (!asked) return Sys::fail(d::EFAULT_);  // as the resolvers answer no name at all
+      const size_t asked_len = strlen(asked);
+      const bool as_dir = asked_len > 1 && asked[asked_len - 1] == '/';
+      const bool link_itself = (aflags & d::AT_SYMLINK_NOFOLLOW_) && !as_dir;
+      int e = n == B_access ? path::resolve(asked, true, hp)
+                            : at_path(static_cast<int64_t>(a[0]), a[1], !link_itself, hp);
       if (e) return Sys::fail(e);
+      struct stat lst;
+      if (as_dir && stat(hp, &lst) == 0 && !S_ISDIR(lst.st_mode)) return Sys::fail(d::ENOTDIR_);
       bool raw;
       uint32_t rdev;
       if (disk_node(hp, &raw, &rdev, nullptr)) return Sys::ok();
@@ -3089,6 +3115,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if ((amode & W_OK) && d::is_read_only_host_path(hp)) return Sys::fail(d::EROFS_);
       if (sandbox::host_path_denied(hp, (amode & W_OK) != 0)) return Sys::fail(d::EPERM_);
       const bool use_eff = n == B_faccessat && (a[3] & d::AT_EACCESS_);
+      // The link itself was asked about: it is there, and a link's own mode refuses nobody.
+      if (link_itself && lstat(hp, &lst) == 0 && S_ISLNK(lst.st_mode)) return Sys::ok();
       int r = access_guest(hp, amode, use_eff);
       return r ? Sys::fail(r) : Sys::ok();
     }
@@ -3147,8 +3175,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return host(ioctl(fd, 0x5413, gp<void>(a[2])));
       if (req == 0x80087467u)  // TIOCSWINSZ
         return host(ioctl(fd, 0x5414, gp<void>(a[2])));
-      if (req == 0x20007454u)  // TIOCPTYGRANT
-        return Sys::ok();
+      if (req == 0x20007454u) {  // TIOCPTYGRANT: a pty's master alone has it, as it alone
+        unsigned int ptn = 0;      // answers Linux's TIOCGPTN.
+        if (ioctl(fd, 0x80045430u, &ptn) == 0) return Sys::ok();
+        // Of anything else that is open the host's refusal varies (an app's policy says
+        // EACCES, and EBADF of a descriptor opened with O_SYMLINK, which is O_PATH here):
+        // ENOTTY for all of it, and EBADF only for what is not open.
+        return Sys::fail(fcntl(fd, F_GETFD) < 0 ? d::EBADF_ : d::ENOTTY_);
+      }
       if (req == 0x20007452u) {  // TIOCPTYUNLK -> Linux TIOCSPTLCK(0)
         int unlock = 0;
         return host(ioctl(fd, 0x40045431u, &unlock));
@@ -3285,14 +3319,18 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           }
         }
       }
+      // A request nothing here answers is ENOTTY of an open descriptor only: one that is
+      // not open is EBADF whatever is asked of it, and is nothing missing.
+      if (fcntl(fd, F_GETFD) < 0) return Sys::fail(d::EBADF_);
       ILOG(kMissing, "ioctl %#llx", (unsigned long long)a[1]);
       return Sys::fail(d::ENOTTY_);
     }
 
     case B_mmap: return do_mmap(a);
     case B_munmap: {
+      // A length of nothing is EINVAL, as an address off a page is: XNU unmaps no empty range.
       uint64_t addr = a[0], len = vm::round_up(a[1]);
-      if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
+      if (!a[1] || (addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
       vm::release(addr, len);
       return Sys::ok();
     }
