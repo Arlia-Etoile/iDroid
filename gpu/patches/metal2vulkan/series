@@ -94,3 +94,4 @@ Decode-padded-photo-planes-in-compute-argument-buffe.patch
 Sample-single-level-BGR10-XR-sRGB-images-in-linear-l.patch
 Runtime-bound-a-shadow-s-held-areas-by-level-not-ove.patch
 Runtime-keep-a-heap-texture-s-clean-shadow-levels-ac.patch
+Runtime-skip-a-draw-s-alias-uses-when-nothing-it-rea.patch
