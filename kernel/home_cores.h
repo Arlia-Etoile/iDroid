@@ -50,7 +50,8 @@ struct Placement {
   std::mutex lock;
   const pid_t main = getpid();
   cpu_set_t saved{}, fast{};
-  bool enabled = true, placed = false;
+  std::atomic<bool> enabled{true};
+  bool placed = false;
 
   void restore() {
     if (!placed) return;
@@ -76,6 +77,13 @@ inline bool needs_watcher(bool selected) {
   p->enabled = selected;
   if (!selected) p->restore();
   return false;
+}
+
+// Whether this thread is the one the experiment places: SpringBoard's main thread, and nobody
+// else's. Its affinity is not for the QoS classes to change (qos_place.h).
+inline bool places(pid_t tid) {
+  auto* p = owner.load();
+  return p && p->enabled && p->main == tid;
 }
 
 // A child inherits its creator's affinity. End the placement before cloning

@@ -56,9 +56,14 @@ void registered();
 // iOS QoS, fixed/precedence, and real-time policy mapped to host niceness (--no-qos-nice: off):
 // RT -6, high priority (48..63) -5, user-interactive -4, user-initiated -2, default 0,
 // utility +2, background/maintenance/+BG +6. Host display, touch, and audio stay strictly ahead at -8.
+// On a big.LITTLE host the class also picks the CPU cluster (qos_place.h), where neither
+// --p-cores/--e-cores nor --home-cores places the thread.
 extern bool g_qos_nice;
 void qos_nice_init();
 void qos_nice_reset_self(uint32_t initial_qos = 0);
+// The program about to start in this process: `on` unless --p-cores or --e-cores names it. The
+// calling thread is on no cluster of its QoS class's any more.
+void qos_place_exec(bool on);
 void qos_nice_apply(uint32_t qos);
 void qos_nice_background(bool background);
 void qos_nice_set_self(qos_nice::SetSelfAction act);

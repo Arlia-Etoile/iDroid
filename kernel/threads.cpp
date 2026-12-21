@@ -20,6 +20,7 @@
 
 #include "cpu_topo.h"
 #include "darwin.h"
+#include "home_cores.h"
 #include "log.h"
 #include "signals.h"
 #include "vm.h"
@@ -71,6 +72,11 @@ void update_thread_nice(ThreadHost* th, int32_t tid, Fn&& mutate) {
   while (__atomic_exchange_n(&th->nice_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
   th->qos_policy_state = mutate(th->qos_policy_state);
   apply_nice_tid(tid, &th->nice_delta, qos_nice::effective_nice_delta(th->qos_policy_state));
+  if (!home_cores::places(tid)) {
+    const int saved = errno;
+    qos_place::g_placer.apply(th->qos_place, tid, qos_place::want_for(th->qos_policy_state));
+    errno = saved;
+  }
   __atomic_store_n(&th->nice_lock, 0, __ATOMIC_RELEASE);
 }
 
@@ -98,14 +104,32 @@ void qos_nice_init() {
   if (g_qos_nice && min_nice > base)
     logf("ikernel: QoS niceness off: RLIMIT_NICE %ld would not let a thread back to nice %d",
          static_cast<long>(rl.rlim_cur), base);
+  if (!g_nice_usable) return;
+  qos_place::g_placer.init(cpu_topo::info());
+  if (qos_place::g_placer.usable())
+    logf("ikernel: QoS classes pick the CPU cluster, within %d CPUs",
+         CPU_COUNT(&qos_place::g_placer.allowed()));
+}
+
+void qos_place_exec(bool on) {
+  qos_place::g_placer.enabled = on;
+  if (ThreadHost* th = self_thread()) qos_place::g_placer.release(th->qos_place, self_tid());
 }
 
 void qos_nice_reset_self(uint32_t initial_qos) {
   t_nice = INT32_MIN;
   t_qos_state = qos_nice::pack_state(initial_qos, false, false);
   ThreadHost* th = self_thread();
-  if (th) { th->qos_policy_state = t_qos_state; th->nice_delta = INT32_MIN; th->nice_lock = 0; }
+  if (th) {
+    th->qos_policy_state = t_qos_state;
+    th->nice_delta = INT32_MIN;
+    th->nice_lock = 0;
+    // A fork's child and exec's thread carry the placement they had, with its mask.
+    qos_place::g_placer.release(th->qos_place, self_tid());
+  }
   apply_nice_tid(self_tid(), th ? &th->nice_delta : &t_nice, qos_nice::effective_nice_delta(t_qos_state));
+  if (th && !home_cores::places(self_tid()))
+    qos_place::g_placer.apply(th->qos_place, self_tid(), qos_place::want_for(t_qos_state));
 }
 
 void qos_nice_set_self(qos_nice::SetSelfAction act) {
