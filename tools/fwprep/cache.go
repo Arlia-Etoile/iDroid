@@ -318,6 +318,55 @@ var codePatches = []codePatch{
 	// (guest/airplay). Without Apple's hardware neither way has another encoder.
 	{addr: 0x22C7A5298, phone: true, sum: "5a376905b758f6550042c329a2377c53b247fdc62698ea494096e2a706df4359",
 		words: []uint32{branch(0x22C7A5298, 0x22C7A5314)}},
+	// SpringBoard: apps fill a screen of a size no iPhone has (fullScreenApps).
+	{addr: fullScreenPC, phone: true, sum: "7dd1a1ecdefa542f95b57739ec0c4ff80484e6ac6420cb9f3661f1f22c81fe0f", words: fullScreenApps()},
+}
+
+const fullScreenPC = 0x226A19290
+
+// -[SBApplication _classicModeFromSupportedTypes] (24B156) compares the screen's size with
+// those of the iPhones and iPads it knows, and an app whose size is not among them runs in the
+// frame of an older iPhone, with black bars around it. An Android phone's panel seldom has an
+// iPhone's size, so that was every app but the system's own.
+//
+// The method begins with a way out for an app with a launch storyboard: -1, the screen's own
+// size (_defaultClassicMode makes it 0, as for a system app). It is taken when
+// _useSupportedTypesForSplashBoard is false, which this firmware's never is. Take it on another
+// condition instead: SpringBoard has no type for the screen, and the app is an iPhone app of the
+// iOS 11 SDK or later, the first with safe areas to lay out in (type 0x40, the 375x812 screen,
+// which SpringBoard gives to just those). Nothing here names a size, so any panel will do. A
+// screen SpringBoard knows, an app without a launch storyboard, an older one and an iPad's
+// all go on to its own choice as before.
+//
+// The method has the app in x0 and x19 here. The instruction after these is mov x19, #-1.
+func fullScreenApps() []uint32 {
+	const (
+		ownChoice           = 0x226A192E8
+		usesSplashBoard     = 0x2281192D0 // the stubs of objc_msgSend
+		typeOfThisScreen    = 0x2280C7630 // _supportedTypeForClassicModeNone: 0 for a size not known
+		supportsTypeInX2    = 0x2280C7640 // _supportsApplicationType:
+		allScreenIPhoneType = 0x40
+	)
+	at := func(i uint64) uint64 { return fullScreenPC + 4*i }
+	call := func(i, to uint64) uint32 { return branch(at(i), to) | 0x80000000 }
+	return []uint32{
+		// ldr x0, [x0, #0xb0]: its SBApplicationInfo, as in -[SBApplication bundleURL]
+		0xF9405800,
+		call(1, usesSplashBoard),
+		// cbz w0
+		cbz64(at(2), 0, ownChoice) &^ 0x80000000,
+		// mov x0, x19
+		0xAA1303E0,
+		call(4, typeOfThisScreen),
+		// cbnz x0
+		cbz64(at(5), 0, ownChoice) | 0x01000000,
+		// mov x0, x19; mov w2, #0x40
+		0xAA1303E0,
+		0x52800002 | allScreenIPhoneType<<5,
+		call(8, supportsTypeInX2),
+		// cbz w0
+		cbz64(at(9), 0, ownChoice) &^ 0x80000000,
+	}
 }
 
 const posterPC = 0x222D56470
@@ -1418,8 +1467,8 @@ func patchCache(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-11\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder
+	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-12\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has
 )
 
 func refreshCachePatches(root string) error {
