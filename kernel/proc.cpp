@@ -108,6 +108,9 @@ pid_t fork_guest() {
   pid_t child;
   int saved_errno;
   {
+    ThreadHost* self = self_thread();
+    qos_place::CloneHold unplaced(qos_place::g_placer, self ? &self->qos_place : nullptr,
+                                  self ? &self->nice_lock : nullptr);
     auto placement = home_cores::before_clone();
     child = ::fork();
     saved_errno = errno;
@@ -544,7 +547,10 @@ bool only_matches(const char* gpath) {
 // in-process exec and a fork inherit it, so put the original mask back when
 // an unlisted helper (or a command started from Terminal) replaces the image.
 void exec_affinity(const char* path) {
-  if (!g_p_core_programs && !g_e_core_programs) return;
+  if (!g_p_core_programs && !g_e_core_programs) {
+    threads::qos_place_exec(true);
+    return;
+  }
   static cpu_set_t original;
   static const cpu_set_t* active;
   const auto& topo = cpu_topo::info();
@@ -552,6 +558,9 @@ void exec_affinity(const char* path) {
   const cpu_set_t* selected = nullptr;
   if (g_p_core_programs && program_matches(path, g_p_core_programs)) selected = &topo.p_mask;
   else if (g_e_core_programs && program_matches(path, g_e_core_programs)) selected = &topo.e_mask;
+  // The user's choice comes before the QoS classes', even where the cluster is too small to
+  // take. Before the mask is read below: it must not be a cluster a class picked.
+  threads::qos_place_exec(!selected);
   if (selected == active) return;
   // Keep the original mask across a switch between clusters, including a child
   // of a selected app that execs a program on the other cluster.

@@ -108,6 +108,9 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
     if (lsig > 0) sigaddset(&set, lsig);
   }
   pthread_sigmask(SIG_BLOCK, &set, &old);
+  ThreadHost* self = self_thread();
+  qos_place::CloneHold unplaced(qos_place::g_placer, self ? &self->qos_place : nullptr,
+                                self ? &self->nice_lock : nullptr);
   auto placement = home_cores::before_clone();
   int r = pthread_create(t, attr, main, arg);
   pthread_sigmask(SIG_SETMASK, &old, nullptr);
@@ -1171,6 +1174,7 @@ ThreadHost* thread_prepare() {
   th->qos_policy_state = 0;
   th->nice_delta = INT32_MIN;
   th->nice_lock = 0;
+  th->qos_place = {};
   g_tls_th = th;
   live_add(th);
   stack_t ss{};

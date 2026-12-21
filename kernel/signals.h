@@ -7,6 +7,8 @@
 #include <pthread.h>
 #include <ucontext.h>
 
+#include "qos_place.h"
+
 namespace idroid {
 
 // Darwin arm64 siginfo_t, bsd/sys/signal.h. Shared by signal delivery and waitid.
@@ -88,7 +90,9 @@ struct ThreadHost {
   // Per-thread QoS / Mach policy state (qos_nice.h) and cached host nice delta.
   uint32_t qos_policy_state;
   int32_t nice_delta;
-  int32_t nice_lock;
+  int32_t nice_lock;  // also guards qos_place
+  // The CPU cluster the QoS class put the thread on (qos_place.h).
+  qos_place::State qos_place;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
