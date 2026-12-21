@@ -47,7 +47,12 @@ int main() {
     check(!home_cores::needs_watcher(false) && !state.enabled, "exec of a different image disables placement");
     check(!home_cores::needs_watcher(true) && state.enabled, "reuse the watcher on exec");
     check(home_cores::before_clone().owns_lock(), "serialize main thread creation with placement");
+    check(home_cores::places(getpid()), "SpringBoard's main thread is the experiment's");
+    check(!home_cores::places(getpid() + 1), "another thread, or another process's main one, is not");
+    home_cores::needs_watcher(false);
+    check(!home_cores::places(getpid()), "nor is the main thread of the program after SpringBoard");
     home_cores::owner = nullptr;
+    check(!home_cores::places(getpid()), "nor any without the option");
   }
   // 1. parse_cpu_list: spaces, ranges, commas, duplicates, empty/whitespace
   {
