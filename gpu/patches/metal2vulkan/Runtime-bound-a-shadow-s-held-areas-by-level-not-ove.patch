@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:31:40 +0000
+Subject: [PATCH] Runtime: bound a shadow's held areas by level, not over all
+ levels
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A shadow kept at most eight areas over every level, so a draw that reads
+a whole pyramid of nine or more levels pushed its first ones out as it
+copied the last, and the next draw or pass that reads the pyramid copied
+them again. Level 0, the largest, went first.
+
+Keep eight areas a level, and 32 in all, so the list stays bounded. Past
+either bound the oldest area is only forgotten, which can cost a copy,
+never a stale texel.
+
+The consecutive-pass rule for whole pyramids already covers a first draw
+whose previous pass rendered the same image. This covers the rest: later
+draws of the pass, and passes with another image's between them.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/shadow.rs     | 40 +++++++++------
+ .../metal2vulkan-runtime/src/tests/shadow.rs  | 49 +++++++++++++++++--
+ 2 files changed, 72 insertions(+), 17 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/shadow.rs b/crates/metal2vulkan-runtime/src/shadow.rs
+index 0978d092f2b88eab76cd3f3628b77608f8ac2776..f781dca63359a24b70402fa2078c4214077eab7e 100644
+--- a/crates/metal2vulkan-runtime/src/shadow.rs
++++ b/crates/metal2vulkan-runtime/src/shadow.rs
+@@ -25,9 +25,9 @@
+ //! copy of the runtime's inside the pass, or an end of the rendering where the pass resolves into
+ //! the image), the barrier leaves the shadow holding nothing ([`Held::written`]), so the next draw
+ //! that reads the image copies all it reads again. The rendered areas and those out of date are
+-//! each at most [`HELD`]; past them, the one area bounding them stands for them. So are the areas
+-//! brought up to date since the barrier; past them the oldest is forgotten, which may cost a later
+-//! read a copy, never a stale texel.
++//! each at most [`HELD`]; past them, the one area bounding them stands for them. The areas brought
++//! up to date since the barrier are at most [`HELD`] a level, as those it holds are; past them the
++//! oldest is forgotten, which may cost a later read a copy, never a stale texel.
+ //!
+ //! A draw's copies into one shadow are the regions of one `vkCmdCopyImage`, which share no texel:
+ //! where two would, the area bounding both stands for them.
+@@ -46,12 +46,18 @@
+ //! The copies' bytes are counted by read (at the fragment's own pixel, or all a texture reaches)
+ //! and by when they come ([`Moment`]).
+ 
+-/// The most areas each list of a shadow's [`Held`] keeps: past them it forgets the oldest it
+-/// holds, which a later read copies again, and the oldest brought up to date since the barrier,
+-/// which a later read may copy again, and the one area bounding the areas rendered, or out of
+-/// date, stands for them.
++/// The most areas each list of a shadow's [`Held`] keeps, of one level for the areas it holds and
++/// those brought up to date since the barrier: past them it forgets the oldest of that level it
++/// holds, which a later read copies again, and the oldest of that level brought up to date since
++/// the barrier, which a later read may copy again, and the one area bounding the areas rendered,
++/// or out of date, stands for them.
+ const HELD: usize = 8;
+ 
++/// The most areas held, or brought up to date since the barrier, over all levels ([`keep`]): room
++/// for an area of every level of the deepest pyramid Metal makes (15 levels, at 16,384 texels)
++/// twice over. Past them the oldest of any level is forgotten.
++const HELD_ALL: usize = 32;
++
+ /// A box of an image's texels: one level, a range of its layers, and a rectangle of the level,
+ /// each `[first, end)`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -381,10 +387,11 @@ pub(crate) struct Planned {
+ }
+ 
+ /// What a shadow holds of its image since the pass's first copy into it, and what of that the
+-/// pass's draws left out of date: areas it holds, each copied whole, at most [`HELD`] of them; the
+-/// areas the draws rendered since the last memory barrier, and those barriers left out of date in
+-/// what it holds, each at most [`HELD`] areas of the rendered level and layer; the areas copies
+-/// brought up to date since the last barrier, at most [`HELD`]; whether a draw since the barrier
++/// pass's draws left out of date: areas it holds, each copied whole, at most [`HELD`] a level and
++/// [`HELD_ALL`] in all; the areas the draws rendered since the last memory barrier, and those
++/// barriers left out of date in what it holds, each at most [`HELD`] areas of the rendered level
++/// and layer; the areas copies brought up to date since the last barrier, at most [`HELD`] a level
++/// and [`HELD_ALL`] in all; whether a draw since the barrier
+ /// may have written the image other than as its attachment; and, for the copies' counters,
+ /// whether a barrier left it holding nothing since it last held something.
+ #[derive(Debug, Default)]
+@@ -533,11 +540,16 @@ impl Held {
+     }
+ }
+ 
+-/// `area` into `areas`, each held whole: an area inside it is dropped, and past [`HELD`] the
+-/// oldest, which only forgets what is held.
++/// `area` into `areas`, each held whole: an area inside it is dropped; past [`HELD`] of its level
++/// the oldest of that level goes, and past [`HELD_ALL`] in all the oldest of any, which only
++/// forgets what is held. An area of one level never pushes out another level's while fewer than
++/// [`HELD_ALL`] are held, so a whole pyramid read at once stays held, its first level included.
+ pub(crate) fn keep(areas: &mut Vec<Area>, area: Area) {
+     areas.retain(|held| !area.contains(held));
+-    if areas.len() == HELD {
++    let of_level = |held: &Area| held.level == area.level;
++    if areas.iter().filter(|held| of_level(held)).count() == HELD {
++        areas.extract_if(.., |held| of_level(held)).next();
++    } else if areas.len() == HELD_ALL {
+         areas.remove(0);
+     }
+     areas.push(area);
+diff --git a/crates/metal2vulkan-runtime/src/tests/shadow.rs b/crates/metal2vulkan-runtime/src/tests/shadow.rs
+index 47fbbde2eb74fbbfefbbbc0624c81d3ec4318b09..43a6d8b1d31de72d07489944a6dd0eaf697888f3 100644
+--- a/crates/metal2vulkan-runtime/src/tests/shadow.rs
++++ b/crates/metal2vulkan-runtime/src/tests/shadow.rs
+@@ -18,7 +18,9 @@
+ //! - A frame recorded from a browser, windowed, copies what each barrier left out of date: its
+ //!   bytes, its reads whole and at the fragment's own pixel, each second read of a barrier's
+ //!   interval copying nothing.
+-//! - A held area that covers another drops it, and past eight the oldest goes.
++//! - A held area that covers another drops it, and past eight of its level the oldest of the level
++//!   goes; past thirty-two in all, the oldest of any.
++//! - A pyramid of more than eight levels read whole stays held whole.
+ //! - A copy's barriers move each subresource once, the rendered level and layer apart from the
+ //!   rest.
+ //! - A clear of the level and layer its pass cleared stands for the copy where every read that
+@@ -27,7 +29,7 @@
+ //! - The copies' bytes part by read and by moment, each summing to all of them.
+ 
+ use crate::shadow::{
+-    clears, own_pixel, parted, ranges, whole, Area, Copied, Held, Moment, Planned,
++    clears, keep, own_pixel, parted, ranges, whole, Area, Copied, Held, Moment, Planned,
+ };
+ 
+ /// An area of level 0, layer 0.
+@@ -534,6 +536,47 @@ fn a_covering_area_drops_what_it_covers_and_past_eight_the_oldest_goes() {
+     }
+ }
+ 
++/// Ten levels read whole are more areas than one level keeps: the read holds each of them, so the
++/// next one, whether a later draw's or, from what the command buffer kept, a later pass's, copies
++/// nothing.
++#[test]
++fn a_pyramid_of_more_than_eight_levels_stays_held_whole() {
++    let levels = whole(0, 10, 0, 1, [832, 320]);
++    let mut held = Held::default();
++    assert_eq!(plan(&mut held, &levels), levels);
++    assert_eq!(plan(&mut held, &levels), Vec::<Area>::new());
++    let mut clean = Vec::new();
++    for &level in &levels {
++        keep(&mut clean, level);
++    }
++    assert_eq!(plan(&mut Held::seeded(&clean), &levels), Vec::<Area>::new());
++}
++
++/// Eight strips of one level push out the oldest of that level alone; the bound over all levels
++/// pushes out the oldest of any.
++#[test]
++fn the_oldest_area_goes_past_eight_of_a_level_and_past_thirty_two_in_all() {
++    let strip = |level, i: u32| Area {
++        level,
++        ..rect([i * 8, i * 8 + 8], [0, 8])
++    };
++    let mut areas = vec![strip(9, 0)];
++    for i in 0..9 {
++        keep(&mut areas, strip(0, i));
++    }
++    let mut want = vec![strip(9, 0)];
++    want.extend((1..9).map(|i| strip(0, i)));
++    assert_eq!(areas, want);
++    for level in 1..4 {
++        for i in 0..8 {
++            keep(&mut areas, strip(level, i));
++        }
++    }
++    assert_eq!(areas.len(), 32);
++    assert!(!areas.contains(&strip(9, 0)));
++    assert!(areas.contains(&strip(0, 1)));
++}
++
+ #[test]
+ fn a_copys_barriers_move_each_subresource_once_the_rendered_one_apart() {
+     let at = |level, layers| Area {
+@@ -696,7 +739,7 @@ fn seeded_shadow_skips_clean_mipmap_levels_across_passes() {
+         for c in &planned {
+             if c.area.level != level {
+                 total_copied_texels += c.area.texels();
+-                crate::shadow::keep(&mut clean, c.area);
++                keep(&mut clean, c.area);
+             }
+         }
+     }
