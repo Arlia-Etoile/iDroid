@@ -13,6 +13,9 @@
 #include <cstring>
 #include <mutex>
 #include <vector>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 #include "log.h"
 #include "signals.h"
@@ -428,14 +431,213 @@ std::vector<Tap> taps(int64_t pos, int64_t step, int count, int size) {
   return result;
 }
 
-struct YuvEnlargement {
-  const PlaneCopy& plane;
-  std::vector<Tap> x, y;
+// Between 420v and 420f each component maps on its own: Csc's diagonal and offset for it.
+struct RangeMap {
+  bool active = false;
+  int32_t m = 4096;
+  int64_t off = 2048;
 };
 
+struct ScaleJob {
+  const PlaneCopy& plane;
+  std::vector<Tap> x, y;
+  RangeMap range;
+};
+
+// One output row of codes from two horizontally filtered rows: sample()'s vertical blend, the
+// range map where there is one, then code8(). NEON does eight at a time, to the same bits.
+inline void blend_code8_row(const uint16_t* a, const uint16_t* b, uint32_t weight, uint8_t* out, int count,
+                            const RangeMap& rng) {
+  if (rng.active) {
+    const uint32_t w0 = 256 - weight, w1 = weight;
+    int i = 0;
+#if defined(__aarch64__)
+    const int32x4_t vm = vdupq_n_s32(rng.m);
+    const int32x4_t voff = vdupq_n_s32(int32_t(rng.off));
+    const int32x4_t vzero = vdupq_n_s32(0);
+    const int32x4_t vmax = vdupq_n_s32(65535);
+    const uint32x4_t v255 = vdupq_n_u32(255);
+    const uint32x4_t vhalf = vdupq_n_u32(32768);
+    const uint32x4_t vw0 = vdupq_n_u32(w0), vw1 = vdupq_n_u32(w1);
+    for (; i + 8 <= count; i += 8) {
+      uint32x4_t lo_mix, hi_mix;
+      const uint16x8_t va = vld1q_u16(a + i);
+      if (weight == 0) {
+        lo_mix = vmovl_u16(vget_low_u16(va));
+        hi_mix = vmovl_u16(vget_high_u16(va));
+      } else {
+        const uint16x8_t vb = vld1q_u16(b + i);
+        lo_mix = vshrq_n_u32(vmlaq_u32(vmulq_u32(vmovl_u16(vget_low_u16(va)), vw0), vmovl_u16(vget_low_u16(vb)), vw1), 8);
+        hi_mix = vshrq_n_u32(vmlaq_u32(vmulq_u32(vmovl_u16(vget_high_u16(va)), vw0), vmovl_u16(vget_high_u16(vb)), vw1), 8);
+      }
+      // 32 bits hold it: m is at most 255/219 in 12 fractional bits (4769), the mix 65535,
+      // and off no more than 16/219 of full scale either way.
+      int32x4_t lo_s = vshrq_n_s32(vmlaq_s32(voff, vreinterpretq_s32_u32(lo_mix), vm), 12);
+      int32x4_t hi_s = vshrq_n_s32(vmlaq_s32(voff, vreinterpretq_s32_u32(hi_mix), vm), 12);
+      uint32x4_t lo_u = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(lo_s, vzero), vmax));
+      uint32x4_t hi_u = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(hi_s, vzero), vmax));
+      const uint32x4_t lo = vmlaq_u32(vhalf, lo_u, v255);
+      const uint32x4_t hi = vmlaq_u32(vhalf, hi_u, v255);
+      const uint16x8_t pack16 = vcombine_u16(vshrn_n_u32(lo, 16), vshrn_n_u32(hi, 16));
+      vst1_u8(out + i, vmovn_u16(pack16));
+    }
+#endif
+    for (; i < count; ++i) {
+      const uint32_t u = weight ? ((a[i] * w0 + b[i] * w1) >> 8) : a[i];
+      const int64_t v = (int64_t(rng.m) * u + rng.off) >> 12;
+      out[i] = code8(uint32_t(std::clamp<int64_t>(v, 0, 65535)));
+    }
+    return;
+  }
+  int i = 0;
+  if (weight == 0) {
+#if defined(__aarch64__)
+    const uint32x4_t v255 = vdupq_n_u32(255);
+    const uint32x4_t vhalf = vdupq_n_u32(32768);
+    for (; i + 8 <= count; i += 8) {
+      const uint16x8_t va = vld1q_u16(a + i);
+      const uint32x4_t lo = vmlaq_u32(vhalf, vmovl_u16(vget_low_u16(va)), v255);
+      const uint32x4_t hi = vmlaq_u32(vhalf, vmovl_u16(vget_high_u16(va)), v255);
+      const uint16x8_t pack16 = vcombine_u16(vshrn_n_u32(lo, 16), vshrn_n_u32(hi, 16));
+      vst1_u8(out + i, vmovn_u16(pack16));
+    }
+#endif
+    for (; i < count; ++i) out[i] = code8(a[i]);
+    return;
+  }
+  const uint32_t w0 = 256 - weight, w1 = weight;
+#if defined(__aarch64__)
+  const uint16x4_t vw0 = vdup_n_u16(uint16_t(w0));
+  const uint16x4_t vw1 = vdup_n_u16(uint16_t(w1));
+  const uint16x4_t v255 = vdup_n_u16(255);
+  const uint32x4_t vhalf = vdupq_n_u32(32768);
+  for (; i + 8 <= count; i += 8) {
+    const uint16x8_t va = vld1q_u16(a + i);
+    const uint16x8_t vb = vld1q_u16(b + i);
+    const uint32x4_t lo_sum = vmlal_u16(vmull_u16(vget_low_u16(va), vw0), vget_low_u16(vb), vw1);
+    const uint32x4_t hi_sum = vmlal_u16(vmull_u16(vget_high_u16(va), vw0), vget_high_u16(vb), vw1);
+    const uint16x4_t lo_mix = vshrn_n_u32(lo_sum, 8);
+    const uint16x4_t hi_mix = vshrn_n_u32(hi_sum, 8);
+    const uint32x4_t lo = vmlal_u16(vhalf, lo_mix, v255);
+    const uint32x4_t hi = vmlal_u16(vhalf, hi_mix, v255);
+    const uint16x8_t pack16 = vcombine_u16(vshrn_n_u32(lo, 16), vshrn_n_u32(hi, 16));
+    vst1_u8(out + i, vmovn_u16(pack16));
+  }
+#endif
+  for (; i < count; ++i) out[i] = code8((a[i] * w0 + b[i] * w1) >> 8);
+}
+
+// A quarter turn that takes every texel once, in tiles so that a tile's source rows and its
+// destination rows are both in the cache.
+struct YuvTurnCopy {
+  const PlaneCopy& plane;
+  int sx0, sy0, dx, dy, width;
+  const uint8_t* lut;
+};
+
+template <int channels>
+void copy_yuv8_turn1to1_rows(void* ctx, int first, int last) {
+  const auto& j = *static_cast<const YuvTurnCopy*>(ctx);
+  const PlaneCopy& c = j.plane;
+  const Plane& src = c.s->pl[c.plane];
+  const Plane& dst = c.d->pl[c.plane];
+  constexpr int tile = 16;
+  uint8_t buf[tile][tile * channels];
+  for (int r0 = first; r0 < last; r0 += tile) {
+    const int rn = std::min(tile, last - r0);
+    for (int col0 = 0; col0 < j.width; col0 += tile) {
+      const int cn = std::min(tile, j.width - col0);
+      for (int k = 0; k < cn; ++k) {
+        const int sy = j.sy0 + (col0 + k) * j.dy;
+        const uint8_t* srow = src.p + uint64_t(sy) * src.stride;
+        if (j.dx == 1) {
+          memcpy(buf[k], srow + uint64_t(j.sx0 + r0) * channels, size_t(rn) * channels);
+        } else {
+          for (int r = 0; r < rn; ++r) {
+            const int sx = j.sx0 - (r0 + r);
+            memcpy(buf[k] + r * channels, srow + uint64_t(sx) * channels, channels);
+          }
+        }
+      }
+      if (j.lut) {
+        for (int r = 0; r < rn; ++r) {
+          uint8_t* drow = dst.p + uint64_t(c.y0 + r0 + r) * dst.stride + uint64_t(c.x0 + col0) * channels;
+          for (int k = 0; k < cn; ++k)
+            for (int ch = 0; ch < channels; ++ch) drow[k * channels + ch] = j.lut[buf[k][r * channels + ch]];
+        }
+      } else {
+        for (int r = 0; r < rn; ++r) {
+          uint8_t* drow = dst.p + uint64_t(c.y0 + r0 + r) * dst.stride + uint64_t(c.x0 + col0) * channels;
+          for (int k = 0; k < cn; ++k) memcpy(drow + k * channels, buf[k] + r * channels, channels);
+        }
+      }
+    }
+  }
+}
+
+#if defined(__aarch64__)
+// The 8x8 bytes at src[0..8)[col_off..col_off + 8), written transposed.
+inline void transpose_store_8x8_u8(const uint8_t (*src)[32], int col_off, uint8_t* dst_base, uint64_t dst_stride) {
+  uint8x8_t r0 = vld1_u8(src[0] + col_off);
+  uint8x8_t r1 = vld1_u8(src[1] + col_off);
+  uint8x8_t r2 = vld1_u8(src[2] + col_off);
+  uint8x8_t r3 = vld1_u8(src[3] + col_off);
+  uint8x8_t r4 = vld1_u8(src[4] + col_off);
+  uint8x8_t r5 = vld1_u8(src[5] + col_off);
+  uint8x8_t r6 = vld1_u8(src[6] + col_off);
+  uint8x8_t r7 = vld1_u8(src[7] + col_off);
+  uint8x8_t t0 = vtrn1_u8(r0, r1), t1 = vtrn2_u8(r0, r1);
+  uint8x8_t t2 = vtrn1_u8(r2, r3), t3 = vtrn2_u8(r2, r3);
+  uint8x8_t t4 = vtrn1_u8(r4, r5), t5 = vtrn2_u8(r4, r5);
+  uint8x8_t t6 = vtrn1_u8(r6, r7), t7 = vtrn2_u8(r6, r7);
+  uint16x4_t u0 = vtrn1_u16(vreinterpret_u16_u8(t0), vreinterpret_u16_u8(t2));
+  uint16x4_t u2 = vtrn2_u16(vreinterpret_u16_u8(t0), vreinterpret_u16_u8(t2));
+  uint16x4_t u1 = vtrn1_u16(vreinterpret_u16_u8(t1), vreinterpret_u16_u8(t3));
+  uint16x4_t u3 = vtrn2_u16(vreinterpret_u16_u8(t1), vreinterpret_u16_u8(t3));
+  uint16x4_t u4 = vtrn1_u16(vreinterpret_u16_u8(t4), vreinterpret_u16_u8(t6));
+  uint16x4_t u6 = vtrn2_u16(vreinterpret_u16_u8(t4), vreinterpret_u16_u8(t6));
+  uint16x4_t u5 = vtrn1_u16(vreinterpret_u16_u8(t5), vreinterpret_u16_u8(t7));
+  uint16x4_t u7 = vtrn2_u16(vreinterpret_u16_u8(t5), vreinterpret_u16_u8(t7));
+  uint32x2_t v0 = vtrn1_u32(vreinterpret_u32_u16(u0), vreinterpret_u32_u16(u4));
+  uint32x2_t v4 = vtrn2_u32(vreinterpret_u32_u16(u0), vreinterpret_u32_u16(u4));
+  uint32x2_t v1 = vtrn1_u32(vreinterpret_u32_u16(u1), vreinterpret_u32_u16(u5));
+  uint32x2_t v5 = vtrn2_u32(vreinterpret_u32_u16(u1), vreinterpret_u32_u16(u5));
+  uint32x2_t v2 = vtrn1_u32(vreinterpret_u32_u16(u2), vreinterpret_u32_u16(u6));
+  uint32x2_t v6 = vtrn2_u32(vreinterpret_u32_u16(u2), vreinterpret_u32_u16(u6));
+  uint32x2_t v3 = vtrn1_u32(vreinterpret_u32_u16(u3), vreinterpret_u32_u16(u7));
+  uint32x2_t v7 = vtrn2_u32(vreinterpret_u32_u16(u3), vreinterpret_u32_u16(u7));
+  vst1_u8(dst_base + 0 * dst_stride, vreinterpret_u8_u32(v0));
+  vst1_u8(dst_base + 1 * dst_stride, vreinterpret_u8_u32(v1));
+  vst1_u8(dst_base + 2 * dst_stride, vreinterpret_u8_u32(v2));
+  vst1_u8(dst_base + 3 * dst_stride, vreinterpret_u8_u32(v3));
+  vst1_u8(dst_base + 4 * dst_stride, vreinterpret_u8_u32(v4));
+  vst1_u8(dst_base + 5 * dst_stride, vreinterpret_u8_u32(v5));
+  vst1_u8(dst_base + 6 * dst_stride, vreinterpret_u8_u32(v6));
+  vst1_u8(dst_base + 7 * dst_stride, vreinterpret_u8_u32(v7));
+}
+
+// The same for 4x4 Cb, Cr pairs.
+inline void transpose_store_4x4_u16(const uint8_t (*src)[64], int col_byte_off, uint8_t* dst_base, uint64_t dst_stride) {
+  uint16x4_t r0 = vld1_u16(reinterpret_cast<const uint16_t*>(src[0] + col_byte_off));
+  uint16x4_t r1 = vld1_u16(reinterpret_cast<const uint16_t*>(src[1] + col_byte_off));
+  uint16x4_t r2 = vld1_u16(reinterpret_cast<const uint16_t*>(src[2] + col_byte_off));
+  uint16x4_t r3 = vld1_u16(reinterpret_cast<const uint16_t*>(src[3] + col_byte_off));
+  uint16x4_t t0 = vtrn1_u16(r0, r1), t1 = vtrn2_u16(r0, r1);
+  uint16x4_t t2 = vtrn1_u16(r2, r3), t3 = vtrn2_u16(r2, r3);
+  uint32x2_t v0 = vtrn1_u32(vreinterpret_u32_u16(t0), vreinterpret_u32_u16(t2));
+  uint32x2_t v2 = vtrn2_u32(vreinterpret_u32_u16(t0), vreinterpret_u32_u16(t2));
+  uint32x2_t v1 = vtrn1_u32(vreinterpret_u32_u16(t1), vreinterpret_u32_u16(t3));
+  uint32x2_t v3 = vtrn2_u32(vreinterpret_u32_u16(t1), vreinterpret_u32_u16(t3));
+  vst1_u8(dst_base + 0 * dst_stride, vreinterpret_u8_u32(v0));
+  vst1_u8(dst_base + 1 * dst_stride, vreinterpret_u8_u32(v1));
+  vst1_u8(dst_base + 2 * dst_stride, vreinterpret_u8_u32(v2));
+  vst1_u8(dst_base + 3 * dst_stride, vreinterpret_u8_u32(v3));
+}
+#endif
+
 template <int channels, bool turn>
-void enlarge_yuv8_rows(void* ctx, int first, int last) {
-  const auto& job = *static_cast<const YuvEnlargement*>(ctx);
+void scale_rows(void* ctx, int first, int last) {
+  const auto& job = *static_cast<const ScaleJob*>(ctx);
   const PlaneCopy& c = job.plane;
   const Plane& src = c.s->pl[c.plane];
   const Plane& dst = c.d->pl[c.plane];
@@ -443,7 +645,7 @@ void enlarge_yuv8_rows(void* ctx, int first, int last) {
   // precedes the vertical blend. The pool divides up destination rows.
   const int x0 = turn ? first : 0, x1 = turn ? last : int(job.x.size());
   const int y0 = turn ? 0 : first, y1 = turn ? int(job.y.size()) : last;
-  constexpr int tile = 32;
+  constexpr int tile = turn ? 32 : 64;
   for (int base = x0; base < x1; base += tile) {
     const int n = std::min(tile, x1 - base);
     // Adjacent source rows occupy opposite slots. Enlarging an image can
@@ -453,13 +655,16 @@ void enlarge_yuv8_rows(void* ctx, int first, int last) {
     auto line = [&](int sy) {
       const int slot = sy & 1;
       if (tag[slot] != sy) {
-        const uint8_t* row = src.p + sy * src.stride;
+        const uint8_t* row = src.p + uint64_t(sy) * src.stride;
+        uint16_t* dst_line = cache[slot];
+        const Tap* xt = job.x.data() + base;
         for (int j = 0; j < n; ++j) {
-          const Tap& x = job.x[base + j];
-          for (int i = 0; i < channels; ++i) {
-            const uint32_t a = unit8(row[x.lo * channels + i]), b = unit8(row[x.hi * channels + i]);
-            cache[slot][j * channels + i] = (a * (256 - x.weight) + b * x.weight) >> 8;
-          }
+          const uint32_t w1 = xt[j].weight;
+          const uint32_t w0 = 256 - w1;
+          const uint8_t* p0 = row + xt[j].lo * channels;
+          const uint8_t* p1 = row + xt[j].hi * channels;
+          for (int i = 0; i < channels; ++i)
+            dst_line[j * channels + i] = uint16_t(((p0[i] * w0 + p1[i] * w1) * 257u) >> 8);
         }
         tag[slot] = sy;
       }
@@ -469,19 +674,37 @@ void enlarge_yuv8_rows(void* ctx, int first, int last) {
     // to avoid a full stride between every pair of byte stores.
     constexpr int group = turn ? 8 : 1;
     for (int y = y0; y < y1; y += group) {
-      uint8_t column[group][tile * channels];
+      alignas(16) uint8_t column[group][tile * channels];
       const int count = std::min(group, y1 - y);
       for (int k = 0; k < count; ++k) {
         const Tap& t = job.y[y + k];
         const uint16_t* a = line(t.lo);
-        const uint16_t* b = line(t.hi);
-        uint8_t* out = turn ? column[k] : dst.p + (c.y0 + y) * dst.stride + (c.x0 + base) * channels;
-        for (int i = 0; i < n * channels; ++i)
-          out[i] = code8((a[i] * (256 - t.weight) + b[i] * t.weight) >> 8);
+        const uint16_t* b = t.weight ? line(t.hi) : a;
+        uint8_t* out = turn ? column[k] : dst.p + uint64_t(c.y0 + y) * dst.stride + uint64_t(c.x0 + base) * channels;
+        blend_code8_row(a, b, t.weight, out, n * channels, job.range);
       }
-      if (turn) {
-        for (int x = 0; x < n; ++x) {
-          uint8_t* dstrow = dst.p + (c.y0 + base + x) * dst.stride + (c.x0 + y) * channels;
+      if constexpr (turn) {
+        int x = 0;
+#if defined(__aarch64__)
+        if constexpr (channels == 1) {
+          if (count == 8) {
+            for (; x + 8 <= n; x += 8) {
+              uint8_t* dbase = dst.p + uint64_t(c.y0 + base + x) * dst.stride + uint64_t(c.x0 + y);
+              transpose_store_8x8_u8(column, x, dbase, dst.stride);
+            }
+          }
+        } else if constexpr (channels == 2) {
+          if (count == 8) {
+            for (; x + 4 <= n; x += 4) {
+              uint8_t* dbase = dst.p + uint64_t(c.y0 + base + x) * dst.stride + uint64_t(c.x0 + y) * 2;
+              transpose_store_4x4_u16(column, x * 2, dbase, dst.stride);
+              transpose_store_4x4_u16(column + 4, x * 2, dbase + 8, dst.stride);
+            }
+          }
+        }
+#endif
+        for (; x < n; ++x) {
+          uint8_t* dstrow = dst.p + uint64_t(c.y0 + base + x) * dst.stride + uint64_t(c.x0 + y) * channels;
           for (int k = 0; k < count; ++k)
             memcpy(dstrow + k * channels, column[k] + x * channels, channels);
         }
@@ -490,29 +713,81 @@ void enlarge_yuv8_rows(void* ctx, int first, int last) {
   }
 }
 
-bool try_copy_or_enlarge_yuv8(const PlaneCopy& c, int rows, bool turn) {
+// (Between surfaces of one RGB format the colour conversion is the identity.)
+void copy_or_scale_rgb32(const PlaneCopy& c, int rows, bool turn) {
+  const Plane& src = c.s->pl[0];
+  const Plane& dst = c.d->pl[0];
+  const Walk& w = c.walk[0];
+  const int width = c.x1 - c.x0;
+  constexpr int one = 1 << 16;
+  if (!turn && !((w.x0 | w.y0) & (one - 1)) && w.dxx == one && w.dyy == one && w.dxy == 0 && w.dyx == 0 &&
+      w.x0 >= 0 && w.y0 >= 0 && (w.x0 >> 16) + width <= src.w && (w.y0 >> 16) + rows <= src.h) {
+    const size_t row_bytes = size_t(width) * 4;
+    for (int y = 0; y < rows; ++y) {
+      const uint8_t* sp = src.p + uint64_t((w.y0 >> 16) + y) * src.stride + uint64_t(w.x0 >> 16) * 4;
+      uint8_t* dp = dst.p + uint64_t(c.y0 + y) * dst.stride + uint64_t(c.x0) * 4;
+      memcpy(dp, sp, row_bytes);
+    }
+    return;
+  }
+  const int64_t step = turn ? w.dxy : w.dyy;
+  ScaleJob job{c, taps(w.x0, turn ? w.dyx : w.dxx, turn ? rows : width, src.w),
+               taps(w.y0, step, turn ? width : rows, src.h), RangeMap{}};
+  auto fn = turn ? scale_rows<4, true> : scale_rows<4, false>;
+  Pool::run(rows, fn, &job);
+}
+
+void copy_or_scale_yuv8(const PlaneCopy& c, int rows, bool turn, bool same_range) {
   const Plane& src = c.s->pl[c.plane];
   const Plane& dst = c.d->pl[c.plane];
   const Walk& w = c.walk[c.plane];
   const int width = c.x1 - c.x0;
   constexpr int one = 1 << 16;
-  if (w.dxx == one && w.dyy == one && !((w.x0 | w.y0) & (one - 1)) &&
-      w.x0 >= 0 && w.y0 >= 0 && (w.x0 >> 16) + width <= src.w && (w.y0 >> 16) + rows <= src.h) {
-    for (int y = 0; y < rows; ++y)
-      memcpy(dst.p + (c.y0 + y) * dst.stride + c.x0 * dst.bpe,
-             src.p + ((w.y0 >> 16) + y) * src.stride + (w.x0 >> 16) * src.bpe, width * src.bpe);
-    return true;
+  RangeMap rng{};
+  uint8_t lut[256];
+  if (!same_range) {
+    const int ch = c.plane ? 1 : 0;
+    rng = {true, c.k->m[ch][ch], c.k->off[ch]};
+    for (int v = 0; v < 256; ++v) {
+      const int64_t r = (int64_t(rng.m) * unit8(uint8_t(v)) + rng.off) >> 12;
+      lut[v] = code8(uint32_t(std::clamp<int64_t>(r, 0, 65535)));
+    }
   }
-  // Cache filtered rows for enlargement along the source vertical axis.
-  // A quarter turn advances along that axis across a destination row.
+  if (!((w.x0 | w.y0) & (one - 1))) {
+    if (w.dxx == one && w.dyy == one && w.dxy == 0 && w.dyx == 0 &&
+        w.x0 >= 0 && w.y0 >= 0 && (w.x0 >> 16) + width <= src.w && (w.y0 >> 16) + rows <= src.h) {
+      const size_t row_bytes = size_t(width) * src.bpe;
+      for (int y = 0; y < rows; ++y) {
+        const uint8_t* sp = src.p + uint64_t((w.y0 >> 16) + y) * src.stride + uint64_t(w.x0 >> 16) * src.bpe;
+        uint8_t* dp = dst.p + uint64_t(c.y0 + y) * dst.stride + uint64_t(c.x0) * dst.bpe;
+        if (same_range) {
+          memcpy(dp, sp, row_bytes);
+        } else {
+          for (size_t i = 0; i < row_bytes; ++i) dp[i] = lut[sp[i]];
+        }
+      }
+      return;
+    }
+    if (turn && w.dxx == 0 && w.dyy == 0 && (w.dxy == one || w.dxy == -one) && (w.dyx == one || w.dyx == -one)) {
+      const int sx0 = int(w.x0 >> 16), sy0 = int(w.y0 >> 16);
+      const int dx = int(w.dyx >> 16), dy = int(w.dxy >> 16);
+      const int sx1 = sx0 + dx * (rows - 1), sy1 = sy0 + dy * (width - 1);
+      if (std::min(sx0, sx1) >= 0 && std::max(sx0, sx1) < src.w &&
+          std::min(sy0, sy1) >= 0 && std::max(sy0, sy1) < src.h) {
+        YuvTurnCopy job{c, sx0, sy0, dx, dy, width, same_range ? nullptr : lut};
+        auto fn = c.plane ? copy_yuv8_turn1to1_rows<2> : copy_yuv8_turn1to1_rows<1>;
+        Pool::run(rows, fn, &job);
+        return;
+      }
+    }
+  }
+  // Any other scale, either way: the axes stay separate, so the taps of each are worked out once.
   const int64_t step = turn ? w.dxy : w.dyy;
-  if (std::abs(step) >= one) return false;
-  YuvEnlargement job{c, taps(w.x0, turn ? w.dyx : w.dxx, turn ? rows : width, src.w),
-                     taps(w.y0, step, turn ? width : rows, src.h)};
-  auto fn = turn ? (c.plane ? enlarge_yuv8_rows<2, true> : enlarge_yuv8_rows<1, true>)
-                 : (c.plane ? enlarge_yuv8_rows<2, false> : enlarge_yuv8_rows<1, false>);
+  ScaleJob job{c, taps(w.x0, turn ? w.dyx : w.dxx, turn ? rows : width, src.w),
+               taps(w.y0, step, turn ? width : rows, src.h), rng};
+  auto fn = turn ? (c.plane ? scale_rows<2, true> : scale_rows<1, true>)
+                 : (c.plane ? scale_rows<2, false> : scale_rows<1, false>);
   Pool::run(rows, fn, &job);
-  return true;
 }
 
 void copy_rows(void* ctx, int first, int last) {
@@ -629,9 +904,17 @@ void copy(const iosurface::Props& sp, const uint8_t* sbase, Rect from, const ios
                      fixed(ey * by * ry)};
     }
     Pool::Fn rows = copy_rows;
-    if (s.f.kind == Kind::kYuv8 && sp.pixel_format == dp.pixel_format) {
-      if (sbase != dbase && try_copy_or_enlarge_yuv8(c, y1 - c.y0, transform & kTurn)) continue;
-      rows = dpl ? copy_yuv8_rows<1> : copy_yuv8_rows<0>;
+    if (s.f.kind == Kind::kYuv8 && d.f.kind == Kind::kYuv8) {
+      const bool same = sp.pixel_format == dp.pixel_format;
+      if (sbase != dbase) {
+        copy_or_scale_yuv8(c, y1 - c.y0, transform & kTurn, same);
+        continue;
+      }
+      if (same) rows = dpl ? copy_yuv8_rows<1> : copy_yuv8_rows<0>;
+    } else if (s.f.kind == Kind::kRgb32 && d.f.kind == Kind::kRgb32 &&
+               sp.pixel_format == dp.pixel_format && !over && sbase != dbase) {
+      copy_or_scale_rgb32(c, y1 - c.y0, transform & kTurn);
+      continue;
     }
     Pool::run(y1 - c.y0, rows, &c);
   }
