@@ -220,6 +220,19 @@ void test_notes() {
   check(none, "a new program starts without notes");
 }
 
+// The memory of the last 256 additions is known; an older note gives way, and is not answered from.
+void test_note_count() {
+  RegionNotes notes;
+  uint64_t a = 0, b = 0;
+  for (uint64_t i = 0; i < 300; ++i) notes.add(i * 10 + 1, i * 10 + 6);
+  bool kept = true, gone = true;
+  for (uint64_t i = 44; i < 300; ++i)
+    kept = kept && notes.find(i * 10 + 3, &a, &b) && a == i * 10 + 1 && b == i * 10 + 6;
+  for (uint64_t i = 0; i < 44; ++i) gone = gone && !notes.find(i * 10 + 3, &a, &b);
+  check(kept, "the last 256 notes answer");
+  check(gone, "older ones give way");
+}
+
 void test_threads() {
   RegionNotes notes;
   std::atomic<bool> right{true};
@@ -474,6 +487,7 @@ int main() {
   test_parse_and_procmap_query();
   test_entry_maps();
   test_notes();
+  test_note_count();
   test_threads();
   test_mprotect_range();
   printf("regiontest: %s\n", g_fails ? "FAILED" : "all ok");

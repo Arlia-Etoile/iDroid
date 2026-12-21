@@ -76,7 +76,9 @@ class RegionNotes {
     for (Note& n : notes_)
       if (n.lo < hi && n.hi > lo) n = {};
   }
-  static constexpr int kNotes = 64;
+  // Every look goes through all of them under the lock: 4 KB of memory, against the host writing
+  // out the map up to the address where no note answers.
+  static constexpr int kNotes = 256;
   Note notes_[kNotes] = {};
   int next_ = 0;
   std::atomic<bool> used_{false};
