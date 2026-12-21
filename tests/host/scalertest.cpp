@@ -2,7 +2,8 @@
 
 // Host test of the scaler's copy (kernel/scaler.cpp): the layouts it takes, the levels of
 // 8- and 10-bit Y'CbCr in video and full range, scaling, the Transform option's turn and
-// mirrors, and laying one picture over another.
+// mirrors, laying one picture over another, and the plane-at-a-time paths (NEON on arm64)
+// against the general one, bit for bit.
 //   scripts/test-host.sh
 #include <pthread.h>
 
@@ -123,6 +124,75 @@ bool converts(uint32_t format, uint32_t y, uint32_t cb, uint32_t cr, int r, int 
   rgba_at(d, dm, 32, 16, px);
   if (!near(px, r, g, b)) printf("     got %d %d %d, want %d %d %d\n", px[0], px[1], px[2], r, g, b);
   return near(px, r, g, b) && px[3] == 255;
+}
+
+// The surface's layout `by` bytes further into its allocation.
+iosurface::Props moved(iosurface::Props p, uint64_t by) {
+  p.offset += by;
+  for (auto& pl : p.planes) pl.offset += by;
+  p.alloc_size += by;
+  return p;
+}
+
+struct Copy {
+  uint32_t from_format, to_format;
+  int sw, sh, dw, dh;
+  scaler::Rect from;
+  scaler::Box to;
+  uint32_t transform;
+};
+
+// A copy between two allocations takes the paths that work a plane or a tile at a time. One
+// inside a single allocation samples pixel by pixel, in scalar code: the reference. Every byte
+// of the destination's allocation is compared, so a write outside the rectangle shows too.
+bool same_as_general(const Copy& c) {
+  const auto make = [](uint32_t f, int w, int h) { return f == kBGRA ? bgra(w, h) : yuv(w, h, f); };
+  const iosurface::Props s = make(c.from_format, c.sw, c.sh), d = make(c.to_format, c.dw, c.dh);
+  std::vector<uint8_t> sm(s.alloc_size), dm(d.alloc_size, 0xab);
+  uint32_t seed = uint32_t(c.sw * 31 + c.sh * 17 + c.dw * 7 + c.dh);
+  for (uint8_t& b : sm) {
+    seed = seed * 1664525 + 1013904223;
+    const uint8_t v = uint8_t(seed >> 24);
+    b = v < 24 ? 0 : v > 231 ? 255 : v;  // the ends of the scale often: the range maps clamp there
+  }
+  std::vector<uint8_t> both(sm);
+  both.insert(both.end(), dm.begin(), dm.end());
+  scaler::copy(s, sm.data(), c.from, d, dm.data(), c.to, c.transform);
+  scaler::copy(s, both.data(), c.from, moved(d, s.alloc_size), both.data(), c.to, c.transform);
+  if (!memcmp(dm.data(), both.data() + s.alloc_size, dm.size())) return true;
+  size_t at = 0;
+  while (dm[at] == both[s.alloc_size + at]) ++at;
+  printf("     %dx%d [%g %g %g %g] to %dx%d [%u %u %u %u] transform %u: byte %zu is %d, want %d\n", c.sw, c.sh,
+         c.from.x, c.from.y, c.from.w, c.from.h, c.dw, c.dh, c.to.x, c.to.y, c.to.w, c.to.h, c.transform, at,
+         dm[at], both[s.alloc_size + at]);
+  return false;
+}
+
+// Odd sizes, partial tiles (of 8, 16, 32 and 64), whole and fractional source rectangles,
+// enlarging, shrinking and neither, in each of the eight orientations.
+bool matches_general(uint32_t from_format, uint32_t to_format, int* copies) {
+  static constexpr int sizes[][2] = {{1, 1}, {2, 7}, {17, 9}, {33, 65}, {64, 32}, {71, 130}, {135, 97}};
+  for (uint32_t t = 0; t < 8; ++t)
+    for (const auto& a : sizes) {
+      const int w = a[0], h = a[1];
+      const bool turn = t & scaler::kTurn;
+      const scaler::Rect whole{0, 0, float(w), float(h)};
+      const scaler::Rect part{w * .125f, h * .25f, w * .7f, h * .6f};
+      std::vector<Copy> list;
+      for (const auto& b : sizes)
+        list.push_back({from_format, to_format, w, h, b[0], b[1], whole,
+                        {0, 0, uint32_t(b[0]), uint32_t(b[1])}, t});
+      // One to one, whole and into an inset; then a fractional part of the source.
+      const uint32_t ow = uint32_t(turn ? h : w), oh = uint32_t(turn ? w : h);
+      list.push_back({from_format, to_format, w, h, int(ow), int(oh), whole, {0, 0, ow, oh}, t});
+      list.push_back({from_format, to_format, w, h, int(ow) + 9, int(oh) + 5, whole, {4, 2, ow, oh}, t});
+      list.push_back({from_format, to_format, w, h, 90, 75, part, {3, 5, 77, 67}, t});
+      for (const Copy& c : list) {
+        ++*copies;
+        if (!same_as_general(c)) return false;
+      }
+    }
+  return true;
 }
 
 }  // namespace
@@ -450,6 +520,17 @@ int main() {
     expected[16] = 35, expected[17] = 0, expected[18] = 0, expected[19] = 255;
     scaler::copy(s, sm.data(), {0, 0, 5, 1}, d, dm.data(), {1, 0, 5, 1}, 0, true);
     expect(dm == expected, "over: clear, additive and opaque pixels in a subrectangle");
+  }
+
+  // The fast paths against the general one.
+  {
+    int copies = 0;
+    expect(matches_general(k420v, k420v, &copies), "420v to 420v matches the general path");
+    expect(matches_general(k420f, k420f, &copies), "420f to 420f matches the general path");
+    expect(matches_general(k420v, k420f, &copies), "420v to 420f matches the general path");
+    expect(matches_general(k420f, k420v, &copies), "420f to 420v matches the general path");
+    expect(matches_general(kBGRA, kBGRA, &copies), "BGRA to BGRA matches the general path");
+    printf("     %d copies compared\n", copies);
   }
 
   printf(failures ? "FAILED\n" : "done\n");
