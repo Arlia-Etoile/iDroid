@@ -139,6 +139,17 @@ var codePatches = []codePatch{
 	// str x9, [x20, #8856]; nop.
 	{addr: 0x1843DA054, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
 		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
+	// QuartzCore (24B156): the Metal renderer makes a layer's image into a texture either by a
+	// copy (newTextureWithDescriptor: and replaceRegion:, again when the image's seed changes) or,
+	// where its address and its row bytes are multiples of the device's alignment for linear
+	// textures, over the image's own memory (newBufferWithBytesNoCopy:). The host's GPU cannot
+	// reach that memory: such a buffer is a copy as well (RgfxMemoryShadow), compared with the
+	// whole of the image, on the window server's render thread, at every frame that draws it, as
+	// nothing tells when its bytes change. The image's seed does. So take the copy always:
+	// the check for no pixels (cbz x22) becomes a branch to the same place. Only this function
+	// looks at which of the two a texture is.
+	{addr: 0x1843F8B2C, phone: true, sum: "9fc6ef9b5f32278117c205f318eb7f633bae8280cbc0be668958cc595fda045e",
+		words: []uint32{branch(0x1843F8B2C, 0x1843F8BB8)}},
 	// WebCore PlatformCALayer::contentsFormatForLayer: request standard
 	// contents (mov w0, #1) for the software window server. With a P3 display
 	// the web process otherwise paints b3a8 and w30r tiles that the software
@@ -1463,7 +1474,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-12\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has
+	phoneCachePatchVersion = "phone-12\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has, copied layer images, the home screen keeps its icon views
 )
 
 func refreshCachePatches(root string) error {
