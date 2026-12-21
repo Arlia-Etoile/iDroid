@@ -1582,6 +1582,22 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       memcpy(&id, struct_in.data() + 0x98, 4);
       return change_bulk_attachments(id, reinterpret_cast<const uint8_t*>(struct_in.data()), have, changed);
     }
+    case 58: {  // query the transaction list(id, buffer, its room in entries, 0, 1)
+                //   -> entries written, entries on the list, entries selected
+      // IOSurfaceClientQueryTransactionList. The list is of the shared events a surface's next
+      // reader or writer has to wait for, 24 bytes each: an event port, a value and whether it is
+      // a write's. Only trap 11 (IOSurfaceClientAppendTransaction) puts one there, and it is not
+      // supported here, which IOSurfaceAppendTransaction tells its caller. So every surface's list
+      // is empty, whatever its use count, and the buffer is left as it was. QuartzCore's window
+      // server asks four times a frame and takes an empty list as it takes an error, nothing to
+      // wait for, but IOSurface.framework logs a fault, with a backtrace, for each error. A trap
+      // 11 that keeps events must answer them here as well.
+      if (in.size() != 5 || !struct_in.empty() || out.size() != 3) return kIOReturnBadArgument;
+      Local l;
+      if (in[0] > UINT32_MAX || !local(static_cast<uint32_t>(in[0]), &l)) return kIOReturnNotFound;
+      std::fill(out.begin(), out.end(), 0);
+      return 0;
+    }
     // Properties and bookkeeping the kernel only stores: purgeable state, ownership,
     // timestamps, accelerator binding, notifications.
     case 5: case 12: case 17: case 18: case 19: case 20: case 21: case 22: case 24:

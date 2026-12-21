@@ -1276,6 +1276,61 @@ int main() {
       iosurface::trap(5, a);  // its last reference, and its files (ios-<id> and ios-<id>-kv)
     }
 
+    // The query of a surface's transaction list (58): empty while nothing can put one there
+    // (trap 11 is refused), whatever the surface's use count, and its buffer left alone.
+    {
+      constexpr int32_t kBadArgument = static_cast<int32_t>(0xe00002c2);
+      constexpr int32_t kNotFound = static_cast<int32_t>(0xe00002f0);
+      iosurface::Props p{};
+      p.width = p.height = 16;
+      p.pixel_format = 0x42475241;
+      std::vector<uint64_t> none_out;
+      std::vector<uint8_t> made, reply;
+      check(iosurface::method(0, {}, "", &p, none_out, made) == 0 && made.size() >= 0x1c,
+            "create surface for the transaction list");
+      if (made.size() >= 0x1c) {
+        uint32_t sid = 0;
+        memcpy(&sid, made.data() + 0x18, 4);
+        uint8_t entries[30 * 24], before[sizeof entries];
+        memset(entries, 0xa5, sizeof entries);
+        memcpy(before, entries, sizeof entries);
+        const uint64_t buffer = reinterpret_cast<uint64_t>(entries);
+        const std::vector<uint64_t> ask{sid, buffer, 30, 0, 1};
+        auto empty = [&] {
+          std::vector<uint64_t> out(3, 7);
+          return iosurface::method(58, ask, "", nullptr, out, reply) == 0 && reply.empty() &&
+                 out == std::vector<uint64_t>(3, 0) && !memcmp(entries, before, sizeof entries);
+        };
+        const uint64_t use[6] = {sid};
+        check(empty(), "an unused surface's transaction list is empty");
+        check(iosurface::trap(0, use) == 0 && empty(), "so is that of one in use");
+        const uint64_t append[6] = {sid, 7, 1, 1};
+        check(iosurface::trap(11, append) == 0xe00002c7 && empty(), "an append is refused, and is not on the list");
+        check(iosurface::trap(1, use) == 0 && empty(), "and that of one no longer in use");
+
+        std::vector<uint64_t> out(3, 7);
+        for (size_t n : {size_t{0}, size_t{1}, size_t{4}, size_t{6}}) {
+          std::vector<uint64_t> in = ask;
+          in.resize(n);
+          check(iosurface::method(58, in, "", nullptr, out, reply) == kBadArgument, "a query of other than 5 scalars");
+        }
+        check(iosurface::method(58, ask, "x", nullptr, out, reply) == kBadArgument, "a query with a structure");
+        for (size_t n : {size_t{0}, size_t{2}, size_t{4}}) {
+          std::vector<uint64_t> room(n, 7);
+          check(iosurface::method(58, ask, "", nullptr, room, reply) == kBadArgument, "a query with other than 3 results");
+        }
+        for (uint64_t bad : {uint64_t{0}, uint64_t{sid} + 1000, uint64_t{sid} | uint64_t{1} << 32}) {
+          std::vector<uint64_t> in = ask;
+          in[0] = bad;
+          check(iosurface::method(58, in, "", nullptr, out, reply) == kNotFound, "a query of no surface");
+        }
+        check(out == std::vector<uint64_t>(3, 7), "a refused query answers nothing");
+        check(iosurface::trap(5, use) == 0 &&
+                  iosurface::method(58, ask, "", nullptr, out, reply) == kNotFound,
+              "a query of a surface let go of");
+      }
+    }
+
     // method(35) failing to allocate a port must not leak a global surface reference.
     {
       iosurface::Props p{};

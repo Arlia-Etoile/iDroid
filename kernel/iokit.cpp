@@ -6049,8 +6049,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       }
       const Connection cn = *conn;
       const std::string& cls = g_nodes[cn.node].cls;
-      // So are the display's calls of a swap and a method of IOSurface's that is not here,
-      // which the compositor calls four times a frame: seven calls a frame, a hundred and
+      // So are the display's calls of a swap and IOSurface's query of a surface's transactions,
+      // which the compositor makes four times a frame: seven calls a frame, a hundred and
       // fifty megabytes of log an hour at 120 frames a second.
       const bool frame_call = !log_on(Log::kTrap) &&
                               ((cls == "IOMobileFramebufferShim" && selector >= 4 && selector <= 6) ||
