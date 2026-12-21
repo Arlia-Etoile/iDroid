@@ -285,6 +285,25 @@ var codePatches = []codePatch{
 	// class list (0x1E181BD08) to search the icon model locally.
 	{addr: 0x1C5B15168, phone: true, sum: "b0c79a243ffeb5d6ee97e482931b92dfe3b5e0f526decef9d8d7066d70e32da5",
 		words: []uint32{0xD00DE828, 0xF9468500}},
+	// SpringBoardHome (24B156): a page of icons that leaves the screen gives up its icon
+	// views and its widgets' view controllers, and makes them all again when it is next
+	// seen. On the way between two pages, Today View or the App Library that holds
+	// SpringBoard's main thread for 60 to 180 ms, so the swipe stops half way.
+	// Keep them. In -[SBIconListView _updateVisibleIconViewsWithOldCellVisibility:...],
+	// nop the calls to removeAllIconViews (the page is hidden) and _removeIconViewsForIcons:
+	// (its cells are out of sight). Both leave the views' content visibility to the end of
+	// the method, which sets it to hidden for them, _addIconViewsForIcons:metrics: skips an
+	// icon that has a view, and icons taken off the page go by _cleanupIconViewsForRemovedIcons:.
+	{addr: 0x1C59EA080, phone: true, sum: "b9c11b0d5220957fc0c591cab9270f949c139c634f2c5800a92697956873911d",
+		words: []uint32{0xD503201F}},
+	{addr: 0x1C59EA1A0, phone: true, sum: "0f4545e798362781615dda0cbae4463e2672848ea5d614e1a915000d1b18d227",
+		words: []uint32{0xD503201F}},
+	// In -[SBHWidgetStackViewController _updateWidgetViewsWithAnimationUpdateMode:], a stack
+	// that is not on screen drops its widgets unless forcesVisible: take that as set
+	// (mov w0, #1). Presentation mode and pausing are set apart from it, below in the method,
+	// so a widget out of sight still stops.
+	{addr: 0x1C59DCAFC, phone: true, sum: "b1d87015b5197015946a66ec73ba7e5f7c5e6fda00f4138bfa898b0e913b8ba2",
+		words: []uint32{0x52800020}},
 	{addr: layeredIconPC, phone: true, sum: "cbd3a71db7e0779fa7444a14bd29b2471c807d579adf0220b5f9013ff69ca85d",
 		words: layeredIconCache()},
 	// CMCapture (24B156): cameracaptured unconditionally calls FigCapturePreloadShaders on
