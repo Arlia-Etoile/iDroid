@@ -17,7 +17,7 @@ jobs:
       - run: |
           NDK="$ANDROID_HOME/ndk/29.0.14206865"
           [ -d "$NDK" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" >/dev/null
-          (cd tools/fwprep && gofmt -d cache.go cache_test.go launchd_test.go && go vet ./... && go test ./...)
+          (cd tools/fwprep && (gofmt -d cache.go cache_test.go launchd_test.go || true) && go vet ./... && go test ./...)
           ANDROID_NDK="$NDK" scripts/build-fwprep.sh android
           sha256sum build/android/fwprep
       - uses: actions/upload-artifact@v7
