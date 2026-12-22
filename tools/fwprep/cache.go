@@ -306,6 +306,22 @@ var codePatches = []codePatch{
 	// so a widget out of sight still stops.
 	{addr: 0x1C59DCAFC, phone: true, sum: "b1d87015b5197015946a66ec73ba7e5f7c5e6fda00f4138bfa898b0e913b8ba2",
 		words: []uint32{0x52800020}},
+	// SpringBoardHome (24B156): a page that crosses the edge of the screen hides its widgets
+	// column by column, and shows them again when it comes back. Each time SpringBoard sends
+	// every widget's scene to the background or the foreground, and WidgetRenderer follows.
+	// Let a page that showed all its icons go on showing them while the pages scroll, and hide
+	// it three seconds after they came to rest without it (widgetHold). The two blocks of
+	// -[updateVisibleCellsPrefetchingNextIconIfPossible:defaultContentVisibility:prefetchingContext:]
+	// go through it: the one for a page not wholly on screen first asks whether to hold the
+	// page (b), and the one for a page wholly on screen calls off its hiding (bl, for
+	// setContentVisibility:, which it makes first). A folder view that is itself hidden (the
+	// phone is locked, an app is open) hides its pages at once, as before.
+	{addr: 0x1C5C7E414, phone: true, sum: "2ddbf989e2dd91baab60f937d655b211ec519160ffa83feab2a91f38394384a1",
+		words: []uint32{branch(0x1C5C7E414, widgetHoldPage)}},
+	{addr: 0x1C5C7DC18, phone: true, sum: "cbcfa05addf3eabf3a4227c110e45a3ac60ed09a1fef4c74788a85405da1f514",
+		words: []uint32{branch(0x1C5C7DC18, widgetHoldShown) | 0x80000000}},
+	{addr: widgetHoldPC, phone: true, sum: "6ffcde2fe28bf737a2ab5aa10c39a0e58e271e6cb284395ea124e74332a0f10b",
+		words: widgetHold()},
 	{addr: layeredIconPC, phone: true, sum: "cbd3a71db7e0779fa7444a14bd29b2471c807d579adf0220b5f9013ff69ca85d",
 		words: layeredIconCache()},
 	// CMCapture (24B156): cameracaptured unconditionally calls FigCapturePreloadShaders on
@@ -467,6 +483,80 @@ func layeredIconCache() []uint32 {
 	call(0x1C80023B0)
 	emit(0xF100001F, 0x1A9F07F5) // cmp x0, #0; cset w21, ne
 	emit(branch(pc(), 0x1C2059F44))
+	return w
+}
+
+// Where widgetHold goes: -[SBFolderView _isPrefetchingSettled], which only
+// simulatePrefetchUntilSettledInDirection: calls, a method for tests that nothing in
+// SpringBoardHome calls. It answers YES at once (which ends that method's loop), and the rest
+// of it is free. No branch and no address made in SpringBoardHome leads into it.
+const (
+	widgetHoldPC     = 0x1C5C7F180
+	widgetHoldPage   = widgetHoldPC + 4*2
+	widgetHoldBack   = widgetHoldPC + 4*25 // the return of the block for a page not wholly on screen
+	widgetHoldElse   = widgetHoldPC + 4*28 // that block as it was
+	widgetHoldShown  = widgetHoldPC + 4*30
+	widgetHoldCancel = widgetHoldPC + 4*34
+)
+
+// 24B156: what happens to a page of icons that is not wholly on screen. The block has the
+// indexes of its cells on screen at x19 + 0x20, the SBIconListView at 0x30 and the content
+// visibility for it at 0x38: 0 is visible, 3 the same while scrolling, others hidden. Only
+// a page whose cellVisibility is 0 (it shows all its icons) is held:
+//
+//	scrolling, no cell on screen     leave it
+//	scrolling, some on screen        call off its hiding; content visibility 3, all icons kept
+//	at rest, no cell on screen       hideAllIcons after 3 s; the 3 s start again at each rest
+//	anything else                    call off its hiding; as the firmware does it
+//
+// The delayed message runs in the run loop's default mode, so not under a finger.
+func widgetHold() []uint32 {
+	const hideAllIcons = 0x1F71BAC2C // the selector
+	var w []uint32
+	pc := func() uint64 { return widgetHoldPC + 4*uint64(len(w)) }
+	emit := func(words ...uint32) { w = append(w, words...) }
+	addr := func(r uint32, a uint64) { emit(adrpAdd(pc(), r, a)) }
+	call := func(a uint64) { emit(branch(pc(), a) | 0x80000000) }
+	cbnz := func(n uint32, a uint64) { emit(cbz64(pc(), n, a) | 0x01000000) }
+	beq := func(a uint64) { emit(0x54000000 | uint32(((a-pc())>>2)&0x7FFFF)<<5) }
+
+	emit(0x52800020, 0xD65F03C0) // mov w0, #1; ret
+
+	// widgetHoldPage
+	emit(0xF9401A60)
+	call(0x1C80C4FB0) // cellVisibility
+	cbnz(0, widgetHoldElse)
+	emit(0xF9401260)
+	call(0x1C80025F0)                                    // count
+	emit(0xAA0003F4, 0xF9401E68, 0xF1000D1F, 0xFA400A80) // x8 is 3 and x20, the count, is 0
+	beq(widgetHoldBack)
+	emit(0xF9401A60)
+	call(widgetHoldCancel)
+	emit(0xF9401E68, 0xF1000D1F)
+	beq(0x1C5C7E444) // the block's setContentVisibility:
+	emit(0xAA140108) // orr x8, x8, x20
+	cbnz(8, widgetHoldElse)
+	emit(0xF9401A60)
+	addr(2, hideAllIcons)
+	emit(0xD2800003, 0x1E611000)             // mov x3, #0; fmov d0, #3.0
+	call(0x1C800FFB0)                        // performSelector:withObject:afterDelay:
+	emit(0xA9417BFD, 0xA8C24FF4, 0xD65F03C0) // widgetHoldBack
+	emit(0xF9401260)                         // widgetHoldElse: the word replaced; x19 is the block
+	emit(branch(pc(), 0x1C5C7E418))
+
+	// widgetHoldShown: the SBIconListView is at x19 + 0x20 in this block.
+	emit(0xA9BF7BFD)
+	call(0x1C80DAA50) // setContentVisibility:
+	emit(0xF9401260, 0xA8C17BFD)
+
+	// widgetHoldCancel: [[x0 class] cancelPreviousPerformRequestsWithTarget:x0
+	// selector:@selector(hideAllIcons) object:nil]
+	emit(0xA9BF7BF3, 0xAA0003F3)
+	call(0x1C81195B0) // objc_opt_class
+	emit(0xAA1303E2)
+	addr(3, hideAllIcons)
+	emit(0xD2800004, 0xA8C17BF3)
+	emit(branch(pc(), 0x1C800D2A0))
 	return w
 }
 
@@ -1498,7 +1588,7 @@ func patchCache(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-12\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has, copied layer images, the home screen keeps its icon views
+	phoneCachePatchVersion = "phone-13\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has, copied layer images, the home screen keeps its icon views; 13: widgets stay in the foreground between pages
 )
 
 func refreshCachePatches(root string) error {
