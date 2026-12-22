@@ -25,12 +25,12 @@ With only a buffer and a texture bound there was no difference.
 Upstream-Status: Pending
 Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
 ---
- .../metal2vulkan-runtime/src/render_encoder.rs  | 15 ++++++++++++++-
- crates/metal2vulkan-runtime/src/tests/alias.rs  | 17 +++++++++++++----
- 2 files changed, 27 insertions(+), 5 deletions(-)
+ .../src/render_encoder.rs                     | 15 +++++++-
+ .../metal2vulkan-runtime/src/tests/alias.rs   | 34 +++++++++++++------
+ 2 files changed, 38 insertions(+), 11 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index a48fc44fb2c52290ba72a7bead623a3c0e233fd6..2a73a6512184141f2ee5ea3cf8f89d14b3c08647 100644
+index 1f74c75523e35f1e0f38731542d75f8699a25c93..0f8b604104bb70649d9457bd6bdd08ca9fae6033 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
 @@ -393,6 +393,11 @@ struct Facts {
@@ -66,7 +66,7 @@ index a48fc44fb2c52290ba72a7bead623a3c0e233fd6..2a73a6512184141f2ee5ea3cf8f89d14
      /// A declaration writes a Shared buffer or a texture the host reads through a copy of its own
      /// making (`Texture::host_reads`).
      host_write: bool,
-@@ -4105,6 +4117,7 @@ impl RenderCommandEncoder {
+@@ -4110,6 +4122,7 @@ impl RenderCommandEncoder {
              Some((_, each, ..)) => *each = merge(*each, access),
              None => {
                  declared.copied += over::copied(texture.as_deref());
@@ -74,7 +74,7 @@ index a48fc44fb2c52290ba72a7bead623a3c0e233fd6..2a73a6512184141f2ee5ea3cf8f89d14
                  declared.each.push((id, access, texture, span, place));
              }
          }
-@@ -6572,7 +6585,7 @@ impl RenderCommandEncoder {
+@@ -6577,7 +6590,7 @@ impl RenderCommandEncoder {
      /// the heap textures it writes that an alias's write left stale, recorded between the
      /// rendering's end and its new beginning.
      fn draw_aliases(&mut self) -> Result<(), Error> {
@@ -84,7 +84,7 @@ index a48fc44fb2c52290ba72a7bead623a3c0e233fd6..2a73a6512184141f2ee5ea3cf8f89d14
          }
          let Some(state) = &self.pipeline else {
 diff --git a/crates/metal2vulkan-runtime/src/tests/alias.rs b/crates/metal2vulkan-runtime/src/tests/alias.rs
-index 9187d06d286913b07d27d530fee2544ce46c89df..fd9abf27c3c641800aea60f6d547ad148ffe47fa 100644
+index 9187d06d286913b07d27d530fee2544ce46c89df..ed5055236ca30d9616543afc1fd0ad89565972c0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/alias.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/alias.rs
 @@ -275,7 +275,8 @@ mod on_device {
@@ -93,7 +93,7 @@ index 9187d06d286913b07d27d530fee2544ce46c89df..fd9abf27c3c641800aea60f6d547ad14
      /// `RGBA32Float` texture at Q's offset: P moves in place, through the pass's interruption,
 -    /// and the fragment runs.
 +    /// and the fragment runs. A draw before it in the encoder writes a texture of no heap through
-+    /// the same slot, and moves nothing.
++    /// the same slot, counts its runs apart, and moves nothing.
      #[test]
      fn every_device_moves_a_draw_s_written_heap_texture_through_the_pass() {
          let Some(libraries) = libraries() else {
@@ -106,6 +106,18 @@ index 9187d06d286913b07d27d530fee2544ce46c89df..fd9abf27c3c641800aea60f6d547ad14
                  .unwrap_or_else(|error| panic!("{name}: {error}"));
              let (block, heap) = heap(name, &device);
              let format = PixelFormat::RGBA16Float;
+@@ -298,9 +299,9 @@ mod on_device {
+                 (0, PixelFormat::RGBA32Float, WIDTH, HEIGHT),
+                 FIRST + 2,
+             );
+-            let mut buffers = Buffers::new(name, &device, 2);
++            let mut buffers = Buffers::new(name, &device, 3);
+             let q_in = buffers.of(name, &device, &input(&q));
+-            let runs = buffers.of(name, &device, &[0.0]);
++            let [apart_runs, runs] = [0; 2].map(|_| buffers.of(name, &device, &[0.0]));
+             let function = |name| {
+                 StageSource::Function(FunctionDescriptor::new(
+                     writes.function(name).expect("the function"),
 @@ -314,6 +315,9 @@ mod on_device {
                  TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, WIDTH, HEIGHT);
              target.usage = TextureUsage::RENDER_TARGET;
@@ -116,28 +128,39 @@ index 9187d06d286913b07d27d530fee2544ce46c89df..fd9abf27c3c641800aea60f6d547ad14
              let target = (device.new_texture_for_views(&target))
                  .unwrap_or_else(|error| panic!("{name}: {error}"));
              let queue = device.new_command_queue(4).expect("a queue");
-@@ -327,9 +331,14 @@ mod on_device {
+@@ -327,6 +331,12 @@ mod on_device {
              };
              done(encoder.set_render_pipeline_state(&drawn));
              encoder.set_cull_mode(CullMode::None);
--            done(encoder.set_fragment_texture(Some(&p.texture), 0));
 +            let apart = (device.new_texture(&apart, Some(FIRST + 4)))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
 +            done(encoder.set_fragment_texture(Some(&apart), 0));
++            done(encoder.set_fragment_buffer(Some(&apart_runs), 0, 0));
++            done(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            assert_eq!(moves(&device) - before, 0, "{name}: a texture of no heap");
+             done(encoder.set_fragment_texture(Some(&p.texture), 0));
              done(encoder.set_fragment_buffer(Some(&runs), 0, 0));
              done(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
-+            assert_eq!(moves(&device) - before, 0, "{name}: a texture of no heap");
-+            done(encoder.set_fragment_texture(Some(&p.texture), 0));
-+            done(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
-             encoder.end_encoding();
-             assert_eq!(cb.alias_checks_for_test(), [1], "{name}: Q's write");
-             assert_eq!(
-@@ -343,7 +352,7 @@ mod on_device {
-             // reach the host.
-             let ran = unsafe { contents.as_ptr().cast::<u32>().read_unaligned() };
-             assert!(ran > 0, "{name}: the fragment ran");
+@@ -338,12 +348,16 @@ mod on_device {
+                 "{name}: P in place, in the pass"
+             );
+             run(name, &cb);
+-            let contents = runs.contents().expect("a Shared buffer");
+-            // SAFETY: the buffer holds one word, which the finished draw wrote and whose writes
+-            // reach the host.
+-            let ran = unsafe { contents.as_ptr().cast::<u32>().read_unaligned() };
+-            assert!(ran > 0, "{name}: the fragment ran");
 -            drop((p, q, q_in, runs, buffers, target, cb, queue));
-+            drop((p, q, q_in, runs, buffers, target, apart, cb, queue));
++            let [apart_ran, ran] = [&apart_runs, &runs].map(|runs| {
++                let contents = runs.contents().expect("a Shared buffer");
++                // SAFETY: the buffer holds one word, which its finished draw wrote and whose
++                // writes reach the host.
++                unsafe { contents.as_ptr().cast::<u32>().read_unaligned() }
++            });
++            assert!(apart_ran > 0, "{name}: the first draw's fragment ran");
++            assert!(ran > 0, "{name}: the heap draw's fragment ran");
++            drop((p, q, q_in, apart_runs, runs));
++            drop((buffers, target, apart, cb, queue));
              (device.release_block(block)).unwrap_or_else(|error| panic!("{name}: {error}"));
              println!("heap checks: {name}: a draw's write moved through the pass ({ran} runs)");
          });
