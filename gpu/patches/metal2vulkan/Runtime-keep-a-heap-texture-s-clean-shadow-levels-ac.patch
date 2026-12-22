@@ -18,16 +18,18 @@ Keep it for such textures too, each entry with its texture's placement,
 held weakly. A write of a heap resource now drops the entries of the
 textures linked to it, and no other image's.
 
-Two writes come after the copies of their own pass, past the alias uses
+Three writes come after the copies of their own pass, past the alias uses
 that a draw or a pass begins with. A draw that reads the pyramid and
 writes a texture or a buffer over its bytes drops the entry once it is
-recorded, and a pass that renders or resolves into a linked texture
-beside the pyramid's level keeps nothing of it. Writes through an address
-still drop every entry.
+recorded, a pass that renders or resolves into a linked texture beside
+the pyramid's level keeps nothing of it, and visibility results drop it
+as the pass's end writes them into a buffer over it. Writes through an
+address still drop every entry.
 
 The new device test counts the copies of each pass over a heap pyramid
 with a texture and a buffer over its bytes, and is red without any one of
-the four parts.
+the five parts. The passes that write over the pyramid as they read it
+are encoded and never committed.
 
 Upstream-Status: Pending
 Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
@@ -35,12 +37,12 @@ Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
  crates/metal2vulkan-runtime/src/alias.rs      |   7 +
  crates/metal2vulkan-runtime/src/command.rs    |  60 +++--
  crates/metal2vulkan-runtime/src/pass.rs       |  16 ++
- .../src/render_encoder.rs                     |  22 +-
- .../src/tests/heap_pyramid.rs                 | 207 ++++++++++++++++++
+ .../src/render_encoder.rs                     |  27 +-
+ .../src/tests/heap_pyramid.rs                 | 234 ++++++++++++++++++
  .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
  crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
  crates/metal2vulkan-runtime/src/texture.rs    |   7 +-
- 8 files changed, 295 insertions(+), 26 deletions(-)
+ 8 files changed, 327 insertions(+), 26 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/alias.rs b/crates/metal2vulkan-runtime/src/alias.rs
@@ -210,10 +212,22 @@ index 44e1ba4bc2fe1b9bdf2c70974adc8de0215ac1b0..f196f0411a2ac8b0f24b7fb5d68e4fcb
      /// resolves'. A pass that marks nothing has none.
      pub(crate) fn stand_ins(&self) -> impl Iterator<Item = &StandIn> {
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310..a48fc44fb2c52290ba72a7bead623a3c0e233fd6 100644
+index fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310..1f74c75523e35f1e0f38731542d75f8699a25c93 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3776,7 +3776,8 @@ impl RenderCommandEncoder {
+@@ -3187,6 +3187,11 @@ impl RenderCommandEncoder {
+             building.wrote_host();
+         }
+         building.wrote_shared_buffer(&**buffer);
++        // The pass's own copies came before: what they kept of a heap texture over the buffer's
++        // bytes goes.
++        if let Some(place) = buffer.placement() {
++            building.shadow_invalidate_linked(place);
++        }
+     }
+ 
+     /// `setDepthClipMode:` for the encoder's later draws: `Clip`, Metal's default, or `Clamp`,
+@@ -3776,7 +3781,8 @@ impl RenderCommandEncoder {
                              .targets()
                              .filter(|t| t.texture.hazard_id() == hazard)
                              .count()
@@ -223,7 +237,7 @@ index fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310..a48fc44fb2c52290ba72a7bead623a3c
                      let held = if trackable {
                          let building = (self.building.as_deref()).expect(
                              "an encoder holds its command buffer's recording until it ends",
-@@ -3984,7 +3985,10 @@ impl RenderCommandEncoder {
+@@ -3984,7 +3990,10 @@ impl RenderCommandEncoder {
                              && r.attachment.layer < area.layers[1]
                      }))
              });
@@ -235,7 +249,7 @@ index fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310..a48fc44fb2c52290ba72a7bead623a3c
          }
          Ok(())
      }
-@@ -5337,13 +5341,25 @@ impl RenderCommandEncoder {
+@@ -5337,13 +5346,25 @@ impl RenderCommandEncoder {
              {
                  building.shadow_invalidate_all();
              } else if let Some(state) = &self.pipeline {
@@ -264,10 +278,10 @@ index fe2d9bd6d67d3d38378dc5aa0921f47ae5e78310..a48fc44fb2c52290ba72a7bead623a3c
          // A state whose functions may reach a resource no encoder call named, and an execution
 diff --git a/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs b/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75e9abaa41
+index 0000000000000000000000000000000000000000..f364a98c09a864ee784f69b5ca87826b7b1dcc0f
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,234 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +
 +//! What a shadow keeps of a pyramid between passes (`crate::shadow`, `Building::shadow_clean`)
@@ -279,10 +293,13 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +//! level through the whole texture. The first copies every level but the one it renders, and each
 +//! later one the level the pass before it rendered, alone. After the other texture is rendered, a
 +//! pass copies every level again: a write of a resource over the pyramid's bytes leaves its
-+//! contents undefined. So does a pass after one that rendered the other texture beside the
-+//! pyramid's level, and after a draw that wrote the buffer as it read the pyramid, both writes that
-+//! come after the copies of their own pass. Levels rendered after the pyramid is written again are
-+//! what it then holds.
++//! contents undefined. Levels rendered after the pyramid is written again are what it then holds.
++//!
++//! A second command buffer is encoded for its copies alone and never committed, as its passes write
++//! over the pyramid's bytes while they read it. A pass copies every level again after one that
++//! rendered the other texture beside the pyramid's level, after a draw that wrote the buffer as it
++//! read the pyramid, and after a pass that wrote its visibility result into the buffer, all writes
++//! that come after the copies of their own pass.
 +//!
 +//! `llvm-as` assembles the functions; without it the test is skipped, visibly.
 +
@@ -295,10 +312,10 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +    };
 +    use crate::tests::labels::Label;
 +    use crate::{
-+        ClearColor, ColorAttachmentDescriptor, DeviceOptions, FunctionDescriptor, HeapRange,
-+        IndexClass, Library, MemoryClass, PixelFormat, PrimitiveType, Region, RenderPipelineState,
-+        StageSource, StorageMode, Texture, TextureDescriptor, TexturePlace, TextureType,
-+        TextureUsage,
++        ClearColor, ColorAttachmentDescriptor, CommandBuffer, DeviceOptions, FunctionDescriptor,
++        HeapRange, IndexClass, Library, MemoryClass, PixelFormat, PrimitiveType, Region,
++        RenderPipelineState, StageSource, StorageMode, Texture, TextureDescriptor, TexturePlace,
++        TextureType, TextureUsage, VisibilityResultMode,
 +    };
 +    use metal2vulkan::metal::ColorWriteMask;
 +    use metal2vulkan_devtools::{llvm_assemble_text, AssembleError};
@@ -306,6 +323,17 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +    const FORMAT: PixelFormat = PixelFormat::RGBA8Unorm;
 +    const LEVELS: u32 = 6;
 +    const WIDTH: u32 = 1 << (LEVELS - 1);
++
++    /// What a pass writes over the pyramid's bytes as it reads the pyramid.
++    #[derive(Clone, Copy, PartialEq)]
++    enum Over {
++        /// Nothing, or what its draw's own state writes.
++        Draw,
++        /// The other texture, its second attachment.
++        Attachment,
++        /// The buffer, its visibility result's.
++        Visibility,
++    }
 +
 +    /// A fragment function that returns the first level's first texel and writes the buffer.
 +    const WRITES: &str = r#"target triple = "air64-apple-macosx15.0.0"
@@ -401,18 +429,23 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +                    .end_encoding();
 +            };
 +            let counters = device.counters();
-+            // The copies of a pass that renders `level` of the pyramid, and beside it the other
-+            // texture where the state has a second attachment, sampling the pyramid.
-+            let render = |state: &RenderPipelineState, level: u32, second: bool| {
++            // The copies of a pass of `cb` that renders `level` of the pyramid, sampling the
++            // pyramid, and writes `written` over it.
++            let render_in = |cb: &CommandBuffer, state: &RenderPipelineState, level, written| {
 +                let before = counters.metrics().attachment_read_copies;
 +                let mut at = pass(&chain, None);
 +                at.color_attachments[0].level = level;
-+                if second {
++                if written == Over::Attachment {
 +                    at.color_attachments[1] = at.color_attachments[0].clone();
 +                    at.color_attachments[1].texture = Some(over.clone());
 +                    at.color_attachments[1].level = 0;
 +                }
++                at.visibility_result_buffer = (written == Over::Visibility).then(|| bytes.clone());
 +                let mut e = cb.render_command_encoder(&at).expect("a pass");
++                if written == Over::Visibility {
++                    e.set_visibility_result_mode(VisibilityResultMode::Counting, 0)
++                        .expect("a mode");
++                }
 +                e.set_render_pipeline_state(state).expect("pipeline");
 +                e.set_vertex_buffer(Some(&positions), 0, 0)
 +                    .expect("positions");
@@ -426,16 +459,17 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +                e.end_encoding();
 +                counters.metrics().attachment_read_copies - before
 +            };
++            let render = |state, level| render_in(&cb, state, level, Over::Draw);
 +            let all = u64::from(LEVELS - 1);
 +            clear(&chain, BLUE);
-+            assert_eq!(render(&alone, 1, false), all, "{name}: the first pass");
++            assert_eq!(render(&alone, 1), all, "{name}: the first pass");
 +            for level in 2..LEVELS {
-+                assert_eq!(render(&alone, level, false), 1, "{name}: level {level}");
++                assert_eq!(render(&alone, level), 1, "{name}: level {level}");
 +            }
 +            clear(&over, BLUE);
 +            clear(&chain, GREEN);
-+            assert_eq!(render(&alone, 1, false), all, "{name}: past an alias");
-+            assert_eq!(render(&alone, 2, false), 1, "{name}: past that pass");
++            assert_eq!(render(&alone, 1), all, "{name}: past an alias");
++            assert_eq!(render(&alone, 2), 1, "{name}: past that pass");
 +            let mut blit = cb.blit_command_encoder().expect("a blit");
 +            for level in 1..3 {
 +                let at = TexturePlace {
@@ -446,17 +480,6 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +                (blit.copy_from_texture(&chain, at, [side, side, 1], &out, at)).expect("a copy");
 +            }
 +            blit.end_encoding();
-+            // Each pass that writes over the pyramid's bytes after its own copies of it.
-+            render(&beside, 3, true);
-+            let after = render(&alone, 4, false);
-+            assert_eq!(after, all, "{name}: past an alias rendered beside a level");
-+            assert_eq!(render(&alone, 5, false), 1, "{name}: past that pass");
-+            render(&writing, 1, false);
-+            let after = render(&alone, 2, false);
-+            assert_eq!(
-+                after, all,
-+                "{name}: past a draw that wrote over the pyramid"
-+            );
 +            run(name, &cb);
 +            for level in 1..3 {
 +                let side = WIDTH >> level;
@@ -472,6 +495,24 @@ index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75
 +                    "{name}: level {level}: {got:?}"
 +                );
 +            }
++            // Each pass that writes over the pyramid's bytes after its own copies of it. Its reads
++            // and writes of them race, so this command buffer is dropped uncommitted.
++            let cb = queue.command_buffer().expect("a command buffer");
++            let render = |state, level, written| render_in(&cb, state, level, written);
++            render(&beside, 3, Over::Attachment);
++            let after = render(&alone, 4, Over::Draw);
++            assert_eq!(after, all, "{name}: past an alias rendered beside a level");
++            let after = render(&alone, 5, Over::Draw);
++            assert_eq!(after, 1, "{name}: past that pass");
++            render(&writing, 1, Over::Draw);
++            let after = render(&alone, 2, Over::Draw);
++            assert_eq!(
++                after, all,
++                "{name}: past a draw that wrote over the pyramid"
++            );
++            render(&alone, 3, Over::Visibility);
++            let after = render(&alone, 4, Over::Draw);
++            assert_eq!(after, all, "{name}: past a visibility result over it");
 +        });
 +    }
 +}
