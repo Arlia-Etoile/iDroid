@@ -136,16 +136,19 @@ static void spin_wait_tests(std::atomic<uint32_t>* word) {
   // has already come, and pass with a loop that looks at the word once.
   check(commpage::host_frequency() != 0, "the counter has a rate");
   shm::g_spin_cap_us = 200000;
-  std::thread changer([word] {
+  std::atomic<bool> watching{false}, seen{false};
+  std::thread changer([&] {
     struct timespec ts = {0, 2 * 1000 * 1000};
     nanosleep(&ts, nullptr);
+    seen = watching.load();
     word->fetch_add(1);
   });
   t0 = now();
-  bool r = shm::spin_for_change(shm::SpinSite::kMachRcv, 2, word, 0, nullptr);
+  bool r = shm::spin_for_change(shm::SpinSite::kMachRcv, 2, word, 0, nullptr, &watching);
   double took = now() - t0;
   changer.join();
   check(r && took < 0.15, "a change within the cap ends the watch");
+  check(seen && !watching, "which says that it watches while it does");
 
   // The timeout bounds the watch and is shortened by it.
   int64_t left = 3 * 1000 * 1000;

@@ -22,6 +22,29 @@ struct Request {
   }
 };
 
+// How many idle workers a request looks at, the last parked first.
+constexpr int kIdleLooks = 8;
+
+// Takes the worker for a request off the idle list (under g_wq_lock): the last parked, whose
+// caches are warm, or one a little further down that already has the request's class, and so its
+// niceness and CPUs, and needs no system call to change them. But a last parked worker that still
+// watches for work is not passed over for one that sleeps: that one's wake costs more.
+template <typename Worker>
+Worker* take_idle(Worker*& idle, int nice_class) {
+  Worker** at = &idle;
+  const bool awake = idle && idle->watching.load(std::memory_order_relaxed);
+  int looks = kIdleLooks;
+  for (Worker** p = &idle; *p && looks; p = &(*p)->next_idle, --looks) {
+    if ((*p)->nice_class != nice_class) continue;
+    if (awake && !(*p)->watching.load(std::memory_order_relaxed)) continue;
+    at = p;
+    break;
+  }
+  Worker* w = *at;
+  if (w) *at = w->next_idle;
+  return w;
+}
+
 // Protected by g_wq_lock. Always dequeue the oldest eligible request, including
 // when overcommit and event delivery must bypass a full constrained pool.
 class PendingRequests {

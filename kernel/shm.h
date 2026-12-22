@@ -125,8 +125,9 @@ constexpr uint64_t ticks_to_ns(uint64_t ticks, uint64_t freq) {
 // Before sleeping on *word (while it holds expect): watches it, if this thread's waits on
 // (site, key) are worth it, for up to g_spin_cap_us and never past *timeout_ns (null or
 // negative: none), which is shortened by the time spent. True: the word changed or a signal
-// came, so the caller looks again instead of sleeping.
+// came, so the caller looks again instead of sleeping. *watching, when given, is set once the
+// watch begins and cleared as it ends.
 bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* word, uint32_t expect,
-                     int64_t* timeout_ns);
+                     int64_t* timeout_ns, std::atomic<bool>* watching = nullptr);
 
 }  // namespace idroid::shm

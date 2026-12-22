@@ -40,10 +40,15 @@ constexpr int least_cpus(Want want) {
   return want == Want::kEfficiency ? 2 : want == Want::kPerformance ? 3 : 4;
 }
 
+// Two classes of one cluster share its mask, so a change between them asks nothing of the host.
+// Only every so many of them does it look at the thread's mask, for what others made of it since.
+constexpr uint8_t kLookEvery = 16;
+
 // A thread's placement. All zero: its affinity was never touched here.
 struct State {
   Want want;
   bool pinned;       // `placed` was asked for
+  uint8_t kept;      // changes since then that the same mask served without a look
   cpu_set_t placed;
 };
 
@@ -81,11 +86,13 @@ class Placer {
   bool usable() const { return usable_; }
   const cpu_set_t& allowed() const { return allowed_; }
 
-  // The thread is of this class now. Of the same one as before: no system call.
+  // The thread is of this class now. Of the same one as before, or of one with the same CPUs: no
+  // system call.
   void apply(State& st, pid_t tid, Want want) {
     if (!usable_ || !enabled || want == st.want) return;
     st.want = want;
     if (want == Want::kAnywhere && !st.pinned) return;
+    if (in_effect(st, tid, want)) return;
     cpu_set_t live;
     if (!ours(st, tid, &live)) return;
     if (st.pinned) {
@@ -95,11 +102,12 @@ class Placer {
     }
     if (want == Want::kAnywhere) return;
     cpu_set_t part;
-    CPU_AND(&part, want == Want::kEfficiency ? &e_ : &p_, &allowed_);
+    CPU_AND(&part, &cluster(want), &allowed_);
     CPU_AND(&part, &part, &live);
     if (CPU_COUNT(&part) < least_cpus(want) || CPU_EQUAL(&part, &live) || !host.set(tid, part)) return;
     st.placed = part;
     st.pinned = true;
+    st.kept = 0;
   }
 
   // A new program, or a forked child: back to no placement, also where it is off by now.
@@ -119,6 +127,21 @@ class Placer {
   }
 
  private:
+  const cpu_set_t& cluster(Want want) const { return want == Want::kEfficiency ? e_ : p_; }
+
+  // Whether the thread is already on all this class would get. A placement that a cpuset made
+  // smaller than its cluster does not count: there may be more by now.
+  bool in_effect(State& st, pid_t tid, Want want) {
+    if (!st.pinned || want == Want::kAnywhere) return false;
+    cpu_set_t part;
+    CPU_AND(&part, &cluster(want), &allowed_);
+    if (!CPU_EQUAL(&part, &st.placed) || CPU_COUNT(&part) < least_cpus(want)) return false;
+    if (++st.kept < kLookEvery) return true;
+    st.kept = 0;
+    cpu_set_t live;
+    return host.get(tid, &live) && CPU_EQUAL(&live, &st.placed);
+  }
+
   static bool within(const cpu_set_t& a, const cpu_set_t& b) {
     cpu_set_t both;
     CPU_AND(&both, &a, &b);

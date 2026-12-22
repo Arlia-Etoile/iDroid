@@ -362,6 +362,18 @@ void SpinBudget::watched(bool hit) {
 
 namespace {
 
+struct Watching {
+  explicit Watching(std::atomic<bool>* on) : on_(on) {
+    if (on_) on_->store(true, std::memory_order_relaxed);
+  }
+  ~Watching() {
+    if (on_) on_->store(false, std::memory_order_relaxed);
+  }
+  Watching(const Watching&) = delete;
+  Watching& operator=(const Watching&) = delete;
+  std::atomic<bool>* const on_;
+};
+
 // A few objects per thread (a client's reply port, its run loop's port set); another object
 // that hashes to the same slot starts over.
 struct SpinSlot {
@@ -373,7 +385,7 @@ thread_local SpinSlot t_spin[8];
 }  // namespace
 
 bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* w, uint32_t expect,
-                     int64_t* timeout_ns) {
+                     int64_t* timeout_ns, std::atomic<bool>* watching) {
   const uint32_t cap = g_spin_cap_us;
   // Never with an shm::Lock held (or inside a QuiesceGuard): an exiting sibling waits for those.
   if (!cap || t_lock_depth || (timeout_ns && *timeout_ns == 0)) return false;
@@ -387,6 +399,7 @@ bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* w, uint
     limit_ns = static_cast<uint64_t>(*timeout_ns);
   const uint64_t limit = ns_to_ticks(limit_ns, kRate);
   const uint32_t signals = t_signals.load(std::memory_order_relaxed);
+  const Watching on(watching);
   const uint64_t t0 = ticks();
   uint64_t spent;
   do {

@@ -252,6 +252,8 @@ struct Worker {
   uint64_t port_key = 0;
   std::atomic<uint32_t> wake{0};
   Request req{};
+  std::atomic<bool> watching{false};  // idle, and watches `wake` rather than sleeping on it
+  int nice_class = 0;                 // idle: of the class it was last given (nice_class_of)
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
   bool constrained = false;  // counted in g_constrained while it runs its request
@@ -332,6 +334,17 @@ Request request_from_priority(uint64_t pp) {
   return Request{.upcall_flags = f, .wl_id = 0, .sched_qos = q.sched_qos};
 }
 
+// The class a worker runs a request at: none for the manager, which carries no QoS.
+uint32_t worker_qos(uint32_t flags, const Request& rq) {
+  return (flags & 0x00004000 /*PRIO_QOS*/) ? rq.sched_qos : 0;
+}
+
+// Two states of one nice_class need no system call between them: niceness and CPU cluster both
+// follow from it. One for all where neither is set.
+int nice_class_of(uint32_t qos_state) {
+  return g_nice_usable ? qos_nice::effective_nice_delta(qos_state) : 0;
+}
+
 // Registers for entering _pthread_wqthread on a worker's stack. For a KEVENT upcall the
 // events go below the pthread_t, their message data below them (xnu's layout), and
 // `changes` (from THREAD_KEVENT_RETURN) are applied first. Returns false when a KEVENT
@@ -407,7 +420,7 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
   *out = r;
   // On the worker's own thread (fresh start or reuse): drop any previous item's RT/BG
   // policy and apply the request's effective scheduling QoS (the manager carries none).
-  qos_nice_reset_worker((flags & 0x00004000 /*PRIO_QOS*/) ? w.req.sched_qos : 0);
+  qos_nice_reset_worker(worker_qos(flags, w.req));
   return true;
 }
 
@@ -460,8 +473,8 @@ void start_worker(const Request& rq, WakeBatch* batch) {
     ++g_constrained;
     g_active_constrained.fetch_add(1, std::memory_order_seq_cst);
   }
-  if (Worker* w = g_idle) {
-    g_idle = w->next_idle;
+  const uint32_t qos = worker_qos(rq.upcall_flags, rq);
+  if (Worker* w = take_idle(g_idle, nice_class_of(qos_nice::pack_state(qos, false, false)))) {
     w->constrained = constrained;
     w->blocked = false;
     w->req = rq;
@@ -569,6 +582,10 @@ void park_until_request(Worker* w) {
       return;
     }
     w->wake.store(0, std::memory_order_release);
+    // Its own doing since the request included (pthread_set_qos_class_self_np). Only a hint: another
+    // thread may still set its policy.
+    ThreadHost* th = self_thread();
+    w->nice_class = nice_class_of(th ? __atomic_load_n(&th->qos_policy_state, __ATOMIC_RELAXED) : 0);
     w->next_idle = g_idle;
     g_idle = w;
   }
@@ -576,7 +593,7 @@ void park_until_request(Worker* w) {
   // costs start_worker no wake of this thread on another CPU.
   while (!w->wake.load(std::memory_order_acquire)) {
     end_if_terminating();
-    if (!shm::spin_for_change(shm::SpinSite::kWorker, 0, &w->wake, 0, nullptr))
+    if (!shm::spin_for_change(shm::SpinSite::kWorker, 0, &w->wake, 0, nullptr, &w->watching))
       futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
   }
   t_constrained_worker = w->constrained;
