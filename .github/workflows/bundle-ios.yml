@@ -1,0 +1,35 @@
+name: Metal bundle for iOS
+on:
+  push:
+    branches: ['ci/bundle*']
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-latest]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Xcode
+        run: |
+          ls -d /Applications/Xcode*.app; sw_vers; uname -m
+          X=$(ls -d /Applications/Xcode_27*.app | grep -vi beta | sort -V | tail -1); [ -n "$X" ] || X=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$X/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$X/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version
+      - name: Metal bundles
+        run: |
+          scripts/gpu-sources.sh reims-vgpu
+          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+          mkdir -p out; tar -cf out/bundle.tar -C build gpu/bundle/reims-graphics.bundle; ls -lR build/gpu/bundle/reims-graphics.bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundle-${{ matrix.os }}
+          path: out/
+          retention-days: 3
+      - name: The bundle's own tests
+        run: make -C work/src/reims-vgpu/guest/bundle -j$(sysctl -n hw.ncpu) test 2>&1 | tail -150
+        shell: bash -eo pipefail {0}
