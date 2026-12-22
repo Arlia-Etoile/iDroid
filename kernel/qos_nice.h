@@ -57,7 +57,7 @@ struct PolicyAction {
 };
 struct DecodedPriority { uint32_t qos = 0, override_qos = 0; int relpri = 0; bool relpri_valid = false, has_override_bits = false; };
 struct WorkqRequestQos { uint32_t upcall_qos = kQosDefault, sched_qos = kQosDefault; };
-struct SetSelfAction { int err = 0; uint32_t qos = 0; bool update_qos = false, clear_rt = false, opt_out_qos = false; };
+struct SetSelfAction { int err = 0; uint32_t qos = 0; bool update_qos = false, clear_rt = false; };
 
 constexpr int clamp_nice(int v) { return v < -20 ? -20 : (v > 19 ? 19 : v); }
 // Keep guest boosts strictly behind host display/touch/audio (-8) even when base_nice < 0;
@@ -130,7 +130,7 @@ constexpr uint32_t apply_policy_state(uint32_t st, PolicyAction act) {
 }
 constexpr uint32_t apply_set_self_state(uint32_t st, SetSelfAction act) {
   if (act.update_qos) st = (st & ~kStateQosMask) | (act.qos < kQosLast ? act.qos : 0u);
-  if (act.clear_rt) st &= ~(kStateRealtimeBit | (act.opt_out_qos ? kStateQosMask : 0u));
+  if (act.clear_rt) st &= ~kStateRealtimeBit;
   return st;
 }
 
@@ -173,8 +173,10 @@ inline SetSelfAction decode_bsdthread_set_self(uint64_t priority, uint64_t flags
     act.update_qos = true;
     act.qos = eff;
   }
-  if (flags & kSetSelfFixedPriorityFlag) act.clear_rt = act.opt_out_qos = true;
-  else if (flags & kSetSelfTimeshareFlag) act.clear_rt = true;
+  // Fixed priority or timeshare, at the class's own priority: XNU sets either past
+  // thread_policy_set, whose other callers lose their QoS (bsdthread_set_self,
+  // thread_policy_set_internal). SpringBoard's main thread asks for the first at its start.
+  if (flags & (kSetSelfFixedPriorityFlag | kSetSelfTimeshareFlag)) act.clear_rt = true;
   return act;
 }
 
