@@ -4,10 +4,16 @@
 // on the efficiency cores, real-time and the two user classes on the performance cores, default
 // and utility wherever the process may run.
 //
-// A cluster is only ever a part of what the process may use without us (allowed), and only while
+// A cluster is only ever a part of what the thread may use without us (State::own), and only while
 // enough of it is there. The affinity of a thread can also be the host's: Android moves the
 // process between cpusets, and somebody may use taskset. So before each change a thread's mask is
 // compared with what was asked for here, and a mask that came from elsewhere stays as it is.
+//
+// The kernel shows a thread's affinity only as far as its cpuset lets it through. A mask that lacks
+// CPUs may be either's doing, and asking for more to find out would undo an affinity. So nothing
+// here asks for a CPU the thread was not seen to have without us. A process that starts in a small
+// cpuset pays for that: a thread placed there does not get the CPUs of a wider one later. One that
+// was never placed gets them from the kernel, and has them from then on.
 #pragma once
 
 #include <sched.h>
@@ -34,6 +40,16 @@ constexpr Want want_for(uint32_t qos_state) {
   }
 }
 
+// The class itself, for telling a change of it: several want the same cluster, but not all of them
+// as many CPUs of it. Never 0.
+constexpr uint8_t class_of(uint32_t qos_state) {
+  const uint32_t deciding = qos_state & qos_nice::kStateBackgroundBit ? qos_nice::kStateBackgroundBit
+                            : qos_state & qos_nice::kStateRealtimeBit ? qos_nice::kStateRealtimeBit
+                                                                      : qos_state & qos_nice::kStateQosMask;
+  // Without a class it is the importance's band.
+  return static_cast<uint8_t>(deciding ? deciding : 0x80 + qos_nice::effective_nice_delta(qos_state));
+}
+
 // The fewest CPUs worth confining a thread to. User-initiated work often comes as a pool of
 // threads, so it takes a wider cluster than the few threads of the display's path.
 constexpr int least_cpus(Want want) {
@@ -42,9 +58,10 @@ constexpr int least_cpus(Want want) {
 
 // A thread's placement. All zero: its affinity was never touched here.
 struct State {
-  Want want;
+  uint8_t cls;       // class_of the last change, 0: none yet
   bool pinned;       // `placed` was asked for
   cpu_set_t placed;
+  cpu_set_t own;     // while pinned: what the thread had before
 };
 
 struct Sys {
@@ -61,42 +78,35 @@ class Placer {
 
   // Learns what the process may use. The calling thread stands for it: nothing is placed yet.
   void init(const cpu_topo::Info& topo) {
-    usable_ = false;
-    if (!topo.heterogeneous) return;
-    cpu_set_t was, wide;
-    if (!host.get(0, &was)) return;
+    usable_ = topo.heterogeneous && host.get(0, &allowed_);
     p_ = topo.p_mask;
     e_ = topo.e_mask;
-    allowed_ = was;
-    // Asking for every CPU tells an affinity somebody set from CPUs the kernel withholds by
-    // itself (a cpuset, a CPU that is off). The kernel goes on doing that, and may give those
-    // CPUs back later; an affinity is kept.
-    if (host.set(0, topo.all_mask)) {
-      if (host.get(0, &wide) && CPU_EQUAL(&wide, &was)) allowed_ = topo.all_mask;
-      else host.set(0, was);
-    }
-    usable_ = true;
   }
 
   bool usable() const { return usable_; }
   const cpu_set_t& allowed() const { return allowed_; }
 
-  // The thread is of this class now. Of the same one as before: no system call.
-  void apply(State& st, pid_t tid, Want want) {
-    if (!usable_ || !enabled || want == st.want) return;
-    st.want = want;
+  // The thread's policy state (qos_nice.h) is this now. Of the same class as before: no system call.
+  void apply(State& st, pid_t tid, uint32_t qos_state) {
+    const uint8_t cls = class_of(qos_state);
+    if (!usable_ || !enabled || cls == st.cls) return;
+    st.cls = cls;
+    const Want want = want_for(qos_state);
     if (want == Want::kAnywhere && !st.pinned) return;
-    cpu_set_t live;
+    cpu_set_t live, part;
     if (!ours(st, tid, &live)) return;
     if (st.pinned) {
-      if (!host.set(tid, allowed_)) return;
+      // Another class of the same cluster, and the thread has all of it: that look was enough.
+      if (want != Want::kAnywhere) {
+        CPU_AND(&part, &cluster(want), &st.own);
+        if (CPU_EQUAL(&part, &live) && CPU_COUNT(&part) >= least_cpus(want)) return;
+      }
+      if (!host.set(tid, st.own)) return;
       st.pinned = false;
       if (!host.get(tid, &live)) return;
     }
     if (want == Want::kAnywhere) return;
-    cpu_set_t part;
-    CPU_AND(&part, want == Want::kEfficiency ? &e_ : &p_, &allowed_);
-    CPU_AND(&part, &part, &live);
+    CPU_AND(&part, &cluster(want), &live);
     if (CPU_COUNT(&part) < least_cpus(want) || CPU_EQUAL(&part, &live) || !host.set(tid, part)) return;
     st.placed = part;
     st.pinned = true;
@@ -104,7 +114,7 @@ class Placer {
 
   // A new program, or a forked child: back to no placement, also where it is off by now.
   void release(State& st, pid_t tid) {
-    st.want = Want::kAnywhere;
+    st.cls = 0;
     if (lift(st, tid)) st.pinned = false;
   }
 
@@ -112,32 +122,38 @@ class Placer {
   // it. False: there is none of ours to take off.
   bool lift(State& st, pid_t tid) {
     cpu_set_t live;
-    return st.pinned && ours(st, tid, &live) && st.pinned && host.set(tid, allowed_);
+    return st.pinned && ours(st, tid, &live) && st.pinned && host.set(tid, st.own);
   }
   void put_back(State& st, pid_t tid) {
     if (!host.set(tid, st.placed)) st.pinned = false;
   }
 
  private:
+  const cpu_set_t& cluster(Want want) const { return want == Want::kEfficiency ? e_ : p_; }
+
   static bool within(const cpu_set_t& a, const cpu_set_t& b) {
     cpu_set_t both;
     CPU_AND(&both, &a, &b);
     return CPU_EQUAL(&both, &a);
   }
 
-  // Whether the thread's affinity is the one asked for here (without a placement, the process's
-  // own). *live: the CPUs it has.
+  // Whether the thread's affinity is the one asked for here or, without a placement, has all the
+  // process may use: then it becomes the thread's own. *live: the CPUs it has.
   bool ours(State& st, pid_t tid, cpu_set_t* live) {
     if (!host.get(tid, live)) return false;
     // CPUs outside the placement: a move between cpusets (which drops a thread's affinity
     // before Linux 6.2), or taskset.
     if (st.pinned && !within(*live, st.placed)) st.pinned = false;
-    const cpu_set_t& asked = st.pinned ? st.placed : allowed_;
-    if (CPU_EQUAL(live, &asked)) return true;
-    if (!within(*live, asked)) return false;
-    // Fewer than asked for. If asking again changes nothing, the kernel withholds the rest.
+    if (!st.pinned) {
+      if (!within(allowed_, *live)) return false;
+      st.own = *live;
+      return true;
+    }
+    if (CPU_EQUAL(live, &st.placed)) return true;
+    // Fewer than the placement. If asking for it again changes nothing, a cpuset withholds the
+    // rest. (Also from a taskset to just these CPUs, which nothing tells from the placement.)
     cpu_set_t again;
-    if (!host.set(tid, asked) || !host.get(tid, &again)) return false;
+    if (!host.set(tid, st.placed) || !host.get(tid, &again)) return false;
     if (CPU_EQUAL(&again, live)) return true;
     host.set(tid, *live);
     return false;

@@ -81,6 +81,16 @@ struct Model {
   void clone(pid_t child) { threads[child] = threads[self]; }
 };
 
+// A policy state that wants this.
+static uint32_t state_of(Want want) {
+  using namespace qos_nice;
+  return pack_state(want == Want::kEfficiency        ? kQosBackground
+                    : want == Want::kPerformance     ? kQosUserInteractive
+                    : want == Want::kPerformanceWide ? kQosUserInitiated
+                                                     : kQosDefault,
+                    false, false);
+}
+
 // A process of one thread, 1, on a machine of these clusters.
 struct Process {
   qos_place::Placer<Model> placer;
@@ -93,7 +103,8 @@ struct Process {
     if (affinity) m.set(1, cpus(affinity));
     placer.init(topo);
   }
-  void to(Want want) { placer.apply(st, 1, want); }
+  void to_state(uint32_t qos_state) { placer.apply(st, 1, qos_state); }
+  void to(Want want) { to_state(state_of(want)); }
   bool on(const char* list, pid_t tid = 1) {
     const cpu_set_t want = cpus(list);
     return CPU_EQUAL(&placer.host.threads[tid].mask, &want);
@@ -208,6 +219,76 @@ static void test_cpusets() {
   }
 }
 
+// An affinity the cpuset hides for now: CPU 7 stays out when a wider one shows the difference.
+// (Before Linux 6.2 the move itself drops the affinity.)
+static void test_hidden_affinity() {
+  const auto topo = topology(8, "0-3", "4-7");
+  for (Want first : {kE, kP, kAny}) {
+    Process p(topo, "0-6", "0-6");
+    p.to(first);
+    p.placer.host.move("0-7");
+    bool never = !CPU_ISSET(7, &p.placer.host.threads[1].mask);
+    for (Want w : {kP, kAny, kE, kWide, kE, kAny, kP}) {
+      p.to(w);
+      never = never && !CPU_ISSET(7, &p.placer.host.threads[1].mask);
+    }
+    check(never && p.on("4-6"), "a process's affinity its first cpuset hid: placed within it");
+    p.placer.release(p.st, 1);
+    check(p.on("0-6"), "and released to it");
+  }
+  // The same of one thread, in a process that had every CPU.
+  for (Want first : {kE, kP, kAny}) {
+    Process p(topo, "0-7");
+    p.to(first);
+    p.placer.host.move("0-6");
+    p.placer.host.set(1, cpus("0-6"));
+    for (Want w : {kP, kE, kWide, kAny, kE}) p.to(w);
+    p.placer.host.move("0-7");
+    check(p.on("0-6"), "a thread's affinity the cpuset hid stays");
+    for (Want w : {kP, kE, kAny}) p.to(w);
+    p.placer.release(p.st, 1);
+    check(p.on("0-6"), "also through later classes and a new program");
+  }
+}
+
+// Classes of one cluster: a change between them looks at what is left of it.
+static void test_same_cluster() {
+  using namespace qos_nice;
+  const auto topo = topology(8, "0-3", "4-7");
+  const uint32_t realtime = pack_state(kQosUserInteractive, true, false), high = pack_state(0, false, false, 32);
+  for (bool keeps : {true, false}) {
+    for (uint32_t next : {realtime, high}) {
+      Process p(topo, "0-7", nullptr, keeps);
+      p.to(kP);
+      p.placer.host.move("0-5");
+      p.to_state(next);
+      check(p.on("0-5") && !p.st.pinned, "two performance cores left: the next class of theirs leaves them");
+      p.placer.host.move("0-7");
+      p.to(kP);
+      check(p.on("4-7"), "and has them again when they are back");
+    }
+    Process p(topo, "0-7", nullptr, keeps);
+    p.to(kE);
+    p.placer.host.move("3-7");
+    p.to_state(pack_state(kQosMaintenance, false, false));
+    check(p.on("3-7") && !p.st.pinned, "one efficiency core left: from background to maintenance too");
+  }
+
+  Process p(topo, "0-7");
+  p.to(kP);
+  int calls = p.placer.host.calls;
+  p.to_state(realtime);
+  check(p.on("4-7") && p.placer.host.calls == calls + 1, "nothing changed: one look at the mask");
+  calls = p.placer.host.calls;
+  p.to_state(realtime);
+  p.to_state(pack_state(kQosBackground, true, false));
+  check(p.placer.host.calls == calls, "real-time whatever its class: no system call");
+  p.to_state(high);
+  calls = p.placer.host.calls;
+  p.to_state(pack_state(0, false, false, 20));
+  check(p.placer.host.calls == calls, "nor for an importance of the same band");
+}
+
 static void test_foreign_affinity() {
   for (bool keeps : {true, false}) {
     Process p(topology(8, "0-3", "4-7"), "0-7", nullptr, keeps);
@@ -246,7 +327,7 @@ static void test_inheritance() {
     check(p.on(w == kE ? "0-3" : w == kP ? "4-6" : "0-6"), "and its creator is where it was");
     // The new thread has no state of its own yet: no class, or utility, must be enough.
     State fresh{};
-    p.placer.apply(fresh, 2, kAny);
+    p.placer.apply(fresh, 2, state_of(kAny));
     check(p.on("0-6", 2), "which its own class then finds");
   }
   m.set(1, cpus("2-5"));
@@ -314,7 +395,7 @@ static void test_real() {
     sched_getaffinity(0, sizeof(cpu_set_t), static_cast<cpu_set_t*>(out));
     return nullptr;
   };
-  placer.apply(st, gettid(), kE);
+  placer.apply(st, gettid(), state_of(kE));
   check(mask_is(topo.e_mask), "this thread is on the first half");
   cpu_set_t seen{};
   pthread_t t;
@@ -347,12 +428,12 @@ static void test_real() {
   } other{&st, gettid()};
   pthread_create(&t, nullptr, +[](void* arg) -> void* {
     auto* o = static_cast<Other*>(arg);
-    placer.apply(*o->st, o->tid, kP);
+    placer.apply(*o->st, o->tid, state_of(kP));
     return nullptr;
   }, &other);
   pthread_join(t, nullptr);
   check(mask_is(topo.p_mask), "another thread's change of its class moves it");
-  placer.apply(st, gettid(), kAny);
+  placer.apply(st, gettid(), state_of(kAny));
   check(mask_is(mine), "and default gives everything back");
 }
 
@@ -362,6 +443,8 @@ int main() {
   test_thresholds();
   test_restricted_process();
   test_cpusets();
+  test_hidden_affinity();
+  test_same_cluster();
   test_foreign_affinity();
   test_inheritance();
   test_listed_program();

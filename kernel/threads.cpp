@@ -74,7 +74,7 @@ void update_thread_nice(ThreadHost* th, int32_t tid, Fn&& mutate) {
   apply_nice_tid(tid, &th->nice_delta, qos_nice::effective_nice_delta(th->qos_policy_state));
   if (!home_cores::places(tid)) {
     const int saved = errno;
-    qos_place::g_placer.apply(th->qos_place, tid, qos_place::want_for(th->qos_policy_state));
+    qos_place::g_placer.apply(th->qos_place, tid, th->qos_policy_state);
     errno = saved;
   }
   __atomic_store_n(&th->nice_lock, 0, __ATOMIC_RELEASE);
