@@ -919,11 +919,35 @@ func TestPhoneAndPadDisplayPatches(t *testing.T) {
 			t.Errorf("cache %s selected snapshot gamut patch: %t", uuid, found)
 		}
 		for _, addr := range []uint64{0x1843F8B2C, 0x18BFF7CAC, 0x18C07A738, 0x227045778, 0x2270457B8, 0x1C5B15168,
-			0x1C59EA080, 0x1C59EA1A0, 0x1C59DCAFC, layeredIconPC, fullScreenPC} {
+			0x1C59EA080, 0x1C59EA1A0, 0x1C59DCAFC, 0x1C5C7E414, 0x1C5C7DC18, widgetHoldPC, layeredIconPC, fullScreenPC} {
 			found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == addr })
 			if found != (uuid == phoneCacheUUID) {
 				t.Errorf("cache %s selected patch %#x: %t", uuid, addr, found)
 			}
+		}
+	}
+}
+
+// The places in widgetHold that are branched to are where its constants say, and it stays inside the method
+// whose place it takes (95 instructions).
+func TestWidgetHoldLayout(t *testing.T) {
+	words := widgetHold()
+	if len(words) != 43 {
+		t.Fatalf("%d words, not the 43 that the sum is of", len(words))
+	}
+	for _, c := range []struct {
+		pc   uint64
+		insn uint32
+	}{
+		{widgetHoldPC, 0x52800020},     // mov w0, #1
+		{widgetHoldPage, 0xF9401A60},   // ldr x0, [x19, #0x30]
+		{widgetHoldBack, 0xA9417BFD},   // ldp x29, x30, [sp, #0x10]
+		{widgetHoldElse, 0xF9401260},   // ldr x0, [x19, #0x20]
+		{widgetHoldShown, 0xA9BF7BFD},  // stp x29, x30, [sp, #-0x10]!
+		{widgetHoldCancel, 0xA9BF7BF3}, // stp x19, x30, [sp, #-0x10]!
+	} {
+		if got := words[(c.pc-widgetHoldPC)/4]; got != c.insn {
+			t.Errorf("%#x: %#08x, want %#08x", c.pc, got, c.insn)
 		}
 	}
 }
