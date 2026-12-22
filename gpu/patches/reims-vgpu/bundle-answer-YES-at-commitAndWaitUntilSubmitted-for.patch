@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:53:26 +0000
+Subject: [PATCH] bundle: answer YES at commitAndWaitUntilSubmitted for a
+ failed buffer
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The call answered NO where the buffer had failed by its return. iOS 27's
+QuartzCore takes NO as a buffer still to be committed: its render flush
+then adds a scheduled handler to it for each resource it lets go of, and
+the handler, given after the commit, ends backboardd with Metal's
+assertion. The buffer is committed whatever became of it, so answer YES;
+its status and error tell of the failure, and the compositor loses that
+frame alone. An app that adds a handler after its commit still ends.
+
+Once the device has stopped the answer is NO, as every later buffer
+fails too: the compositor ends and launchd starts it anew, where it
+would go on without showing another frame.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ docs/graphics-kext/design.md           |  7 ++-
+ guest/bundle/src/RgfxCommandObjects.mm | 18 ++++++--
+ guest/bundle/tests/shell_tests.mm      | 61 ++++++++++++++++++++++++++
+ 3 files changed, 81 insertions(+), 5 deletions(-)
+
+diff --git a/docs/graphics-kext/design.md b/docs/graphics-kext/design.md
+index c79c8724f127454bfc32ab7c9b7443d145ce351c..5c031b9c833f5d7e44858d725336858ce3539766 100644
+--- a/docs/graphics-kext/design.md
++++ b/docs/graphics-kext/design.md
+@@ -7327,7 +7327,12 @@ neither submitted nor scheduled until the event is signalled, or Metal's timeout
+ (§14, "CPU locks"), so a reader handed the surface at submission reads the GPU's results. A
+ buffer the host could not
+ carry out has no `CB_SCHEDULED`, and its `CB_COMPLETE` stands for both; so does every
+-`CB_COMPLETE` from a host that posts none.
++`CB_COMPLETE` from a host that posts none. `commitAndWaitUntilSubmitted` answers `YES` for such
++a buffer too, whose status and error tell of the failure: iOS 27's QuartzCore takes `NO` as a
++buffer still to be committed and adds scheduled handlers to it, which ends the process, as Metal
++ends one that adds a handler after the commit. Only where the device has stopped, and every later
++buffer fails too, is the answer `NO`. What Apple's own call answers for a failed buffer was not
++measured.
+ 
+ **Scheduled at an ask.** A thread that waits for a buffer that does not ask for its
+ `CB_SUBMITTED` to be scheduled (`waitUntilScheduled`) asks for it, where the device's word holds
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 7e8a162144392879377059289ee197e84d69cb21..bead28f38af98b21051cbda353d661a11c23d4fd 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -3422,16 +3422,26 @@ static bool rgfxHostRanSignals(const RgfxCbComplete *msg)
+ 
+ // The command-buffer SPI SkyLight's compositor and VideoToolbox call: commits, then waits until
+ // the buffer is submitted (its CB_SUBMITTED where it asked for one, else its CB_SCHEDULED,
+-// rgfxReachSubmitted), not until it runs, as Metal's does; YES unless it failed by then. A CPU
+-// lock of a surface the buffer writes, in any process, waits for the GPU's writes from the
+-// commit on (the kext's surface locks, RgfxIOSurface.h).
++// rgfxReachSubmitted), not until it runs, as Metal's does. A CPU lock of a surface the buffer
++// writes, in any process, waits for the GPU's writes from the commit on (the kext's surface
++// locks, RgfxIOSurface.h).
++//
++// YES for a buffer that failed by then too: its status and error say so, to its handlers and
++// waiters. iOS 27's QuartzCore takes NO as a buffer still to be committed, and gives it a
++// scheduled handler for each resource it lets go of at the flush, as before a plain commit; the
++// buffer is committed, so the handler ends the process (addScheduledHandler:), the compositor's
++// for one failed frame. With YES it lets them go at once: a buffer that failed is on no ring, or
++// the host is done with it.
++//
++// NO once the device has stopped: every buffer after this one fails too, so a compositor
++// that went on would show no frame again, where launchd starts one that ends anew.
+ - (BOOL)commitAndWaitUntilSubmitted
+ {
+ 	if (!_committed)
+ 		_waitsSubmitted = YES;
+ 	[self commit];
+ 	[self rgfxWaitFor:_submitted reached:&_submittedReached];
+-	return self.status != MTLCommandBufferStatusError;
++	return _reader == nullptr || !_reader->stopped();
+ }
+ 
+ - (void)waitUntilScheduled
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 9f8bfed371c901bce3fd26068bb1f25536f57270..5dec4e9356748a082280a8f18c12defc8dae532c 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -15386,6 +15386,66 @@ void test_submitted_before_scheduled()
+ 	}
+ }
+ 
++// A buffer that fails before commitAndWaitUntilSubmitted returns is committed all the same, so the
++// call answers YES: QuartzCore takes NO as a buffer still to be committed and adds scheduled
++// handlers to it, which ends the process. The status and error tell of the failure, its handlers
++// run once, and the queue's next buffer completes. The waiting thread takes the ring itself, so
++// the failure is delivered before the call returns, not in a race with it.
++void test_a_submitted_wait_of_a_failed_buffer_answers_yes()
++{
++	@autoreleasepool {
++	QueueFixture f;
++	FakeKext kext;
++	int scheduledRuns = 0, completedRuns = 0;
++	int *scheduledp = &scheduledRuns, *completedp = &completedRuns;
++	id<MTLCommandBuffer> failed = [f.queue commandBuffer];
++	[failed addScheduledHandler:^(id<MTLCommandBuffer> b) {
++		(void)b;
++		(*scheduledp)++;
++	}];
++	[failed addCompletedHandler:^(id<MTLCommandBuffer> b) {
++		CHECK(b.status == MTLCommandBufferStatusError);
++		(*completedp)++;
++	}];
++	const uint64_t failedId = ((RgfxResource *)failed).rgfxObjId;
++	QueueFixture *fp = &f;
++	FakeKext *kextp = &kext;
++	// The host could not carry it out: its CB_COMPLETE alone comes.
++	std::thread host([fp, kextp, failedId] {
++		RgfxMsgHeader h = {};
++		std::vector<uint8_t> bytes;
++		for (int i = 0; i < 5000 && !fp->submit.next(&h, &bytes); i++)
++			std::this_thread::sleep_for(std::chrono::milliseconds(1));
++		RgfxCbComplete done = cbComplete(h.seqno, failedId);
++		done.status = RGFX_CB_INTERNAL;
++		done.error_code = MTLCommandBufferErrorInternal;
++		hostPost(fp->completion, *kextp, &done, sizeof(done));
++	});
++	CHECK([(id<MTLCommandBufferSPI>)failed commitAndWaitUntilSubmitted]);
++	host.join();
++	CHECK(failed.status == MTLCommandBufferStatusError);
++	CHECK(failed.error.code == MTLCommandBufferErrorInternal);
++	CHECK(scheduledRuns == 1 && completedRuns == 1);
++
++	id<MTLCommandBuffer> next = [f.queue commandBuffer];
++	[next commit];
++	RgfxCbComplete done = cbComplete(f.nextSeqno(), ((RgfxResource *)next).rgfxObjId);
++	hostPost(f.completion, kext, &done, sizeof(done));
++	[next waitUntilCompleted];
++	CHECK(next.status == MTLCommandBufferStatusCompleted);
++
++	// The device stopped: every later buffer fails too, and the answer is NO.
++	[f.queue sharedReplyReader]->stop();
++	id<MTLCommandBuffer> unposted = [f.queue commandBuffer];
++	CHECK(![(id<MTLCommandBufferSPI>)unposted commitAndWaitUntilSubmitted]);
++	[unposted waitUntilCompleted];
++	CHECK(unposted.status == MTLCommandBufferStatusError);
++	RgfxMsgHeader h = {};
++	std::vector<uint8_t> bytes;
++	CHECK(!f.submit.next(&h, &bytes));
++	}
++}
++
+ // A queue whose device answers RGFX_CMD_SCHEDULED_ASK: a thread's waitUntilScheduled of a
+ // committed buffer posts one ask on the queue's ring after the buffer's message, naming its id and
+ // seqno, and returns at the CB_SCHEDULED the host posts for it, the buffer Scheduled. A second wait,
+@@ -27155,6 +27215,7 @@ int main(int argc, char **argv)
+ 		test_a_quiet_queue_asks_for_its_scheduled_records_where_something_waits();
+ 		test_a_quiet_queue_s_waiter_given_after_the_commit_runs_by_the_completion();
+ 		test_submitted_before_scheduled();
++		test_a_submitted_wait_of_a_failed_buffer_answers_yes();
+ 		test_waiting_asks_for_its_scheduling();
+ 		test_submitted_at_the_doorbell_wakes_no_thread();
+ 		test_a_submitted_wait_returns_before_the_completion_thread_runs();
