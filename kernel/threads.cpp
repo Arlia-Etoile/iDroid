@@ -439,6 +439,29 @@ Worker* new_worker() {
   return w;
 }
 
+// --log waits: who got this process's requests, under g_wq_lock and logged about once a second.
+struct IdlePicks {
+  time_t since = 0;
+  unsigned first = 0, further = 0;  // of the request's class: the last parked, one below it
+  unsigned other = 0;               // of another class: its niceness, and maybe its CPUs, change
+  unsigned awake = 0;               // of all three, still watching
+  unsigned made = 0;                // no idle worker: a new one
+
+  void note(const Worker* w, const Worker* head, bool same, bool watched) {
+    ++(!w ? made : !same ? other : w == head ? first : further);
+    awake += watched;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (!since) since = now.tv_sec;
+    if (now.tv_sec == since) return;
+    logf("waits: pid %d requests: last parked %u, further down %u, of another class %u (%u of these awake), new %u",
+         static_cast<int>(getpid()), first, further, other, awake, made);
+    *this = {};
+    since = now.tv_sec;
+  }
+};
+IdlePicks g_idle_picks;
+
 // Called with g_wq_lock held: hands the request to an idle worker (queued into `batch` to
 // wake after unlock) or starts a new worker thread.
 void start_worker(const Request& rq, WakeBatch* batch) {
@@ -474,7 +497,13 @@ void start_worker(const Request& rq, WakeBatch* batch) {
     g_active_constrained.fetch_add(1, std::memory_order_seq_cst);
   }
   const uint32_t qos = worker_qos(rq.upcall_flags, rq);
-  if (Worker* w = take_idle(g_idle, nice_class_of(qos_nice::pack_state(qos, false, false)))) {
+  const int nice_class = nice_class_of(qos_nice::pack_state(qos, false, false));
+  const Worker* head = g_idle;
+  Worker* idle = take_idle(g_idle, nice_class);
+  if (log_on(Log::kWaits))
+    g_idle_picks.note(idle, head, idle && idle->nice_class == nice_class,
+                      idle && idle->watching.load(std::memory_order_relaxed));
+  if (Worker* w = idle) {
     w->constrained = constrained;
     w->blocked = false;
     w->req = rq;
@@ -732,6 +761,7 @@ static void reset_workers() {
   qos_nice_reset_self();
   g_starting_workers.store(0);
   g_idle = nullptr;
+  if (log_on(Log::kWaits)) g_idle_picks = {};
   g_nworkers = 0;
   g_constrained = 0;
   g_active_constrained.store(0, std::memory_order_relaxed);
