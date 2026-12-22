@@ -422,6 +422,10 @@ int main(int argc, char** argv) {
   }
   install_signal_handlers();
   install_seccomp();
+  // Here, before the program's class places the thread it starts from: at the process's own
+  // niceness and on any CPU. It reads the maps of the processes that draw, each piece under that
+  // process's mmap lock, so a slow core or a low priority would keep them waiting for it.
+  memobj::start_collector();
   char* gargv[64];
   int gargc = 0;
   for (int k = i; k < argc && gargc < 63; ++k) gargv[gargc++] = argv[k];

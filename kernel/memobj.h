@@ -17,6 +17,13 @@ namespace idroid::memobj {
 
 // Creates the shared table (first process, before any fork).
 void init();
+// Starts the thread that looks for the entries nothing uses any more, for every process sharing
+// the table (once, in the first process). Without it, or with its process gone, whoever makes
+// the entry that is one too many looks for them itself.
+void start_collector();
+// Around a guest fork: the child does not keep the files a collection has open.
+void before_fork();
+void after_fork(bool child);
 
 // A memory entry port's kobject data: the entry's index, and above it the protections the
 // port does not give, as XNU's named entry keeps a protection of its own: an entry made read
