@@ -1,0 +1,1335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:02:31 +0000
+Subject: [PATCH] graphics: the precompile replay makes pipelines on up to
+ three threads
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The replay of the kept pipeline creates made one at a time on one thread,
+and made its libraries anew for every 32 entries. A large kept set took
+long at each start after a driver update, and a stop waited for whatever
+compile was in hand.
+
+Up to three workers at nice 10 now take the entries in turn, each
+waiting while the guest's compile pool has work before it begins one.
+The replay thread makes none itself while they run: it reads the stop
+and writes the progress, however long one driver compile takes. A worker
+that does not start leaves its work to the others, and to the replay
+thread where none starts.
+
+The workers share the libraries. One makes a library while the others
+that need it wait, it is found in the released-library cache where that
+has it, and it is let go of with the last entry that names it. Libraries
+no worker is using are held to 32 MiB of metallib bytes. An entry whose
+libraries a device reset took is kept for a later replay.
+
+Each worker has a crash marker of its own, current.<n>, over the library
+creates too, which had none, naming the library being made. A start that
+finds markers quarantines the entries they name. A library marked alone
+is quarantined with every entry that names it, and one marked beside
+other workers' markers when a host ends in it a second time. The
+quarantine is written before any marker or entry is removed, and where
+it cannot be written the markers stay for the next start. An entry whose
+marker cannot be written is not made. A temporary file has the whole
+name of the file it becomes: with_extension gave current.0 and current.1
+the same one.
+
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+Upstream-Status: Inappropriate [iDroid's app data directory and replay trigger]
+---
+ crates/reims-vgpu/src/graphics.rs             | 253 ++++---
+ .../reims-vgpu/src/graphics/decode/library.rs |  36 +-
+ crates/reims-vgpu/src/graphics/precompile.rs  | 711 +++++++++++++++++-
+ crates/reims-vgpu/src/graphics/tests.rs       |  83 ++
+ 4 files changed, 943 insertions(+), 140 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 3a8a6188becc3308251ae2c98eb265f5d887ba0e..3ee12f0a406ea2561e0fde04ce09252ebdca9699 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -242,12 +242,19 @@ mod walks;
+ enum Replayed {
+     /// Made, its driver work done.
+     Made,
+-    /// Made, and its driver work failed: its draws would make it again.
++    /// Not warm, and kept for a later replay: made, and its driver work failed, so its draws
++    /// would make it again; or not tried, as its marker could not be written or a reset came.
+     Unfinished,
+     /// Not made.
+     Unmade,
+ }
+ 
++/// The next id for an object of the precompile replay's.
++fn replay_id(next: &AtomicU64) -> u64 {
++    let context = u64::from(precompile::CONTEXT) << RGFX_CONTEXT_OBJ_ID_SHIFT;
++    context | (next.fetch_add(1, Ordering::Relaxed) & ((1 << RGFX_CONTEXT_OBJ_ID_SHIFT) - 1))
++}
++
+ /// Keeps a pipeline create's form (taken when it was prepared) for the precompile replay, once
+ /// every library it names has a key; a create one of whose libraries was refused or has no key
+ /// is not kept.
+@@ -5721,7 +5728,7 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             .spawn(move || {
+                 reims_vgpu_vulkan::pacing::name_this_thread();
+                 reims_vgpu_vulkan::os::lower_this_thread();
+-                precompile::progress("idle", 0, 0, 0);
++                precompile::progress("idle", precompile::Count::default(), 0);
+                 loop {
+                     std::thread::sleep(Duration::from_secs(2));
+                     if weak.strong_count() == 0 {
+@@ -5734,79 +5741,58 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             });
+     }
+ 
+-    /// Makes every kept create again, one at a time, in the context no guest process has, while
+-    /// no compile of the guest's waits; then lets go of what it made. What stays is the store's
+-    /// lowerings and the driver's cache.
++    /// Makes every kept create again, on up to [`precompile::WORKERS`] threads at nice 10, in the
++    /// context no guest process has, and none begun while a compile of the guest's waits or runs.
++    /// Each pipeline is let go of once made, and each library once no create needs it
++    /// ([`precompile::Libraries`]). What stays is the store's lowerings and the driver's cache.
+     fn precompile(weak: &Weak<Self>) {
+-        const BATCH: usize = 32;
++        let Some(threads) = weak.upgrade().map(|me| me.pool.threads()) else {
++            return;
++        };
+         let entries = precompile::entries();
+         let total = entries.len();
+         log::warn!(target: "reims_vgpu::graphics", "precompile: {total} entries");
+         let started = Instant::now();
+-        let (mut done, mut made, mut skipped, mut last) = (0, 0, 0, Instant::now());
+-        let mut libraries: HashMap<decode::LibraryKey, u64> = HashMap::new();
+-        let mut next_id: u64 = 1;
+-        let base = u64::from(precompile::CONTEXT) << RGFX_CONTEXT_OBJ_ID_SHIFT;
+-        let mut stopped = false;
+-        precompile::progress("running", 0, total, 0);
+-        for kept in &entries {
+-            if matches!(precompile::take_request(), Some(precompile::Request::Stop)) {
+-                stopped = true;
+-                break;
+-            }
+-            let Some(me) = weak.upgrade() else { return };
+-            while me.pool.busy() {
+-                std::thread::sleep(Duration::from_millis(50));
+-            }
+-            // The marker is written and cleared inside the admitted entry: a host that is
+-            // quiescing for its exit waits for both, and one that refuses the entry writes none.
+-            let outcome = entry::run(|_| {
+-                precompile::making(Some(&kept.hash));
+-                let decoder = me
+-                    .decoders
+-                    .sender(Some(precompile::CONTEXT), Sinks::default());
+-                let outcome = me.precompile_one(&decoder, kept, &mut libraries, base, &mut next_id);
+-                precompile::making(None);
+-                outcome
+-            });
+-            match outcome {
+-                Ok(Replayed::Made) => made += 1,
+-                // The driver's finish failed: kept, as a later replay may make it.
+-                Ok(Replayed::Unfinished) => skipped += 1,
+-                Ok(Replayed::Unmade) | Err(_) => {
+-                    skipped += 1;
+-                    precompile::remove(&kept.hash);
+-                }
+-            }
+-            done += 1;
+-            if done % BATCH == 0 {
+-                me.precompile_let_go();
+-                libraries.clear();
+-            }
+-            if last.elapsed() >= Duration::from_secs(1) {
+-                precompile::progress("running", done, total, skipped);
+-                last = Instant::now();
+-            }
+-        }
+-        if let Some(me) = weak.upgrade() {
+-            me.precompile_let_go();
+-        }
+-        precompile::progress(
+-            if stopped { "stopped" } else { "done" },
+-            done,
++        let libraries = precompile::Libraries::new(&entries);
++        let next_id = AtomicU64::new(1);
++        let mut said = Instant::now();
++        precompile::progress("running", precompile::Count::default(), total);
++        let count = precompile::replay(
+             total,
+-            skipped,
++            (0..threads.min(precompile::WORKERS)).map(|worker| {
++                std::thread::Builder::new().name(format!("reims-vgpu.precompile-{worker}"))
++            }),
++            || match weak.upgrade() {
++                None => precompile::Turn::End,
++                Some(me) if me.pool.busy() => precompile::Turn::Wait,
++                Some(me) => precompile::Turn::Go(me),
++            },
++            |me, worker, at| me.precompile_one(worker, &entries[at], &libraries, &next_id),
++            |count| {
++                if said.elapsed() >= Duration::from_secs(1) {
++                    precompile::progress("running", count, total);
++                    said = Instant::now();
++                }
++                matches!(precompile::take_request(), Some(precompile::Request::Stop))
++            },
+         );
++        let Some(me) = weak.upgrade() else { return };
++        me.precompile_let_go();
++        let stopped = count.done < total;
++        precompile::progress(if stopped { "stopped" } else { "done" }, count, total);
+         log::warn!(
+             target: "reims_vgpu::graphics",
+-            "precompile: {done} of {total} done in {:.1} s: {made} made, {skipped} skipped{}",
++            "precompile: {} of {total} done in {:.1} s: {} made, {} skipped{}",
++            count.done,
+             started.elapsed().as_secs_f64(),
++            count.made,
++            count.done - count.made,
+             if stopped { ", stopped" } else { "" }
+         );
+         precompile::prune_now();
+     }
+ 
+-    /// Lets go of everything the replay made: its pipelines, and its libraries into the cache.
++    /// Lets go of whatever the replay still holds: the libraries of a replay ended early.
+     fn precompile_let_go(&self) {
+         entry::run(|_| {
+             let decoder = self
+@@ -5816,57 +5802,126 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+         });
+     }
+ 
+-    /// One kept create, made as its guest made it: its libraries from their kept bytes, then the
+-    /// pipeline. Whether the platform made it and its driver work finished.
++    /// Makes one kept create on replay worker `worker`, and lets go of it and of the libraries no
++    /// other create needs: whether it was made. One the platform makes nothing of is kept no more.
+     fn precompile_one(
+         &self,
+-        decoder: &GraphicsDecoder<P>,
+-        entry: &precompile::Entry,
+-        libraries: &mut HashMap<decode::LibraryKey, u64>,
+-        base: u64,
+-        next_id: &mut u64,
+-    ) -> Result<Replayed, String> {
+-        let mut take_id = || {
+-            *next_id += 1;
+-            base | (*next_id & ((1 << RGFX_CONTEXT_OBJ_ID_SHIFT) - 1))
+-        };
+-        for (_, key) in &entry.libraries {
+-            if libraries.contains_key(key) {
+-                continue;
+-            }
+-            let bytes = precompile::blob(key).ok_or("no bytes kept")?;
+-            let id = take_id();
+-            let job = decoder.prepare_library_bytes(id, bytes, Some(*key));
+-            let made =
+-                refusing(|| make_library::<P>(&self.device, &job)).map_err(|r| r.to_string())?;
+-            let status = {
++        worker: usize,
++        kept: &precompile::Entry,
++        libraries: &precompile::Libraries,
++        next_id: &AtomicU64,
++    ) -> bool {
++        // The marker is written and cleared inside the admitted entry: a host that is quiescing
++        // for its exit waits for both, and one that refuses the entry writes none.
++        let replayed = entry::run(|_| {
++            let decoder = self
++                .decoders
++                .sender(Some(precompile::CONTEXT), Sinks::default());
++            let keys = kept.keys();
++            let mut ids = Vec::with_capacity(keys.len());
++            let resets = decoder.library_resets();
++            let replayed = self
++                .precompile_libraries(&decoder, worker, kept, &keys, libraries, next_id, &mut ids)
++                .and_then(|()| self.precompile_pipeline(&decoder, worker, kept, &ids, next_id))
++                .unwrap_or_else(|refused| refused);
++            precompile::made(worker);
++            for id in libraries.let_go(&keys, ids.len()) {
+                 let _carried = self.reset_gate.read();
+-                decoder.finish_library(made)
+-            };
+-            if status != RGFX_STATUS_OK {
+-                return Err(format!("library refused ({status})"));
++                decoder.let_go_of_library(id);
+             }
+-            libraries.insert(*key, id);
++            match replayed {
++                // A reset meanwhile took its libraries: it is no fault of the create's.
++                Replayed::Unmade if decoder.library_resets() != resets => Replayed::Unfinished,
++                replayed => replayed,
++            }
++        });
++        if matches!(replayed, Replayed::Unmade) {
++            precompile::remove(&kept.hash);
+         }
+-        let ids = entry
+-            .libraries
+-            .iter()
+-            .map(|(at, key)| (*at, libraries[key]));
+-        let message = decode::precompile_message(&entry.form, take_id(), ids).ok_or("malformed")?;
+-        let job = decoder
+-            .prepare_pipeline(&message)
+-            .map_err(|e| format!("{e:?}"))?;
++        matches!(replayed, Replayed::Made)
++    }
++
++    /// The libraries `keys` of `kept`, each with its id added to `ids`: found among the device's
++    /// own, or made from the bytes kept, marked as being made meanwhile.
++    #[allow(clippy::too_many_arguments)]
++    fn precompile_libraries(
++        &self,
++        decoder: &GraphicsDecoder<P>,
++        worker: usize,
++        kept: &precompile::Entry,
++        keys: &[decode::LibraryKey],
++        libraries: &precompile::Libraries,
++        next_id: &AtomicU64,
++        ids: &mut Vec<(decode::LibraryKey, u64)>,
++    ) -> Result<(), Replayed> {
++        let resets = decoder.library_resets();
++        for key in keys {
++            let id = libraries.take(key, resets, || {
++                let id = replay_id(next_id);
++                let bytes = precompile::blob_size(key).ok_or(Replayed::Unmade)?;
++                let held = precompile::Held { id, bytes, resets };
++                let found = {
++                    let _carried = self.reset_gate.read();
++                    decoder.find_library(id, *key, bytes)
++                };
++                if found {
++                    return Ok(held);
++                }
++                if !precompile::making(worker, &kept.hash, Some(key)) {
++                    return Err(Replayed::Unfinished);
++                }
++                let bytes = precompile::blob(key).ok_or(Replayed::Unmade)?;
++                let job = decoder.prepare_library_bytes(id, bytes, Some(*key));
++                let made = refusing(|| make_library::<P>(&self.device, &job))
++                    .unwrap_or_else(|raise| decode::MadeLibrary::refused(job, raise.to_string()));
++                let _carried = self.reset_gate.read();
++                match decoder.finish_library(made) {
++                    RGFX_STATUS_OK => Ok(held),
++                    _ => Err(Replayed::Unmade),
++                }
++            })?;
++            ids.push((*key, id));
++        }
++        Ok(())
++    }
++
++    /// The pipeline of `kept`, made as its guest made it over the libraries `ids`, and let go of:
++    /// whether the platform made it and its driver work finished.
++    fn precompile_pipeline(
++        &self,
++        decoder: &GraphicsDecoder<P>,
++        worker: usize,
++        kept: &precompile::Entry,
++        ids: &[(decode::LibraryKey, u64)],
++        next_id: &AtomicU64,
++    ) -> Result<Replayed, Replayed> {
++        if !precompile::making(worker, &kept.hash, None) {
++            return Err(Replayed::Unfinished);
++        }
++        let ids = kept.libraries.iter().filter_map(|(at, key)| {
++            let (_, id) = ids.iter().find(|(k, _)| k == key)?;
++            Some((*at, *id))
++        });
++        let message = decode::precompile_message(&kept.form, replay_id(next_id), ids)
++            .ok_or(Replayed::Unmade)?;
++        let job = (decoder.prepare_pipeline(&message)).map_err(|_| Replayed::Unmade)?;
+         let (compiled, _) = stage::making(|| compile_refusing::<P>(&self.device, job));
+         // As `store_made`: a handle whose finish failed is kept, and its draws make what it left
+         // at their encode, so it is no warm pipeline.
+-        let outcome = match (compiled.is_made(), compiled.is_made() && compiled.finish(0)) {
++        let replayed = match (compiled.is_made(), compiled.is_made() && compiled.finish(0)) {
+             (false, _) => Replayed::Unmade,
+             (true, false) => Replayed::Unfinished,
+             (true, true) => Replayed::Made,
+         };
+-        let _carried = self.reset_gate.read();
+-        decoder.finish_pipeline_if(compiled, None, || true);
+-        Ok(outcome)
++        if let Err(refusal) =
++            reims_vgpu_vulkan::core::raise::refusals::refusing(move || drop(compiled))
++        {
++            log::warn!(
++                target: "reims_vgpu::graphics",
++                "a pipeline made ahead was let go of, and its release was refused: {refusal}"
++            );
++        }
++        Ok(replayed)
+     }
+ 
+     /// Compiles a prepared pipeline create, pending under `ticket`, under a library
+diff --git a/crates/reims-vgpu/src/graphics/decode/library.rs b/crates/reims-vgpu/src/graphics/decode/library.rs
+index 8337c3de159df539569e52b1df3ce569789e8b57..4d077f244e062de13a9940f402b7373cf7ecdb15 100644
+--- a/crates/reims-vgpu/src/graphics/decode/library.rs
++++ b/crates/reims-vgpu/src/graphics/decode/library.rs
+@@ -685,14 +685,38 @@ impl<P: Platform> GraphicsDecoder<P> {
+             let seqno = read::<RgfxMsgHeader>(message).map(|h| h.seqno);
+             return (seqno, RGFX_STATUS_INVALID_ARGUMENT);
+         };
++        let status = match self.find_library(m.obj_id, m.key, m.slice_size) {
++            true => RGFX_STATUS_OK,
++            false => RGFX_STATUS_NOT_FOUND,
++        };
++        (Some(m.header.seqno), status)
++    }
++
++    /// Binds `obj_id` to the library kept under `key`, where there is one of `size` bytes: whether
++    /// there is.
++    pub(crate) fn find_library(&self, obj_id: u64, key: LibraryKey, size: u64) -> bool {
+         let mut libraries = self.shared.libraries.lock();
+-        let Some(library) = libraries.cache.take(&m.key, m.slice_size) else {
+-            return (Some(m.header.seqno), RGFX_STATUS_NOT_FOUND);
++        let Some(library) = libraries.cache.take(&key, size) else {
++            return false;
+         };
+-        libraries.forget(m.obj_id);
+-        self.put(m.obj_id, Entry::of(ObjHandle::Library(library)));
+-        libraries.cached.insert(m.obj_id, m.key);
+-        (Some(m.header.seqno), RGFX_STATUS_OK)
++        libraries.forget(obj_id);
++        self.put(obj_id, Entry::of(ObjHandle::Library(library)));
++        libraries.cached.insert(obj_id, key);
++        true
++    }
++
++    /// The device's resets so far: a library bound before one is bound no more.
++    pub(crate) fn library_resets(&self) -> u64 {
++        self.shared.libraries.lock().resets
++    }
++
++    /// Lets go of library `obj_id`, as its `OBJECT_DESTROY` does: one kept under its key stays in
++    /// the released list.
++    pub(crate) fn let_go_of_library(&self, obj_id: u64) {
++        if let Err(refusal) = super::refusals::refusing(|| self.forget_library(obj_id)) {
++            super::refused_release(obj_id, &refusal);
++        }
++        self.remove(obj_id);
+     }
+ 
+     /// The first step of a `LIBRARY_CREATE` or `LIBRARY_FROM_REGION`, on its context's lane: the
+diff --git a/crates/reims-vgpu/src/graphics/precompile.rs b/crates/reims-vgpu/src/graphics/precompile.rs
+index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..3fae30265c026b7d7b257acf355e331d10fd23c0 100644
+--- a/crates/reims-vgpu/src/graphics/precompile.rs
++++ b/crates/reims-vgpu/src/graphics/precompile.rs
+@@ -11,6 +11,11 @@
+ //! offset (u32) and key, then the first time it was seen (u64, milliseconds since the host
+ //! started), which its name, the SHA-256 of the bytes before it, leaves out.
+ //!
++//! The replay makes entries on a few threads at once ([`replay`]), each of which writes what it is
++//! making to a marker of its own, `current.<n>`: the entry's name, and under it the key of the
++//! library it is making for it, if any. A host that finds markers as it starts was ended by one
++//! of them, and leaves them out for good ([`recover`]).
++//!
+ //! One writer thread owns the directory's contents: it writes what the host keeps, counts the
+ //! bytes, and prunes ([`prune`]) at its start, whenever a write takes the directory past
+ //! [`CAP_BYTES`], and when the replay asks. Each file a prune removes leaves the index the
+@@ -21,8 +26,9 @@
+ use std::collections::{HashMap, HashSet};
+ use std::fs;
+ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ use std::sync::mpsc::{Sender, channel};
+-use std::sync::{Arc, Mutex, OnceLock};
++use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+ use std::time::{Duration, Instant, SystemTime};
+ 
+ use reims_vgpu_graphics::wire::RGFX_CONTEXT_OBJ_ID_SHIFT;
+@@ -49,6 +55,16 @@ const UNUSED_BLOB_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+ /// [`Limits::in_flight`] bytes of them are.
+ const IN_FLIGHT: Duration = Duration::from_secs(10 * 60);
+ 
++/// How many bytes of libraries no worker is using a replay keeps for the entries still to come
++/// ([`Libraries`]).
++const IDLE_LIBRARY_BYTES: u64 = 32 << 20;
++/// How many threads a replay makes entries on at the most.
++pub(crate) const WORKERS: usize = 3;
++/// How often the replay's own thread reads the requests while its workers compile.
++const POLL: Duration = Duration::from_millis(100);
++/// How long a worker waits before it asks for its turn again.
++const TURN_WAIT: Duration = Duration::from_millis(50);
++
+ pub(crate) type Hash = [u8; 32];
+ 
+ /// How much the directory may hold before a prune, and how much a prune leaves.
+@@ -68,6 +84,19 @@ pub(crate) struct Entry {
+     first_seen: u64,
+ }
+ 
++impl Entry {
++    /// The keys of its libraries, each once.
++    pub(crate) fn keys(&self) -> Vec<LibraryKey> {
++        let mut keys = Vec::with_capacity(self.libraries.len());
++        for (_, key) in &self.libraries {
++            if !keys.contains(key) {
++                keys.push(*key);
++            }
++        }
++        keys
++    }
++}
++
+ pub(crate) enum Request {
+     Force,
+     Stop,
+@@ -87,7 +116,9 @@ enum Write {
+ struct Store {
+     dir: PathBuf,
+     started: Instant,
+-    quarantined: HashSet<Hash>,
++    quarantine: Quarantine,
++    /// The number of the first worker's marker: past those [`recover`] could not clear.
++    first_marker: usize,
+     index: Arc<Mutex<Index>>,
+     writes: Sender<Write>,
+ }
+@@ -116,8 +147,152 @@ fn remove_blob(dir: &Path, index: &Mutex<Index>, key: &LibraryKey) {
+     let _ = fs::remove_file(dir.join("blobs").join(hex(key)));
+ }
+ 
+-fn lock(index: &Mutex<Index>) -> std::sync::MutexGuard<'_, Index> {
+-    index.lock().unwrap_or_else(|p| p.into_inner())
++fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
++    of.lock().unwrap_or_else(|p| p.into_inner())
++}
++
++/// What ended the host while it was made, which is neither kept nor made again: the `quarantine`
++/// file, a line each.
++#[derive(Debug, Default, PartialEq, Eq)]
++struct Quarantine {
++    /// Entries: a line of the entry's name.
++    entries: HashSet<Hash>,
++    /// Libraries, with every entry that names one: `library <key>`.
++    libraries: HashSet<LibraryKey>,
++    /// Libraries one host ended in while other workers were making something else, any of which
++    /// may have ended it: `suspect <key>`. One marked again is quarantined.
++    suspects: HashSet<LibraryKey>,
++}
++
++impl Quarantine {
++    fn read(text: &str) -> Quarantine {
++        let mut q = Quarantine::default();
++        for line in text.lines() {
++            match line.split_once(' ') {
++                None => q.entries.extend(unhex(line)),
++                Some(("library", key)) => q.libraries.extend(unhex(key)),
++                Some(("suspect", key)) => q.suspects.extend(unhex(key)),
++                Some(_) => {}
++            }
++        }
++        q
++    }
++
++    fn text(&self) -> String {
++        let entries = self.entries.iter().map(|h| hex(h) + "\n");
++        let libraries = (self.libraries.iter()).map(|k| format!("library {}\n", hex(k)));
++        let suspects = (self.suspects.iter()).map(|k| format!("suspect {}\n", hex(k)));
++        entries.chain(libraries).chain(suspects).collect()
++    }
++
++    /// Whether entry `hash` of `libraries` is left out.
++    fn holds(&self, hash: &Hash, libraries: &[(u32, LibraryKey)]) -> bool {
++        self.entries.contains(hash) || libraries.iter().any(|(_, k)| self.libraries.contains(k))
++    }
++}
++
++/// The number of the marker named `name`: 0 for `current`, which hosts of one worker wrote, `n`
++/// for `current.<n>`. `None` for any other file, such as a marker's temporary one.
++fn marker_number(name: &str) -> Option<usize> {
++    if name == "current" {
++        return Some(0);
++    }
++    let digits = name.strip_prefix("current.")?;
++    (digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok())?
++}
++
++/// Writes marker `number`: entry `hash` is being made, or for it library `library`.
++fn mark(
++    dir: &Path,
++    number: usize,
++    hash: &Hash,
++    library: Option<&LibraryKey>,
++) -> std::io::Result<()> {
++    let library = library.map_or(String::new(), |key| hex(key) + "\n");
++    let text = hex(hash) + "\n" + &library;
++    write_whole(&dir.join(format!("current.{number}")), text.as_bytes())
++}
++
++/// The quarantine, with what the markers of a host that ended inside a replay name added, and the
++/// number the next replay's markers start at.
++///
++/// An entry marked is quarantined. A library marked is one most entries may name, and the host
++/// may have ended for another worker's create or been ended from outside: it is a suspect, and
++/// only the entry it was being made for is quarantined. Where a host ends in it again it is
++/// quarantined, and with it every entry that names it.
++///
++/// The markers go last, once the quarantine is on the disk and the entries are gone. Where it
++/// cannot be written they stay, for the next start to try again, and this host's markers are
++/// numbered past them.
++fn recover(dir: &Path) -> (Quarantine, usize) {
++    let text = fs::read_to_string(dir.join("quarantine")).unwrap_or_default();
++    let mut quarantine = Quarantine::read(&text);
++    let mut markers = Vec::new();
++    let mut marked = Vec::new();
++    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
++        let Some(number) = file.file_name().to_str().and_then(marker_number) else {
++            continue;
++        };
++        let text = fs::read_to_string(file.path()).unwrap_or_default();
++        let mut lines = text.lines();
++        if let Some(hash) = lines.next().and_then(unhex) {
++            marked.push((hash, lines.next().and_then(unhex)));
++        }
++        markers.push((number, file.path()));
++    }
++    if markers.is_empty() {
++        return (quarantine, 0);
++    }
++    let mut libraries = HashSet::new();
++    for (hash, library) in &marked {
++        match library {
++            Some(key) if quarantine.suspects.remove(key) => {
++                quarantine.libraries.insert(*key);
++                libraries.insert(*key);
++            }
++            Some(key) => {
++                quarantine.suspects.insert(*key);
++                quarantine.entries.insert(*hash);
++            }
++            None => {
++                quarantine.entries.insert(*hash);
++            }
++        }
++    }
++    log::warn!(
++        target: "reims_vgpu::graphics",
++        "precompile: the host ended while {} creates were made ahead: quarantined, with {} \
++         libraries",
++        marked.len(),
++        libraries.len()
++    );
++    if let Err(e) = write_whole(&dir.join("quarantine"), quarantine.text().as_bytes()) {
++        log::warn!(
++            target: "reims_vgpu::graphics",
++            "precompile: the quarantine could not be written, its markers stay: {e}"
++        );
++        let past = markers.iter().map(|(number, _)| number + 1).max();
++        return (quarantine, past.unwrap_or(0));
++    }
++    for (hash, _) in &marked {
++        let _ = fs::remove_file(entry_path(dir, hash));
++    }
++    if !libraries.is_empty() {
++        for hash in names(&dir.join("entries")) {
++            let path = entry_path(dir, &hash);
++            let entry = fs::read(&path).ok().and_then(|b| parse(hash, &b));
++            if entry.is_some_and(|e| quarantine.holds(&hash, &e.libraries)) {
++                let _ = fs::remove_file(path);
++            }
++        }
++        for key in &libraries {
++            let _ = fs::remove_file(dir.join("blobs").join(hex(key)));
++        }
++    }
++    for (_, path) in markers {
++        let _ = fs::remove_file(path);
++    }
++    (quarantine, 0)
+ }
+ 
+ static STORE: OnceLock<Option<Store>> = OnceLock::new();
+@@ -136,24 +311,7 @@ pub(crate) fn on() -> bool {
+ fn open(dir: PathBuf) -> Option<Store> {
+     fs::create_dir_all(dir.join("entries")).ok()?;
+     fs::create_dir_all(dir.join("blobs")).ok()?;
+-    let mut quarantined: HashSet<Hash> = fs::read_to_string(dir.join("quarantine"))
+-        .unwrap_or_default()
+-        .lines()
+-        .filter_map(unhex)
+-        .collect();
+-    // A replay that ended the process inside an entry left its name: never make it again.
+-    if let Some(hash) = fs::read_to_string(dir.join("current"))
+-        .ok()
+-        .as_deref()
+-        .and_then(unhex)
+-    {
+-        quarantined.insert(hash);
+-        let _ = fs::remove_file(entry_path(&dir, &hash));
+-        let list: String = quarantined.iter().map(|h| hex(h) + "\n").collect();
+-        let _ = write_whole(&dir.join("quarantine"), list.as_bytes());
+-        let _ = fs::remove_file(dir.join("current"));
+-        log::warn!(target: "reims_vgpu::graphics", "precompile: entry {} ended the host, quarantined", hex(&hash));
+-    }
++    let (quarantine, first_marker) = recover(&dir);
+     let index = Arc::new(Mutex::new(Index {
+         seen: HashSet::new(),
+         blobs: names(&dir.join("blobs")),
+@@ -167,7 +325,8 @@ fn open(dir: PathBuf) -> Option<Store> {
+     Some(Store {
+         dir,
+         started: Instant::now(),
+-        quarantined,
++        quarantine,
++        first_marker,
+         index,
+         writes,
+     })
+@@ -225,6 +384,9 @@ fn write_all(
+ /// Keeps the bytes of the library made under `key`, once.
+ pub(crate) fn note_library(key: LibraryKey, bytes: &[u8]) {
+     let Some(store) = store() else { return };
++    if store.quarantine.libraries.contains(&key) {
++        return;
++    }
+     if lock(&store.index).blobs.insert(key) {
+         let _ = store.writes.send(Write::Blob(key, bytes.to_vec()));
+     }
+@@ -243,7 +405,7 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
+         bytes.extend_from_slice(key);
+     }
+     let hash: Hash = Sha256::digest(&bytes).into();
+-    if store.quarantined.contains(&hash) {
++    if store.quarantine.holds(&hash, libraries) {
+         return;
+     }
+     if !lock(&store.index).seen.insert(hash) {
+@@ -262,8 +424,8 @@ pub(crate) fn entries() -> Vec<Entry> {
+     };
+     let mut out: Vec<Entry> = names(&store.dir.join("entries"))
+         .into_iter()
+-        .filter(|h| !store.quarantined.contains(h))
+         .filter_map(|h| parse(h, &fs::read(entry_path(&store.dir, &h)).ok()?))
++        .filter(|e| !store.quarantine.holds(&e.hash, &e.libraries))
+         .collect();
+     out.sort_by_key(|e| e.first_seen);
+     out
+@@ -301,14 +463,25 @@ pub(crate) fn blob(key: &LibraryKey) -> Option<Vec<u8>> {
+     fs::read(store()?.dir.join("blobs").join(hex(key))).ok()
+ }
+ 
+-/// Marks `hash` as being made, or nothing (`None`) as being made.
+-pub(crate) fn making(hash: Option<&Hash>) {
+-    let Some(store) = store() else { return };
+-    let path = store.dir.join("current");
+-    let _ = match hash {
+-        Some(hash) => write_whole(&path, hex(hash).as_bytes()),
+-        None => fs::remove_file(path),
+-    };
++/// How many bytes of library `key` are kept.
++pub(crate) fn blob_size(key: &LibraryKey) -> Option<u64> {
++    let path = store()?.dir.join("blobs").join(hex(key));
++    fs::metadata(path).ok().map(|m| m.len())
++}
++
++/// Marks what worker `worker` is making: entry `hash`, or for it library `library`. False where
++/// the marker could not be written, and what would end the host would leave no name: the worker
++/// then makes nothing.
++pub(crate) fn making(worker: usize, hash: &Hash, library: Option<&LibraryKey>) -> bool {
++    store().is_some_and(|s| mark(&s.dir, s.first_marker + worker, hash, library).is_ok())
++}
++
++/// Clears worker `worker`'s marker.
++pub(crate) fn made(worker: usize) {
++    if let Some(store) = store() {
++        let number = store.first_marker + worker;
++        let _ = fs::remove_file(store.dir.join(format!("current.{number}")));
++    }
+ }
+ 
+ pub(crate) fn remove(hash: &Hash) {
+@@ -328,13 +501,228 @@ pub(crate) fn take_request() -> Option<Request> {
+         .map(|_| Request::Force)
+ }
+ 
+-pub(crate) fn progress(state: &str, done: usize, total: usize, skipped: usize) {
++pub(crate) fn progress(state: &str, count: Count, total: usize) {
+     if let Some(store) = store() {
++        let (done, skipped) = (count.done, count.done - count.made);
+         let line = format!("{state} {done} {total} {skipped}\n");
+         let _ = write_whole(&store.dir.join("progress"), line.as_bytes());
+     }
+ }
+ 
++/// How far a replay got.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(crate) struct Count {
++    /// Entries done with.
++    pub(crate) done: usize,
++    /// Those of them made.
++    pub(crate) made: usize,
++}
++
++/// A replay worker's turn.
++pub(crate) enum Turn<C> {
++    /// It makes the next entry, with this.
++    Go(C),
++    /// Not now.
++    Wait,
++    /// The replay ends: its host is gone.
++    End,
++}
++
++/// Makes entries 0 to `total`, each once, on a thread from each of `workers`, and answers how far
++/// it got. A worker takes an entry once `turn` gives it one, and has `make` make it (what `turn`
++/// gave, the worker's number, the entry's), which answers whether it was made.
++///
++/// The calling thread makes none while a worker runs: it calls `tick` every [`POLL`], however
++/// long a compile takes, which says how far the replay is and answers whether to end it. Workers
++/// then take no entry more, and the replay ends with those in hand. Where the system starts none
++/// of `workers`, the calling thread is the worker, and calls `tick` before each entry.
++pub(crate) fn replay<C>(
++    total: usize,
++    workers: impl IntoIterator<Item = std::thread::Builder>,
++    turn: impl Fn() -> Turn<C> + Sync,
++    make: impl Fn(C, usize, usize) -> bool + Sync,
++    mut tick: impl FnMut(Count) -> bool,
++) -> Count {
++    let next = AtomicUsize::new(0);
++    let ended = AtomicBool::new(false);
++    let count = Mutex::new(Count::default());
++    let work = |worker: usize, between: &mut dyn FnMut()| {
++        loop {
++            between();
++            if ended.load(Ordering::Relaxed) || next.load(Ordering::Relaxed) >= total {
++                return;
++            }
++            let with = match turn() {
++                Turn::Go(with) => with,
++                Turn::Wait => {
++                    std::thread::sleep(TURN_WAIT);
++                    continue;
++                }
++                Turn::End => {
++                    ended.store(true, Ordering::Relaxed);
++                    return;
++                }
++            };
++            let at = next.fetch_add(1, Ordering::Relaxed);
++            if at >= total {
++                return;
++            }
++            let made = make(with, worker, at);
++            let mut count = lock(&count);
++            count.done += 1;
++            count.made += usize::from(made);
++        }
++    };
++    let mut between = || {
++        let so_far = *lock(&count);
++        if tick(so_far) {
++            ended.store(true, Ordering::Relaxed);
++        }
++    };
++    std::thread::scope(|scope| {
++        let work = &work;
++        let mut started = Vec::new();
++        for (worker, thread) in workers.into_iter().enumerate() {
++            let run = move || {
++                reims_vgpu_vulkan::pacing::name_this_thread();
++                reims_vgpu_vulkan::os::lower_this_thread();
++                work(worker, &mut || {});
++            };
++            match thread.spawn_scoped(scope, run) {
++                Ok(thread) => started.push(thread),
++                Err(e) => log::warn!(
++                    target: "reims_vgpu::graphics",
++                    "precompile: worker {worker} did not start: {e}"
++                ),
++            }
++        }
++        if started.is_empty() {
++            work(0, &mut between);
++        }
++        while started.iter().any(|t| !t.is_finished()) {
++            between();
++            std::thread::sleep(POLL);
++        }
++    });
++    *lock(&count)
++}
++
++/// A library a replay made, or found among the device's.
++#[derive(Clone, Copy)]
++pub(crate) struct Held {
++    pub(crate) id: u64,
++    pub(crate) bytes: u64,
++    /// The device's resets as it was made: after another, its id names nothing.
++    pub(crate) resets: u64,
++}
++
++/// The libraries of a replay's entries, each made as the first entry that names it comes to be
++/// made, by one worker while others that need it wait. A library is let go of once the last entry
++/// that names it is done with; and those no worker is using hold at most `idle` bytes, the least
++/// recently used let go of first, to be made or found again at their next entry.
++pub(crate) struct Libraries {
++    all: Mutex<HashMap<LibraryKey, Library>>,
++    made: Condvar,
++    idle: u64,
++}
++
++#[derive(Default)]
++struct Library {
++    /// The entries that name it and are not done with.
++    left: usize,
++    /// The workers using it.
++    users: usize,
++    making: bool,
++    held: Option<Held>,
++    /// When it was last let go of by a worker, in the replay's lets-go.
++    used: u64,
++}
++
++impl Libraries {
++    pub(crate) fn new(entries: &[Entry]) -> Libraries {
++        Libraries::of(entries.iter().map(Entry::keys), IDLE_LIBRARY_BYTES)
++    }
++
++    fn of(entries: impl Iterator<Item = Vec<LibraryKey>>, idle: u64) -> Libraries {
++        let mut all: HashMap<LibraryKey, Library> = HashMap::new();
++        for key in entries.flatten() {
++            all.entry(key).or_default().left += 1;
++        }
++        Libraries {
++            all: Mutex::new(all),
++            made: Condvar::new(),
++            idle,
++        }
++    }
++
++    /// The id of library `key`, made by `make` where none made since the device's reset `resets`
++    /// is held; `make`'s refusal where it makes none. In use until [`Self::let_go`].
++    pub(crate) fn take<E>(
++        &self,
++        key: &LibraryKey,
++        resets: u64,
++        make: impl FnOnce() -> Result<Held, E>,
++    ) -> Result<u64, E> {
++        let mut all = lock(&self.all);
++        loop {
++            let library = all.entry(*key).or_default();
++            if let Some(held) = library.held.filter(|h| h.resets == resets) {
++                library.users += 1;
++                return Ok(held.id);
++            }
++            if !library.making {
++                library.making = true;
++                break;
++            }
++            all = self.made.wait(all).unwrap_or_else(|p| p.into_inner());
++        }
++        drop(all);
++        let made = make();
++        let mut all = lock(&self.all);
++        let library = all.entry(*key).or_default();
++        library.making = false;
++        self.made.notify_all();
++        let held = made?;
++        library.held = Some(held);
++        library.users += 1;
++        Ok(held.id)
++    }
++
++    /// An entry of libraries `keys` is done with, the first `taken` of which it took: the ids of
++    /// the libraries to let go of.
++    pub(crate) fn let_go(&self, keys: &[LibraryKey], taken: usize) -> Vec<u64> {
++        let mut all = lock(&self.all);
++        let now = all.values().map(|l| l.used).max().unwrap_or(0) + 1;
++        let mut gone = Vec::new();
++        for (n, key) in keys.iter().enumerate() {
++            let library = all.entry(*key).or_default();
++            library.left = library.left.saturating_sub(1);
++            if n < taken {
++                library.users -= 1;
++                library.used = now;
++            }
++            if library.left == 0 {
++                gone.extend(library.held.take());
++            }
++        }
++        loop {
++            let idle = || {
++                (all.iter())
++                    .filter(|(_, l)| l.users == 0)
++                    .filter_map(|(key, l)| Some((l.used, *key, l.held?.bytes)))
++            };
++            if idle().map(|(_, _, bytes)| bytes).sum::<u64>() <= self.idle {
++                break;
++            }
++            let Some((_, oldest, _)) = idle().min() else {
++                break;
++            };
++            gone.extend(all.get_mut(&oldest).and_then(|l| l.held.take()));
++        }
++        gone.into_iter().map(|held| held.id).collect()
++    }
++}
++
+ /// Asks the writer to prune, after what it has queued.
+ pub(crate) fn prune_now() {
+     if let Some(store) = store() {
+@@ -456,8 +844,12 @@ fn names(dir: &Path) -> HashSet<Hash> {
+         .collect()
+ }
+ 
++/// Writes `path` whole or not at all, through a temporary file of its own: `path`'s name with
++/// this process's after it, so two files that differ only past a dot (`current.0` and
++/// `current.1`) can be written at once.
+ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
++    let mut tmp = path.as_os_str().to_owned();
++    tmp.push(format!(".tmp{}", std::process::id()));
+     fs::write(&tmp, bytes)?;
+     fs::rename(&tmp, path)
+ }
+@@ -703,4 +1095,253 @@ mod tests {
+     fn the_replay_context_is_the_last_one() {
+         assert_eq!(CONTEXT, 0x00ff_ffff);
+     }
++
++    /// Three workers' markers written at once, over and over, each through the real writer.
++    #[test]
++    fn markers_written_at_once_each_hold_their_own_workers_entry() {
++        let dir = scratch("markers");
++        std::thread::scope(|scope| {
++            for worker in 0..3usize {
++                let dir = &dir;
++                scope.spawn(move || {
++                    for n in 0u8..200 {
++                        let hash = [n ^ (worker as u8) << 6; 32];
++                        mark(dir, worker, &hash, None).expect("the marker is written");
++                        let path = dir.join(format!("current.{worker}"));
++                        assert_eq!(fs::read_to_string(path).unwrap(), hex(&hash) + "\n");
++                    }
++                });
++            }
++        });
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    /// Keeps an entry of `form` over the libraries `keys` in `dir`, with their bytes: its name.
++    fn kept(dir: &Path, form: u8, keys: &[u8]) -> Hash {
++        let libraries: Vec<_> = (keys.iter().zip(0u32..))
++            .map(|(k, at)| (24 + 8 * at, [*k; 32]))
++            .collect();
++        let (hash, bytes) = entry_bytes(&[form; 40], &libraries);
++        fs::write(entry_path(dir, &hash), bytes).unwrap();
++        for (_, key) in &libraries {
++            fs::write(dir.join("blobs").join(hex(key)), [0; 8]).unwrap();
++        }
++        hash
++    }
++
++    #[test]
++    fn a_host_that_ended_in_entries_quarantines_each_and_takes_only_markers_for_markers() {
++        let dir = scratch("recover");
++        let [old, a, b, c] = [1, 2, 3, 4].map(|form| kept(&dir, form, &[7]));
++        fs::write(dir.join("current"), hex(&old)).unwrap();
++        mark(&dir, 0, &a, None).unwrap();
++        mark(&dir, 12, &b, None).unwrap();
++        // What a write cut short left, and names no worker writes.
++        for name in ["current.0.tmp77", "current.tmp77", "current.", "current.x"] {
++            fs::write(dir.join(name), hex(&c)).unwrap();
++        }
++        let (quarantine, first) = recover(&dir);
++        assert_eq!(quarantine.entries, HashSet::from([old, a, b]));
++        assert_eq!(first, 0);
++        assert_eq!(names(&dir.join("entries")), HashSet::from([c]));
++        for gone in ["current", "current.0", "current.12"] {
++            assert!(!dir.join(gone).exists(), "{gone}");
++        }
++        assert_eq!(recover(&dir), (quarantine, 0));
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_library_that_ended_the_host_twice_takes_every_entry_that_names_it() {
++        let dir = scratch("library");
++        let [a, b, c, other] =
++            [(1, 7), (2, 7), (3, 7), (4, 8)].map(|(form, key)| kept(&dir, form, &[key]));
++        // Once may be an end from outside: the entries that share the library stay.
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.entries, HashSet::from([a]));
++        assert!(quarantine.libraries.is_empty());
++        assert_eq!(names(&dir.join("entries")), HashSet::from([b, c, other]));
++        mark(&dir, 0, &b, Some(&[7; 32])).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.libraries, HashSet::from([[7; 32]]));
++        assert!(quarantine.holds(&c, &[(24, [7; 32])]));
++        assert!(!quarantine.holds(&other, &[(24, [8; 32])]));
++        assert_eq!(names(&dir.join("entries")), HashSet::from([other]));
++        assert_eq!(names(&dir.join("blobs")), HashSet::from([[8; 32]]));
++        assert_eq!(recover(&dir).0, quarantine);
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    /// A library beside another worker's create may be there by chance: it goes the second time.
++    #[test]
++    fn a_library_marked_beside_others_is_quarantined_where_the_host_ends_in_it_again() {
++        let dir = scratch("suspect");
++        let [a, b, c, d] = [1, 2, 3, 4].map(|form| kept(&dir, form, &[7]));
++        mark(&dir, 0, &a, Some(&[7; 32])).unwrap();
++        mark(&dir, 1, &b, None).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.entries, HashSet::from([a, b]));
++        assert!(quarantine.libraries.is_empty());
++        assert_eq!(names(&dir.join("entries")), HashSet::from([c, d]));
++        mark(&dir, 0, &c, Some(&[7; 32])).unwrap();
++        mark(&dir, 1, &[9; 32], None).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.libraries, HashSet::from([[7; 32]]));
++        assert!(quarantine.suspects.is_empty());
++        assert!(names(&dir.join("entries")).is_empty());
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn markers_stay_where_the_quarantine_cannot_be_written() {
++        let dir = scratch("unwritten");
++        let [a, b] = [1, 2].map(|form| kept(&dir, form, &[7]));
++        mark(&dir, 0, &a, None).unwrap();
++        mark(&dir, 2, &b, None).unwrap();
++        // No file can be renamed over a directory.
++        fs::create_dir(dir.join("quarantine")).unwrap();
++        let (quarantine, first) = recover(&dir);
++        // Left out all the same, and this host's markers leave those alone.
++        assert_eq!(quarantine.entries, HashSet::from([a, b]));
++        assert_eq!(first, 3);
++        assert!(dir.join("current.0").exists() && dir.join("current.2").exists());
++        fs::remove_dir(dir.join("quarantine")).unwrap();
++        assert_eq!(recover(&dir), (quarantine, 0));
++        assert!(!dir.join("current.0").exists() && !dir.join("current.2").exists());
++        assert!(names(&dir.join("entries")).is_empty());
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    fn threads(n: usize) -> impl Iterator<Item = std::thread::Builder> {
++        (0..n).map(|_| std::thread::Builder::new())
++    }
++
++    #[test]
++    fn a_replay_makes_each_entry_once() {
++        let made = Mutex::new(Vec::new());
++        let make = |(), _: usize, at: usize| {
++            lock(&made).push(at);
++            at % 4 != 0
++        };
++        let count = replay(100, threads(3), || Turn::Go(()), make, |_| false);
++        assert_eq!(
++            count,
++            Count {
++                done: 100,
++                made: 75
++            }
++        );
++        let mut made = made.into_inner().unwrap();
++        made.sort_unstable();
++        assert!(made.into_iter().eq(0..100));
++    }
++
++    /// Every worker but one goes on while that one's compile, the first entry's, does not end. The
++    /// stop is read, and how far the replay is said, meanwhile; and no entry begins after it.
++    #[test]
++    fn a_stop_is_taken_while_a_worker_s_compile_does_not_end() {
++        let (held, stopped) = ((Mutex::new(true), Condvar::new()), AtomicBool::new(false));
++        let after = AtomicUsize::new(0);
++        let make = |(), _: usize, at: usize| {
++            if at == 0 {
++                let open = held
++                    .1
++                    .wait_timeout_while(lock(&held.0), Duration::from_secs(20), |h| *h);
++                assert!(
++                    !open.unwrap().1.timed_out(),
++                    "the replay waited for the compile"
++                );
++            } else if stopped.load(Ordering::SeqCst) {
++                after.fetch_add(1, Ordering::SeqCst);
++            }
++            std::thread::sleep(Duration::from_millis(1));
++            true
++        };
++        let mut ticks = 0;
++        let tick = |count: Count| {
++            ticks += 1;
++            // Said to be under way with the first entry in hand; stopped at the third, which the
++            // fourth comes after; then let go.
++            if ticks == 3 {
++                assert!(count.done > 0);
++            }
++            if ticks == 4 {
++                stopped.store(true, Ordering::SeqCst);
++            }
++            if ticks == 6 {
++                *lock(&held.0) = false;
++                held.1.notify_all();
++            }
++            ticks >= 3
++        };
++        let count = replay(20_000, threads(3), || Turn::Go(()), make, tick);
++        assert!(count.done < 20_000);
++        // At most the one entry each of the two others had just taken.
++        assert!(after.load(Ordering::SeqCst) <= 2);
++    }
++
++    #[test]
++    fn a_replay_no_thread_starts_for_runs_on_its_own_thread() {
++        let own = std::thread::current().id();
++        // More stack than there is address space.
++        let refused = || (0..3).map(|_| std::thread::Builder::new().stack_size(1 << 60));
++        let make = |(), _: usize, _: usize| {
++            assert_eq!(std::thread::current().id(), own);
++            true
++        };
++        let count = replay(5, refused(), || Turn::Go(()), make, |_| false);
++        assert_eq!(count, Count { done: 5, made: 5 });
++        let count = replay(5, refused(), || Turn::Go(()), make, |count| count.done == 2);
++        assert_eq!(count, Count { done: 2, made: 2 });
++    }
++
++    #[test]
++    fn a_library_is_made_once_for_the_workers_that_need_it_and_goes_with_its_last_entry() {
++        let key = [7; 32];
++        let libraries = Libraries::of((0..3).map(|_| vec![key]), 1 << 20);
++        let makes = AtomicUsize::new(0);
++        let make = || {
++            makes.fetch_add(1, Ordering::SeqCst);
++            std::thread::sleep(Duration::from_millis(20));
++            let (id, bytes, resets) = (5, 100, 0);
++            Ok::<_, ()>(Held { id, bytes, resets })
++        };
++        std::thread::scope(|scope| {
++            for _ in 0..2 {
++                scope.spawn(|| assert_eq!(libraries.take(&key, 0, make), Ok(5)));
++            }
++        });
++        assert_eq!(makes.load(Ordering::SeqCst), 1);
++        assert!(libraries.let_go(&[key], 1).is_empty());
++        assert!(libraries.let_go(&[key], 1).is_empty());
++        assert_eq!(libraries.take(&key, 0, make), Ok(5));
++        assert_eq!(libraries.let_go(&[key], 1), [5]);
++        assert_eq!(makes.load(Ordering::SeqCst), 1);
++    }
++
++    #[test]
++    fn idle_libraries_stay_within_their_bytes_and_a_reset_forgets_them() {
++        let [a, b, c] = [[1; 32], [2; 32], [3; 32]];
++        let libraries = Libraries::of([vec![a, b, c], vec![a, b, c]].into_iter(), 250);
++        let held = |id, resets| {
++            let bytes = 100;
++            move || Ok::<_, ()>(Held { id, bytes, resets })
++        };
++        for (key, id) in [(a, 1), (b, 2), (c, 3)] {
++            assert_eq!(libraries.take(&key, 0, held(id, 0)), Ok(id));
++        }
++        // All three idle: one more than fit. An entry left names each of them still.
++        assert_eq!(libraries.let_go(&[a, b, c], 3).len(), 1);
++        // After a reset their ids name nothing: each is made anew.
++        for (key, id) in [(a, 4), (b, 5), (c, 6)] {
++            assert_eq!(libraries.take(&key, 1, held(id, 1)), Ok(id));
++        }
++        // One refused leaves the next that needs it to try.
++        let other = Libraries::of([vec![a], vec![a]].into_iter(), 250);
++        assert_eq!(other.take(&a, 0, || Err(())), Err(()));
++        assert!(other.let_go(&[a], 0).is_empty());
++        assert_eq!(other.take(&a, 0, held(7, 0)), Ok(7));
++        assert_eq!(other.let_go(&[a], 1), [7]);
++    }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index ebb87fd54031d89f1b53cece25962a2044dee928..942bc66c5e61bc7f72bb810ba5dd37d3a4f1ac1e 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -4024,6 +4024,89 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
+     bytes
+ }
+ 
++/// The precompile replay on a device of its own, over the directory a first device's guest left:
++/// its library is made with a marker of it on the disk, and once for both creates that name it;
++/// each create is made; and nothing of the replay's stays, the markers and the library's hold
++/// included. In a child, as the directory is the process's.
++#[test]
++fn a_replay_marks_the_library_it_makes_and_leaves_nothing() {
++    const CHILD: &str = "RVG_PRECOMPILE_REPLAY_CHILD";
++    let Some(dir) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
++        let dir = std::env::temp_dir().join(format!("rvg-replay-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        let out = std::process::Command::new(std::env::current_exe().unwrap())
++            .args([
++                "--exact",
++                "graphics::tests::a_replay_marks_the_library_it_makes_and_leaves_nothing",
++                "--test-threads=1",
++            ])
++            .env(CHILD, &dir)
++            .env(precompile::ENV_VAR, &dir)
++            .output()
++            .unwrap();
++        let _ = std::fs::remove_dir_all(&dir);
++        let stdout = String::from_utf8_lossy(&out.stdout);
++        assert!(
++            out.status.success() && stdout.contains(" 1 passed"),
++            "{stdout}{}",
++            String::from_utf8_lossy(&out.stderr)
++        );
++        return;
++    };
++    let files = |sub: &str| -> Vec<String> {
++        (std::fs::read_dir(dir.join(sub)).unwrap())
++            .map(|f| f.unwrap().file_name().into_string().unwrap())
++            .collect()
++    };
++    let raised = Arc::new(AtomicU32::new(0));
++    let (bytes, key) = keyed_metallib();
++    {
++        let (device, _platform) = headless_on(&raised);
++        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++        let mut guest = Guest::new(&device);
++        let create = keyed_library_create(obj(1, 10), &bytes, Some(key));
++        assert_eq!(answered(&device, &mut guest, create), RGFX_STATUS_OK);
++        guest.send(&device, render_pipeline_create(obj(1, 11), obj(1, 10)));
++        expect_reflection(&mut guest, obj(1, 11), RGFX_PIPELINE_OK);
++        guest.send(&device, compute_pipeline_create(obj(1, 12), obj(1, 10)));
++        expect_reflection(&mut guest, obj(1, 12), RGFX_PIPELINE_OK);
++        assert!(eventually(|| files("entries").len() == 2));
++    }
++    let (_device, platform) = headless_on(&raised);
++    let making = HeldCall::new();
++    platform.faults().at(
++        "MTLDevice",
++        "newLibraryWithData:error:",
++        0,
++        Fault::Hold(making.clone()),
++    );
++    std::fs::write(dir.join("force"), []).unwrap();
++    assert!(
++        making.reached(Duration::from_secs(60)),
++        "the replay made no library"
++    );
++    let markers: Vec<String> = (files("").into_iter())
++        .filter(|name| name.starts_with("current"))
++        .collect();
++    let [marker] = &markers[..] else {
++        panic!("one worker makes the library: {markers:?}");
++    };
++    let marker = std::fs::read_to_string(dir.join(marker)).unwrap();
++    let lines: Vec<&str> = marker.lines().collect();
++    assert!(files("entries").iter().any(|name| name == lines[0]));
++    assert!(files("blobs").iter().any(|name| name == lines[1]));
++    making.open();
++    let progress = || std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
++    assert!(
++        eventually(|| progress() == "done 2 2 0\n"),
++        "{}",
++        progress()
++    );
++    assert_eq!(library_makes(&platform), 1);
++    assert!(files("").iter().all(|name| !name.starts_with("current")));
++    assert_eq!(files("entries").len(), 2);
++}
++
+ /// A `COMMAND_BUFFER` `cb_obj_id` on queue `queue_obj_id` whose one compute encoder sets compute
+ /// pipeline `pipeline`.
+ fn compute_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64) -> Vec<u8> {

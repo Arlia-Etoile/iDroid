@@ -1,0 +1,568 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:00:01 +0000
+Subject: [PATCH] Name the nil texture slots a command buffer read
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Keep the first four texture slots a command buffer's draws and dispatches read with nothing bound, by pipeline state, function and slot, in the record a device loss prints. The shader reads such a slot through a null descriptor, which one driver may fetch from address zero. The slots are looked up again only where a draw had an unbound one, so other draws gain a flag test.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |   4 +-
+ crates/metal2vulkan-runtime/src/command.rs    |   8 +-
+ crates/metal2vulkan-runtime/src/encoder.rs    |  28 +++-
+ crates/metal2vulkan-runtime/src/fault.rs      | 125 ++++++++++++++++++
+ crates/metal2vulkan-runtime/src/lib.rs        |   4 +-
+ .../src/render_encoder.rs                     |  25 +++-
+ .../metal2vulkan-runtime/src/tests/fault.rs   |  54 +++++++-
+ .../src/tests/nil_slots.rs                    |  16 ++-
+ 8 files changed, 246 insertions(+), 18 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index e2417d2b36dfd6497bcb0e68b67f60f5a0d052c1..a345bceb7a5518f84433bdc2ce32b506a6b73998 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -9492,7 +9492,9 @@ had retired (its line says "completed", "ended" with the `CommandBufferError` it
+ "ended DeviceLost { in_flight: true }", or "not retired"; `RecentCommandBuffer::retired` and
+ `::error`), how many pipeline states its encoders set, and the first 4 states and the last 4 after
+ them, each by its kind and the tag the consumer gave the state (`ComputePipelineState::set_tag`,
+-`RenderPipelineState::set_tag`). A tag changes no behaviour; it is only reported, and read back by
++`RenderPipelineState::set_tag`). It names too the first 4 texture slots its draws and dispatches
++read with no texture bound (`RecentCommandBuffer::nil_textures`), each once, by the state, the
++function and the slot; a nil texture an argument buffer holds is not known to the runtime. A tag changes no behaviour; it is only reported, and read back by
+ each type's `tag()`. Setting the state an encoder already has is not counted. The record is fixed
+ memory: an encoder's state set writes a word and a count into its command buffer, with no lock; a
+ commit writes its command buffer into one of its queue's 8 slots under the work lock it already
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 672ebce06408d7dcee4bfd78de1f68dd1731ae28..fa1f4ffa070ba14483ca5f3d6a49248f0760c3c7 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -10,7 +10,7 @@ use crate::counters::{Metric, Stage, Tally};
+ use crate::device::{lock, Core, Device};
+ use crate::error::{Error, Refusal};
+ use crate::event::{Event, EventInner};
+-use crate::fault::{Binds, DeviceFault};
++use crate::fault::{Binds, BoundFunction, DeviceFault};
+ use crate::fence::Fences;
+ use crate::handed::{HandedList, Noted, Taken};
+ use crate::hazard::{Access, Hazards};
+@@ -1442,6 +1442,12 @@ impl CommandBuffer {
+         self.inner.binds.set(tag, render);
+     }
+ 
++    /// Its open encoder's draw or dispatch of the pipeline state tagged `tag` read texture slot
++    /// `slot` of its `function`, where no texture is bound (`crate::fault::Binds`).
++    pub(crate) fn read_nil_texture(&self, tag: u64, function: BoundFunction, slot: u32) {
++        self.inner.binds.nil(tag, function, slot);
++    }
++
+     /// Whether the command buffer is `queue`'s.
+     pub(crate) fn is_of(&self, queue: &QueueInner) -> bool {
+         self.inner.queue.is(queue)
+diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
+index f5f2fbe3ebd303eb30ca1e2e4bf1e412e59f5ee3..a6e0ed9686f9dad51ec540cf265c025434fbcfde 100644
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -10,6 +10,7 @@ use crate::device::Core;
+ use crate::error::{
+     ChromaPairsGap, Error, Gap, Limit, PartialThreadgroupsSite, Refusal, StageInKind, TwoPlaneGap,
+ };
++use crate::fault::BoundFunction;
+ use crate::fence::Fence;
+ use crate::floor;
+ use crate::function_table::VisibleFunctionTable;
+@@ -1814,6 +1815,7 @@ impl ComputeCommandEncoder {
+         let ids = &state.numbered.ids;
+         // Where a slot's set-0 descriptor starts (`view`).
+         let align = Bases::of(core);
++        let mut nil_texture = false;
+         let recorded = match (direct, grid) {
+             (Some((threads, groups, ragged)), _) => {
+                 // A count past the device's limit on an axis is split, and so is one whose slots
+@@ -1847,7 +1849,7 @@ impl ComputeCommandEncoder {
+                             let bound = (&self.slots[..], &self.textures[..], &self.samplers[..]);
+                             let address = arena.map_or(0, |(address, _)| address);
+                             let regions = (&region, self.stage_in_region.as_ref(), address);
+-                            self.parameters.fill(
++                            nil_texture |= self.parameters.fill(
+                                 kernel,
+                                 (bound, self.facts.nil, align, self.facts.rows),
+                                 ids,
+@@ -1885,7 +1887,7 @@ impl ComputeCommandEncoder {
+                 let bound = (&self.slots[..], &self.textures[..], &self.samplers[..]);
+                 let regions = (&region, self.stage_in_region.as_ref(), 0);
+                 let facts = (bound, self.facts.nil, align, self.facts.rows);
+-                self.parameters.fill(kernel, facts, ids, regions);
++                nil_texture = self.parameters.fill(kernel, facts, ids, regions);
+                 recording(&mut self.building).record_dispatch(
+                     core,
+                     (vk_pipeline, interface.planes),
+@@ -1895,6 +1897,16 @@ impl ComputeCommandEncoder {
+             }
+             (None, Grid::Direct(_)) => return Ok(()),
+         };
++        if nil_texture {
++            let tag = state.tag.load(Relaxed);
++            for field in &interface.fields {
++                if let FieldValue::TextureId(slot) = field.value {
++                    if !matches!(self.textures.get(slot as usize), Some(Some(_))) {
++                        (self.command_buffer).read_nil_texture(tag, BoundFunction::Kernel, slot);
++                    }
++                }
++            }
++        }
+         if recorded.is_ok() && self.serial && interface.writes_unbound {
+             // A write through an address outside its resources conflicts with everything after
+             // it: the barrier is owed once the dispatch is recorded, to the next command.
+@@ -2292,7 +2304,8 @@ impl Parameters {
+     /// The block's address is written by [`Building::record_dispatch`] once the block is in the
+     /// ring. A buffer argument bound to nothing takes `nil`, the nil buffer's address, and bounds
+     /// of 0 and 0; the zero range's address is `zero`. The texture slots of `rows` push their
+-    /// textures' rows' words ([`FieldValue::TextureRows`]).
++    /// textures' rows' words ([`FieldValue::TextureRows`]). Answers whether a texture slot of the
++    /// kernel has no texture bound.
+     ///
+     /// Every buffer address is a multiple of the alignment the module takes it to have, which the
+     /// dispatch checked first ([`check_alignments`], which gave `nil`).
+@@ -2302,7 +2315,7 @@ impl Parameters {
+         (bound, (nil, zero), align, rows): (Bound<'_>, (u64, u64), Bases, u128),
+         sampler_ids: &[u32],
+         (region, stage_in, arena): (&[u8; 32], Option<&[u8; 32]>, u64),
+-    ) {
++    ) -> bool {
+         let (slots, textures, samplers) = bound;
+         let interface: &Interface = &kernel.interface;
+         self.push.clear();
+@@ -2310,6 +2323,7 @@ impl Parameters {
+             .resize(interface.push_len.next_multiple_of(4) as usize, 0);
+         self.block.clear();
+         self.block.resize(interface.block_len as usize, 0);
++        let mut nil_texture = false;
+         self.views.clear();
+         self.views.extend(
+             (interface.views.iter()).map(|&(slot, uniform)| view(slots, slot, align, uniform).0),
+@@ -2352,7 +2366,10 @@ impl Parameters {
+                 FieldValue::TextureId(slot) => {
+                     let id = match textures.get(slot as usize) {
+                         Some(Some(texture)) => texture.gpu_resource_id().to_bits(),
+-                        _ => 0,
++                        _ => {
++                            nil_texture = true;
++                            0
++                        }
+                     };
+                     bytes[at..at + 8].copy_from_slice(&id.to_le_bytes());
+                 }
+@@ -2443,6 +2460,7 @@ impl Parameters {
+             }
+         }
+         self.block_address = (interface.block_len > 0).then_some(interface.block_address);
++        nil_texture
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/fault.rs b/crates/metal2vulkan-runtime/src/fault.rs
+index b1d547878f45fed113fe1c4057f7dbe9e4ef4380..31bcd6d351b0d0178d8d792071f9c71a61bd17d0 100644
+--- a/crates/metal2vulkan-runtime/src/fault.rs
++++ b/crates/metal2vulkan-runtime/src/fault.rs
+@@ -33,6 +33,10 @@ pub(crate) const RECENT: usize = 8;
+ /// first, and this many last after them.
+ pub(crate) const BINDS_KEPT: usize = 4;
+ 
++/// The nil texture slots a command buffer keeps of those its draws and dispatches read
++/// ([`Binds`]): this many first.
++pub(crate) const NILS_KEPT: usize = 4;
++
+ /// The changes of who holds a texture index a device keeps for its loss's timing
+ /// ([`IndexTrail`]), the oldest dropped first.
+ pub(crate) const INDICES: usize = 256;
+@@ -108,6 +112,11 @@ pub struct RecentCommandBuffer {
+     /// The last states set after those, at most 4, in their order: as many as were set past the
+     /// first 4, up to 4.
+     pub last: Vec<BoundState>,
++    /// The first texture slots, at most 4, a function its draws or dispatches ran declares and the
++    /// encoder had no texture bound at, each once: Metal's nil texture, which the shader reads
++    /// through a null descriptor. A nil texture reached through an argument buffer is not known
++    /// to the runtime, and is not among them.
++    pub nil_textures: Vec<NilTexture>,
+     /// The host time the report was read ([`host_time`](crate::host_time)), which its `Display`
+     /// counts the commit's age back from.
+     pub at: u64,
+@@ -352,6 +361,68 @@ impl fmt::Display for BoundState {
+     }
+ }
+ 
++/// A texture slot of a function that a draw or a dispatch read with no texture bound at it
++/// ([`RecentCommandBuffer::nil_textures`]).
++///
++/// No Metal counterpart.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct NilTexture {
++    /// The pipeline state the draw or dispatch ran.
++    pub state: BoundState,
++    /// The function that declares the slot.
++    pub function: BoundFunction,
++    /// The slot, `[[texture(slot)]]`.
++    pub slot: u32,
++}
++
++/// Which function of a pipeline state declares a slot ([`NilTexture`]).
++///
++/// No Metal counterpart.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum BoundFunction {
++    /// A vertex function, a tessellation one among them.
++    Vertex,
++    /// A fragment function.
++    Fragment,
++    /// An object function.
++    Object,
++    /// A mesh function.
++    Mesh,
++    /// A kernel.
++    Kernel,
++}
++
++impl BoundFunction {
++    /// Every one, each at the place its word keeps it by ([`Binds::nil`]): the first four at their
++    /// indices in a draw's tables (`crate::render::VERTEX` and the three after it).
++    const ALL: [BoundFunction; 5] = [
++        BoundFunction::Vertex,
++        BoundFunction::Fragment,
++        BoundFunction::Object,
++        BoundFunction::Mesh,
++        BoundFunction::Kernel,
++    ];
++
++    /// The function whose slots table `table` of a draw binds.
++    pub(crate) fn of_table(table: usize) -> BoundFunction {
++        BoundFunction::ALL[table]
++    }
++}
++
++/// "render 0x45 fragment texture 3".
++impl fmt::Display for NilTexture {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let function = match self.function {
++            BoundFunction::Vertex => "vertex",
++            BoundFunction::Fragment => "fragment",
++            BoundFunction::Object => "object",
++            BoundFunction::Mesh => "mesh",
++            BoundFunction::Kernel => "kernel",
++        };
++        write!(f, "{} {function} texture {}", self.state, self.slot)
++    }
++}
++
+ /// How it retired: "completed", "ended" with its error by its `Debug`, or "not retired".
+ impl fmt::Display for RecentCommandBuffer {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+@@ -375,6 +446,12 @@ impl fmt::Display for RecentCommandBuffer {
+                 }
+             }
+         }
++        for (n, nil) in self.nil_textures.iter().enumerate() {
++            match n {
++                0 => write!(f, "; nil textures {nil}")?,
++                _ => write!(f, ", {nil}")?,
++            }
++        }
+         Ok(())
+     }
+ }
+@@ -393,8 +470,17 @@ pub(crate) struct Binds {
+     first: [AtomicU64; BINDS_KEPT],
+     /// The states set past the first [`BINDS_KEPT`], the `n`-th of them at `n % BINDS_KEPT`.
+     last: [AtomicU64; BINDS_KEPT],
++    /// The first nil texture slots read ([`Binds::nil`]).
++    nils: Nils,
+ }
+ 
++/// Nil texture slots, each once, the empty words last: the state's tag, and a word of bit 63 set,
++/// the function's place in [`BoundFunction::ALL`] from bit 32, and the slot below.
++type Nils = [[AtomicU64; 2]; NILS_KEPT];
++
++/// The bit set in a [`Nils`] word that holds a slot.
++const NIL_HELD: u64 = 1 << 63;
++
+ /// The bits of [`Binds::head`] below its count.
+ const KINDS: u32 = 2 * BINDS_KEPT as u32;
+ 
+@@ -417,6 +503,23 @@ impl Binds {
+             Relaxed,
+         );
+     }
++
++    /// A draw or a dispatch of the state tagged `tag` read texture slot `slot` of its `function`,
++    /// where no texture is bound.
++    pub(crate) fn nil(&self, tag: u64, function: BoundFunction, slot: u32) {
++        let word = NIL_HELD | (function as u64) << 32 | u64::from(slot);
++        for [of, held] in &self.nils {
++            match held.load(Relaxed) {
++                0 => {
++                    of.store(tag, Relaxed);
++                    held.store(word, Relaxed);
++                    return;
++                }
++                at if at == word && of.load(Relaxed) == tag => return,
++                _ => {}
++            }
++        }
++    }
+ }
+ 
+ /// A queue's last [`RECENT`] command buffers committed, each as its commit wrote it into a slot,
+@@ -443,6 +546,7 @@ struct Slot {
+     render: AtomicU64,
+     first: [AtomicU64; BINDS_KEPT],
+     last: [AtomicU64; BINDS_KEPT],
++    nils: Nils,
+     /// The mark of the last command buffer of this slot that retired, shifted left by
+     /// [`ERROR_BITS`], with the code of the error it ended with below ([`code`]): this one's,
+     /// once it has. A queue's command buffers retire in its order, so an earlier one's never comes
+@@ -498,6 +602,11 @@ impl Recent {
+         {
+             word.store(from.load(Relaxed), Relaxed);
+         }
++        for (words, from) in slot.nils.iter().zip(&binds.nils) {
++            for (word, from) in words.iter().zip(from) {
++                word.store(from.load(Relaxed), Relaxed);
++            }
++        }
+         mark
+     }
+ 
+@@ -536,6 +645,21 @@ impl Recent {
+             let last = (past.saturating_sub(kept)..past)
+                 .map(|n| state(&slot.last, BINDS_KEPT, (n % kept) as usize))
+                 .collect();
++            let nil_textures = (slot.nils.iter())
++                .map(|[tag, word]| (tag.load(Relaxed), word.load(Relaxed)))
++                .take_while(|&(_, word)| word != 0)
++                .map(|(tag, word)| {
++                    let function = BoundFunction::ALL[(word >> 32 & 0xff) as usize];
++                    NilTexture {
++                        state: match function {
++                            BoundFunction::Kernel => BoundState::Compute(tag),
++                            _ => BoundState::Render(tag),
++                        },
++                        function,
++                        slot: word as u32,
++                    }
++                })
++                .collect();
+             let word = slot.retired.load(Relaxed);
+             let retired = word >> ERROR_BITS == mark;
+             let cb = RecentCommandBuffer {
+@@ -547,6 +671,7 @@ impl Recent {
+                 binds,
+                 first,
+                 last,
++                nil_textures,
+                 at,
+             };
+             into.push((mark, cb));
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index b5456fbab7115cacd8c128ae520cd28775ff2577..2e4dd137d57b9968e5cb5b7225073f35aa779d14 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -109,8 +109,8 @@ pub use event::{Event, SharedEvent};
+ pub use export::{Export, ExportHandle};
+ pub use extension::{ConsumerFeature, DeviceExtension};
+ pub use fault::{
+-    BoundState, DeviceFault, FaultAddress, FaultPlace, FaultRange, IndexChange, IndexChangeKind,
+-    LossTiming, RangeFreed, RangeKind, RecentCommandBuffer,
++    BoundFunction, BoundState, DeviceFault, FaultAddress, FaultPlace, FaultRange, IndexChange,
++    IndexChangeKind, LossTiming, NilTexture, RangeFreed, RangeKind, RecentCommandBuffer,
+ };
+ pub use fence::Fence;
+ pub use function_table::{VisibleFunctionTable, VisibleFunctionTableDescriptor};
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index f32dafe2c20b9a1a795cdcefd84edd1a652623c8..fe78a20e998427ffa18ebc775ee19a0a072bb507 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -147,6 +147,7 @@ use crate::error::{
+     AttachmentReadCause, ChromaPairsGap, DrawKind, Error, Gap, IndirectCommandsKind, Limit,
+     Refusal, RenderPassKind, TwoPlaneGap,
+ };
++use crate::fault::BoundFunction;
+ use crate::fence::Fence;
+ use crate::hazard::Access;
+ use crate::indirect::{IndirectCommandBuffer, UNCHECKED_BOUNDS};
+@@ -5444,7 +5445,7 @@ impl RenderCommandEncoder {
+                     zfar: far,
+                     ..
+                 } = self.viewports[0];
+-                fill_push(
++                let nil_texture = fill_push(
+                     (&mut self.push, &mut self.blocks),
+                     (
+                         &self.tables,
+@@ -5460,6 +5461,17 @@ impl RenderCommandEncoder {
+                     (&self.moved, &self.shadow_slots, &self.in_place, &self.pass),
+                     state,
+                 );
++                if nil_texture {
++                    let tag = state.inner.tag.load(Relaxed);
++                    for &(_, table, value) in &state.inner.compiled.draws.fields {
++                        if let FieldValue::TextureId(slot) = value {
++                            if self.tables[table].texture(slot).is_none() {
++                                let function = BoundFunction::of_table(table);
++                                (self.command_buffer).read_nil_texture(tag, function, slot);
++                            }
++                        }
++                    }
++                }
+                 // An execution's commands bind their own slots, which go unchecked, and read their
+                 // range where it lies.
+                 if let Call::Commands {
+@@ -7799,7 +7811,8 @@ fn primitives(primitive_type: PrimitiveType) -> (vk::PrimitiveTopology, bool) {
+ /// slot or colour of `in_place` reads its colour's input attachment, or a colour its tile image,
+ /// its word's bit 31 set; the alpha test's code and the encoder's viewport count are the encoder's;
+ /// a patch draw's addresses are those of its tessellation factors, its patch indices and its
+-/// control-point indices, `[factors, patches, control_points]`, each 0 where it has none.
++/// control-point indices, `[factors, patches, control_points]`, each 0 where it has none. Answers
++/// whether a texture slot of the state has no texture bound.
+ fn fill_push(
+     (push, blocks): (&mut Vec<u8>, &mut [Vec<u8>; TABLES]),
+     (tables, (nil, zero, whole), [factors, patches, control_points]): (
+@@ -7810,7 +7823,8 @@ fn fill_push(
+     [alpha_test, viewports, near, span]: [u32; 4],
+     (moved, shadow_slots, in_place, pass): (&[Moved], &[(usize, u32)], &InPlace, &Pass),
+     state: &RenderPipelineState,
+-) {
++) -> bool {
++    let mut nil_texture = false;
+     let draws = &state.inner.compiled.draws;
+     let ids = &state.inner.numbered.ids;
+     push.clear();
+@@ -7835,7 +7849,9 @@ fn fill_push(
+             }
+             FieldValue::ZeroAddress => bytes[at..at + 8].copy_from_slice(&zero.to_le_bytes()),
+             FieldValue::TextureId(slot) => {
+-                let id = (tables.texture(slot)).map_or(0, |t| {
++                let texture = tables.texture(slot);
++                nil_texture |= texture.is_none();
++                let id = texture.map_or(0, |t| {
+                     // An in-place slot's word: bit 31, its colour, and its own element's index,
+                     // which its queries read (`docs/RESOURCE-ID.md`).
+                     let place = (table == FRAGMENT)
+@@ -7952,6 +7968,7 @@ fn fill_push(
+             FieldValue::TextureRows(_) => {}
+         }
+     }
++    nil_texture
+ }
+ 
+ /// Patches `push` and `blocks`, as [`fill_push`] filled them for `draws`, for an execution of
+diff --git a/crates/metal2vulkan-runtime/src/tests/fault.rs b/crates/metal2vulkan-runtime/src/tests/fault.rs
+index 16c8093f84f1833c748f43eb17404ce0ce7bdb02..f2043cb96700628ddbeb815254c94d77f2deecde 100644
+--- a/crates/metal2vulkan-runtime/src/tests/fault.rs
++++ b/crates/metal2vulkan-runtime/src/tests/fault.rs
+@@ -10,9 +10,12 @@
+ 
+ use crate::fault::{
+     split, Binds, FaultAddress, IndexTrail, RangeKind, Recent, Spans, BINDS_KEPT, FREED, INDICES,
+-    RECENT,
++    NILS_KEPT, RECENT,
++};
++use crate::{
++    BlockId, BoundFunction, BoundState, CommandBufferError, IndexChange, IndexChangeKind,
++    LossTiming, NilTexture,
+ };
+-use crate::{BlockId, BoundState, CommandBufferError, IndexChange, IndexChangeKind, LossTiming};
+ use crate::{FaultRange, RangeFreed};
+ use ash::vk::{self, DeviceFaultAddressInfoEXT, DeviceFaultAddressTypeEXT as Kind, Handle};
+ 
+@@ -465,6 +468,53 @@ fn the_grants_note_each_change_of_a_texture_index_s_holder() {
+     assert_eq!(noted, want);
+ }
+ 
++/// A command buffer's record names the first [`NILS_KEPT`] nil texture slots its draws and
++/// dispatches read, each once, by the state, the function and the slot; a slot of the queue's
++/// record a later commit takes names that one's alone.
++#[test]
++fn a_command_buffer_names_the_nil_texture_slots_it_read() {
++    let binds = Binds::default();
++    let nils = [
++        (0x45, BoundFunction::Fragment, 3),
++        (0x45, BoundFunction::Vertex, 0),
++        (0, BoundFunction::Kernel, 127),
++        (0x46, BoundFunction::Fragment, 3),
++        (0x47, BoundFunction::Mesh, 1),
++    ];
++    for (tag, function, slot) in nils.into_iter().chain(nils) {
++        binds.nil(tag, function, slot);
++    }
++    let recent = Recent::default();
++    recent.committed(0x600, 1_000, &binds);
++    let read = |recent: &Recent| {
++        let mut read = Vec::new();
++        recent.read(1, 1_000, &mut read);
++        read
++    };
++    let (_, cb) = read(&recent).remove(0);
++    let want: Vec<_> = (nils[..NILS_KEPT].iter())
++        .map(|&(tag, function, slot)| NilTexture {
++            state: match function {
++                BoundFunction::Kernel => BoundState::Compute(tag),
++                _ => BoundState::Render(tag),
++            },
++            function,
++            slot,
++        })
++        .collect();
++    assert_eq!(cb.nil_textures, want);
++    assert_eq!(
++        cb.to_string(),
++        "command buffer 0x600 of queue 1, committed 0.000 s before, not retired; 0 pipeline \
++         states set; nil textures render 0x45 fragment texture 3, render 0x45 vertex texture 0, \
++         compute 0x0 kernel texture 127, render 0x46 fragment texture 3"
++    );
++    for _ in 0..RECENT {
++        recent.committed(0x601, 1_000, &Binds::default());
++    }
++    assert!((read(&recent).iter()).all(|(_, cb)| cb.nil_textures.is_empty()));
++}
++
+ fn change(index: u32, at: u64, kind: IndexChangeKind) -> IndexChange {
+     IndexChange { index, at, kind }
+ }
+diff --git a/crates/metal2vulkan-runtime/src/tests/nil_slots.rs b/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
+index be1ae191172a95e2bb4d73a323244095ad48d4f8..731b1663d03886c6e474c83d3fcdd140f4aa59dc 100644
+--- a/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
++++ b/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
+@@ -28,9 +28,10 @@ mod on_device {
+     };
+     use crate::tests::labels::Label;
+     use crate::{
+-        Buffer, ColorAttachmentDescriptor, Device, FunctionDescriptor, HostBytes, IndexClass,
+-        Library, PixelFormat, PrimitiveType, Region, RenderPipelineDescriptor, SamplerDescriptor,
+-        SamplerState, StageSource, Texture, TextureDescriptor, TextureType, TextureUsage,
++        BoundFunction, Buffer, ColorAttachmentDescriptor, Device, FunctionDescriptor, HostBytes,
++        IndexClass, Library, PixelFormat, PrimitiveType, Region, RenderPipelineDescriptor,
++        SamplerDescriptor, SamplerState, StageSource, Texture, TextureDescriptor, TextureType,
++        TextureUsage,
+     };
+     use metal2vulkan::metal::{
+         TessellationFactorStepFunction, TessellationPartitionMode, VertexFormat, VertexStepFunction,
+@@ -262,6 +263,15 @@ mod on_device {
+             ] {
+                 let out = buffers.of(&device, &[0; 8 * RECORD]);
+                 draw(name, &device, state, &color, &sampler, (&ab, &out), factors);
++                let recent = device.recent_command_buffers();
++                let nils = &recent.last().expect("the draw's record").nil_textures;
++                let mut read: Vec<_> = nils.iter().map(|n| (n.function, n.slot)).collect();
++                read.sort_by_key(|&(function, _)| function != BoundFunction::Vertex);
++                assert_eq!(
++                    read,
++                    [(BoundFunction::Vertex, 0), (BoundFunction::Fragment, 0)],
++                    "{name}: {what}: the nil texture slots its command buffer's record names"
++                );
+                 let both = words(&out, 2 * RECORD);
+                 let (first, second) = both.split_at(RECORD);
+                 for (record, stage) in [(first, stage), (second, 3)] {

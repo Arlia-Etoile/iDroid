@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:02:53 +0000
+Subject: [PATCH] graphics: look a pipeline up for the pass hints only where it
+ can matter
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The scan of a render pass's ops ahead of its encoder looks up each
+pipeline the pass sets, to know whether any draw reads its attachments in
+place. Once one draw is known to, or where the pass sets the pipeline it
+has set already, the lookup cannot change the answer: leave it out. The
+hints are the same.
+
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+Upstream-Status: Pending
+---
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 42 ++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index afaa7fc52f6665e7f67fd802d9b931813c20419a..0b906c7e07dde988dfb38da353de61bec98c75e0 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -5001,6 +5001,7 @@ fn render_pass_hints(
+     let mut current_scissor: Option<Option<[u32; 4]>> = None;
+     let mut bounds: Option<[u32; 4]> = None;
+     let mut pipeline_fetches = false;
++    let mut pipeline = None;
+     let mut prefer_own_inputs = false;
+     while !ops.is_empty() {
+         let Some((tag, body, len)) = next_op(ops) else {
+@@ -5042,7 +5043,12 @@ fn render_pass_hints(
+         }
+         match render::classify_pass_op(tag, body) {
+             render::PassOp::SetScissor(rect) => current_scissor = Some(rect),
+-            render::PassOp::SetPipeline(id) => pipeline_fetches = pipeline_uses_own_inputs(id),
++            // Looked up only where the answer can change the hint.
++            render::PassOp::SetPipeline(id) if !prefer_own_inputs && pipeline != Some(id) => {
++                pipeline = Some(id);
++                pipeline_fetches = pipeline_uses_own_inputs(id);
++            }
++            render::PassOp::SetPipeline(_) => {}
+             render::PassOp::Draw => {
+                 if pipeline_fetches {
+                     prefer_own_inputs = true;
+@@ -17020,5 +17026,39 @@ mod tests {
+                 prefer_own_inputs: false,
+             }
+         );
++
++        // A pipeline set again is looked up once, one set after another anew, and none once a draw
++        // is known to fetch; the scissors after that count still.
++        let set_again = [
++            scissor(10, 20, 30, 40),
++            set_pipe(1),
++            draw(),
++            set_pipe(1),
++            draw(),
++            set_pipe(3),
++            set_pipe(1),
++            set_pipe(2),
++            set_pipe(2),
++            draw(),
++            set_pipe(1),
++            set_pipe(4),
++            scissor(20, 30, 50, 60),
++            draw(),
++            end.clone(),
++        ]
++        .concat();
++        let mut looked_up = Vec::new();
++        let hints = render_pass_hints(&set_again, |id| {
++            looked_up.push(id);
++            id == 2
++        });
++        assert_eq!(
++            hints,
++            RenderPassHints {
++                render_area: Some([10, 20, 60, 70]),
++                prefer_own_inputs: true,
++            }
++        );
++        assert_eq!(looked_up, [1, 3, 1, 2]);
+     }
+ }

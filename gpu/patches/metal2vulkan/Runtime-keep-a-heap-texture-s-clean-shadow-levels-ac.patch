@@ -1,0 +1,520 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:31:58 +0000
+Subject: [PATCH] Runtime: keep a heap texture's clean shadow levels across
+ passes
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+What a shadow holds up to date between the passes of a command buffer was
+kept only for textures whose heap bytes meet no other resource's, and any
+write of a placement with links dropped it for every image. A renderer
+that takes its pyramids from an aliased heap so copied every level again
+at each pass of a downsample chain.
+
+Keep it for such textures too, each entry with its texture's placement,
+held weakly. A write of a heap resource now drops the entries of the
+textures linked to it, and no other image's.
+
+Two writes come after the copies of their own pass, past the alias uses
+that a draw or a pass begins with. A draw that reads the pyramid and
+writes a texture or a buffer over its bytes drops the entry once it is
+recorded, and a pass that renders or resolves into a linked texture
+beside the pyramid's level keeps nothing of it. Writes through an address
+still drop every entry.
+
+The new device test counts the copies of each pass over a heap pyramid
+with a texture and a buffer over its bytes, and is red without any one of
+the four parts.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/src/alias.rs      |   7 +
+ crates/metal2vulkan-runtime/src/command.rs    |  60 +++--
+ crates/metal2vulkan-runtime/src/pass.rs       |  16 ++
+ .../src/render_encoder.rs                     |  22 +-
+ .../src/tests/heap_pyramid.rs                 | 207 ++++++++++++++++++
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
+ crates/metal2vulkan-runtime/src/texture.rs    |   7 +-
+ 8 files changed, 295 insertions(+), 26 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/alias.rs b/crates/metal2vulkan-runtime/src/alias.rs
+index ad86bc4d7d49837c337b2ea03169a5aeace403b5..6a4aae784f40338cf956ac15f2910ed6639b1123 100644
+--- a/crates/metal2vulkan-runtime/src/alias.rs
++++ b/crates/metal2vulkan-runtime/src/alias.rs
+@@ -301,6 +301,13 @@ impl Placement {
+         self.linked.load(Relaxed)
+     }
+ 
++    /// Whether it is linked to the texture placed as `place`: their bytes meet, so a write of it
++    /// leaves that texture's contents undefined.
++    pub(crate) fn linked_to(&self, place: &Weak<Placement>) -> bool {
++        self.linked()
++            && (lock(&self.links).textures.iter()).any(|link| Weak::ptr_eq(&link.place, place))
++    }
++
+     /// A texture that is stale, as the submit thread has staged the segments: its next write
+     /// moves it, whether or not a link is left.
+     fn owes_move(&self) -> bool {
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 445e94df0bed2c4c4feb32955c0e000b2e590f45..672ebce06408d7dcee4bfd78de1f68dd1731ae28 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -31,7 +31,7 @@ use ash::vk;
+ use std::ops::Range;
+ use std::sync::atomic::Ordering::Relaxed;
+ use std::sync::atomic::{AtomicU64, Ordering};
+-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
++use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+ 
+ /// `MTLCommandBuffer`.
+ ///
+@@ -402,9 +402,19 @@ pub(crate) struct Building {
+     marks: Option<Box<Marks>>,
+     /// Recycled render-encoder binding tables kept across render passes in one command buffer.
+     render_tables: Option<[crate::render_encoder::Tables; crate::render::TABLES]>,
+-    /// Subresources of non-aliased, non-buffer textures whose shadow image is known to match the
+-    /// attachment image at this point in the command buffer, keyed by `hazard_id`.
+-    shadow_clean: Vec<(u32, Vec<crate::shadow::Area>)>,
++    /// Subresources of textures over no buffer whose shadow image is known to match the attachment
++    /// image at this point in the command buffer.
++    shadow_clean: Vec<ShadowClean>,
++}
++
++/// What an image's shadow is known to hold up to date between passes ([`Building::shadow_clean`]).
++struct ShadowClean {
++    /// Its textures' hazard id.
++    hazard: u32,
++    /// A heap texture's placement: a write of one linked to it (`crate::alias`) drops the entry.
++    /// Held weakly, so its address names no other placement while the entry lives.
++    place: Option<Weak<Placement>>,
++    areas: Vec<crate::shadow::Area>,
+ }
+ 
+ /// For the device tests: one thing a command buffer recorded that bears on the attachment feedback
+@@ -2106,8 +2116,8 @@ impl Building {
+         uses: &[(&Arc<Placement>, Access)],
+         rendering: bool,
+     ) -> Result<Vec<vk::ImageMemoryBarrier2<'static>>, Error> {
+-        if uses.iter().any(|(_, access)| access.writes()) {
+-            self.shadow_invalidate_all();
++        for (place, _) in uses.iter().filter(|(_, access)| access.writes()) {
++            self.shadow_invalidate_linked(place);
+         }
+         if !rendering && !self.last().signals.is_empty() {
+             self.split()?;
+@@ -3131,29 +3141,36 @@ impl Building {
+     pub(crate) fn shadow_clean_for(&self, hazard: u32) -> &[crate::shadow::Area] {
+         self.shadow_clean
+             .iter()
+-            .find(|(id, _)| *id == hazard)
+-            .map_or(&[], |(_, areas)| areas.as_slice())
++            .find(|clean| clean.hazard == hazard)
++            .map_or(&[], |clean| clean.areas.as_slice())
+     }
+ 
+-    /// Records non-rendered areas just copied into `hazard`'s shadow so later passes in this
+-    /// command buffer can reuse them without re-copying.
++    /// Records non-rendered areas just copied into the shadow of the image of `hazard`, a heap
++    /// texture's at `place`, so later passes in this command buffer can reuse them without
++    /// re-copying.
+     pub(crate) fn shadow_record_clean(
+         &mut self,
+         hazard: u32,
++        place: Option<&Arc<Placement>>,
+         areas: impl IntoIterator<Item = crate::shadow::Area>,
+     ) {
+         let mut iter = areas.into_iter().filter(|area| !area.is_empty()).peekable();
+         if iter.peek().is_none() {
+             return;
+         }
+-        let list = if let Some(pos) = self.shadow_clean.iter().position(|(id, _)| *id == hazard) {
+-            &mut self.shadow_clean[pos].1
++        let known = (self.shadow_clean.iter()).position(|clean| clean.hazard == hazard);
++        let list = if let Some(pos) = known {
++            &mut self.shadow_clean[pos].areas
+         } else {
+             if self.shadow_clean.len() == 32 {
+                 self.shadow_clean.remove(0);
+             }
+-            self.shadow_clean.push((hazard, Vec::new()));
+-            &mut self.shadow_clean.last_mut().expect("just pushed").1
++            self.shadow_clean.push(ShadowClean {
++                hazard,
++                place: place.map(Arc::downgrade),
++                areas: Vec::new(),
++            });
++            &mut self.shadow_clean.last_mut().expect("just pushed").areas
+         };
+         for area in iter {
+             crate::shadow::keep(list, area);
+@@ -3167,9 +3184,14 @@ impl Building {
+ 
+     /// Invalidates all tracked shadow subresources for image `hazard`.
+     pub(crate) fn shadow_invalidate_image(&mut self, hazard: u32) {
+-        if let Some(pos) = self.shadow_clean.iter().position(|(id, _)| *id == hazard) {
+-            self.shadow_clean.swap_remove(pos);
+-        }
++        self.shadow_clean.retain(|clean| clean.hazard != hazard);
++    }
++
++    /// A command writes the heap resource at `written`: invalidates all tracked shadow
++    /// subresources of every heap texture linked to it (`crate::alias`).
++    pub(crate) fn shadow_invalidate_linked(&mut self, written: &Placement) {
++        (self.shadow_clean)
++            .retain(|clean| !(clean.place.as_ref()).is_some_and(|place| written.linked_to(place)));
+     }
+ 
+     /// Invalidates tracked shadow subresources of `hazard` overlapping `(level, layers)`.
+@@ -3179,8 +3201,8 @@ impl Building {
+         level: u32,
+         layers: [u32; 2],
+     ) {
+-        if let Some(pos) = self.shadow_clean.iter().position(|(id, _)| *id == hazard) {
+-            let areas = &mut self.shadow_clean[pos].1;
++        if let Some(pos) = (self.shadow_clean.iter()).position(|clean| clean.hazard == hazard) {
++            let areas = &mut self.shadow_clean[pos].areas;
+             areas.retain(|area| {
+                 area.level != level || area.layers[1] <= layers[0] || layers[1] <= area.layers[0]
+             });
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 324922bc9056f2ef476a9a278c4416748877f352..a9a97cfdb3556f9b9f56ba3062f165554b1ecfed 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1274,6 +1274,22 @@ impl Pass {
+             .chain(stencil)
+     }
+ 
++    /// Whether the pass renders or resolves into another texture whose bytes meet those of
++    /// `texture`, a heap texture (`crate::alias`).
++    pub(crate) fn writes_over(&self, texture: &Texture) -> bool {
++        let place = TextureObject::object(texture).placement();
++        let Some(place) = place.filter(|place| place.linked()) else {
++            return false;
++        };
++        let place = Arc::downgrade(place);
++        let meets = |other: &Texture| {
++            (TextureObject::object(other).placement()).is_some_and(|other| other.linked_to(&place))
++        };
++        (self.targets())
++            .any(|t| meets(&t.texture) || t.ycbcr.as_ref().is_some_and(|y| meets(&y.chroma)))
++            || (self.resolving && self.resolves().any(|r| meets(&r.texture)))
++    }
++
+     /// Every stand-in of the pass ([`mixes_linear`]): its colour attachments', then their
+     /// resolves'. A pass that marks nothing has none.
+     pub(crate) fn stand_ins(&self) -> impl Iterator<Item = &StandIn> {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index a1a1743bcfd7cccc07f81e5bc151bd4a9362b20a..e6d0548d5dade0f2d36eaea4fa4ba06c30872291 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3775,7 +3775,8 @@ impl RenderCommandEncoder {
+                             .targets()
+                             .filter(|t| t.texture.hazard_id() == hazard)
+                             .count()
+-                            == 1;
++                            == 1
++                        && !self.pass.writes_over(&target.texture);
+                     let held = if trackable {
+                         let building = (self.building.as_deref()).expect(
+                             "an encoder holds its command buffer's recording until it ends",
+@@ -3983,7 +3984,10 @@ impl RenderCommandEncoder {
+                             && r.attachment.layer < area.layers[1]
+                     }))
+             });
+-            building.shadow_record_clean(s.hazard, clean);
++            let place = (pass.targets())
++                .find(|t| t.texture.hazard_id() == s.hazard)
++                .and_then(|t| TextureObject::object(&t.texture).placement());
++            building.shadow_record_clean(s.hazard, place, clean);
+         }
+         Ok(())
+     }
+@@ -5336,13 +5340,25 @@ impl RenderCommandEncoder {
+             {
+                 building.shadow_invalidate_all();
+             } else if let Some(state) = &self.pipeline {
+-                for &(table, slot, access) in &state.inner.compiled.draws.textures {
++                // The draw's own copies come after its alias uses (`draw_aliases`), so what it
++                // writes over a heap texture's bytes drops here what they kept of the texture.
++                let draws = &state.inner.compiled.draws;
++                for &(table, slot, access) in &draws.textures {
+                     if access.writes() {
+                         if let Some(texture) = self.tables[table].texture(slot) {
+                             building.shadow_invalidate_image(texture.hazard_id());
++                            if let Some(place) = texture.placement() {
++                                building.shadow_invalidate_linked(place);
++                            }
+                         }
+                     }
+                 }
++                for &(table, slot, access) in &draws.buffers {
++                    let buffer = self.tables[table].buffer(slot).filter(|_| access.writes());
++                    if let Some(place) = buffer.and_then(|buffer| buffer.placement()) {
++                        building.shadow_invalidate_linked(place);
++                    }
++                }
+             }
+         }
+         // A state whose functions may reach a resource no encoder call named, and an execution
+diff --git a/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs b/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..27b146962e289d0f930e6a9484647d75e9abaa41
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/tests/heap_pyramid.rs
+@@ -0,0 +1,207 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++
++//! What a shadow keeps of a pyramid between passes (`crate::shadow`, `Building::shadow_clean`)
++//! where the pyramid lies in a heap over another resource's bytes (`crate::alias`): under a device
++//! cfg, on every device of the cfg's kind, opened without the attachment feedback loop. A 32 by 32
++//! `RGBA8Unorm` pyramid of six levels, another texture and a buffer lie at offset 0 of one heap.
++//!
++//! In one command buffer, successive passes each render a level of the pyramid and sample its first
++//! level through the whole texture. The first copies every level but the one it renders, and each
++//! later one the level the pass before it rendered, alone. After the other texture is rendered, a
++//! pass copies every level again: a write of a resource over the pyramid's bytes leaves its
++//! contents undefined. So does a pass after one that rendered the other texture beside the
++//! pyramid's level, and after a draw that wrote the buffer as it read the pyramid, both writes that
++//! come after the copies of their own pass. Levels rendered after the pyramid is written again are
++//! what it then holds.
++//!
++//! `llvm-as` assembles the functions; without it the test is skipped, visibly.
++
++#[cfg(any(m2v_gpu, m2v_cpu_icd))]
++mod on_device {
++    use crate::floor::ATTACHMENT_READ_EXTENSIONS;
++    use crate::tests::command::on_device::each_device_with;
++    use crate::tests::draw::on_device::{
++        descriptor, examples, pass, run, vertices, Buffers, BLUE, CONSTEXPR, GREEN,
++    };
++    use crate::tests::labels::Label;
++    use crate::{
++        ClearColor, ColorAttachmentDescriptor, DeviceOptions, FunctionDescriptor, HeapRange,
++        IndexClass, Library, MemoryClass, PixelFormat, PrimitiveType, Region, RenderPipelineState,
++        StageSource, StorageMode, Texture, TextureDescriptor, TexturePlace, TextureType,
++        TextureUsage,
++    };
++    use metal2vulkan::metal::ColorWriteMask;
++    use metal2vulkan_devtools::{llvm_assemble_text, AssembleError};
++
++    const FORMAT: PixelFormat = PixelFormat::RGBA8Unorm;
++    const LEVELS: u32 = 6;
++    const WIDTH: u32 = 1 << (LEVELS - 1);
++
++    /// A fragment function that returns the first level's first texel and writes the buffer.
++    const WRITES: &str = r#"target triple = "air64-apple-macosx15.0.0"
++define <4 x float> @first_texel_and_write(ptr addrspace(1) %t, ptr addrspace(1) %b) {
++  store i32 7, ptr addrspace(1) %b, align 4
++  %s = tail call ptr addrspace(2) @air.get_read_sampler()
++  %r = tail call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) %s, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 1)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  ret <4 x float> %v
++}
++declare ptr addrspace(2) @air.get_read_sampler()
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
++!air.fragment = !{!0}
++!air.version = !{!6}
++!air.language_version = !{!7}
++!0 = !{ptr @first_texel_and_write, !1, !3}
++!1 = !{!2}
++!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4"}
++!3 = !{!4, !5}
++!4 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<float, read>", !"air.arg_name", !"t"}
++!5 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"b"}
++!6 = !{i32 2, i32 8, i32 0}
++!7 = !{!"Metal", i32 4, i32 0, i32 0}
++"#;
++
++    #[test]
++    fn every_device_keeps_a_heap_pyramid_s_shadow_until_a_resource_over_it_is_written() {
++        let Some(library) = examples() else {
++            return;
++        };
++        let writes = match llvm_assemble_text(WRITES) {
++            Ok(bitcode) => Library::from_air(&bitcode).expect("the library"),
++            Err(AssembleError::Missing(why)) => {
++                eprintln!("SKIPPED: {why}");
++                return;
++            }
++            Err(error) => panic!("the fragment: {error:?}"),
++        };
++        let alone = descriptor(&library, "first_level_fragment", FORMAT);
++        let mut beside = alone.clone();
++        let mut masked = ColorAttachmentDescriptor::new(FORMAT);
++        masked.write_mask = ColorWriteMask::NONE;
++        beside.color_attachments[1] = Some(masked);
++        let mut writing = alone.clone();
++        writing.fragment = Some(StageSource::Function(FunctionDescriptor::new(
++            (writes.function("first_texel_and_write")).expect("the fragment"),
++        )));
++        let options = || DeviceOptions {
++            without: ATTACHMENT_READ_EXTENSIONS,
++            ..DeviceOptions::default()
++        };
++        each_device_with(Label::HeapPyramid, options, |name, _, device| {
++            assert!(
++                !device.core().feedback_loop,
++                "{name}: the view without the loop's extensions has the loop"
++            );
++            for (class, first) in [(IndexClass::Texture, 4096), (IndexClass::Sampler, 1)] {
++                device.grant_indices(class, first, 4).expect("a grant");
++            }
++            let sampling = |d| {
++                (device.new_render_pipeline_state(d, |_| Ok(vec![CONSTEXPR]))).expect("a pipeline")
++            };
++            let (alone, beside) = (sampling(&alone), sampling(&beside));
++            let writing = crate::tests::draw::on_device::state(name, &device, &writing);
++            let len = MemoryClass::Private.block_len();
++            let block = (device.take_block(MemoryClass::Private, len)).expect("a block");
++            let heap = HeapRange {
++                block: block.id,
++                offset: 0,
++                len,
++            };
++            let mut td = TextureDescriptor::new(TextureType::Type2D, FORMAT, WIDTH, WIDTH);
++            td.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
++            td.mipmap_level_count = LEVELS;
++            let mut shared = td.clone();
++            shared.storage_mode = StorageMode::Shared;
++            td.storage_mode = StorageMode::Private;
++            let chain = (device.new_heap_texture(&td, Some(4096), heap, 0)).expect("a pyramid");
++            td.mipmap_level_count = 1;
++            let over = (device.new_heap_texture(&td, Some(4097), heap, 0)).expect("a texture");
++            let bytes = (device.new_heap_buffer(heap, 0, 256)).expect("a buffer");
++            let out = (device.new_texture(&shared, Some(4098))).expect("a readback");
++            let mut buffers = Buffers::new(&device);
++            let (positions, colors) = vertices(&device, &mut buffers);
++            let queue = device.new_command_queue(4).expect("a queue");
++            let cb = queue.command_buffer().expect("a command buffer");
++            let clear = |texture: &Texture, color: [f32; 4]| {
++                let mut clear = pass(texture, None);
++                let [r, g, b, a] = color.map(f64::from);
++                clear.color_attachments[0].clear_color = ClearColor::new(r, g, b, a);
++                (cb.render_command_encoder(&clear))
++                    .expect("a clear")
++                    .end_encoding();
++            };
++            let counters = device.counters();
++            // The copies of a pass that renders `level` of the pyramid, and beside it the other
++            // texture where the state has a second attachment, sampling the pyramid.
++            let render = |state: &RenderPipelineState, level: u32, second: bool| {
++                let before = counters.metrics().attachment_read_copies;
++                let mut at = pass(&chain, None);
++                at.color_attachments[0].level = level;
++                if second {
++                    at.color_attachments[1] = at.color_attachments[0].clone();
++                    at.color_attachments[1].texture = Some(over.clone());
++                    at.color_attachments[1].level = 0;
++                }
++                let mut e = cb.render_command_encoder(&at).expect("a pass");
++                e.set_render_pipeline_state(state).expect("pipeline");
++                e.set_vertex_buffer(Some(&positions), 0, 0)
++                    .expect("positions");
++                e.set_vertex_buffer(Some(&colors), 0, 1).expect("colours");
++                e.set_fragment_texture(Some(&chain), 0)
++                    .expect("the pyramid");
++                e.set_fragment_buffer(Some(&bytes), 0, 0)
++                    .expect("the buffer");
++                e.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0)
++                    .expect("a draw");
++                e.end_encoding();
++                counters.metrics().attachment_read_copies - before
++            };
++            let all = u64::from(LEVELS - 1);
++            clear(&chain, BLUE);
++            assert_eq!(render(&alone, 1, false), all, "{name}: the first pass");
++            for level in 2..LEVELS {
++                assert_eq!(render(&alone, level, false), 1, "{name}: level {level}");
++            }
++            clear(&over, BLUE);
++            clear(&chain, GREEN);
++            assert_eq!(render(&alone, 1, false), all, "{name}: past an alias");
++            assert_eq!(render(&alone, 2, false), 1, "{name}: past that pass");
++            let mut blit = cb.blit_command_encoder().expect("a blit");
++            for level in 1..3 {
++                let at = TexturePlace {
++                    level,
++                    ..TexturePlace::default()
++                };
++                let side = WIDTH >> level;
++                (blit.copy_from_texture(&chain, at, [side, side, 1], &out, at)).expect("a copy");
++            }
++            blit.end_encoding();
++            // Each pass that writes over the pyramid's bytes after its own copies of it.
++            render(&beside, 3, true);
++            let after = render(&alone, 4, false);
++            assert_eq!(after, all, "{name}: past an alias rendered beside a level");
++            assert_eq!(render(&alone, 5, false), 1, "{name}: past that pass");
++            render(&writing, 1, false);
++            let after = render(&alone, 2, false);
++            assert_eq!(
++                after, all,
++                "{name}: past a draw that wrote over the pyramid"
++            );
++            run(name, &cb);
++            for level in 1..3 {
++                let side = WIDTH >> level;
++                let mut got = vec![0; (side * side * 4) as usize];
++                let region = Region {
++                    origin: [0; 3],
++                    size: [side, side, 1],
++                };
++                let (row, image) = (u64::from(side * 4), u64::from(side * side * 4));
++                (out.get_bytes(&mut got, row, image, region, level, 0)).expect("a level");
++                assert!(
++                    (got.as_chunks::<4>().0.iter()).all(|&texel| texel == [0, 255, 0, 255]),
++                    "{name}: level {level}: {got:?}"
++                );
++            }
++        });
++    }
++}
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 490ab4c7a49326b2592729fc5f93bec879a07f6a..52fab46799fc23e22c392e5a0161db7a31e40497 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -555,6 +555,7 @@ labels! {
+     HeapAliasOtherQueue = "heap_alias_other_queue",
+     HeapAliasSteps = "heap_alias_steps",
+     HeapAtomicGroupMembers = "heap_atomic_group_members",
++    HeapPyramid = "heap_pyramid",
+     HeapTextureAtomics = "heap_texture_atomics",
+     HeapTextureBuffers = "heap_texture_buffers",
+     HeapTextureLevels = "heap_texture_levels",
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index dc0f241fe8b65eb388078adc47c671d1d5d60c08..56f57fca359fab64d2496f49e9054037721b1a3a 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -87,6 +87,7 @@ mod heap;
+ mod heap_alias;
+ mod heap_atomics;
+ mod heap_levels;
++mod heap_pyramid;
+ mod held_loop_reads;
+ mod host_in_place;
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index a86f1e81ec83cc6e932902fd903111149b88bb76..a960e3bd521ac947c53800a9caa98181ab84cef5 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -10273,11 +10273,10 @@ pub(crate) trait TextureObject {
+     }
+ 
+     /// Whether cross-pass shadow subresource reuse within one command buffer is sound for this
+-    /// texture: not aliased with any overlapping heap placement (`Placement::linked`) and not
+-    /// backed by a buffer.
++    /// texture: not backed by a buffer. A write of a heap resource whose bytes meet a heap
++    /// texture's drops what is kept of it (`Building::shadow_invalidate_linked`).
+     fn shadow_trackable(&self) -> bool {
+-        !self.object().place.as_ref().is_some_and(|p| p.linked())
+-            && self.backing() != TextureBacking::Buffer
++        self.backing() != TextureBacking::Buffer
+     }
+ 
+     /// Whether it reads through a swizzle other than each channel's own.

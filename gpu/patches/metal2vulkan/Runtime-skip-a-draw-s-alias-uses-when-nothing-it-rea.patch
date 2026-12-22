@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:45:46 +0000
+Subject: [PATCH] Runtime: skip a draw's alias uses when nothing it reaches is
+ in a heap
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+While any heap placement with links lives, every draw walked its bound
+slots and the encoder's declared resources to find the linked ones, also
+in encoders that touch no heap. An encoder that declares hundreds of
+resources paid that walk for each of its draws.
+
+Find once, with the other facts of the bindings, whether any of them has
+a placement at all, and skip the walk where none has. A binding or a
+declaration that changes finds the facts again. Links come and go with
+other resources, so a draw that does reach a placement asks as before.
+
+In an optimized build on lavapipe, encoding a draw whose bindings do not
+change took about 100 ns instead of 165 ns with 256 declared buffers.
+With only a buffer and a texture bound there was no difference.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ .../metal2vulkan-runtime/src/render_encoder.rs  | 15 ++++++++++++++-
+ crates/metal2vulkan-runtime/src/tests/alias.rs  | 17 +++++++++++++----
+ 2 files changed, 27 insertions(+), 5 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index e6d0548d5dade0f2d36eaea4fa4ba06c30872291..f32dafe2c20b9a1a795cdcefd84edd1a652623c8 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -393,6 +393,11 @@ struct Facts {
+     /// The draw's push carries a storage texture's level count or first level element
+     /// ([`FieldValue::TextureLevels`], [`FieldValue::TextureLevelBase`]).
+     levels: bool,
++    /// A resource the draw reaches through its slots, or one the encoder declares, was placed in a
++    /// heap, so the draw's alias uses are looked at
++    /// ([`draw_aliases`](RenderCommandEncoder::draw_aliases)). Whether a placement has links
++    /// changes as others come and go, so a draw asks that itself.
++    placed: bool,
+ }
+ 
+ impl Facts {
+@@ -549,6 +554,11 @@ impl Facts {
+                         .texture(slot)
+                         .is_some_and(|t| t.shared_block().is_some())
+             });
++        self.placed = (draws.buffers.iter()).any(|&(table, slot, _)| {
++            (tables[table].buffer(slot)).is_some_and(|b| b.placement().is_some())
++        }) || (draws.textures.iter()).any(|&(table, slot, _)| {
++            (tables[table].texture(slot)).is_some_and(|t| t.placement().is_some())
++        }) || declared.placed;
+         Ok(())
+     }
+ }
+@@ -992,6 +1002,8 @@ struct Declarations {
+     each: Vec<Declared>,
+     /// The textures declared that are over a buffer in an image of their own (`crate::over`).
+     copied: u32,
++    /// One declared was placed in a heap ([`Facts::placed`]).
++    placed: bool,
+     /// A declaration writes a Shared buffer or a texture the host reads through a copy of its own
+     /// making (`Texture::host_reads`).
+     host_write: bool,
+@@ -4104,6 +4116,7 @@ impl RenderCommandEncoder {
+             Some((_, each, ..)) => *each = merge(*each, access),
+             None => {
+                 declared.copied += over::copied(texture.as_deref());
++                declared.placed |= place.is_some();
+                 declared.each.push((id, access, texture, span, place));
+             }
+         }
+@@ -6571,7 +6584,7 @@ impl RenderCommandEncoder {
+     /// the heap textures it writes that an alias's write left stale, recorded between the
+     /// rendering's end and its new beginning.
+     fn draw_aliases(&mut self) -> Result<(), Error> {
+-        if !self.core.heap_ids.any_linked() {
++        if !self.facts.placed || !self.core.heap_ids.any_linked() {
+             return Ok(());
+         }
+         let Some(state) = &self.pipeline else {
+diff --git a/crates/metal2vulkan-runtime/src/tests/alias.rs b/crates/metal2vulkan-runtime/src/tests/alias.rs
+index 9187d06d286913b07d27d530fee2544ce46c89df..fd9abf27c3c641800aea60f6d547ad148ffe47fa 100644
+--- a/crates/metal2vulkan-runtime/src/tests/alias.rs
++++ b/crates/metal2vulkan-runtime/src/tests/alias.rs
+@@ -275,7 +275,8 @@ mod on_device {
+ 
+     /// A dispatch writes Q, then a draw whose fragment (`lw_late_write`) writes P, an
+     /// `RGBA32Float` texture at Q's offset: P moves in place, through the pass's interruption,
+-    /// and the fragment runs.
++    /// and the fragment runs. A draw before it in the encoder writes a texture of no heap through
++    /// the same slot, and moves nothing.
+     #[test]
+     fn every_device_moves_a_draw_s_written_heap_texture_through_the_pass() {
+         let Some(libraries) = libraries() else {
+@@ -286,7 +287,7 @@ mod on_device {
+         };
+         each_device(Label::AliasDraw, |name, _, device| {
+             let kernels = kernels(name, &device, &libraries);
+-            let _grant = (device.grant_indices(IndexClass::Texture, FIRST, 4))
++            let _grant = (device.grant_indices(IndexClass::Texture, FIRST, 5))
+                 .unwrap_or_else(|error| panic!("{name}: {error}"));
+             let (block, heap) = heap(name, &device);
+             let format = PixelFormat::RGBA16Float;
+@@ -314,6 +315,9 @@ mod on_device {
+                 TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, WIDTH, HEIGHT);
+             target.usage = TextureUsage::RENDER_TARGET;
+             target.storage_mode = StorageMode::Private;
++            let mut apart = target.clone();
++            apart.pixel_format = PixelFormat::RGBA32Float;
++            apart.usage = TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE;
+             let target = (device.new_texture_for_views(&target))
+                 .unwrap_or_else(|error| panic!("{name}: {error}"));
+             let queue = device.new_command_queue(4).expect("a queue");
+@@ -327,9 +331,14 @@ mod on_device {
+             };
+             done(encoder.set_render_pipeline_state(&drawn));
+             encoder.set_cull_mode(CullMode::None);
+-            done(encoder.set_fragment_texture(Some(&p.texture), 0));
++            let apart = (device.new_texture(&apart, Some(FIRST + 4)))
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            done(encoder.set_fragment_texture(Some(&apart), 0));
+             done(encoder.set_fragment_buffer(Some(&runs), 0, 0));
+             done(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
++            assert_eq!(moves(&device) - before, 0, "{name}: a texture of no heap");
++            done(encoder.set_fragment_texture(Some(&p.texture), 0));
++            done(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0));
+             encoder.end_encoding();
+             assert_eq!(cb.alias_checks_for_test(), [1], "{name}: Q's write");
+             assert_eq!(
+@@ -343,7 +352,7 @@ mod on_device {
+             // reach the host.
+             let ran = unsafe { contents.as_ptr().cast::<u32>().read_unaligned() };
+             assert!(ran > 0, "{name}: the fragment ran");
+-            drop((p, q, q_in, runs, buffers, target, cb, queue));
++            drop((p, q, q_in, runs, buffers, target, apart, cb, queue));
+             (device.release_block(block)).unwrap_or_else(|error| panic!("{name}: {error}"));
+             println!("heap checks: {name}: a draw's write moved through the pass ({ran} runs)");
+         });

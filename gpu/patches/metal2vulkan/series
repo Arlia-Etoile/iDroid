@@ -90,3 +90,8 @@ Runtime-avoid-multisample-tile-reads-on-PowerVR-buil.patch
 Runtime-keep-XR10-surface-alpha-in-views-and-feedbac.patch
 Refresh-shader-API-and-runtime-records-for-the-rebas.patch
 Own-kernels-work-the-YCbCr-store-in-32-bits-where-it.patch
+Runtime-bound-a-shadow-s-held-areas-by-level-not-ove.patch
+Runtime-keep-a-heap-texture-s-clean-shadow-levels-ac.patch
+Runtime-skip-a-draw-s-alias-uses-when-nothing-it-rea.patch
+Name-the-texture-indices-that-changed-hands-before-a.patch
+Name-the-nil-texture-slots-a-command-buffer-read.patch

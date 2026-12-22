@@ -1,0 +1,511 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:50:24 +0000
+Subject: [PATCH] Name the texture indices that changed hands before a loss
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A texture unit's fault carries no texture. Keep each device's last 256 changes of who holds a texture index (placed, displaced, vacated) and name those in the second before a loss on its timing line. A displaced index's descriptors were written over without a check, so work in flight that used them is a suspect the report could not show.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |  10 +-
+ crates/metal2vulkan-runtime/src/arrays.rs     |  37 ++++-
+ crates/metal2vulkan-runtime/src/complete.rs   |  16 ++-
+ crates/metal2vulkan-runtime/src/fault.rs      | 126 ++++++++++++++++--
+ crates/metal2vulkan-runtime/src/lib.rs        |   4 +-
+ .../metal2vulkan-runtime/src/tests/fault.rs   |  87 +++++++++++-
+ 6 files changed, 257 insertions(+), 23 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 1ed3ed2ddab8c7dc79f7c6f6053a83e07f352600..e2417d2b36dfd6497bcb0e68b67f60f5a0d052c1 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -9514,7 +9514,7 @@ to the loss. Lavapipe (Mesa 26.2.4) lists none.
+ On every device, `Device::loss_timing` names when the first loss came against the last time the
+ completion thread saw the GPU complete the device's work, how long the failing call was inside the
+ driver, and what the runtime was freeing and had freed just before the loss (`LossTiming`, one line
+-by its `Display`). The line has four parts, joined by "; ":
++by its `Display`). The line has five parts, joined by "; ":
+ 
+ - "the completion thread last saw a completion 2.345 s before the loss, with 0 command buffers in
+   flight then", or "the completion thread saw no completion before the loss";
+@@ -9525,7 +9525,13 @@ by its `Display`). The line has four parts, joined by "; ":
+   loss came);
+ - "2 ranges freed in the 1 s before the loss, oldest first: " and each range as a fault report
+   names it, its ages counted back from the loss (`LossTiming::freed`), or "no range freed in the
+-  1 s before the loss".
++  1 s before the loss";
++- "texture indices in the 1 s before the loss: 12 placed, 1 displaced, 9 vacated; the last
++  displaced: 0x1a3 0.003000 s before; the last vacated: ..." (`LossTiming::indices`: the changes of
++  who holds a texture index, the last 256 kept; the line names the last 8 displaced and vacated),
++  "no texture index changed hands in the 1 s before the loss", or "the texture indices were being
++  changed as the loss came". A displaced index's descriptors were written over: undefined where a
++  command buffer the report names as not retired, committed before it, uses them.
+ 
+ The runtime times two calls. One is a `vkQueueSubmit2` of the submit thread's, timed by the clock
+ reads around each call that `Metrics::submit_call_nanos` already sums; whether a free ran beside it
+diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
+index 9fed6e7260113dfacad15e19177f308c22c68ecf..955e86a856145c02c03a5fb2a0188820d1d8455b 100644
+--- a/crates/metal2vulkan-runtime/src/arrays.rs
++++ b/crates/metal2vulkan-runtime/src/arrays.rs
+@@ -73,6 +73,7 @@
+ use crate::counters::{Counters, Gauge, Metric, Part};
+ use crate::device::lock;
+ use crate::error::{Error, Limit, Refusal};
++use crate::fault::{IndexChange, IndexChangeKind, IndexTrail};
+ use crate::floor::{
+     BelowFloor, Missing, LEVEL_ELEMENTS, LEVEL_RUN, SAMPLERS, SAMPLER_ARRAYS, SAMPLER_ELEMENTS,
+     SAMPLER_VARIANTS, TEXTURES,
+@@ -88,7 +89,7 @@ use metal2vulkan::pipeline::{
+ };
+ use std::ops::Range;
+ use std::sync::atomic::{AtomicU64, Ordering};
+-use std::sync::Mutex;
++use std::sync::{Mutex, TryLockError};
+ 
+ /// A sampled element's view and the layout its image is in whenever work samples it.
+ pub(crate) type Sampled = (vk::ImageView, vk::ImageLayout);
+@@ -258,6 +259,8 @@ pub(crate) struct Grants {
+     runs: Vec<u32>,
+     /// Free fetch-tail elements past `2 * TEXTURES` for unswizzled attachment fetches.
+     fetches: Vec<u32>,
++    /// The texture indices' last changes of owner, for a loss's timing.
++    trail: IndexTrail,
+ }
+ 
+ impl Grants {
+@@ -275,6 +278,20 @@ impl Grants {
+                 .rev()
+                 .collect(),
+             fetches: Vec::new(),
++            trail: IndexTrail::default(),
++        }
++    }
++
++    /// The texture indices whose owner changed at host time `since` or later, oldest first, among
++    /// the last the trail keeps.
++    pub(crate) fn changes_since(&self, since: u64) -> Vec<IndexChange> {
++        self.trail.since(since)
++    }
++
++    /// Notes a change of owner of `index` of `class`, a texture index's alone.
++    fn note(&mut self, class: IndexClass, index: u32, kind: IndexChangeKind) {
++        if class == IndexClass::Texture {
++            self.trail.note(index, crate::host_time(), kind);
+         }
+     }
+ 
+@@ -298,6 +315,11 @@ impl Grants {
+         let word = &mut self.owners[class.slot()][index as usize];
+         let displaced = *word != 0;
+         *word = owner.0;
++        let kind = match displaced {
++            true => IndexChangeKind::Displaced,
++            false => IndexChangeKind::Placed,
++        };
++        self.note(class, index, kind);
+         Ok(Placed { owner, displaced })
+     }
+ 
+@@ -312,6 +334,7 @@ impl Grants {
+         let owns = self.owns(class, index, owner);
+         if owns {
+             self.owners[class.slot()][index as usize] = 0;
++            self.note(class, index, IndexChangeKind::Vacated);
+         }
+         owns
+     }
+@@ -1101,6 +1124,18 @@ impl Arrays {
+         lock(&self.grants).owns(IndexClass::Texture, index, owner)
+     }
+ 
++    /// The texture indices whose holder changed at host time `since` or later, oldest first, among
++    /// the last the device keeps; None where another thread holds the grants' lock, which a lost
++    /// device's report does not wait for.
++    pub(crate) fn indices_changed_since(&self, since: u64) -> Option<Vec<IndexChange>> {
++        let grants = match self.grants.try_lock() {
++            Ok(grants) => grants,
++            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
++            Err(TryLockError::WouldBlock) => return None,
++        };
++        Some(grants.changes_since(since))
++    }
++
+     /// Writes the second element of the texture of `owner` at `index` with `view`, its view of its
+     /// image's shadow, in `layout`, the shadow's home layout (shader-read-only, or general under
+     /// unified image layouts), where the texture still owns the index: a draw reads an attachment
+diff --git a/crates/metal2vulkan-runtime/src/complete.rs b/crates/metal2vulkan-runtime/src/complete.rs
+index a52321f510d92fb282b878a7fd61a906d48a4e1e..bd8ca9763464c731812d45908445faa544b02f67 100644
+--- a/crates/metal2vulkan-runtime/src/complete.rs
++++ b/crates/metal2vulkan-runtime/src/complete.rs
+@@ -30,7 +30,7 @@ use crate::counters::{Gauge, Metric, HANDLER_STEPS};
+ use crate::device::{lock, Core};
+ use crate::error::Error;
+ use crate::event::{self, EventInner, Listener};
+-use crate::fault::{self, FaultRange, LossTiming, Timed};
++use crate::fault::{self, FaultRange, IndexChange, LossTiming, Timed};
+ use crate::queue::QueueInner;
+ use crate::record::Recorder;
+ use crate::submit::{Ended, Finished, Upload};
+@@ -534,6 +534,7 @@ impl Done {
+             call_met_free: loss.call.and_then(|call| call.met_free),
+             frees_in_flight: loss.frees_in_flight,
+             freed: loss.freed.clone(),
++            indices: loss.indices.clone(),
+         })
+     }
+ 
+@@ -865,21 +866,26 @@ struct AtLoss {
+     frees_in_flight: u64,
+     /// The ranges freed in the [`fault::TRAIL`] before it, oldest first.
+     freed: Vec<FaultRange>,
++    /// The texture indices changed in the [`fault::TRAIL`] before it, oldest first.
++    indices: Option<Vec<IndexChange>>,
+ }
+ 
+ impl DoneState {
+     /// A loss came, its failing call timed as `call` where the runtime timed it: for the first,
+-    /// its host time is read once, with the frees in flight and the ranges freed in the
+-    /// [`fault::TRAIL`] before it. The device's book of ranges takes its own lock under this
+-    /// one, as nothing that holds that lock takes this one.
++    /// its host time is read once, with the frees in flight and the ranges freed and the texture
++    /// indices changed in the [`fault::TRAIL`] before it. The device's book of ranges takes its
++    /// own lock under this one, as nothing that holds that lock takes this one; the index grants'
++    /// lock is only tried.
+     fn loss_seen(&mut self, core: &Core, call: Option<Timed>) {
+         if self.loss.is_none() {
+             let at = times::host_time();
++            let since = at.saturating_sub(fault::TRAIL);
+             self.loss = Some(AtLoss {
+                 at,
+                 call,
+                 frees_in_flight: core.counters.live(Gauge::FreesInFlight),
+-                freed: core.spans.freed_since(at.saturating_sub(fault::TRAIL)),
++                freed: core.spans.freed_since(since),
++                indices: core.arrays.indices_changed_since(since),
+             });
+         }
+     }
+diff --git a/crates/metal2vulkan-runtime/src/fault.rs b/crates/metal2vulkan-runtime/src/fault.rs
+index c8f496aa703b8606c65e26eb783d80e2368c115b..b1d547878f45fed113fe1c4057f7dbe9e4ef4380 100644
+--- a/crates/metal2vulkan-runtime/src/fault.rs
++++ b/crates/metal2vulkan-runtime/src/fault.rs
+@@ -33,6 +33,13 @@ pub(crate) const RECENT: usize = 8;
+ /// first, and this many last after them.
+ pub(crate) const BINDS_KEPT: usize = 4;
+ 
++/// The changes of who holds a texture index a device keeps for its loss's timing
++/// ([`IndexTrail`]), the oldest dropped first.
++pub(crate) const INDICES: usize = 256;
++
++/// The indices of each kind of change a loss's timing names in its line, the last ones.
++const INDICES_NAMED: usize = 8;
++
+ /// What the driver reported of a lost device's fault ([`DeviceLoss::fault`]), as it gave it:
+ /// `vkGetDeviceFaultInfoEXT`'s description, addresses and vendor records, with each address placed
+ /// among the runtime's own ranges ([`places`](Self::places)). The consumer, which is told of every
+@@ -153,6 +160,105 @@ pub struct LossTiming {
+     /// before the loss, oldest first, among the last 1,024 freed the device keeps: those a fault
+     /// report places its addresses among ([`FaultPlace`]), read at the loss, on every device.
+     pub freed: Vec<FaultRange>,
++    /// The changes of who holds a texture index in the second before the loss, oldest first, among
++    /// the last 256 the device keeps, read at the loss, on every device: each one a write of the
++    /// index's descriptors, which work in flight must not use. None where another thread was
++    /// placing or vacating an index as the loss came.
++    pub indices: Option<Vec<IndexChange>>,
++}
++
++/// A change of who holds a texture index, the low 32 bits of a texture's `gpuResourceID`
++/// ([`LossTiming::indices`]).
++///
++/// No Metal counterpart.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct IndexChange {
++    /// The index.
++    pub index: u32,
++    /// The host time of the change ([`host_time`](crate::host_time)).
++    pub at: u64,
++    /// What changed.
++    pub kind: IndexChangeKind,
++}
++
++/// What changed of who holds a texture index ([`IndexChange`]).
++///
++/// No Metal counterpart.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum IndexChangeKind {
++    /// A texture took the index, which none held.
++    Placed,
++    /// A texture took the index from another that held it: its descriptors were written over, and
++    /// undefined where work in flight used them.
++    Displaced,
++    /// The texture that held the index went, its command buffers retired: its descriptors were
++    /// written null.
++    Vacated,
++}
++
++/// The last [`INDICES`] changes of who holds a texture index, written under the lock of the
++/// device's index grants (`crate::arrays`).
++#[derive(Debug, Default)]
++pub(crate) struct IndexTrail(VecDeque<IndexChange>);
++
++impl IndexTrail {
++    /// `index` changed so at host time `at`.
++    pub(crate) fn note(&mut self, index: u32, at: u64, kind: IndexChangeKind) {
++        if self.0.len() == INDICES {
++            self.0.pop_front();
++        }
++        self.0.push_back(IndexChange { index, at, kind });
++    }
++
++    /// The changes kept at host time `since` or later, oldest first.
++    pub(crate) fn since(&self, since: u64) -> Vec<IndexChange> {
++        (self.0.iter().copied())
++            .filter(|change| change.at >= since)
++            .collect()
++    }
++}
++
++/// The part of a loss's timing that names the texture indices changed before it, `changes`, their
++/// ages counted back from `loss`.
++fn name_indices(
++    f: &mut fmt::Formatter<'_>,
++    changes: Option<&[IndexChange]>,
++    loss: u64,
++) -> fmt::Result {
++    let window = TRAIL as f64 / 1e9;
++    let Some(changes) = changes else {
++        return f.write_str("; the texture indices were being changed as the loss came");
++    };
++    if changes.is_empty() {
++        return write!(
++            f,
++            "; no texture index changed hands in the {window} s before the loss"
++        );
++    }
++    let of = |kind| changes.iter().filter(move |change| change.kind == kind);
++    let count = |kind| of(kind).count();
++    write!(
++        f,
++        "; texture indices in the {window} s before the loss: {} placed, {} displaced, {} vacated",
++        count(IndexChangeKind::Placed),
++        count(IndexChangeKind::Displaced),
++        count(IndexChangeKind::Vacated)
++    )?;
++    for (name, kind) in [
++        ("displaced", IndexChangeKind::Displaced),
++        ("vacated", IndexChangeKind::Vacated),
++    ] {
++        let past = count(kind).saturating_sub(INDICES_NAMED);
++        for (n, change) in of(kind).skip(past).enumerate() {
++            match n {
++                0 => write!(f, "; the last {name}: ")?,
++                _ => f.write_str(", ")?,
++            }
++            let ago = loss.saturating_sub(change.at) as f64 / 1e9;
++            write!(f, "{:#x} {ago:.6} s before", change.index)?;
++        }
++    }
++    Ok(())
+ }
+ 
+ /// "the completion thread last saw a completion 2.345 s before the loss, with 0 command buffers
+@@ -163,7 +269,10 @@ pub struct LossTiming {
+ /// "; 2 ranges freed in the 1 s before the loss, oldest first: import [0x10000, +0x10000) made
+ /// 0.250 s before, freed 0.120 s before with 0 command buffers in flight; ..." (each range as a
+ /// fault report names it, its ages counted back from the loss) or "; no range freed in the 1 s
+-/// before the loss".
++/// before the loss"; then "; texture indices in the 1 s before the loss: 12 placed, 1 displaced, 9
++/// vacated; the last displaced: 0x1a3 0.003000 s before; the last vacated: 0x1a2 0.004000 s before,
++/// ..." (at most the last 8 of each), "; no texture index changed hands in the 1 s before the loss",
++/// or "; the texture indices were being changed as the loss came".
+ impl fmt::Display for LossTiming {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self.last_completion {
+@@ -192,20 +301,21 @@ impl fmt::Display for LossTiming {
+         write!(f, "; {} frees in flight at the loss", self.frees_in_flight)?;
+         let window = TRAIL as f64 / 1e9;
+         if self.freed.is_empty() {
+-            return write!(f, "; no range freed in the {window} s before the loss");
++            write!(f, "; no range freed in the {window} s before the loss")?;
++        } else {
++            write!(
++                f,
++                "; {} ranges freed in the {window} s before the loss, oldest first: ",
++                self.freed.len()
++            )?;
+         }
+-        write!(
+-            f,
+-            "; {} ranges freed in the {window} s before the loss, oldest first: ",
+-            self.freed.len()
+-        )?;
+         for (n, span) in self.freed.iter().enumerate() {
+             if n > 0 {
+                 f.write_str("; ")?;
+             }
+             name(f, span, self.at)?;
+         }
+-        Ok(())
++        name_indices(f, self.indices.as_deref(), self.at)
+     }
+ }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index 10b00ebb35bffdf15a7dd03686549a03904fed8b..b5456fbab7115cacd8c128ae520cd28775ff2577 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -109,8 +109,8 @@ pub use event::{Event, SharedEvent};
+ pub use export::{Export, ExportHandle};
+ pub use extension::{ConsumerFeature, DeviceExtension};
+ pub use fault::{
+-    BoundState, DeviceFault, FaultAddress, FaultPlace, FaultRange, LossTiming, RangeFreed,
+-    RangeKind, RecentCommandBuffer,
++    BoundState, DeviceFault, FaultAddress, FaultPlace, FaultRange, IndexChange, IndexChangeKind,
++    LossTiming, RangeFreed, RangeKind, RecentCommandBuffer,
+ };
+ pub use fence::Fence;
+ pub use function_table::{VisibleFunctionTable, VisibleFunctionTableDescriptor};
+diff --git a/crates/metal2vulkan-runtime/src/tests/fault.rs b/crates/metal2vulkan-runtime/src/tests/fault.rs
+index 2c9326fa8037b59b23a4f84bbd7dd791b8831f9f..16c8093f84f1833c748f43eb17404ce0ce7bdb02 100644
+--- a/crates/metal2vulkan-runtime/src/tests/fault.rs
++++ b/crates/metal2vulkan-runtime/src/tests/fault.rs
+@@ -9,9 +9,10 @@
+ //! flight.
+ 
+ use crate::fault::{
+-    split, Binds, FaultAddress, RangeKind, Recent, Spans, BINDS_KEPT, FREED, RECENT,
++    split, Binds, FaultAddress, IndexTrail, RangeKind, Recent, Spans, BINDS_KEPT, FREED, INDICES,
++    RECENT,
+ };
+-use crate::{BlockId, BoundState, CommandBufferError, LossTiming};
++use crate::{BlockId, BoundState, CommandBufferError, IndexChange, IndexChangeKind, LossTiming};
+ use crate::{FaultRange, RangeFreed};
+ use ash::vk::{self, DeviceFaultAddressInfoEXT, DeviceFaultAddressTypeEXT as Kind, Handle};
+ 
+@@ -352,6 +353,11 @@ fn a_loss_timing_names_the_last_completion_the_failing_call_and_the_frees_before
+                 Some(17),
+             ),
+         ],
++        indices: Some(vec![
++            change(0x10, 6_100_000_000, IndexChangeKind::Vacated),
++            change(0x10, 6_200_000_000, IndexChangeKind::Placed),
++            change(0x11, 6_997_000_000, IndexChangeKind::Displaced),
++        ]),
+     };
+     assert_eq!(
+         seen.to_string(),
+@@ -361,20 +367,24 @@ fn a_loss_timing_names_the_last_completion_the_failing_call_and_the_frees_before
+          1 s before the loss, oldest first: import [0x40000000, +0x10000) made 1.000 s before, \
+          freed 0.500 s before with 2 command buffers in flight; export block 4 [0x50000000, \
+          +0x10000) made 6.000 s before, freed 0.120 s before with 2 command buffers \
+-         in flight, after progress 17"
++         in flight, after progress 17; texture indices in the 1 s before the loss: 1 placed, 1 \
++         displaced, 1 vacated; the last displaced: 0x11 0.003000 s before; the last vacated: \
++         0x10 0.900000 s before"
+     );
+     let waited = LossTiming {
+         call_nanos: Some(2_000_100_000),
+         call_met_free: None,
+         frees_in_flight: 0,
+         freed: Vec::new(),
++        indices: Some(Vec::new()),
+         ..seen.clone()
+     };
+     assert_eq!(
+         waited.to_string(),
+         "the completion thread last saw a completion 2.345 s before the loss, with 3 command \
+          buffers in flight then; the failing call returned it after 2.000100 s in the driver; 0 \
+-         frees in flight at the loss; no range freed in the 1 s before the loss"
++         frees in flight at the loss; no range freed in the 1 s before the loss; no texture index \
++         changed hands in the 1 s before the loss"
+     );
+     let none = LossTiming {
+         at: 7_000_000_000,
+@@ -384,14 +394,81 @@ fn a_loss_timing_names_the_last_completion_the_failing_call_and_the_frees_before
+         call_met_free: None,
+         frees_in_flight: 0,
+         freed: Vec::new(),
++        indices: None,
+     };
+     assert_eq!(
+         none.to_string(),
+         "the completion thread saw no completion before the loss; the runtime did not time the \
+-         failing call; 0 frees in flight at the loss; no range freed in the 1 s before the loss"
++         failing call; 0 frees in flight at the loss; no range freed in the 1 s before the loss; \
++         the texture indices were being changed as the loss came"
+     );
+ }
+ 
++/// The trail keeps the last [`INDICES`] changes of who holds a texture index, the oldest dropped
++/// first, and answers those since a host time in their order; a timing's line counts them all and
++/// names the last 8 of each kind but the placed.
++#[test]
++fn the_trail_of_texture_indices_keeps_the_last_changes() {
++    let mut trail = IndexTrail::default();
++    let changes = INDICES as u32 + 10;
++    for n in 0..changes {
++        trail.note(n, u64::from(n), IndexChangeKind::Vacated);
++    }
++    let kept = trail.since(0);
++    assert_eq!(kept.len(), INDICES);
++    assert_eq!(
++        kept.first(),
++        Some(&change(10, 10, IndexChangeKind::Vacated))
++    );
++    let since = u64::from(changes) - 9;
++    let last = trail.since(since);
++    let want = (changes - 9..changes).map(|n| change(n, u64::from(n), IndexChangeKind::Vacated));
++    assert_eq!(last, want.collect::<Vec<_>>());
++    let line = LossTiming {
++        at: u64::from(changes),
++        last_completion: None,
++        in_flight: 0,
++        call_nanos: None,
++        call_met_free: None,
++        frees_in_flight: 0,
++        freed: Vec::new(),
++        indices: Some(last),
++    }
++    .to_string();
++    assert!(line.contains(": 0 placed, 0 displaced, 9 vacated; the last vacated: 0x102 "));
++    assert_eq!(line.matches(" s before, ").count(), 7, "8 named: {line}");
++}
++
++/// The grants note each change of who holds a texture index, and none of a sampler index: a
++/// placement in a free index, one that displaces, none for the displaced one's going, and the
++/// owner's.
++#[test]
++fn the_grants_note_each_change_of_a_texture_index_s_holder() {
++    use crate::arrays::Grants;
++    use crate::IndexClass::{Sampler, Texture};
++    let mut grants = Grants::new();
++    for class in [Texture, Sampler] {
++        grants.grant(class, 1, 8).expect("a grant");
++        let first = grants.place(class, 3).expect("a placement").owner;
++        let second = grants.place(class, 3).expect("a placement").owner;
++        assert!(!grants.vacate(class, 3, first));
++        assert!(grants.vacate(class, 3, second));
++    }
++    let noted: Vec<_> = (grants.changes_since(0).iter())
++        .map(|change| (change.index, change.kind))
++        .collect();
++    let want = [
++        (3, IndexChangeKind::Placed),
++        (3, IndexChangeKind::Displaced),
++        (3, IndexChangeKind::Vacated),
++    ];
++    assert_eq!(noted, want);
++}
++
++fn change(index: u32, at: u64, kind: IndexChangeKind) -> IndexChange {
++    IndexChange { index, at, kind }
++}
++
+ /// The book's freed ranges since a host time are those whose free came at it or later, oldest
+ /// first; a live range is none of them.
+ #[test]

@@ -1,0 +1,278 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:03:02 +0000
+Subject: [PATCH] Name the unit of an Arm GPU's fault
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Arm's Vulkan driver gives a fault as its raw status word, with no address. Decode the access, core and unit on architectures 10 and 11, so a loss's report tells a texture read from a buffer load. Print the nil texture slots of the runtime's record beside it.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ .../src/rt_platform/fault.rs                  | 162 ++++++++++++++++--
+ 1 file changed, 143 insertions(+), 19 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
+index 0f00a48877f9ccff99045718d4c3e22547808d6d..a398e429d6005663a62e12e140483cc0ddc67c60 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
+@@ -7,7 +7,8 @@
+ //! faulted: `:
+ //!
+ //! - **The report**: the driver's description, its vendor records (each one's text, code and
+-//!   data), and how many accesses and instruction pointers it names. Where rt read none (the
++//!   data; an Arm GPU's own fault status word also as what it says, [`arm_fault`]), and how many
++//!   accesses and instruction pointers it names. Where rt read none (the
+ //!   device has no `VK_EXT_device_fault`, the read failed, or a window's swapchain met the loss
+ //!   first and reported it to rt, with no report), the one line says so, and rt's record of the
+ //!   last command buffers follows it (below), read from rt's device as the lines are written.
+@@ -49,7 +50,8 @@
+ //!   ([`Recent`]): each live queue's last 8 command buffers committed, in rt's order, each with
+ //!   its queue's number, its commit's age as rt read the record, whether it had retired and the
+ //!   error it retired with where it has one, how many pipeline states its encoders set, and the
+-//!   first 4 states set and the last 4 after them.
++//!   first 4 states set and the last 4 after them, and the first 4 nil texture slots its draws
++//!   and dispatches read, by the state, the function and the slot.
+ //!   Where rt read no report, the watch reads the same record from rt's device
+ //!   (`Device::recent_command_buffers`, [`FaultWatch::new`]), once, as the loss's lines are
+ //!   written, and the lines name it alike; rt records no commit after the loss, so it names what
+@@ -807,6 +809,8 @@ pub struct Recent {
+     pub first: Vec<rt::BoundState>,
+     /// The last states set after those, at most 4, by their tags.
+     pub last: Vec<rt::BoundState>,
++    /// The first texture slots its draws and dispatches read with no texture bound, at most 4.
++    pub nil_textures: Vec<rt::NilTexture>,
+     /// The host time rt read the record at, in nanoseconds.
+     pub at: u64,
+ }
+@@ -822,6 +826,7 @@ impl From<&rt::RecentCommandBuffer> for Recent {
+             binds: recent.binds,
+             first: recent.first.clone(),
+             last: recent.last.clone(),
++            nil_textures: recent.nil_textures.clone(),
+             at: recent.at,
+         }
+     }
+@@ -850,32 +855,101 @@ impl Recent {
+             seconds(self.at.saturating_sub(self.committed)),
+             self.binds
+         );
+-        let states = |states: &[rt::BoundState]| {
+-            let named = states.iter().map(|state| {
+-                let (kind, tag) = match *state {
+-                    rt::BoundState::Compute(tag) => ("compute", tag),
+-                    rt::BoundState::Render(tag) => ("render", tag),
+-                };
+-                match tag {
+-                    0 => format!("a {kind} pipeline state no guest id tags (the host's own)"),
+-                    id => format!(
+-                        "{kind} pipeline state {id:#x} of context {}",
+-                        context_of(id)
+-                    ),
+-                }
+-            });
+-            named.collect::<Vec<_>>().join(", ")
++        let state = |state: &rt::BoundState| {
++            let (kind, tag) = match *state {
++                rt::BoundState::Compute(tag) => ("compute", tag),
++                rt::BoundState::Render(tag) => ("render", tag),
++            };
++            match tag {
++                0 => format!("a {kind} pipeline state no guest id tags (the host's own)"),
++                id => format!(
++                    "{kind} pipeline state {id:#x} of context {}",
++                    context_of(id)
++                ),
++            }
+         };
++        let states =
++            |states: &[rt::BoundState]| states.iter().map(state).collect::<Vec<_>>().join(", ");
+         if !self.first.is_empty() {
+             text += &format!("; the first: {}", states(&self.first));
+         }
+         if !self.last.is_empty() {
+             text += &format!("; the last after them: {}", states(&self.last));
+         }
++        if !self.nil_textures.is_empty() {
++            let nils = self.nil_textures.iter().map(|nil| {
++                format!(
++                    "{:?} texture slot {} of {}",
++                    nil.function,
++                    nil.slot,
++                    state(&nil.state)
++                )
++            });
++            text += &format!(
++                "; the first slots read with no texture bound: {}",
++                nils.collect::<Vec<_>>().join(", ")
++            );
++        }
+         text
+     }
+ }
+ 
++/// What an Arm GPU's fault status word says, for a vendor record of `text` and `data` of the
++/// device on `gpu` (its line's name, which ends with its vendor and device ids), or None where the
++/// record is no such word or the GPU's word is laid out otherwise.
++///
++/// Arm's driver reports a fault as "Exception type 0xc1: ..." with the word in the data's low 32
++/// bits (measured on a Mali-G715, whose exception type is the word's low byte). The word is the
++/// GPU's `AS_FAULTSTATUS`, as Arm's kernel driver (mali_kbase, `mali_kbase_mmu_faults_decoder`)
++/// reads it on GPUs of architecture 10 and 11: the exception type in bits 0 to 7, the access in
++/// bits 8 and 9, and the source from bit 16, whose bits 9 to 15 are the core, whose bit 8 is the
++/// core's micro-TLB, and whose bits 4 to 7 are a shader core's unit behind micro-TLB 0, numbered
++/// apart for reads and for everything else. The unit is given with Arm's short name for it, or by
++/// that name alone where Arm's source says no more. The word tells a texture unit's read from a
++/// load of a shader's, which nothing else in the report does.
++/// Later architectures lay the source out otherwise.
++fn arm_fault(gpu: &str, text: &str, data: u64) -> Option<String> {
++    let (_, ids) = gpu.rsplit_once("(13b5:")?;
++    let device = u32::from_str_radix(ids.strip_suffix(')')?, 16).ok()?;
++    let word = data as u32;
++    let kind = format!("Exception type {:#x}:", word & 0xff);
++    if !matches!(device >> 28, 10 | 11) || !text.starts_with(&kind) {
++        return None;
++    }
++    let access = word >> 8 & 3;
++    let source = word >> 16;
++    let unit = match (access == 2, source >> 4 & 0xf) {
++        _ if source >> 8 & 1 == 1 => "load/store cache",
++        (true, 0 | 1) => "instruction cache (ic)",
++        (true, 2) => "attribute unit (adc)",
++        (true, 4) => "scm",
++        (true, 5) => "variable loader (vl)",
++        (true, 6) => "plr",
++        (true, 7) => "fsdc",
++        (true, 9) => "command stream (cse)",
++        (true, 10) | (false, 12..=15) => "tile buffer (tb)",
++        (true, 11) => "tmdi",
++        (true, 12 | 13) => "texture unit (tmu)",
++        (true, 14 | 15) => "tma",
++        (false, 0) => "pcb",
++        (_, 8) => "load/store cache (lsc)",
++        _ => "unit not known",
++    };
++    let access = ["an atomic access", "an execute", "a read", "a write"][access as usize];
++    let core = match source >> 9 & 0x7f {
++        core @ 0..=31 => format!("shader core {core}, {unit}"),
++        core @ (33 | 35 | 37 | 39 | 41 | 43 | 45 | 47) => {
++            format!("level 2 cache {}", (core - 33) / 2)
++        }
++        48 => "the memory system".to_owned(),
++        51 => "the tiler".to_owned(),
++        55 => "the MMU".to_owned(),
++        62 => "the command stream front end".to_owned(),
++        core => format!("core {core}, not known"),
++    };
++    Some(format!("{access} by {core}, source {source:#06x}"))
++}
++
+ /// The lines of rt's record of the last command buffers, `recent`, each after `head` and with its
+ /// own `\n`: one a command buffer, in rt's order; none for an empty record.
+ fn recent_lines(head: &str, recent: impl IntoIterator<Item = Recent>) -> Vec<String> {
+@@ -2109,7 +2183,11 @@ impl FaultWatch {
+             return lines;
+         };
+         let vendor = (fault.vendor.iter())
+-            .map(|(text, code, data)| format!("{text:?} code {code:#x} data {data:#x}"))
++            .map(|(text, code, data)| {
++                let arm = arm_fault(gpu, text, *data);
++                let arm = arm.map_or(String::new(), |arm| format!(" ({arm})"));
++                format!("{text:?} code {code:#x} data {data:#x}{arm}")
++            })
+             .collect::<Vec<_>>();
+         let mut lines = vec![format!(
+             "{head}the driver's report: description {:?}, {} vendor records{}{}, {} accesses, {} \
+@@ -3232,6 +3310,42 @@ mod tests {
+         );
+     }
+ 
++    /// An Arm GPU's fault status word says who read what: a Mali-G715's record of a texture unit's
++    /// read of an unmapped page, one of a shader's store, one of the tile buffer for a write and
++    /// for a read, whose numbers differ, and one of the command stream front end. A record whose
++    /// text names another exception than the word's, a later architecture's and another vendor's
++    /// say nothing.
++    #[test]
++    fn an_arm_fault_status_word_names_the_unit_that_faulted() {
++        let g715 = "Mali-G715 (13b5:b8a20000)";
++        let text = "Exception type 0xc1: TRANSLATION_FAULT at level 1. Group 0.";
++        let said = |gpu, data| arm_fault(gpu, text, data);
++        assert_eq!(
++            said(g715, 0x1_04d0_02c1).as_deref(),
++            Some("a read by shader core 2, texture unit (tmu), source 0x04d0")
++        );
++        assert_eq!(
++            said(g715, 0x0f80_03c1).as_deref(),
++            Some("a write by shader core 7, load/store cache, source 0x0f80")
++        );
++        // A unit's number is another unit's for a write.
++        assert_eq!(
++            said(g715, 0x04c0_03c1).as_deref(),
++            Some("a write by shader core 2, tile buffer (tb), source 0x04c0")
++        );
++        assert_eq!(
++            said(g715, 0x04a0_02c1).as_deref(),
++            Some("a read by shader core 2, tile buffer (tb), source 0x04a0")
++        );
++        assert_eq!(
++            said(g715, 0x7c00_02c1).as_deref(),
++            Some("a read by the command stream front end, source 0x7c00")
++        );
++        assert_eq!(said(g715, 0x04d0_02c2), None, "another exception");
++        assert_eq!(said("Mali (13b5:d0000000)", 0x04d0_02c1), None);
++        assert_eq!(said("GPU (10de:2204)", 0x04d0_02c1), None);
++    }
++
+     /// rt's record of the last command buffers gives a line each, in rt's order: the command
+     /// buffer by the guest's id that tags it, with its context, or as the host's own where its tag
+     /// is 0; its commit's age as rt read the record; whether it retired, and the error it retired
+@@ -3258,6 +3372,11 @@ mod tests {
+                 rt::BoundState::Render(0x300_0000_0050),
+             ],
+             last: vec![rt::BoundState::Compute(0x400_0000_0052)],
++            nil_textures: vec![rt::NilTexture {
++                state: rt::BoundState::Render(0x300_0000_0050),
++                function: rt::BoundFunction::Fragment,
++                slot: 3,
++            }],
+             at,
+         };
+         let host = Recent {
+@@ -3269,6 +3388,7 @@ mod tests {
+             binds: 0,
+             first: Vec::new(),
+             last: Vec::new(),
++            nil_textures: Vec::new(),
+             at,
+         };
+         assert_eq!(
+@@ -3281,7 +3401,9 @@ mod tests {
+                  context 3, compute pipeline state \
+                  0x30000000051 of context 3, a render pipeline state no guest id tags (the \
+                  host's own), render pipeline state 0x30000000050 of context 3; the last after \
+-                 them: compute pipeline state 0x40000000052 of context 4\n",
++                 them: compute pipeline state 0x40000000052 of context 4; the first slots read \
++                 with no texture bound: Fragment texture slot 3 of render pipeline state \
++                 0x30000000050 of context 3\n",
+                 "reims-vgpu: the rt platform's device on GPU (10de:2204) faulted: rt's record of \
+                  queue 2: a command buffer no guest id tags (the host's own), committed 0.002000 \
+                  s before rt read the record, not retired, 0 pipeline states set\n",
+@@ -3887,6 +4009,7 @@ mod tests {
+                     rt::BoundState::Render(0x200_0000_0042),
+                 ],
+                 last: Vec::new(),
++                nil_textures: Vec::new(),
+                 at,
+             },
+             Recent {
+@@ -3898,6 +4021,7 @@ mod tests {
+                 binds: 0,
+                 first: Vec::new(),
+                 last: Vec::new(),
++                nil_textures: Vec::new(),
+                 at,
+             },
+         ];
