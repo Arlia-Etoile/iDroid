@@ -3,6 +3,7 @@
 #include "memobj.h"
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/sendfile.h>
@@ -14,12 +15,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <vector>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "entry_maps.h"
@@ -60,6 +61,8 @@ constexpr int kEntries = 4096;
 constexpr int32_t kCollectMin = 1024;
 constexpr int32_t kDeadCollectStep = 64;
 constexpr int64_t kDeadBytesCollectStep = 32ll << 20;
+// A collection that has not got on by one process's maps in this long is taken for lost.
+constexpr int64_t kCollectStallNs = 5000000000ll;
 constexpr uint64_t kSizeSeqStep = uint64_t{1} << 32;
 constexpr int kRemoteMaps = 512;
 constexpr uint64_t kRemoteLo = 0x410000000ull;  // inside unused [kDefaultRangeEnd, kHeapRangeLo) gap
@@ -92,11 +95,14 @@ struct Table {
   std::atomic<int32_t> collect_at;             // collect when `used` reaches this
   std::atomic<int32_t> dead_entries;           // used entries with ports == 0
   std::atomic<int32_t> dead_collect_at;        // collect when `dead_entries` reaches this
-  int32_t collect_owner_pid;
+  int32_t collect_owner_pid;                   // whose collection is under way, 0: none
   std::atomic<int64_t> dead_bytes;             // backing bytes of backing == 0 entries with ports == 0
   std::atomic<int64_t> dead_bytes_collect_at;  // collect when `dead_bytes` reaches this
-  int64_t collect_started_ns;
-  uint64_t collect_token;
+  int64_t collect_progress_ns;                 // when it last got on (kCollectStallNs)
+  uint64_t collect_token;                      // the last claim's
+  int32_t collector_pid;                       // the process start_collector() was called in
+  uint64_t collect_request;                    // a claim handed to its thread and not taken up yet
+  std::atomic<uint32_t> collect_wake;          // what that thread sleeps on
   uint64_t remote_cursor;
   int32_t remote_hint;
   Entry entries[kEntries];
@@ -445,6 +451,22 @@ void free_entry(int i) {
   g->used.fetch_sub(1, std::memory_order_relaxed);
 }
 
+// A mapping of entry i was duplicated or moved without a new reference. A collection under way
+// may have read the maps before the new place and will read them after the old one went: as
+// with a new reference, what it saw of the entry no longer counts.
+void note_remapped(int i) {
+  if (i <= 0 || i >= kEntries) return;
+  shm::Hold h(g->lock);
+  if (g->entries[i].used) ++g->entries[i].gen;
+}
+
+// The entry a mapping of this path is of (0: none, or a file that has been freed since).
+int entry_in_path(const char* path) {
+  constexpr char kPrefix[] = "/.ikernel-shm/mem-";
+  const char* m = strstr(path, kPrefix);
+  return !m || strstr(m, "(deleted)") ? 0 : atoi(m + sizeof kPrefix - 1);
+}
+
 // Discards a newly allocated backing entry that was never mapped or handed out via a port.
 void discard_new_entry(int idx) {
   shm::Hold h(g->lock);
@@ -504,21 +526,57 @@ void finish_collect_locked(uint64_t claim_token, bool complete, const bool* exam
   *used_out = used;
 }
 
-bool scan_mapped_entries(bool (&cand)[kEntries], size_t remaining) {
+// The descriptors a collection has open. No exec of the host's ends a guest program, so a child
+// forked meanwhile would keep its copies for good: fork waits here, and the child closes them.
+Lock g_held_lock;
+std::vector<int> g_held_fds;
+
+struct HeldFile {
+  int fd, err;
+  HeldFile(const char* path, int flags) {
+    Hold h(g_held_lock);
+    fd = open(path, flags | O_CLOEXEC);
+    err = fd < 0 ? errno : 0;
+    if (fd >= 0) g_held_fds.push_back(fd);
+  }
+  ~HeldFile() {
+    if (fd < 0) return;
+    Hold h(g_held_lock);
+    std::erase(g_held_fds, fd);
+    close(fd);
+  }
+  HeldFile(const HeldFile&) = delete;
+  HeldFile& operator=(const HeldFile&) = delete;
+};
+
+int64_t monotonic_ns() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<int64_t>(ts.tv_sec) * 1000000000ll + ts.tv_nsec;
+}
+
+// The claimed collection got on: whoever wants the next one goes on waiting for it.
+void note_progress(uint64_t claim_token) {
+  if (claim_token == 0) return;
+  shm::Hold h(g->lock);
+  if (g->collect_token == claim_token) g->collect_progress_ns = monotonic_ns();
+}
+
+bool scan_mapped_entries(bool (&cand)[kEntries], size_t remaining, uint64_t claim_token) {
   int32_t pids[1024];
   int n = proc::host_pids(pids, 1024);
   bool complete = true;
   for (int k = 0; k < n && complete && remaining; ++k) {
+    note_progress(claim_token);
     char p[64];
     path::format_proc_pid(p, sizeof p, pids[k], "/maps");
-    int fd = open(p, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
+    const HeldFile maps(p, O_RDONLY);
+    if (maps.fd < 0) {
       // Gone is fine; a process that cannot be looked at may map anything.
-      if (errno != ENOENT && errno != ESRCH) complete = false;
+      if (maps.err != ENOENT && maps.err != ESRCH) complete = false;
       continue;
     }
-    complete = exclude_mapped_entries(cand, remaining, [fd](char* buf, size_t n) { return read(fd, buf, n); });
-    close(fd);
+    complete = exclude_mapped_entries(cand, remaining, [&](char* buf, size_t n) { return read(maps.fd, buf, n); });
   }
   return complete;
 }
@@ -560,38 +618,48 @@ void collect_unlocked(uint64_t claim_token = 0) {
   }
   // Once every candidate has a mapping, no further scan can change what
   // this pass can unlink.
-  const bool complete = scan_mapped_entries(cand, remaining);
+  const bool complete = scan_mapped_entries(cand, remaining, claim_token);
+  note_progress(claim_token);
+  for (int i = 1; complete && i < kEntries; ++i) {
+    if (!cand[i]) continue;
+    // The host gives a file's pages back when its last name or descriptor goes, megabytes at a
+    // time. This descriptor puts that off until the lock, which every process's memory entries
+    // need, is free again.
+    char p[path::kMax + 64];
+    file_of(i, p, sizeof p);
+    const HeldFile file(p, O_PATH);
+    shm::Hold h(g->lock);
+    if (g->entries[i].used && g->entries[i].gen == cand_gen[i] && g->entries[i].backing == 0 &&
+        entry_ports_acquire(g->entries[i]) == 0) {
+      free_entry(i);
+      ++freed;
+    }
+  }
   {
     shm::Hold h(g->lock);
-    if (complete) {
-      for (int i = 1; i < kEntries; ++i)
-        if (cand[i] && g->entries[i].used && g->entries[i].gen == cand_gen[i] &&
-            g->entries[i].backing == 0 && entry_ports_acquire(g->entries[i]) == 0) {
-          free_entry(i);
-          ++freed;
-        }
-    }
     finish_collect_locked(claim_token, complete, examined, cand_gen, &used);
   }
   ILOG(kVm, "memory entries: %d freed, %d in use%s", freed, used, complete ? "" : " (a process could not be read)");
 }
 
-uint64_t claim_threshold_collect() {
-  struct timespec ts {};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  const int64_t now_ns = static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
-  const int32_t self = static_cast<int32_t>(getpid());
+bool process_exists(int32_t pid) { return kill(pid, 0) == 0 || errno == EPERM; }
+
+// A claim on the next collection, 0 where none is due or one is under way. *handed: it is the
+// collector thread's to run, else the caller's.
+uint64_t claim_threshold_collect(bool* handed) {
+  const int64_t now_ns = monotonic_ns();
   shm::Hold h(g->lock);
   if (!threshold_reached_locked()) return 0;
   const int32_t owner = g->collect_owner_pid;
-  if (owner != 0 &&
-      (kill(owner, 0) == 0 || errno == EPERM) &&
-      now_ns - g->collect_started_ns < 500000000LL) {
-    return 0;
-  }
-  g->collect_owner_pid = self;
-  g->collect_started_ns = now_ns;
+  const bool stalled = owner != 0 && now_ns - g->collect_progress_ns >= kCollectStallNs;
+  if (owner != 0 && !stalled && process_exists(owner)) return 0;
   if (++g->collect_token == 0) ++g->collect_token;
+  // After a stall (the collector's process stopped, say) the caller does it itself. The late
+  // one frees nothing it should not: it goes by the entries' generations.
+  *handed = g->collector_pid != 0 && !stalled && process_exists(g->collector_pid);
+  g->collect_owner_pid = *handed ? g->collector_pid : static_cast<int32_t>(getpid());
+  g->collect_request = *handed ? g->collect_token : 0;
+  g->collect_progress_ns = now_ns;
   return g->collect_token;
 }
 
@@ -627,6 +695,40 @@ void reclaim_dead_remote() {
       }
     }
   }
+}
+
+// Before a new entry. Reading every process's maps takes 100 ms and more, and those who make
+// entries are the threads that draw: the collector thread does it, and the caller goes on.
+void collect_if_due() {
+  if (!threshold_reached_unlocked()) return;
+  bool handed = false;
+  const uint64_t token = claim_threshold_collect(&handed);
+  if (token == 0) return;
+  if (handed) {
+    shm::wake_all(&g->collect_wake);
+    return;
+  }
+  reclaim_dead_remote();
+  collect_unlocked(token);
+}
+
+void* collector_main(void*) {
+  pthread_setname_np(pthread_self(), "mem-collect");
+  for (;;) {
+    const uint32_t seq = g->collect_wake.load(std::memory_order_acquire);
+    uint64_t token;
+    {
+      shm::Hold h(g->lock);
+      token = std::exchange(g->collect_request, 0);
+    }
+    if (token == 0) {
+      shm::wait(&g->collect_wake, seq, -1);
+      continue;
+    }
+    reclaim_dead_remote();
+    collect_unlocked(token);
+  }
+  return nullptr;
 }
 
 // Read and protect the complete snapshot before touching the destination.
@@ -755,10 +857,7 @@ bool publish_split_remote(int target_task, int32_t eid, int32_t prot, uint64_t a
 
 int new_backing(uint64_t len, int* index, bool immutable, Ledger ledger = Ledger::kNone,
                 bool reserved = false) {
-  if (threshold_reached_unlocked()) {
-    reclaim_dead_remote();
-    if (uint64_t tok = claim_threshold_collect()) collect_unlocked(tok);
-  }
+  collect_if_due();
   int idx = -1;
   for (int pass = 0; pass < 2 && idx < 0; ++pass) {
     if (pass == 1) collect_unlocked();
@@ -1364,12 +1463,10 @@ bool copy_sparse_snapshot(void* dst, uint64_t src, uint64_t len, int idx, const 
 // Allocates a sub-range view (or retains the root entry directly when whole-object)
 // sharing the same backing file. imm_filter: -1 = any, 0 = mutable only, 1 = immutable only.
 int new_view(int backing_id, uint64_t base_off, uint64_t len, int imm_filter) {
-  if (threshold_reached_unlocked()) reclaim_dead_remote();
   int root_id = -1;
   uint64_t root_off = 0;
   bool root_immutable = false;
   Ledger root_ledger = Ledger::kNone;
-  bool need_collect = false;
   {
     shm::Hold h(g->lock);
     if (backing_id <= 0 || backing_id >= kEntries || !g->entries[backing_id].used) return -1;
@@ -1383,16 +1480,13 @@ int new_view(int backing_id, uint64_t base_off, uint64_t len, int imm_filter) {
     if (root_off > root.size || len > root.size - root_off) return -1;
     if (imm_filter == 0 && root.immutable) return -1;
     if (imm_filter == 1 && !root.immutable) return -1;
-    // Pin root_id before collect_unlocked() may run so it cannot be reclaimed underneath us.
+    // Pin root_id before a collection may run so it cannot be reclaimed underneath us.
     add_ref_locked(root_id);
     if (root_off == 0 && len == root.size) return root_id;
     root_immutable = root.immutable;
     root_ledger = root.ledger;
-    need_collect = threshold_reached_locked();
   }
-  if (need_collect) {
-    if (uint64_t tok = claim_threshold_collect()) collect_unlocked(tok);
-  }
+  collect_if_due();
   int idx = -1;
   for (int pass = 0; pass < 2 && idx < 0; ++pass) {
     if (pass == 1) collect_unlocked();
@@ -1427,6 +1521,27 @@ int new_view(int backing_id, uint64_t base_off, uint64_t len, int imm_filter) {
 }  // namespace
 
 void init() { ensure_table(); }
+
+void start_collector() {
+  pthread_t thread;
+  if (int err = create_host_thread(&thread, nullptr, collector_main, nullptr)) {
+    logf("ikernel: no thread to collect memory entries (error %d)", err);
+    return;
+  }
+  pthread_detach(thread);
+  shm::Hold h(g->lock);
+  g->collector_pid = static_cast<int32_t>(getpid());
+}
+
+void before_fork() { g_held_lock.lock(); }
+
+void after_fork(bool child) {
+  if (child) {
+    for (int fd : g_held_fds) close(fd);
+    g_held_fds.clear();
+  }
+  g_held_lock.unlock();
+}
 
 namespace {
 
@@ -2607,7 +2722,8 @@ namespace {
 // A later mach_make_memory_entry_64 can export either alias. Replacing just
 // the exported mapping then would disconnect the original writer (notably
 // launchservicesd's shared seeds) from WindowServer.
-bool make_exportable(uint64_t addr, uint64_t len, int prot) {
+// *entry: the one the range is a mapping of now.
+bool make_exportable(uint64_t addr, uint64_t len, int prot, int* entry) {
   for (int attempt = 0; ; ++attempt) {
     int idx = 0;
     int fd = new_backing(len, &idx, /*immutable=*/false, Ledger::kNone, /*reserved=*/true);
@@ -2616,6 +2732,7 @@ bool make_exportable(uint64_t addr, uint64_t len, int prot) {
     if (fd >= 0) close(fd);
     if (ok) {
       port_gone(idx);  // The mapping now keeps the backing alive.
+      *entry = idx;
       return true;
     }
     if (fd >= 0) {
@@ -2634,8 +2751,10 @@ bool make_exportable(uint64_t addr, uint64_t len, int prot) {
 // using pointers into the old one: with a copy, every SwiftUI program stopped at
 // "attribute failed to set an initial value" once its table had grown). Shared memory is
 // mapped again; private anonymous memory first becomes shared memory of this process. False,
-// with dst to be filled another way, where part of the range is neither.
-bool share_range(uint64_t start, uint64_t len, uint64_t dst, const MapInfo* first_mi) {
+// with dst to be filled another way, where part of the range is neither. *last_entry: the
+// memory entry its last part is a mapping of, 0 where it is none.
+bool share_range(uint64_t start, uint64_t len, uint64_t dst, const MapInfo* first_mi,
+                 int* last_entry = nullptr) {
   for (uint64_t p = start; p < start + len;) {
     MapInfo mi;
     if (p == start && first_mi) {
@@ -2644,13 +2763,16 @@ bool share_range(uint64_t start, uint64_t len, uint64_t dst, const MapInfo* firs
       return false;
     }
     const uint64_t n = (mi.hi < start + len ? mi.hi : start + len) - p;
+    int entry = mi.shared ? entry_in_path(mi.path) : 0;
     if (!mi.shared) {
       const bool anonymous = mi.path[0] == 0 || mi.path[0] == '[';
       if (!anonymous || (mi.prot & PROT_EXEC)) return false;
       // If exportable storage is unavailable, keep local sharing via memfd.
-      if (!make_exportable(p, n, mi.prot) && !vm::make_shareable(p, n, mi.prot)) return false;
+      if (!make_exportable(p, n, mi.prot, &entry) && !vm::make_shareable(p, n, mi.prot)) return false;
     }
     if (!vm::share_at(p, n, dst + (p - start))) return false;
+    note_remapped(entry);
+    if (last_entry) *last_entry = entry;
     p += n;
   }
   return true;
@@ -2664,6 +2786,7 @@ int stage_remap(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (tmp == MAP_FAILED) return kKernResourceShortage;
   int kr = 0;
+  int entry = 0;
   if (copy) {
     kr = stage_source(tmp, start, len);
     if (!kr && (dst_prot & PROT_EXEC))
@@ -2671,11 +2794,15 @@ int stage_remap(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags,
     if (!kr && mprotect(tmp, len, dst_prot) != 0) kr = kKernProtectionFailure;
   } else {
     // Keep an alias for a shared overwrite. mremap moves one VMA at a time.
-    if (start + len > mi.hi || !share_range(start, len, reinterpret_cast<uint64_t>(tmp), &mi))
+    if (start + len > mi.hi || !share_range(start, len, reinterpret_cast<uint64_t>(tmp), &mi, &entry))
       kr = kKernInvalidAddress;
     if (!kr && mprotect(tmp, len, dst_prot) != 0) kr = kKernProtectionFailure;
   }
-  if (!kr) return install_staged(addr, len, mask, flags, dst_prot, tmp);
+  if (!kr) {
+    kr = install_staged(addr, len, mask, flags, dst_prot, tmp);
+    if (!kr) note_remapped(entry);
+    return kr;
+  }
   munmap(tmp, len);
   return kr;
 }

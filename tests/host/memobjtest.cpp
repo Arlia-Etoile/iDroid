@@ -87,6 +87,10 @@ void logf(const char* fmt, ...) {
   abort();
 }
 
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  return pthread_create(t, attr, main, arg);
+}
+
 namespace isa_compat {  // (memobj tells it what happens to the images' memory)
 static std::atomic<uint64_t> forgotten{0};
 void forget(uint64_t addr, uint64_t) { forgotten.store(addr, std::memory_order_relaxed); }

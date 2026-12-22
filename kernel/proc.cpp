@@ -51,6 +51,7 @@
 #include "loader.h"
 #include "log.h"
 #include "maps_reader.h"
+#include "memobj.h"
 #include "path.h"
 #include "sandbox.h"
 #include "shm.h"
@@ -104,7 +105,8 @@ pid_t fork_guest() {
   kevent::before_fork();
   sandbox::before_fork();
   probes_before_fork();
-  vm::share_before_fork();  // last: nothing fork_guest holds is taken under its lock
+  vm::share_before_fork();  // nothing fork_guest holds so far is taken under its lock
+  memobj::before_fork();    // last: no other lock is taken under this one
   pid_t child;
   int saved_errno;
   {
@@ -115,6 +117,7 @@ pid_t fork_guest() {
     child = ::fork();
     saved_errno = errno;
   }
+  memobj::after_fork(child == 0);
   vm::share_after_fork();
   probes_after_fork();
   sandbox::after_fork(child == 0);
