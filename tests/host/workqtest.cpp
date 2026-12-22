@@ -9,6 +9,8 @@
 //    and continues draining ready events on WQOPS_THREAD_WORKLOOP_RETURN.
 // 5. Repeated drop-and-return cycles (with and without thread_self_trap) reuse the worker's
 //    underlying kThread port so processor_set_counts and port-name usage stay bounded.
+// 6. A request goes to a sleeping idle worker that already has its class, wherever a class costs
+//    a system call, also when another one parked later.
 #include <arpa/inet.h>
 #include <cerrno>
 #include <fcntl.h>
@@ -1494,6 +1496,69 @@ bool test_workq_override_qos_separation() {
   return true;
 }
 
+struct ClassReport {
+  uint64_t stack;
+  uint32_t qos_state;
+};
+
+// Reports, then stays at work until told to return.
+[[noreturn]] void class_worker_upcall(uint64_t self, uint64_t, uint64_t, const uint64_t*, uint64_t,
+                                      uint64_t) {
+  uint64_t tp = 0;
+  asm volatile("mrs %0, tpidr_el0" : "=r"(tp));
+  ClassReport rep{self, reinterpret_cast<const idroid::ThreadHost*>(tp)->qos_policy_state};
+  linux_write(events[1], &rep, sizeof rep);
+  uint8_t go;
+  linux_read(ctl_pipe[0], &go, 1);
+  guest_darwin_trap(idroid::gen::B_workq_kernreturn, 0x004, 0, 0);
+  for (;;) asm volatile("wfe");
+}
+
+bool test_idle_worker_of_class() {
+  using namespace idroid;
+  namespace qn = idroid::qos_nice;
+  struct rlimit want_rl{40, 40}, rl{};
+  (void)setrlimit(RLIMIT_NICE, &want_rl);
+  threads::qos_nice_init();
+  if (getrlimit(RLIMIT_NICE, &rl) != 0 ||
+      (rl.rlim_cur != RLIM_INFINITY &&
+       20 - static_cast<int>(rl.rlim_cur) > getpriority(PRIO_PROCESS, 0))) {
+    puts("workqueue: skip idle workers by class: no niceness to set");
+    return true;
+  }
+  ThreadHost* th = thread_prepare();
+  ucontext_t uc{};
+  trap::Ctx ctx{&uc, th};
+  threads::g_reg = {0, reinterpret_cast<uint64_t>(class_worker_upcall), 16384, 0, 16, 8};
+
+  const uint32_t classes[2] = {qn::kQosUserInteractive, qn::kQosUtility};
+  auto request = [&](uint32_t qos, ClassReport* rep) {
+    uint64_t rq[4] = {0x020 /* WQOPS_QUEUE_REQTHREADS */, 0, 1,
+                      (1u << (qn::kPrioQosClassShift + qos - 1)) | 0xffu | qn::kPrioOvercommitFlag};
+    pollfd p{events[0], POLLIN, 0};
+    return threads::workq_kernreturn(ctx, rq).err == 0 && poll(&p, 1, 2000) == 1 &&
+           read(events[0], rep, sizeof *rep) == sizeof *rep &&
+           (rep->qos_state & qn::kStateQosMask) == qos;
+  };
+  auto let_go = [](int n) {
+    const uint8_t go[2] = {1, 1};
+    if (write(ctl_pipe[1], go, n) != n) return false;
+    usleep(50 * 1000);  // parked, and past any watch
+    return true;
+  };
+  ClassReport first[2], rep{};
+  if (!request(classes[0], &first[0]) || !request(classes[1], &first[1]) || !let_go(2)) return false;
+  // Whichever parked last, taking turns asks for the other one each time.
+  for (int i = 0; i < 6; ++i) {
+    if (!request(classes[i % 2], &rep) || !let_go(1)) return false;
+    if (rep.stack != first[i % 2].stack) {
+      fprintf(stderr, "request %d of class %u went to the other class's worker\n", i, classes[i % 2]);
+      return false;
+    }
+  }
+  return threads::worker_count() == 2;
+}
+
 struct PthreadNiceReport {
   uint32_t port;
   uint32_t qos_state;
@@ -1653,6 +1718,7 @@ int main() {
   if (!run_in_fork(test_failed_worker_create_cleanup)) return 1;
   if (!run_in_fork(test_constrained_wake_burst_stress)) return 1;
   if (!run_in_fork(test_workq_override_qos_separation)) return 1;
+  if (!run_in_fork(test_idle_worker_of_class)) return 1;
   if (!run_in_fork(test_bsdthread_create_setsched_and_policy_nice)) return 1;
   threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};
   if (!delivered(1)) return 1;

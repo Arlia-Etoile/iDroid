@@ -141,6 +141,75 @@ static void test_transitions() {
   check(same.on("0-7") && !same.st.pinned, "one cluster: no placement");
 }
 
+// Classes of one cluster: the mask in effect serves both, without a system call.
+static void test_shared_cluster() {
+  const auto topo = topology(8, "0-3", "4-7");
+  Process p(topo, "0-7");
+  Model& m = p.placer.host;
+  p.to(kP);
+  int calls = m.calls;
+  for (int i = 1; i < qos_place::kLookEvery; ++i) p.to(i % 2 ? kWide : kP);
+  check(m.calls == calls && p.on("4-7"), "between the user classes: no system call");
+  p.to(p.st.want == kP ? kWide : kP);
+  check(m.calls == calls + 1 && p.on("4-7"), "but one look every so often");
+  p.to(kE);
+  check(p.on("0-3"), "another cluster is still another mask");
+  p.to(kWide);
+  p.to(kP);
+  p.to(kAny);
+  check(p.on("0-7") && !p.st.pinned, "and default undoes a kept placement");
+
+  Process three(topology(8, "0-4", "5-7"), "0-7");
+  three.to(kP);
+  three.to(kWide);
+  check(three.on("0-7"), "a cluster too small for the wider class is left, not kept");
+
+  for (bool keeps : {true, false}) {
+    // Placed on what a cpuset left of the cluster, then given the rest.
+    Process late(topo, "0-6", nullptr, keeps);
+    late.to(kP);
+    check(late.on("4-6"), "the cluster is what the cpuset has of it");
+    late.placer.host.move("0-7");
+    late.to(kWide);
+    check(late.on("4-7"), "part of a cluster is not kept once there may be more");
+
+    // To the background and back: before Linux 6.2 the thread is then on every CPU.
+    Process moved(topo, "0-7", nullptr, keeps);
+    moved.to(kP);
+    moved.placer.host.move("0-3");
+    moved.placer.host.move("0-7");
+    for (int i = 0; i < qos_place::kLookEvery; ++i) moved.to(i % 2 ? kP : kWide);
+    check(moved.on("4-7"), "a placement that a cpuset dropped is made again before long");
+
+    Process f(topo, "0-7", nullptr, keeps);
+    f.to(kP);
+    f.placer.host.set(1, cpus("2-5"));
+    bool stays = true;
+    for (int i = 0; i < 3 * qos_place::kLookEvery; ++i) {
+      f.to(i % 2 ? kP : kWide);
+      stays = stays && f.on("2-5");
+    }
+    for (Want w : {kE, kAny, kP}) f.to(w);
+    check(stays && f.on("2-5"), "taskset on a kept placement stays");
+    f.placer.host.set(1, cpus("0-7"));
+    f.to(kE);
+    check(f.on("0-3"), "and taken back, the classes place the thread again");
+  }
+
+  Process q(topo, "0-7");
+  int32_t lock = 0;
+  q.to(kP);
+  q.to(kWide);
+  {
+    qos_place::CloneHold hold(q.placer, &q.st, &lock);
+    q.placer.host.clone(2);
+  }
+  check(q.on("0-7", 2) && q.on("4-7"), "a kept placement is not inherited either");
+  q.placer.enabled = false;
+  q.placer.release(q.st, 1);
+  check(q.on("0-7"), "and a new program ends it");
+}
+
 static void test_thresholds() {
   Process two(topology(8, "0-5", "6-7"), "0-7");
   two.to(kP);
@@ -359,6 +428,7 @@ static void test_real() {
 int main() {
   test_classes();
   test_transitions();
+  test_shared_cluster();
   test_thresholds();
   test_restricted_process();
   test_cpusets();

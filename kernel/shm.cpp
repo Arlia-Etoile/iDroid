@@ -19,6 +19,7 @@
 
 #include "commpage.h"
 #include "log.h"
+#include "watch_stats.h"
 
 namespace idroid::shm {
 namespace {
@@ -307,7 +308,12 @@ void quiesce_others() {
 
 void clear_tid_cache() { t_tid = 0; }
 
+namespace {
+WatchStats g_watch_stats[2];  // --log waits, of this process: Mach receives, idle workers
+}  // namespace
+
 void reset_after_fork() {
+  for (WatchStats& s : g_watch_stats) s.reset();
   g_q->quiesce.store(0, std::memory_order_relaxed);
   g_q->stopper_tid.store(0, std::memory_order_relaxed);
   g_q->owner_pid.store(0, std::memory_order_relaxed);
@@ -362,6 +368,18 @@ void SpinBudget::watched(bool hit) {
 
 namespace {
 
+struct Watching {
+  explicit Watching(std::atomic<bool>* on) : on_(on) {
+    if (on_) on_->store(true, std::memory_order_relaxed);
+  }
+  ~Watching() {
+    if (on_) on_->store(false, std::memory_order_relaxed);
+  }
+  Watching(const Watching&) = delete;
+  Watching& operator=(const Watching&) = delete;
+  std::atomic<bool>* const on_;
+};
+
 // A few objects per thread (a client's reply port, its run loop's port set); another object
 // that hashes to the same slot starts over.
 struct SpinSlot {
@@ -370,34 +388,55 @@ struct SpinSlot {
 };
 thread_local SpinSlot t_spin[8];
 
+void note_watch(SpinSite site, WatchStats::Outcome o, uint64_t spent) {
+  WatchStats& s = g_watch_stats[site == SpinSite::kWorker];
+  const uint64_t rate = tick_rate();
+  s.note(o, ticks_to_ns(spent, rate) / 1000);
+  if (!s.due(ticks(), rate)) return;
+  char line[256];
+  s.take(line, sizeof line);
+  logf("waits: pid %d %s: %s", static_cast<int>(getpid()),
+       site == SpinSite::kWorker ? "idle worker" : "mach receive", line);
+}
+
 }  // namespace
 
 bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* w, uint32_t expect,
-                     int64_t* timeout_ns) {
+                     int64_t* timeout_ns, std::atomic<bool>* watching) {
   const uint32_t cap = g_spin_cap_us;
   // Never with an shm::Lock held (or inside a QuiesceGuard): an exiting sibling waits for those.
   if (!cap || t_lock_depth || (timeout_ns && *timeout_ns == 0)) return false;
   const uint64_t tag = static_cast<uint64_t>(site) << 32 | key;
   SpinSlot& slot = t_spin[(key * 0x9e3779b1u + static_cast<uint32_t>(site)) >> 29];
   if (slot.tag != tag) slot = {tag, {}};
-  if (!slot.budget.watch()) return false;
+  const bool counted = log_on(Log::kWaits);
+  if (!slot.budget.watch()) {
+    if (counted) note_watch(site, WatchStats::kNotWatched, 0);
+    return false;
+  }
   static const uint64_t kRate = tick_rate();
   uint64_t limit_ns = cap * 1000ull;
   if (timeout_ns && *timeout_ns > 0 && static_cast<uint64_t>(*timeout_ns) < limit_ns)
     limit_ns = static_cast<uint64_t>(*timeout_ns);
   const uint64_t limit = ns_to_ticks(limit_ns, kRate);
   const uint32_t signals = t_signals.load(std::memory_order_relaxed);
+  const Watching on(watching);
   const uint64_t t0 = ticks();
   uint64_t spent;
   do {
     if (w->load(std::memory_order_acquire) != expect) {
       slot.budget.watched(true);
+      if (counted) note_watch(site, WatchStats::kFound, ticks() - t0);
       return true;
     }
-    if (t_signals.load(std::memory_order_relaxed) != signals) return true;
+    if (t_signals.load(std::memory_order_relaxed) != signals) {
+      if (counted) note_watch(site, WatchStats::kSignal, ticks() - t0);
+      return true;
+    }
     asm volatile("yield");
   } while ((spent = ticks() - t0) < limit);
   slot.budget.watched(false);
+  if (counted) note_watch(site, WatchStats::kMissed, spent);
   if (timeout_ns && *timeout_ns > 0) {
     const uint64_t ns = ticks_to_ns(spent, kRate);
     *timeout_ns = static_cast<uint64_t>(*timeout_ns) > ns ? *timeout_ns - static_cast<int64_t>(ns) : 0;

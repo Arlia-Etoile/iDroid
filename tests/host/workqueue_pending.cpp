@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <random>
 
 namespace {
@@ -257,8 +258,66 @@ void compare(const char* name, unsigned depth, Before before, After after) {
 
 }  // namespace
 
+struct IdleWorker {
+  std::atomic<bool> watching{false};
+  int nice_class = 0;
+  IdleWorker* next_idle = nullptr;
+};
+
+void test_idle_pick() {
+  IdleWorker w[kIdleLooks + 2];
+  IdleWorker* idle = nullptr;
+  // Parks w[0], then w[1] ...: the last is the head.
+  auto park = [&](std::initializer_list<int> classes) {
+    idle = nullptr;
+    int i = 0;
+    for (int c : classes) {
+      w[i].nice_class = c;
+      w[i].watching = false;
+      w[i].next_idle = idle;
+      idle = &w[i++];
+    }
+  };
+  auto left = [&] {
+    int n = 0;
+    for (IdleWorker* p = idle; p; p = p->next_idle) ++n;
+    return n;
+  };
+  check(take_idle(idle, 0) == nullptr);
+  park({-4, -4, 0, 6});
+  check(take_idle(idle, -4) == &w[1] && left() == 3 && idle == &w[3]);  // the last parked of its class
+  check(take_idle(idle, 6) == &w[3] && idle == &w[2]);
+  check(take_idle(idle, 2) == &w[2]);                                   // none: the last parked
+  check(take_idle(idle, -4) == &w[0] && !idle);
+  // A worker that watches is not left for one that sleeps, but is for one that watches too.
+  park({-4, 0});
+  w[1].watching = true;
+  check(take_idle(idle, -4) == &w[1]);
+  park({-4, 0});
+  w[0].watching = w[1].watching = true;
+  check(take_idle(idle, -4) == &w[0]);
+  park({-4, 0});
+  w[0].watching = true;
+  check(take_idle(idle, -4) == &w[0]);
+  park({-4, -4, 0});
+  w[0].watching = w[2].watching = true;
+  check(take_idle(idle, -4) == &w[0] && left() == 2);
+  // The look is bounded.
+  idle = nullptr;
+  for (auto& x : w) {
+    x.nice_class = &x == &w[1] ? -4 : 0;
+    x.watching = false;
+    x.next_idle = idle;
+    idle = &x;
+  }
+  check(take_idle(idle, -4) == &w[kIdleLooks + 1]);
+  check(take_idle(idle, -4) == &w[1] && left() == kIdleLooks);
+  puts("workqueue: idle workers are taken by class");
+}
+
 int main(int argc, char** argv) {
   test_pending();
+  test_idle_pick();
   test_event_overflow();
   test_fresh_reservation();
   if (argc != 2 || std::strcmp(argv[1], "--bench") != 0) return 0;

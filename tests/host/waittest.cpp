@@ -17,14 +17,18 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <new>
 #include <thread>
 
 #include "../../kernel/commpage.h"
+#include "../../kernel/log.h"
 #include "../../kernel/shm.h"
+#include "../../kernel/watch_stats.h"
 
 namespace idroid {
+uint32_t g_log_mask = 0;
 void logf(const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -124,6 +128,33 @@ static void tick_conversion_tests() {
   check(exact, "the fewest ticks lasting the limit");
 }
 
+// --log waits' counts of the watches.
+static void watch_stats_tests() {
+  using S = shm::WatchStats;
+  check(S::bucket(0) == 0 && S::bucket(1) == 0 && S::bucket(2) == 1 && S::bucket(149) == S::kBuckets - 2 &&
+            S::bucket(150) == S::kBuckets - 1 && S::bucket(UINT64_MAX) == S::kBuckets - 1,
+        "each time to a find has its bucket");
+  S s;
+  check(!s.due(5000, 1000) && !s.due(5999, 1000) && s.due(6000, 1000) && !s.due(6001, 1000) && s.due(7000, 1000),
+        "a line a second");
+  s.note(S::kFound, 1);
+  s.note(S::kFound, 40);
+  s.note(S::kFound, 199);
+  s.note(S::kMissed, 200);
+  s.note(S::kSignal, 10);
+  s.note(S::kNotWatched, 0);
+  char line[256];
+  s.take(line, sizeof line);
+  check(!strcmp(line, "3 found, 1 missed, 1 signals, 1 not watched, 450 us of watching; found within us: "
+                      "2:1 5:0 10:0 20:0 30:0 50:1 100:0 150:0 more:1"),
+        "the counts as a line");
+  s.take(line, sizeof line);
+  check(!strncmp(line, "0 found, 0 missed, 0 signals, 0 not watched, 0 us", 49), "which starts them over");
+  char tiny[8];
+  s.take(tiny, sizeof tiny);
+  check(strlen(tiny) == 7, "a short buffer is not overrun");
+}
+
 static void spin_wait_tests(std::atomic<uint32_t>* word) {
   word->store(0);
   shm::g_spin_cap_us = 0;
@@ -136,16 +167,19 @@ static void spin_wait_tests(std::atomic<uint32_t>* word) {
   // has already come, and pass with a loop that looks at the word once.
   check(commpage::host_frequency() != 0, "the counter has a rate");
   shm::g_spin_cap_us = 200000;
-  std::thread changer([word] {
+  std::atomic<bool> watching{false}, seen{false};
+  std::thread changer([&] {
     struct timespec ts = {0, 2 * 1000 * 1000};
     nanosleep(&ts, nullptr);
+    seen = watching.load();
     word->fetch_add(1);
   });
   t0 = now();
-  bool r = shm::spin_for_change(shm::SpinSite::kMachRcv, 2, word, 0, nullptr);
+  bool r = shm::spin_for_change(shm::SpinSite::kMachRcv, 2, word, 0, nullptr, &watching);
   double took = now() - t0;
   changer.join();
   check(r && took < 0.15, "a change within the cap ends the watch");
+  check(seen && !watching, "which says that it watches while it does");
 
   // The timeout bounds the watch and is shortened by it.
   int64_t left = 3 * 1000 * 1000;
@@ -242,7 +276,12 @@ int main() {
 
   spin_budget_tests();
   tick_conversion_tests();
+  watch_stats_tests();
   spin_wait_tests(word);
+  // Counted, a watch ends all the same. On a new thread, which has learned nothing yet.
+  g_log_mask = static_cast<uint32_t>(Log::kWaits);
+  std::thread(spin_wait_tests, word).join();
+  g_log_mask = 0;
 
   if (failures) {
     fprintf(stderr, "waittest: %d failed\n", failures);
