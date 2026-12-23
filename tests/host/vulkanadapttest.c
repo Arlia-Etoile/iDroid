@@ -2,6 +2,8 @@
 // With Vulkan headers installed, run without a driver:
 // cc -std=gnu11 -pthread tests/host/vulkanadapttest.c -o build/host/vulkanadapttest
 #include <assert.h>
+#include <semaphore.h>
+#include <time.h>
 
 #include "../../gpu/host/vulkan_adapt.c"
 
@@ -155,6 +157,134 @@ static void repeated_draws(void) {
     pthread_mutex_destroy(&pipe.lock);
 }
 
+// Two recordings whose begins and ends of a render pass wait in the driver while they are armed.
+typedef struct {
+    Command command;
+    uint32_t view_mask;  // tells the render passes of two renderings apart
+    int end, armed;
+    sem_t entered, go;
+} Recording;
+
+static void in_driver(VkCommandBuffer cb) {
+    Recording* r = (Recording*)cb;
+    if (!r->armed) return;
+    sem_post(&r->entered);
+    sem_wait(&r->go);
+}
+
+static void VKAPI_CALL begin_pass(VkCommandBuffer cb, const VkRenderPassBeginInfo* b,
+                                  const VkSubpassBeginInfo* s) {
+    calls++;
+    in_driver(cb);
+}
+
+static void VKAPI_CALL end_pass(VkCommandBuffer cb, const VkSubpassEndInfo* e) {
+    calls++;
+    in_driver(cb);
+}
+
+static VkResult make_result;
+static VkResult VKAPI_CALL make_pass(VkDevice dev, const VkRenderPassCreateInfo2* info,
+                                     const VkAllocationCallbacks* alloc, VkRenderPass* out) {
+    *out = (VkRenderPass)(uintptr_t)1;
+    return make_result;
+}
+
+static VkResult VKAPI_CALL make_framebuffer(VkDevice dev, const VkFramebufferCreateInfo* info,
+                                            const VkAllocationCallbacks* alloc, VkFramebuffer* out) {
+    *out = (VkFramebuffer)(uintptr_t)1;
+    return VK_SUCCESS;
+}
+
+static void VKAPI_CALL drop_framebuffer(VkDevice dev, VkFramebuffer f, const VkAllocationCallbacks* a) {}
+
+static void begin_rendering(Recording* r) {
+    VkRenderingInfo info = {.renderArea.extent = {1, 1}, .layerCount = 1, .viewMask = r->view_mask};
+    CmdBeginRendering((VkCommandBuffer)r, &info);
+}
+
+// Records what the recording is armed for, a begin or an end.
+static void* record_armed(void* arg) {
+    Recording* r = arg;
+    if (r->end) {
+        CmdEndRendering((VkCommandBuffer)r);
+    } else {
+        begin_rendering(r);
+    }
+    return NULL;
+}
+
+static int enters(Recording* r, int ms) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += ms % 1000 * 1000000L;
+    until.tv_sec += ms / 1000 + until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    return !sem_timedwait(&r->entered, &until);
+}
+
+// While one thread is in the driver's begin or end of a render pass, another enters neither of
+// that pass, and enters both of another pass.
+static void renderings_one_at_a_time(void) {
+    Device device = {.lock = PTHREAD_MUTEX_INITIALIZER, .CreateRenderPass2 = make_pass,
+                     .CreateFramebuffer = make_framebuffer, .DestroyFramebuffer = drop_framebuffer,
+                     .CmdBeginRenderPass2 = begin_pass, .CmdEndRenderPass2 = end_pass};
+    for (unsigned form = 0; form < 8; form++) {
+        const int same = !(form & 4);
+        Recording* r[2];
+        for (unsigned i = 0; i < 2; i++) {
+            r[i] = calloc(1, sizeof *r[i]);
+            r[i]->command.device = &device;
+            r[i]->view_mask = same ? 0 : i;
+            r[i]->end = form >> i & 1;
+            sem_init(&r[i]->entered, 0, 0);
+            sem_init(&r[i]->go, 0, 0);
+            map_put(&commands, H(r[i]), &r[i]->command);
+            if (r[i]->end) begin_rendering(r[i]);
+            r[i]->armed = 1;
+        }
+        pthread_t threads[2];
+        assert(!pthread_create(&threads[0], NULL, record_armed, r[0]));
+        assert(enters(r[0], 10000));
+        assert(!pthread_create(&threads[1], NULL, record_armed, r[1]));
+        assert(enters(r[1], same ? 50 : 10000) == !same);
+        sem_post(&r[0]->go);
+        if (same) assert(enters(r[1], 10000));
+        sem_post(&r[1]->go);
+        for (unsigned i = 0; i < 2; i++) {
+            assert(!pthread_join(threads[i], NULL));
+            map_take(&commands, H(r[i]));
+            free(r[i]->command.framebuffers);
+            sem_destroy(&r[i]->entered);
+            sem_destroy(&r[i]->go);
+        }
+        // The command cache of this thread may name them: a new epoch, then free them.
+        atomic_fetch_add_explicit(&command_epoch, 1, memory_order_release);
+        free(r[0]);
+        free(r[1]);
+    }
+
+    // A rendering whose render pass cannot be made records neither a begin nor an end.
+    Recording failed = {.command.device = &device, .view_mask = 2};
+    map_put(&commands, H(&failed), &failed.command);
+    make_result = VK_ERROR_OUT_OF_HOST_MEMORY;
+    calls = 0;
+    begin_rendering(&failed);
+    CmdEndRendering((VkCommandBuffer)&failed);
+    assert(!calls && !failed.command.rendering);
+    make_result = VK_SUCCESS;
+    map_take(&commands, H(&failed));
+    atomic_fetch_add_explicit(&command_epoch, 1, memory_order_release);
+
+    for (PassEntry* e = device.pass_list; e;) {
+        PassEntry* next = e->next;
+        pthread_mutex_destroy(&e->recording);
+        free(e->key);
+        free(e);
+        e = next;
+    }
+}
+
 static VkResult VKAPI_CALL submit(VkQueue q, uint32_t n, const VkSubmitInfo* s, VkFence fence) {
     assert(H(fence) == 42);
     for (unsigned i = 0; i < n; i++) {
@@ -282,8 +412,10 @@ int main(void) {
     puts("Vulkan adapter: repeated draws, state reset and submission batches passed");
     handle_reuse();
     concurrent_variants();
-    calls = 0;
     puts("Vulkan adapter: reused handle and concurrent pipeline variants passed");
+    renderings_one_at_a_time();
+    calls = 0;
+    puts("Vulkan adapter: a render pass's begins and ends one at a time passed");
     Device device = {.CmdPipelineBarrier = barriers, .UpdateDescriptorSets = writes};
     Command command = {.device = &device};
     VkCommandBuffer cb = (VkCommandBuffer)&command;

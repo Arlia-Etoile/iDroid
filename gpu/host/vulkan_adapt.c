@@ -298,6 +298,7 @@ typedef struct Command {
     uint32_t changed;  // D_* set since the last successful variant lookup
     VkResult failed;   // first deferred pipeline failure in this recording
     int rendering;
+    struct PassEntry* begun;  // the render pass the current rendering began, or 0
     VkFramebuffer* framebuffers;
     uint32_t nframebuffers, capframebuffers;
 } Command;
@@ -320,6 +321,11 @@ typedef struct PassEntry {
     size_t len;
     void* key;
     VkRenderPass pass;
+    // Held over each begin and each end of the pass, whichever command buffer records it. Vulkan
+    // asks for no such order, but Arm's driver (r54p3, Mali-G715) keeps the state it builds a
+    // subpass's load draws from, at the begin, and its end draws from, at the end, in the render
+    // pass with no lock of its own: two threads there at once mix up the draws' resource tables.
+    pthread_mutex_t recording;
 } PassEntry;
 
 typedef struct {
@@ -801,12 +807,12 @@ typedef struct {
     } ds;
 } PassKey;
 
-static VkRenderPass pass_for(Device* d, const PassKey* k) {
+static PassEntry* pass_for(Device* d, const PassKey* k) {
     pthread_mutex_lock(&d->lock);
     for (PassEntry* e = d->pass_list; e; e = e->next)
         if (!memcmp(e->key, k, sizeof *k)) {
             pthread_mutex_unlock(&d->lock);
-            return e->pass;
+            return e;
         }
     VkAttachmentDescription2 at[18];
     VkAttachmentReference2 color[8], resolve[8], depth, dresolve;
@@ -883,21 +889,22 @@ static VkRenderPass pass_for(Device* d, const PassKey* k) {
     VkRenderPassCreateInfo2 info = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, n, at, 1,
                                     &sub, 0, NULL, 0, NULL};
     VkRenderPass pass = VK_NULL_HANDLE;
+    PassEntry* e = NULL;
     VkResult r = d->CreateRenderPass2(d->handle, &info, NULL, &pass);
     if (r != VK_SUCCESS) {
         say("a render pass for dynamic rendering: vkCreateRenderPass2 %d", r);
-        pass = VK_NULL_HANDLE;
     } else {
-        PassEntry* e = malloc(sizeof *e);
+        e = malloc(sizeof *e);
         e->key = malloc(sizeof *k);
         memcpy(e->key, k, sizeof *k);
         e->len = sizeof *k;
         e->pass = pass;
+        pthread_mutex_init(&e->recording, NULL);
         e->next = d->pass_list;
         d->pass_list = e;
     }
     pthread_mutex_unlock(&d->lock);
-    return pass;
+    return e;
 }
 
 // The render pass a pipeline made for dynamic rendering is made against: its formats, one
@@ -924,7 +931,8 @@ static VkRenderPass compat_pass(Device* d, const VkPipelineRenderingCreateInfo* 
         k.ds.store = k.ds.sstore = VK_ATTACHMENT_STORE_OP_STORE;
         k.ds.layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     }
-    return pass_for(d, &k);
+    PassEntry* e = pass_for(d, &k);
+    return e ? e->pass : VK_NULL_HANDLE;
 }
 
 static void keep_framebuffer(Command* c, VkFramebuffer f) {
@@ -1002,11 +1010,12 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
             fb[n++] = ds->resolveImageView;
         }
     }
-    VkRenderPass pass = pass_for(d, &k);
+    PassEntry* e = pass_for(d, &k);
+    if (!e) return;
     VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                   NULL,
                                   0,
-                                  pass,
+                                  e->pass,
                                   n,
                                   fb,
                                   ri->renderArea.offset.x + ri->renderArea.extent.width,
@@ -1019,17 +1028,25 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
         return;
     }
     keep_framebuffer(c, framebuffer);
-    VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, pass, framebuffer,
-                                ri->renderArea, n, clears};
+    VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, e->pass,
+                                framebuffer, ri->renderArea, n, clears};
     VkSubpassBeginInfo si = {VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO, NULL, VK_SUBPASS_CONTENTS_INLINE};
+    pthread_mutex_lock(&e->recording);
     d->CmdBeginRenderPass2(cb, &bi, &si);
+    pthread_mutex_unlock(&e->recording);
+    c->begun = e;
     c->rendering = 1;
 }
 
 static void VKAPI_CALL CmdEndRendering(VkCommandBuffer cb) {
     Command* c = command_of(cb);
-    VkSubpassEndInfo e = {VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
-    c->device->CmdEndRenderPass2(cb, &e);
+    PassEntry* e = c->begun;
+    if (!e) return;  // its begin failed and recorded nothing
+    VkSubpassEndInfo si = {VK_STRUCTURE_TYPE_SUBPASS_END_INFO};
+    pthread_mutex_lock(&e->recording);
+    c->device->CmdEndRenderPass2(cb, &si);
+    pthread_mutex_unlock(&e->recording);
+    c->begun = NULL;
     c->rendering = 0;
 }
 
@@ -1072,6 +1089,7 @@ static void reset_state(Command* c) {
     c->changed = 0;
     c->failed = VK_SUCCESS;
     c->rendering = 0;
+    c->begun = NULL;
     memset(&c->state, 0, sizeof c->state);
     c->state.depth_compare = VK_COMPARE_OP_ALWAYS;
     c->state.viewports = c->state.scissors = 1;
