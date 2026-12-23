@@ -4,7 +4,9 @@
 // model of the kernel's affinity masks and cpusets, then its inheritance by real threads and
 // processes of this machine.
 //   scripts/test-host.sh
+#include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -52,7 +54,14 @@ struct Model {
   std::map<pid_t, Thread> threads;
   cpu_set_t cpuset{};
   bool keeps_request = true;
+  bool shows_cpuset = true;  // whether the look at the cpuset works
   int calls = 0, self = 1;
+
+  bool cpuset_of_caller(cpu_set_t* out) {
+    ++calls;
+    if (shows_cpuset) *out = cpuset;
+    return shows_cpuset;
+  }
 
   bool get(pid_t tid, cpu_set_t* out) {
     ++calls;
@@ -249,6 +258,89 @@ static void test_hidden_affinity() {
     p.placer.release(p.st, 1);
     check(p.on("0-6"), "also through later classes and a new program");
   }
+  // One inside the cluster, partly hidden: the part that shows must not become all of it.
+  for (bool shows : {true, false}) {
+    Process p(topo, "0-7");
+    Model& m = p.placer.host;
+    int32_t lock = 0;
+    m.shows_cpuset = shows;
+    p.to(kP);
+    m.move("0-6");
+    m.set(1, cpus("4,5,7"));
+    for (Want w : {kWide, kAny, kE, kP}) p.to(w);
+    {
+      qos_place::CloneHold hold(p.placer, &p.st, &lock);
+      m.clone(2);
+    }
+    p.placer.release(p.st, 1);
+    check(p.on("4-5"), "a partly hidden affinity inside the cluster is left alone");
+    m.move("0-7");
+    check(p.on("4,5,7") && p.on("4,5,7", 2), "and is complete in a wider cpuset, for a new thread too");
+    for (Want w : {kP, kAny, kE}) p.to(w);
+    check(p.on("4,5,7"), "also through later classes");
+  }
+}
+
+// A cpuset without any CPU of the thread's cluster: the thread runs on all of the cpuset, and
+// since Linux 6.2 the placement waits behind it.
+static void test_hidden_cluster() {
+  const auto topo = topology(8, "0-3", "4-7");
+  for (bool keeps : {true, false}) {
+    int32_t lock = 0;
+    Process p(topo, "0-7", nullptr, keeps);
+    Model& m = p.placer.host;
+    p.to(kP);
+    m.move("0-3");
+    p.to(kAny);
+    check(p.on("0-3"), "no CPU of the cluster left: default has the cpuset");
+    {
+      qos_place::CloneHold hold(p.placer, &p.st, &lock);
+      m.clone(2);
+    }
+    m.move("0-7");
+    check(p.on("0-7"), "and every CPU in a wider one, without another change");
+    check(p.on("0-7", 2), "as has a thread made meanwhile");
+    p.to(kP);
+    check(p.on("4-7"), "the next class places it again");
+
+    // Created, or a new program started, before the class changes.
+    m.move("0-3");
+    {
+      qos_place::CloneHold hold(p.placer, &p.st, &lock);
+      m.clone(3);
+    }
+    m.move("0-7");
+    check(p.on("0-7", 3), "a thread made by one still of the class does not inherit the cluster");
+    p.to(kAny);
+    p.to(kP);
+    check(p.on("4-7"), "whose own placement still works");
+    m.move("0-3");
+    p.placer.release(p.st, 1);
+    m.move("0-7");
+    check(p.on("0-7") && !p.st.pinned, "a new program is released from the hidden cluster");
+
+    p.to(kE);
+    m.move("4-7");
+    p.to(kP);
+    m.move("0-7");
+    check(p.on("0-7"), "a performance class does not come back to the efficiency cores");
+  }
+  Process p(topo, "0-7");
+  p.to(kP);
+  p.placer.host.move("0-3");
+  p.placer.host.move("0-7");
+  check(p.on("4-7") && p.st.pinned, "no change of class meanwhile: the placement is back");
+
+  // Without a look at the cpuset nothing is touched, and nothing forgotten.
+  p.placer.host.shows_cpuset = false;
+  p.placer.host.move("0-3");
+  p.to(kAny);
+  check(p.on("0-3") && p.st.pinned, "cpuset unknown: the placement is not given up");
+  p.placer.host.move("0-7");
+  p.to(kE);
+  check(p.on("0-3"), "the next change moves it");
+  p.to(kAny);
+  check(p.on("0-7"), "and default gives everything back");
 }
 
 // Classes of one cluster: a change between them looks at what is left of it.
@@ -302,7 +394,7 @@ static void test_foreign_affinity() {
     check(q.on("6-7"), "also on one that was placed");
     Process r(topology(8, "0-3", "4-7"), "0-7", nullptr, keeps);
     r.to(kE);
-    r.placer.host.set(1, cpus("1"));  // host_processor_info's look at a CPU, for one
+    r.placer.host.set(1, cpus("1"));
     r.to(kP);
     check(r.on("1"), "also inside the cluster");
     r.placer.host.set(1, cpus("0-3"));
@@ -370,6 +462,13 @@ static void test_listed_program() {
   check(p.on("0-3"), "the next program's classes count again");
 }
 
+// From the kernel: libc's answer can be that of the thread whose TLS this is.
+static unsigned cpu_now() {
+  unsigned cpu = CPU_SETSIZE;
+  syscall(SYS_getcpu, &cpu, nullptr, nullptr);
+  return cpu;
+}
+
 // Real threads and processes, on two halves of the CPUs this test may use.
 static void test_real() {
   cpu_set_t mine;
@@ -397,6 +496,78 @@ static void test_real() {
   };
   placer.apply(st, gettid(), state_of(kE));
   check(mask_is(topo.e_mask), "this thread is on the first half");
+  // The look at the cpuset: from a narrowed thread, which it leaves alone.
+  {
+    sigset_t before, after;
+    pthread_sigmask(SIG_SETMASK, nullptr, &before);
+    cpu_set_t cpuset{}, both;
+    bool same = true;
+    for (int i = 0; i < 100; ++i) {
+      cpu_set_t again{};
+      same = same && placer.host.cpuset_of_caller(&again) && (i == 0 || CPU_EQUAL(&again, &cpuset));
+      cpuset = again;
+    }
+    CPU_AND(&both, &cpuset, &mine);
+    check(same && CPU_EQUAL(&both, &mine), "the cpuset has every CPU this test may use");
+    pthread_sigmask(SIG_SETMASK, nullptr, &after);
+    bool signals = true;
+    for (int s = 1; s < 32; ++s) signals = signals && sigismember(&before, s) == sigismember(&after, s);
+    check(mask_is(topo.e_mask) && signals, "and the look changes neither affinity nor signal mask");
+    check(waitpid(-1, nullptr, __WALL | WNOHANG) == -1 && errno == ECHILD, "nor leaves a child to wait for");
+  }
+  // host_processor_info's visit to each CPU, also outside this thread's half, watched by another
+  // thread: were this one moved, a cpuset could hide a part of what it is given back.
+  {
+    struct Watch {
+      pid_t tid;
+      cpu_set_t want;
+      bool ready, stop, moved;
+    } watch{gettid(), topo.e_mask, false, false, false};
+    pthread_t watcher;
+    pthread_create(&watcher, nullptr, +[](void* arg) -> void* {
+      auto* w = static_cast<Watch*>(arg);
+      cpu_set_t now;
+      do {
+        if (sched_getaffinity(w->tid, sizeof now, &now) != 0 || !CPU_EQUAL(&now, &w->want)) w->moved = true;
+        __atomic_store_n(&w->ready, true, __ATOMIC_RELEASE);
+      } while (!__atomic_load_n(&w->stop, __ATOMIC_ACQUIRE));
+      return nullptr;
+    }, &watch);
+    while (!__atomic_load_n(&watch.ready, __ATOMIC_ACQUIRE)) sched_yield();
+    bool visited = true, there = true;
+    for (int i = 0; i < 20; ++i)
+      for (int c = 0; c < CPU_SETSIZE; ++c)
+        if (CPU_ISSET(c, &mine)) visited = qos_place::visit_cpu(c) && visited;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+      if (!CPU_ISSET(c, &mine)) continue;
+      cpu_set_t one;
+      CPU_ZERO(&one);
+      CPU_SET(c, &one);
+      there = qos_place::run_apart(+[](void* arg) {
+        auto* o = static_cast<cpu_set_t*>(arg);
+        return sched_setaffinity(0, sizeof *o, o) == 0 && CPU_ISSET(cpu_now(), o);
+      }, &one) && there;
+    }
+    __atomic_store_n(&watch.stop, true, __ATOMIC_RELEASE);
+    pthread_join(watcher, nullptr);
+    check(visited && there, "a visit reaches every CPU of the cpuset");
+    check(!watch.moved && mask_is(topo.e_mask), "and never changes the affinity of the thread that asks for it");
+    check(!qos_place::visit_cpu(-1) && !qos_place::visit_cpu(CPU_SETSIZE) && !qos_place::visit_cpu(CPU_SETSIZE - 1),
+          "a CPU that is not there is not visited");
+  }
+  // An affinity inside the half, seen through the real look: not the cpuset's doing.
+  {
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    for (int c = 0; c < CPU_SETSIZE && !CPU_COUNT(&one); ++c)
+      if (CPU_ISSET(c, &topo.e_mask)) CPU_SET(c, &one);
+    sched_setaffinity(0, sizeof one, &one);
+    placer.apply(st, gettid(), state_of(kP));
+    check(mask_is(one) && st.pinned, "one CPU of it, set by somebody else, stays");
+    sched_setaffinity(0, sizeof topo.e_mask, &topo.e_mask);
+    placer.apply(st, gettid(), state_of(kE));
+    check(mask_is(topo.e_mask), "and the placement goes on after it");
+  }
   cpu_set_t seen{};
   pthread_t t;
   {
@@ -444,6 +615,7 @@ int main() {
   test_restricted_process();
   test_cpusets();
   test_hidden_affinity();
+  test_hidden_cluster();
   test_same_cluster();
   test_foreign_affinity();
   test_inheritance();

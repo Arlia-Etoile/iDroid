@@ -9,17 +9,29 @@
 // process between cpusets, and somebody may use taskset. So before each change a thread's mask is
 // compared with what was asked for here, and a mask that came from elsewhere stays as it is.
 //
-// The kernel shows a thread's affinity only as far as its cpuset lets it through. A mask that lacks
-// CPUs may be either's doing, and asking for more to find out would undo an affinity. So nothing
-// here asks for a CPU the thread was not seen to have without us. A process that starts in a small
-// cpuset pays for that: a thread placed there does not get the CPUs of a wider one later. One that
-// was never placed gets them from the kernel, and has them from then on.
+// The kernel shows a thread's affinity only as far as its cpuset lets it through, and all of the
+// cpuset where the two have no CPU in common. Since Linux 6.2 the affinity waits behind that; a
+// move between cpusets drops it before. A mask that is not the placement may thus still be it, and
+// asking the thread for more to find out would undo somebody's affinity. So the cpuset is looked
+// up apart from the thread (Sys::cpuset_of_caller): the placement is ours to change while the mask
+// is what the cpuset leaves of it. Where the look fails, the thread and its State stay as they are.
+//
+// What this cannot tell: an affinity set by somebody else that shows as the very CPUs the
+// placement would in that cpuset. It counts as the placement, and what it hides is lost.
+//
+// Nothing here asks for a CPU the thread was not seen to have without us. A thread placed while
+// its process is in a small cpuset does not get the CPUs of a wider one later. One that is not
+// placed gets them from the kernel, and has them from then on, also beyond those of the start.
 #pragma once
 
 #include <sched.h>
+#include <signal.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <cstdint>
+#include <cstring>
 
 #include "cpu_topo.h"
 #include "qos_nice.h"
@@ -59,15 +71,70 @@ constexpr int least_cpus(Want want) {
 // A thread's placement. All zero: its affinity was never touched here.
 struct State {
   uint8_t cls;       // class_of the last change, 0: none yet
-  bool pinned;       // `placed` was asked for
+  bool pinned;       // `placed` was asked for, and not seen to be given up since
   cpu_set_t placed;
   cpu_set_t own;     // while pinned: what the thread had before
 };
 
+// Runs fn on a short-lived thread, for what would change the calling thread's own affinity. False:
+// fn said so, or there is no such thread. It has the caller's TLS and signal stack, so the caller
+// waits for it, as in vfork, and every signal is blocked meanwhile, also those libc keeps back.
+inline bool run_apart(bool (*fn)(void*), void* arg) {
+  struct Call {
+    bool (*fn)(void*);
+    void* arg;
+    bool ok;
+  } call{fn, arg, false};
+  const auto run = +[](void* p) -> int {
+    auto& c = *static_cast<Call*>(p);
+    c.ok = c.fn(c.arg);
+    return 0;
+  };
+  alignas(16) char stack[8192];
+  const uint64_t all = ~uint64_t{0};
+  uint64_t old;
+  if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &all, &old, sizeof all) != 0) return false;
+  const int tid = clone(run, stack + sizeof stack, CLONE_VM | CLONE_VFORK | CLONE_FS | CLONE_FILES |
+                        CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM, &call);
+  syscall(SYS_rt_sigprocmask, SIG_SETMASK, &old, nullptr, sizeof old);
+  return tid >= 0 && call.ok;
+}
+
 struct Sys {
   bool get(pid_t tid, cpu_set_t* out) { return sched_getaffinity(tid, sizeof *out, out) == 0; }
   bool set(pid_t tid, const cpu_set_t& mask) { return sched_setaffinity(tid, sizeof mask, &mask) == 0; }
+
+  // The CPUs of the calling thread's cpuset, which an app may not be able to read from /proc or
+  // /dev/cpuset. A thread made for it starts in that cpuset, asks for every CPU and sees what it
+  // gets.
+  bool cpuset_of_caller(cpu_set_t* out) {
+    cpu_set_t mask;
+    memset(&mask, 0xff, sizeof mask);
+    const auto look = +[](void* arg) {
+      auto* m = static_cast<cpu_set_t*>(arg);
+      return sched_setaffinity(0, sizeof *m, m) == 0 && sched_getaffinity(0, sizeof *m, m) == 0;
+    };
+    if (!run_apart(look, &mask)) return false;
+    *out = mask;
+    return true;
+  }
 };
+
+// Runs on this CPU for a moment, so that it leaves its idle state. False: the cpuset is without it.
+// Not on the calling thread: it could only be given back the CPUs it is seen to have, which loses
+// those a cpuset hides, and with them the sign that its placement is ours.
+inline bool visit_cpu(int cpu) {
+  if (cpu < 0 || cpu >= CPU_SETSIZE) return false;
+  cpu_set_t one;
+  CPU_ZERO(&one);
+  CPU_SET(cpu, &one);
+  const auto visit = +[](void* arg) {
+    if (sched_setaffinity(0, sizeof(cpu_set_t), static_cast<cpu_set_t*>(arg)) != 0) return false;
+    sched_yield();
+    return true;
+  };
+  return run_apart(visit, &one);
+}
 
 template <typename Host>
 class Placer {
@@ -97,7 +164,7 @@ class Placer {
     if (!ours(st, tid, &live)) return;
     if (st.pinned) {
       // Another class of the same cluster, and the thread has all of it: that look was enough.
-      if (want != Want::kAnywhere) {
+      if (want != Want::kAnywhere && CPU_EQUAL(&live, &st.placed)) {
         CPU_AND(&part, &cluster(want), &st.own);
         if (CPU_EQUAL(&part, &live) && CPU_COUNT(&part) >= least_cpus(want)) return;
       }
@@ -124,6 +191,8 @@ class Placer {
     cpu_set_t live;
     return st.pinned && ours(st, tid, &live) && st.pinned && host.set(tid, st.own);
   }
+  // Refused where the cpuset has none of its CPUs: the thread is then without one until its class
+  // changes.
   void put_back(State& st, pid_t tid) {
     if (!host.set(tid, st.placed)) st.pinned = false;
   }
@@ -141,22 +210,23 @@ class Placer {
   // process may use: then it becomes the thread's own. *live: the CPUs it has.
   bool ours(State& st, pid_t tid, cpu_set_t* live) {
     if (!host.get(tid, live)) return false;
-    // CPUs outside the placement: a move between cpusets (which drops a thread's affinity
-    // before Linux 6.2), or taskset.
-    if (st.pinned && !within(*live, st.placed)) st.pinned = false;
-    if (!st.pinned) {
-      if (!within(allowed_, *live)) return false;
-      st.own = *live;
-      return true;
+    if (st.pinned) {
+      if (CPU_EQUAL(live, &st.placed)) return true;
+      // Did a cpuset do that? Not to be told if the thread changed during the look, or is in
+      // another cpuset than the caller.
+      cpu_set_t cpuset, now, shown;
+      if (!host.cpuset_of_caller(&cpuset) || !host.get(tid, &now) || !CPU_EQUAL(&now, live) || !within(*live, cpuset))
+        return false;
+      CPU_AND(&shown, &st.placed, &cpuset);
+      if (CPU_EQUAL(live, CPU_COUNT(&shown) ? &shown : &cpuset)) return true;
+      // Somebody else's. Inside the cluster it may be for a moment, with the placement put back
+      // after it. With others the placement is gone, dropped by a move between cpusets or replaced.
+      if (within(*live, st.placed)) return false;
+      st.pinned = false;
     }
-    if (CPU_EQUAL(live, &st.placed)) return true;
-    // Fewer than the placement. If asking for it again changes nothing, a cpuset withholds the
-    // rest. (Also from a taskset to just these CPUs, which nothing tells from the placement.)
-    cpu_set_t again;
-    if (!host.set(tid, st.placed) || !host.get(tid, &again)) return false;
-    if (CPU_EQUAL(&again, live)) return true;
-    host.set(tid, *live);
-    return false;
+    if (!within(allowed_, *live)) return false;
+    st.own = *live;
+    return true;
   }
 
   bool usable_ = false;

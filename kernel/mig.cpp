@@ -4,7 +4,6 @@
 
 #include <cstdio>
 #include <fcntl.h>
-#include <sched.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
@@ -26,6 +25,7 @@
 #include "threads.h"
 #include "ipc.h"
 #include "proc.h"
+#include "qos_place.h"
 #include "memobj.h"
 #include "iokit.h"
 #include "isa_compat.h"
@@ -287,32 +287,6 @@ void processor_load(uint32_t* ticks, int count) {
     if (!read_u64(path, &max_f) || max_f <= min_f) return false;
     return cur <= min_f + (max_f - min_f) / 10;
   };
-  auto nudge_cpu = [](int cpu, int total_cpus) -> bool {
-    if (cpu < 0 || total_cpus <= 0) return false;
-    int set_cpus = std::max(total_cpus, cpu + 1);
-    size_t sz = CPU_ALLOC_SIZE(set_cpus);
-    cpu_set_t* orig = CPU_ALLOC(set_cpus);
-    cpu_set_t* one = CPU_ALLOC(set_cpus);
-    if (!orig || !one) {
-      if (orig) CPU_FREE(orig);
-      if (one) CPU_FREE(one);
-      return false;
-    }
-    bool nudged = false;
-    CPU_ZERO_S(sz, orig);
-    if (sched_getaffinity(0, sz, orig) == 0 && CPU_ISSET_S(cpu, sz, orig)) {
-      CPU_ZERO_S(sz, one);
-      CPU_SET_S(cpu, sz, one);
-      if (sched_setaffinity(0, sz, one) == 0) {
-        sched_yield();
-        sched_setaffinity(0, sz, orig);
-        nudged = true;
-      }
-    }
-    CPU_FREE(orig);
-    CPU_FREE(one);
-    return nudged;
-  };
 
   std::lock_guard<std::mutex> lk(g_cpuidle_mu);
   timespec ts{};
@@ -407,7 +381,7 @@ void processor_load(uint32_t* ticks, int count) {
             }
           } else {
             // Cluster frequency is elevated: briefly nudge this core to flush deferred cpuidle.
-            if (nudge_cpu(cpu, count)) {
+            if (qos_place::visit_cpu(cpu)) {
               read_cpuidle(cpu, &raw_idle, &raw_usage);
             }
             uint64_t d_raw = raw_idle >= tr.prev_raw_idle ? (raw_idle - tr.prev_raw_idle) : 0;
