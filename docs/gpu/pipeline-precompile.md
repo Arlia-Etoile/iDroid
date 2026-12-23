@@ -46,8 +46,8 @@ files/gpu/precompile/
   blobs/<key>        a library's bytes, by its content key
   force, stop        requests: replay now, or end a replay
   progress           "<state> <done> <total> <skipped>", state idle|running|done|stopped
-  current            the entry being made (crash quarantine)
-  quarantine         entries never to make again
+  current            the entry being made, and the library (crash quarantine)
+  quarantine         entries and libraries never to make again
 ```
 
 **Entries are wire messages, not descriptors.** The guest's bundle sends each pipeline create
@@ -131,12 +131,26 @@ Throttling:
 - **The exit and resets.** Each entry is a making of the exit gate's, so the process's exit
   waits for it. Each store takes the reset gate, as every other store does.
 
-**Crash safety.** Inside the exit gate's admitted entry, before each create, its name is written
-to `current`, and removed after. A clean exit waits for both, and an entry the closing gate does
-not admit writes nothing, so only a create that ended the process leaves `current` behind. A host
-that starts and finds `current` quarantines that entry: it is deleted, its name goes to
-`quarantine`, and it is never kept or made again. An entry that is refused, fails, or whose
-library bytes are gone is deleted.
+**Crash safety.** Inside the exit gate's admitted entry, before each create, a marker is written to
+`current`, and removed after: the entry's name, and on a second line the key of the library being
+made for it, if any. A clean exit waits for both, and an entry the closing gate does not admit
+writes nothing, so only a host that ended inside a replay leaves `current` behind. That is a crash,
+or an end from outside, such as Android ending the app; the two look the same on the disk. An entry
+whose marker cannot be written is not made, and is kept.
+
+A host that starts and finds `current` quarantines what it names, in the `quarantine` file:
+
+- **An entry** (`<name>`) is deleted, and never kept or made again.
+- **A library** may be one that most entries name. The first time it is noted as a suspect
+  (`suspect <key>`), and only the entry it was being made for is quarantined. If a host ends in it
+  again, it is quarantined (`library <key>`) with every entry that names it.
+
+The quarantine is written before any entry or the marker is removed. If it cannot be written, the
+marker stays for the next start to try again, and this host makes nothing ahead. A host that ends
+after the quarantine is written and before the marker is removed leaves both: the next start counts
+the marker no second time, and removes what was left.
+
+An entry that is refused, fails, or whose library bytes are gone is deleted.
 
 **What counts as made.** A create counts as made only if the pipeline was made and its driver
 `finish` succeeded, as `GraphicsControl::store_made` judges a guest's create. One whose finish
@@ -219,6 +233,7 @@ arm C and its baseline once, then note across the next few updates whether
 | --- | --- |
 | app | `GpuCacheKey` hashes only GPU libraries. |
 | `gpu/patches/reims-vgpu` | `Pipeline-creates-are-kept-and-made-again-ahead-of-th.patch`: `graphics/precompile.rs`, the hooks in `start_pipeline` and `make`, the replay in `GraphicsControl::precompile`, `CompilePool::busy`, `decode::precompile_form` / `precompile_message`, `MadeLibrary::key`, `os::lower_this_thread`. |
+| `gpu/patches/reims-vgpu` | `graphics-the-precompile-replay-s-marker-covers-its-l.patch`: the library in the marker, and what a start makes of it (`precompile::recover`). |
 | app | `REIMS_VGPU_PRECOMPILE` in `Gpu.launch` and `force` after a wipe (`ShaderPrecompile`). |
 
 Possible follow-ups, if measurements call for them: a first-open script (`gpu/perf/first-open.sh`)

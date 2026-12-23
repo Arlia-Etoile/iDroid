@@ -51,3 +51,4 @@ test-model-single-sample-2D-render-attachments-in-th.patch
 Keep-both-XR10-surface-planes-for-reads-with-write-u.patch
 guest-support-opaque-pointees-and-note-argument-bind.patch
 gpu-resolve-real-host-VkDeviceAddress-for-unpinned-b.patch
+graphics-the-precompile-replay-s-marker-covers-its-l.patch

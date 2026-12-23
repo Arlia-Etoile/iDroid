@@ -1,0 +1,646 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 10:32:48 +0000
+Subject: [PATCH] graphics: the precompile replay's marker covers its libraries
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The replay names the entry it is making in `current`, and a host that
+finds that name as it starts never makes the entry again. The name did
+not say whether a library create or the pipeline's ended the host. Most
+entries may name one library: where that one ends the host, each start
+quarantined one entry and the next replay ended in the next.
+
+The marker now names the library being made too, on a second line. A
+library marked is a suspect the first time, as Android ending the app
+leaves the same marker as a crash, and only the entry it was being made
+for is quarantined. A host that ends in it a second time quarantines it,
+with every entry that names it.
+
+The quarantine is written before any entry or the marker is removed. The
+entry went first before, and the marker went even where the quarantine
+could not be written, so the same create could be kept and end the host
+again. Where it cannot be written the marker stays for the next start,
+and this host makes nothing ahead. A marker still there after its
+quarantine was written counts no second time. An entry whose marker
+cannot be written is not made, and is kept.
+
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+Upstream-Status: Inappropriate [iDroid's app data directory and replay trigger]
+---
+ crates/reims-vgpu/src/graphics.rs            |  16 +-
+ crates/reims-vgpu/src/graphics/precompile.rs | 263 ++++++++++++++++---
+ crates/reims-vgpu/src/graphics/tests.rs      | 199 ++++++++++++++
+ 3 files changed, 442 insertions(+), 36 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index a359d4db8e54bc492a9c796cd89a9e630043242c..1c7cb0fca3ceab08165f150191574e92b53d608e 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -252,7 +252,8 @@ mod walks;
+ enum Replayed {
+     /// Made, its driver work done.
+     Made,
+-    /// Made, and its driver work failed: its draws would make it again.
++    /// Not warm, and kept for a later replay: made, and its driver work failed, so its draws
++    /// would make it again; or not tried, as its marker could not be written.
+     Unfinished,
+     /// Not made.
+     Unmade,
+@@ -6341,17 +6342,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             // The marker is written and cleared inside the admitted entry: a host that is
+             // quiescing for its exit waits for both, and one that refuses the entry writes none.
+             let outcome = entry::run(|_| {
+-                precompile::making(Some(&kept.hash));
+                 let decoder = me
+                     .decoders
+                     .sender(Some(precompile::CONTEXT), Sinks::default());
+                 let outcome = me.precompile_one(&decoder, kept, &mut libraries, base, &mut next_id);
+-                precompile::making(None);
++                precompile::made();
+                 outcome
+             });
+             match outcome {
+                 Ok(Replayed::Made) => made += 1,
+-                // The driver's finish failed: kept, as a later replay may make it.
++                // Kept, as a later replay may make it.
+                 Ok(Replayed::Unfinished) => skipped += 1,
+                 Ok(Replayed::Unmade) | Err(_) => {
+                     skipped += 1;
+@@ -6415,6 +6415,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                 continue;
+             }
+             let bytes = precompile::blob(key).ok_or("no bytes kept")?;
++            if !precompile::making(&entry.hash, Some(key)) {
++                return Ok(Replayed::Unfinished);
++            }
+             let id = take_id();
+             let job = decoder.prepare_library_bytes(id, 0, bytes, Some(*key));
+             let made =
+@@ -6426,8 +6429,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             if status != RGFX_STATUS_OK {
+                 return Err(format!("library refused ({status})"));
+             }
++            // Done with, before the next one's bytes are read: a host ended there is no fault of it.
++            precompile::made();
+             libraries.insert(*key, id);
+         }
++        if !precompile::making(&entry.hash, None) {
++            return Ok(Replayed::Unfinished);
++        }
+         let ids = entry
+             .libraries
+             .iter()
+diff --git a/crates/reims-vgpu/src/graphics/precompile.rs b/crates/reims-vgpu/src/graphics/precompile.rs
+index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..ac09456092eb816a620c1c2167d38b9f80830470 100644
+--- a/crates/reims-vgpu/src/graphics/precompile.rs
++++ b/crates/reims-vgpu/src/graphics/precompile.rs
+@@ -11,6 +11,10 @@
+ //! offset (u32) and key, then the first time it was seen (u64, milliseconds since the host
+ //! started), which its name, the SHA-256 of the bytes before it, leaves out.
+ //!
++//! The replay names what it is making in `current` ([`mark`]): the entry, and under it the key of
++//! the library it is making for it, if any. A host that finds that file as it starts was ended
++//! there, and leaves it out ([`recover`]).
++//!
+ //! One writer thread owns the directory's contents: it writes what the host keeps, counts the
+ //! bytes, and prunes ([`prune`]) at its start, whenever a write takes the directory past
+ //! [`CAP_BYTES`], and when the replay asks. Each file a prune removes leaves the index the
+@@ -87,7 +91,9 @@ enum Write {
+ struct Store {
+     dir: PathBuf,
+     started: Instant,
+-    quarantined: HashSet<Hash>,
++    quarantine: Quarantine,
++    /// The marker of a host that ended is still there ([`recover`]): nothing is made over it.
++    marker_stays: bool,
+     index: Arc<Mutex<Index>>,
+     writes: Sender<Write>,
+ }
+@@ -120,6 +126,120 @@ fn lock(index: &Mutex<Index>) -> std::sync::MutexGuard<'_, Index> {
+     index.lock().unwrap_or_else(|p| p.into_inner())
+ }
+ 
++/// What ended the host while it was made, which is neither kept nor made again: the `quarantine`
++/// file, a line each.
++#[derive(Debug, Default, PartialEq, Eq)]
++struct Quarantine {
++    /// Entries: a line of the entry's name.
++    entries: HashSet<Hash>,
++    /// Libraries, with every entry that names one: `library <key>`.
++    libraries: HashSet<LibraryKey>,
++    /// Libraries one host ended in, which may have been ended from outside: `suspect <key>`. One
++    /// marked again is quarantined.
++    suspects: HashSet<LibraryKey>,
++}
++
++impl Quarantine {
++    fn read(text: &str) -> Quarantine {
++        let mut q = Quarantine::default();
++        for line in text.lines() {
++            match line.split_once(' ') {
++                None => q.entries.extend(unhex(line)),
++                Some(("library", key)) => q.libraries.extend(unhex(key)),
++                Some(("suspect", key)) => q.suspects.extend(unhex(key)),
++                Some(_) => {}
++            }
++        }
++        q
++    }
++
++    fn text(&self) -> String {
++        let entries = self.entries.iter().map(|h| hex(h) + "\n");
++        let libraries = (self.libraries.iter()).map(|k| format!("library {}\n", hex(k)));
++        let suspects = (self.suspects.iter()).map(|k| format!("suspect {}\n", hex(k)));
++        entries.chain(libraries).chain(suspects).collect()
++    }
++
++    /// Whether entry `hash` of `libraries` is left out.
++    fn holds(&self, hash: &Hash, libraries: &[(u32, LibraryKey)]) -> bool {
++        self.entries.contains(hash) || libraries.iter().any(|(_, k)| self.libraries.contains(k))
++    }
++
++    /// Adds what a host ended in: entry `hash`, or library `library` as it was made for it.
++    fn add(&mut self, hash: Hash, library: Option<LibraryKey>) {
++        // A marker that stayed though its quarantine was written counts no second time.
++        if self.entries.contains(&hash) || library.is_some_and(|k| self.libraries.contains(&k)) {
++            return;
++        }
++        match library {
++            Some(key) if self.suspects.remove(&key) => {
++                self.libraries.insert(key);
++            }
++            _ => {
++                self.suspects.extend(library);
++                self.entries.insert(hash);
++            }
++        }
++    }
++}
++
++/// Writes the marker: entry `hash` is being made, or for it library `library`.
++fn mark(dir: &Path, hash: &Hash, library: Option<&LibraryKey>) -> std::io::Result<()> {
++    let library = library.map_or(String::new(), |key| hex(key) + "\n");
++    let text = hex(hash) + "\n" + &library;
++    write_whole(&dir.join("current"), text.as_bytes())
++}
++
++/// The quarantine, with what the marker of a host that ended inside a replay names added, and
++/// whether that marker is still there.
++///
++/// An entry marked is quarantined. A library may be one most entries name, and Android ending the
++/// app leaves the same marker as a crash: the first time it is a suspect, and only the entry it
++/// was being made for is quarantined. Where a host ends in it again it is quarantined, and with it
++/// every entry that names it.
++///
++/// The marker goes last, once the quarantine is on the disk and the entries are gone, so a host
++/// that ends in here leaves it for the next start to finish. It stays too where the quarantine
++/// cannot be written.
++fn recover(dir: &Path) -> (Quarantine, bool) {
++    let text = fs::read_to_string(dir.join("quarantine")).unwrap_or_default();
++    let mut quarantine = Quarantine::read(&text);
++    let Ok(marker) = fs::read_to_string(dir.join("current")) else {
++        return (quarantine, false);
++    };
++    let mut lines = marker.lines().map(unhex);
++    if let Some(hash) = lines.next().flatten() {
++        let library = lines.next().flatten();
++        quarantine.add(hash, library);
++        if let Err(e) = write_whole(&dir.join("quarantine"), quarantine.text().as_bytes()) {
++            log::warn!(
++                target: "reims_vgpu::graphics",
++                "precompile: entry {} ended the host, and the quarantine could not be written: {e}",
++                hex(&hash)
++            );
++            return (quarantine, true);
++        }
++        let _ = fs::remove_file(entry_path(dir, &hash));
++        let library = library.filter(|key| quarantine.libraries.contains(key));
++        if let Some(key) = library {
++            for hash in names(&dir.join("entries")) {
++                let path = entry_path(dir, &hash);
++                let entry = fs::read(&path).ok().and_then(|b| parse(hash, &b));
++                if entry.is_some_and(|e| quarantine.holds(&hash, &e.libraries)) {
++                    let _ = fs::remove_file(path);
++                }
++            }
++            let _ = fs::remove_file(dir.join("blobs").join(hex(&key)));
++        }
++        let what = library.map_or_else(
++            || format!("entry {}", hex(&hash)),
++            |key| format!("library {}", hex(&key)),
++        );
++        log::warn!(target: "reims_vgpu::graphics", "precompile: {what} ended the host, quarantined");
++    }
++    (quarantine, fs::remove_file(dir.join("current")).is_err())
++}
++
+ static STORE: OnceLock<Option<Store>> = OnceLock::new();
+ 
+ fn store() -> Option<&'static Store> {
+@@ -136,24 +256,7 @@ pub(crate) fn on() -> bool {
+ fn open(dir: PathBuf) -> Option<Store> {
+     fs::create_dir_all(dir.join("entries")).ok()?;
+     fs::create_dir_all(dir.join("blobs")).ok()?;
+-    let mut quarantined: HashSet<Hash> = fs::read_to_string(dir.join("quarantine"))
+-        .unwrap_or_default()
+-        .lines()
+-        .filter_map(unhex)
+-        .collect();
+-    // A replay that ended the process inside an entry left its name: never make it again.
+-    if let Some(hash) = fs::read_to_string(dir.join("current"))
+-        .ok()
+-        .as_deref()
+-        .and_then(unhex)
+-    {
+-        quarantined.insert(hash);
+-        let _ = fs::remove_file(entry_path(&dir, &hash));
+-        let list: String = quarantined.iter().map(|h| hex(h) + "\n").collect();
+-        let _ = write_whole(&dir.join("quarantine"), list.as_bytes());
+-        let _ = fs::remove_file(dir.join("current"));
+-        log::warn!(target: "reims_vgpu::graphics", "precompile: entry {} ended the host, quarantined", hex(&hash));
+-    }
++    let (quarantine, marker_stays) = recover(&dir);
+     let index = Arc::new(Mutex::new(Index {
+         seen: HashSet::new(),
+         blobs: names(&dir.join("blobs")),
+@@ -167,7 +270,8 @@ fn open(dir: PathBuf) -> Option<Store> {
+     Some(Store {
+         dir,
+         started: Instant::now(),
+-        quarantined,
++        quarantine,
++        marker_stays,
+         index,
+         writes,
+     })
+@@ -225,6 +329,9 @@ fn write_all(
+ /// Keeps the bytes of the library made under `key`, once.
+ pub(crate) fn note_library(key: LibraryKey, bytes: &[u8]) {
+     let Some(store) = store() else { return };
++    if store.quarantine.libraries.contains(&key) {
++        return;
++    }
+     if lock(&store.index).blobs.insert(key) {
+         let _ = store.writes.send(Write::Blob(key, bytes.to_vec()));
+     }
+@@ -243,7 +350,7 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
+         bytes.extend_from_slice(key);
+     }
+     let hash: Hash = Sha256::digest(&bytes).into();
+-    if store.quarantined.contains(&hash) {
++    if store.quarantine.holds(&hash, libraries) {
+         return;
+     }
+     if !lock(&store.index).seen.insert(hash) {
+@@ -255,15 +362,16 @@ pub(crate) fn note_pipeline(form: &[u8], libraries: &[(u32, LibraryKey)]) {
+     let _ = store.writes.send(Write::Entry { hash, bytes, keys });
+ }
+ 
+-/// Every entry kept, the first seen first.
++/// Every entry kept, the first seen first; none where the marker of a host that ended is still
++/// there, as nothing is made then ([`making`]) and there is no use in reading them.
+ pub(crate) fn entries() -> Vec<Entry> {
+-    let Some(store) = store() else {
++    let Some(store) = store().filter(|s| !s.marker_stays) else {
+         return Vec::new();
+     };
+     let mut out: Vec<Entry> = names(&store.dir.join("entries"))
+         .into_iter()
+-        .filter(|h| !store.quarantined.contains(h))
+         .filter_map(|h| parse(h, &fs::read(entry_path(&store.dir, &h)).ok()?))
++        .filter(|e| !store.quarantine.holds(&e.hash, &e.libraries))
+         .collect();
+     out.sort_by_key(|e| e.first_seen);
+     out
+@@ -301,14 +409,17 @@ pub(crate) fn blob(key: &LibraryKey) -> Option<Vec<u8>> {
+     fs::read(store()?.dir.join("blobs").join(hex(key))).ok()
+ }
+ 
+-/// Marks `hash` as being made, or nothing (`None`) as being made.
+-pub(crate) fn making(hash: Option<&Hash>) {
+-    let Some(store) = store() else { return };
+-    let path = store.dir.join("current");
+-    let _ = match hash {
+-        Some(hash) => write_whole(&path, hex(hash).as_bytes()),
+-        None => fs::remove_file(path),
+-    };
++/// Marks entry `hash` as being made, or for it library `library`. False where the marker could not
++/// be written, and what would end the host would leave no name: nothing is to be made then.
++pub(crate) fn making(hash: &Hash, library: Option<&LibraryKey>) -> bool {
++    store().is_some_and(|s| !s.marker_stays && mark(&s.dir, hash, library).is_ok())
++}
++
++/// Clears the marker: nothing is being made.
++pub(crate) fn made() {
++    if let Some(store) = store().filter(|s| !s.marker_stays) {
++        let _ = fs::remove_file(store.dir.join("current"));
++    }
+ }
+ 
+ pub(crate) fn remove(hash: &Hash) {
+@@ -703,4 +814,92 @@ mod tests {
+     fn the_replay_context_is_the_last_one() {
+         assert_eq!(CONTEXT, 0x00ff_ffff);
+     }
++
++    /// Keeps an entry of `form` over library `key` in `dir`, with its bytes: its name.
++    fn kept(dir: &Path, form: u8, key: u8) -> Hash {
++        let (hash, bytes) = entry_bytes(&[form; 40], &[(24, [key; 32])]);
++        fs::write(entry_path(dir, &hash), bytes).unwrap();
++        fs::write(dir.join("blobs").join(hex(&[key; 32])), [0; 8]).unwrap();
++        hash
++    }
++
++    #[test]
++    fn a_host_that_ended_in_an_entry_quarantines_it() {
++        let dir = scratch("recover");
++        let [old, a, b] = [1, 2, 3].map(|form| kept(&dir, form, 7));
++        // As a host before the libraries were marked wrote it.
++        fs::write(dir.join("current"), hex(&old)).unwrap();
++        assert_eq!(recover(&dir).0.entries, HashSet::from([old]));
++        mark(&dir, &a, None).unwrap();
++        let (quarantine, stays) = recover(&dir);
++        assert_eq!(quarantine.entries, HashSet::from([old, a]));
++        assert!(!stays && !dir.join("current").exists());
++        assert_eq!(names(&dir.join("entries")), HashSet::from([b]));
++        assert_eq!(recover(&dir), (quarantine, false));
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn a_library_that_ended_the_host_twice_takes_every_entry_that_names_it() {
++        let dir = scratch("library");
++        let [a, b, c, other] =
++            [(1, 7), (2, 7), (3, 7), (4, 8)].map(|(form, key)| kept(&dir, form, key));
++        // Once may be an end from outside: the entries that share the library stay.
++        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.entries, HashSet::from([a]));
++        assert!(quarantine.libraries.is_empty());
++        assert_eq!(names(&dir.join("entries")), HashSet::from([b, c, other]));
++        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        let (quarantine, _) = recover(&dir);
++        assert_eq!(quarantine.libraries, HashSet::from([[7; 32]]));
++        assert!(quarantine.holds(&c, &[(24, [7; 32])]));
++        assert!(!quarantine.holds(&other, &[(24, [8; 32])]));
++        assert_eq!(names(&dir.join("entries")), HashSet::from([other]));
++        assert_eq!(names(&dir.join("blobs")), HashSet::from([[8; 32]]));
++        assert_eq!(recover(&dir), (quarantine, false));
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    /// A host that ended once the quarantine was written, before the marker was removed, leaves
++    /// both: the next start counts what it names no second time, and removes what was left.
++    #[test]
++    fn a_marker_left_after_its_quarantine_was_written_counts_once() {
++        let dir = scratch("left");
++        let [a, b, c] = [1, 2, 3].map(|form| kept(&dir, form, 7));
++        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        let first = recover(&dir);
++        assert_eq!(first.0.suspects, HashSet::from([[7; 32]]));
++        mark(&dir, &a, Some(&[7; 32])).unwrap();
++        assert_eq!(recover(&dir), first);
++        assert_eq!(names(&dir.join("entries")), HashSet::from([b, c]));
++        // The same of the end that quarantines the library, its entries still there.
++        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        let second = recover(&dir);
++        assert_eq!(second.0.libraries, HashSet::from([[7; 32]]));
++        mark(&dir, &b, Some(&[7; 32])).unwrap();
++        assert_eq!([2, 3].map(|form| kept(&dir, form, 7)), [b, c]);
++        assert_eq!(recover(&dir), second);
++        assert!(!dir.join("current").exists());
++        assert!(names(&dir.join("entries")).is_empty());
++        assert!(names(&dir.join("blobs")).is_empty());
++        let _ = fs::remove_dir_all(&dir);
++    }
++
++    #[test]
++    fn the_marker_stays_where_the_quarantine_cannot_be_written() {
++        let dir = scratch("unwritten");
++        let a = kept(&dir, 1, 7);
++        mark(&dir, &a, None).unwrap();
++        // No file can be renamed over a directory.
++        fs::create_dir(dir.join("quarantine")).unwrap();
++        let (quarantine, stays) = recover(&dir);
++        // Left out all the same.
++        assert_eq!(quarantine.entries, HashSet::from([a]));
++        assert!(stays && dir.join("current").exists() && entry_path(&dir, &a).exists());
++        fs::remove_dir(dir.join("quarantine")).unwrap();
++        assert_eq!(recover(&dir), (quarantine, false));
++        assert!(!dir.join("current").exists() && !entry_path(&dir, &a).exists());
++        let _ = fs::remove_dir_all(&dir);
++    }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index b11a30e54112f7a1732f128965821474fe749985..c41811ffefbb59ac8c189165c41118ef4bb21c38 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -4049,6 +4049,205 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
+     bytes
+ }
+ 
++/// The directory test `name` keeps creates in, in the process this runs it in alone, as the
++/// directory is the process's; `None` in the test's own process, once that one has passed.
++fn precompiling(name: &str) -> Option<std::path::PathBuf> {
++    const CHILD: &str = "RVG_PRECOMPILE_REPLAY_CHILD";
++    if let Some(dir) = std::env::var_os(CHILD) {
++        return Some(dir.into());
++    }
++    let test = name.rsplit("::").next().unwrap();
++    let dir = std::env::temp_dir().join(format!("rvg-{test}-{}", std::process::id()));
++    let _ = std::fs::remove_dir_all(&dir);
++    let out = std::process::Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", name, "--test-threads=1"])
++        .env(CHILD, &dir)
++        .env(precompile::ENV_VAR, &dir)
++        .output()
++        .unwrap();
++    let _ = std::fs::remove_dir_all(&dir);
++    let stdout = String::from_utf8_lossy(&out.stdout);
++    assert!(
++        out.status.success() && stdout.contains(" 1 passed"),
++        "{stdout}{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++    None
++}
++
++/// The names of the files in `dir`.
++fn names_in(dir: &std::path::Path) -> Vec<String> {
++    (std::fs::read_dir(dir).unwrap())
++        .map(|f| f.unwrap().file_name().into_string().unwrap())
++        .collect()
++}
++
++/// The precompile replay on a device of its own, over the directory a first device's guest left:
++/// its library is made with a marker of it on the disk, and once for both creates that name it;
++/// each create is made; and nothing of the replay's stays, the marker included. In a child, as the directory is the process's.
++#[test]
++fn a_replay_marks_the_library_it_makes_and_leaves_nothing() {
++    let Some(dir) =
++        precompiling("graphics::tests::a_replay_marks_the_library_it_makes_and_leaves_nothing")
++    else {
++        return;
++    };
++    let files = |sub: &str| names_in(&dir.join(sub));
++    let raised = Arc::new(AtomicU32::new(0));
++    let (bytes, key) = keyed_metallib();
++    {
++        let (device, _platform) = headless_on(&raised);
++        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++        let mut guest = Guest::new(&device);
++        let create = keyed_library_create(obj(1, 10), &bytes, Some(key));
++        assert_eq!(answered(&device, &mut guest, create), RGFX_STATUS_OK);
++        guest.send(&device, render_pipeline_create(obj(1, 11), obj(1, 10)));
++        expect_reflection(&mut guest, obj(1, 11), RGFX_PIPELINE_OK);
++        guest.send(&device, compute_pipeline_create(obj(1, 12), obj(1, 10)));
++        expect_reflection(&mut guest, obj(1, 12), RGFX_PIPELINE_OK);
++        assert!(eventually(|| files("entries").len() == 2));
++    }
++    let (_device, platform) = headless_on(&raised);
++    let making = HeldCall::new();
++    platform.faults().at(
++        "MTLDevice",
++        "newLibraryWithData:error:",
++        0,
++        Fault::Hold(making.clone()),
++    );
++    std::fs::write(dir.join("force"), []).unwrap();
++    assert!(
++        making.reached(Duration::from_secs(60)),
++        "the replay made no library"
++    );
++    let marker = std::fs::read_to_string(dir.join("current")).unwrap();
++    let lines: Vec<&str> = marker.lines().collect();
++    assert!(files("entries").iter().any(|name| name == lines[0]));
++    assert!(files("blobs").iter().any(|name| name == lines[1]));
++    making.open();
++    let progress = || std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
++    assert!(
++        eventually(|| progress() == "done 2 2 0\n"),
++        "{}",
++        progress()
++    );
++    assert_eq!(library_makes(&platform), 1);
++    assert!(files("").iter().all(|name| !name.starts_with("current")));
++    assert_eq!(files("entries").len(), 2);
++}
++
++/// Between two libraries of one entry nothing is being made: the first one's marker is gone while
++/// the second one's bytes are read. They come from a pipe here, which holds that read.
++#[test]
++fn a_replay_clears_a_librarys_marker_before_it_reads_the_next() {
++    let Some(dir) =
++        precompiling("graphics::tests::a_replay_clears_a_librarys_marker_before_it_reads_the_next")
++    else {
++        return;
++    };
++    let raised = Arc::new(AtomicU32::new(0));
++    let (first, first_key) = keyed_metallib();
++    let bitcode = b"another-vertex another-fragment";
++    let second = decode::test_metallib(
++        bitcode,
++        &[
++            (0, 14, decode::test_sha(&bitcode[..14])),
++            (14, 17, decode::test_sha(&bitcode[14..])),
++        ],
++    );
++    let second_key = decode::test_key(&second).expect("the test library's key");
++    let entries = || names_in(&dir.join("entries")).len();
++    {
++        let (device, _platform) = headless_on(&raised);
++        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++        let mut guest = Guest::new(&device);
++        for (id, bytes, key) in [(10, &first, first_key), (11, &second, second_key)] {
++            let create = keyed_library_create(obj(1, id), bytes, Some(key));
++            assert_eq!(answered(&device, &mut guest, create), RGFX_STATUS_OK);
++        }
++        let mut create = render_pipeline_create(obj(1, 12), obj(1, 10));
++        let at = std::mem::offset_of!(RgfxRenderPipelineCreate, fragment_library_obj_id);
++        create[at..at + 8].copy_from_slice(&obj(1, 11).to_le_bytes());
++        guest.send(&device, create);
++        expect_reflection(&mut guest, obj(1, 12), RGFX_PIPELINE_OK);
++        assert!(eventually(|| entries() == 1));
++    }
++    let name: String = second_key.iter().map(|b| format!("{b:02x}")).collect();
++    let blob = dir.join("blobs").join(name);
++    assert!(eventually(|| blob.exists()));
++    std::fs::remove_file(&blob).unwrap();
++    let path = std::ffi::CString::new(blob.to_str().unwrap()).unwrap();
++    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++    let (_device, platform) = headless_on(&raised);
++    std::fs::write(dir.join("force"), []).unwrap();
++    let progress = || std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
++    // The writer's open succeeds once the replay has opened the pipe to read.
++    let mut pipe = None;
++    let opened = eventually(|| {
++        pipe = std::os::unix::fs::OpenOptionsExt::custom_flags(
++            std::fs::OpenOptions::new().write(true),
++            libc::O_NONBLOCK,
++        )
++        .open(&blob)
++        .ok();
++        pipe.is_some()
++    });
++    assert!(opened, "the second library is not read: {}", progress());
++    let mut pipe = pipe.unwrap();
++    assert_eq!(library_makes(&platform), 1);
++    let marked = dir.join("current").exists();
++    std::io::Write::write_all(&mut pipe, &second).unwrap();
++    drop(pipe);
++    assert!(
++        eventually(|| progress() == "done 1 1 0\n"),
++        "{}",
++        progress()
++    );
++    assert!(!marked, "the first library was still marked");
++    assert_eq!(library_makes(&platform), 2);
++}
++
++/// Where the quarantine cannot be written, the marker of the host that ended stays and nothing
++/// may be made: a replay then reads none of what is kept, and leaves it.
++#[test]
++fn a_replay_whose_recovery_is_blocked_reads_nothing() {
++    let Some(dir) =
++        precompiling("graphics::tests::a_replay_whose_recovery_is_blocked_reads_nothing")
++    else {
++        return;
++    };
++    // No file can be renamed over a directory.
++    std::fs::create_dir_all(dir.join("quarantine")).unwrap();
++    let marker = "07".repeat(32) + "\n";
++    std::fs::write(dir.join("current"), &marker).unwrap();
++    let raised = Arc::new(AtomicU32::new(0));
++    let (bytes, key) = keyed_metallib();
++    let entries = || names_in(&dir.join("entries")).len();
++    {
++        let (device, _platform) = headless_on(&raised);
++        device.mmio_write(RGFX_REG_STATUS.into(), RGFX_STATUS_DRIVER_READY);
++        let mut guest = Guest::new(&device);
++        let create = keyed_library_create(obj(1, 10), &bytes, Some(key));
++        assert_eq!(answered(&device, &mut guest, create), RGFX_STATUS_OK);
++        guest.send(&device, render_pipeline_create(obj(1, 11), obj(1, 10)));
++        expect_reflection(&mut guest, obj(1, 11), RGFX_PIPELINE_OK);
++        assert!(eventually(|| entries() == 1));
++    }
++    let (_device, platform) = headless_on(&raised);
++    std::fs::write(dir.join("force"), []).unwrap();
++    let progress = || std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
++    assert!(
++        eventually(|| progress() == "done 0 0 0\n"),
++        "{}",
++        progress()
++    );
++    assert_eq!((library_makes(&platform), entries()), (0, 1));
++    assert_eq!(
++        std::fs::read_to_string(dir.join("current")).unwrap(),
++        marker
++    );
++}
++
+ /// A `COMMAND_BUFFER` `cb_obj_id` on queue `queue_obj_id` whose one compute encoder sets compute
+ /// pipeline `pipeline`.
+ fn compute_command_buffer(queue_obj_id: u64, cb_obj_id: u64, pipeline: u64) -> Vec<u8> {
