@@ -83,3 +83,4 @@ Count-an-asynchronous-copy-s-loops-in-32-bits.patch
 Runtime-avoid-optimal-color-compression-on-one-Mali-.patch
 Allow-unordered-in-place-shader-blends-on-BGRA10_XR.patch
 Disable-bufferDeviceAddressCaptureReplay-on-Qualcomm.patch
+Runtime-record-a-render-pass-object-s-begins-and-end.patch
