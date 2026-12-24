@@ -244,6 +244,15 @@ using namespace idroid;
 static int g_pass = 0;
 static int g_fail = 0;
 
+// kernel/entry.S's, without its answer to a fault: this test gives it only memory it can write.
+extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired) {
+  return __atomic_compare_exchange_n(addr, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
+}
+
+// For memory whose pages are counted: with huge pages, one write brings in many, and a collapse
+// fills holes again. A kernel without them may refuse this.
+static void small_pages(void* p, size_t n) { (void)madvise(p, n, MADV_NOHUGEPAGE); }
+
 static void check(bool ok, const char* msg) {
   if (ok) {
     ++g_pass;
@@ -2882,6 +2891,71 @@ int main() {
               de == 0 && db == 0,
           "async collector: threshold GC runs on background thread and reclaims orphan entries");
     if (p2) ipc::port_deallocate(p2);
+  }
+
+  // A second mapping of JIT memory, made before there is code in it, brings none of it in; one made
+  // after does what is there. Only on a host with 4 KB pages, where the kernel asks which are in.
+  if (sysconf(_SC_PAGESIZE) == 4096) {
+    constexpr uint64_t kSrc = 0x400900000ull, kPages = 600, kLen = kPages * vm::kPage;
+    const int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+    void* m = mmap(reinterpret_cast<void*>(kSrc), kLen, rwx, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (m == MAP_FAILED) {
+      printf("ok JIT remap: skipped (the host refuses shared executable memory: %s)\n", strerror(errno));
+    } else {
+      small_pages(m, kLen);
+      vm::mark(kSrc, kLen, true);
+      memobj::bump_maps_gen();
+      std::vector<unsigned char> in(kLen / static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+      const auto held = [&] {
+        size_t n = 0;
+        if (mincore(m, kLen, in.data()) != 0) return SIZE_MAX;
+        for (unsigned char c : in) n += c & 1;
+        return n;
+      };
+      uint64_t alias = 0, later = 0;
+      int cur = 0, max = 0;
+      const int kr = memobj::remap(&alias, kLen, 0, 1, kSrc, false, &cur, &max);
+      const size_t before = held();
+      constexpr uint64_t kAt = 300 * vm::kPage;
+      bool ran = false;
+      if (kr == 0) {
+        small_pages(reinterpret_cast<void*>(alias), kLen);
+        auto* code = reinterpret_cast<uint32_t*>(alias + kAt);
+        code[0] = 0x528000E0u;  // mov w0, #7
+        code[1] = 0xD65F03C0u;  // ret
+        __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code + 2));
+        ran = memobj::remap(&later, kLen, 0, 1, kSrc, false, &cur, &max) == 0 &&
+              reinterpret_cast<int (*)()>(later + kAt)() == 7;
+      }
+      check(kr == 0 && before == 0 && ran && held() == 1, "a second mapping of JIT memory does not fill it");
+      if (alias) vm::release(alias, kLen);
+      if (later) vm::release(later, kLen);
+      vm::release(kSrc, kLen);
+    }
+  }
+
+  // MADV_ZERO of shared anonymous memory, as JIT memory is: zeroes in every mapping, and the pages
+  // go back to the host. A page before it that is not in the range stays.
+  {
+    constexpr size_t kPages = 600, kLen = kPages * vm::kPage;
+    void* m = mmap(nullptr, kLen, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (m != MAP_FAILED) small_pages(m, kLen);  // its second mapping is made alike
+    void* twice = m == MAP_FAILED ? MAP_FAILED : mremap(m, 0, kLen, MREMAP_MAYMOVE);
+    bool ok = m != MAP_FAILED && twice != MAP_FAILED;
+    size_t held = 0, wrong = 0;
+    if (ok) {
+      memset(m, 5, kLen);
+      ok = memobj::zero(reinterpret_cast<uint64_t>(m) + vm::kPage, kLen - vm::kPage) == 0;
+      std::vector<unsigned char> in(kLen / static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+      ok &= mincore(m, kLen, in.data()) == 0;
+      for (unsigned char c : in) held += c & 1;
+      held *= static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      const auto* b = static_cast<const uint8_t*>(twice);
+      for (size_t i = 0; i < kLen; ++i) wrong += b[i] != (i < vm::kPage ? 5 : 0);
+    }
+    check(ok && held == vm::kPage && wrong == 0, "MADV_ZERO of shared anonymous memory gives its pages back");
+    if (twice != MAP_FAILED) munmap(twice, kLen);
+    if (m != MAP_FAILED) munmap(m, kLen);
   }
 
   cleanup_dir(path::g_shm_dir);
