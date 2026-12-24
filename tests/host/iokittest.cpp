@@ -3601,6 +3601,13 @@ auto test_compass_motion = []() {
     expect(label, ask(2812, static_cast<uint32_t>(node), req, &reply), 0);
     const uint32_t qsz = (reply.size() >= 8 && u32At(reply, 0) >= 4) ? u32At(reply, 4) : 0;
     expect((std::string("compass QueueSize ") + label).c_str(), qsz, 65496);
+    // Nobody asked for a rate yet: off, whatever the registry says.
+    std::string rate_req, rate_reply;
+    putCStr(rate_req, "ReportInterval");
+    put32(rate_req, 16);
+    expect(label, ask(2812, static_cast<uint32_t>(node), rate_req, &rate_reply), 0);
+    const uint32_t us = (rate_reply.size() >= 8 && u32At(rate_reply, 0) >= 4) ? u32At(rate_reply, 4) : 1;
+    expect((std::string("compass ReportInterval before a client's ") + label).c_str(), us, 0);
   }
 
   // Independent ReportInterval slots with 0-stop and min_nonzero aggregation.

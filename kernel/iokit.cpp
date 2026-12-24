@@ -4286,17 +4286,24 @@ void service_properties(int node, uint32_t generation, const Request& rq) {
        m->sensor, m->usage, requested_us, effective_us);
 }
 
+// The rate a sensor's service shows: what the guest set, and 0 (off) before it set one.
+// backboardd keeps the first value it reads as the service's own, and sets it again when a client
+// goes without giving its rate back, as locationd does when it is killed. The registry's 8333
+// would then turn on a sensor nobody asked for, and leave it on.
 bool motion_sensor_rate_override(int node, uint32_t* out_us) {
   const MotionSensor* m = motion_sensor_of(node);
   if (!m) return false;
   if (m->sensor == hostlink::kCompassMotion && g_latest_compass_motion) {
     const int idx = m->usage == kUsageCompassMotionAccessory ? 1 : 0;
     shm::Hold hold(g_latest_compass_motion->lock);
-    if (!g_latest_compass_motion->rate_configured[idx]) return false;
-    if (out_us) *out_us = g_latest_compass_motion->rate_us[idx];
+    if (out_us)
+      *out_us = g_latest_compass_motion->rate_configured[idx] ? g_latest_compass_motion->rate_us[idx] : 0;
     return true;
   }
-  return hostlink::sensor_interval_of(m->sensor, out_us);
+  uint32_t us = 0;
+  hostlink::sensor_interval_of(m->sensor, &us);
+  if (out_us) *out_us = us;
+  return true;
 }
 
 bool motion_sensor_is_fastpath(int node) {
