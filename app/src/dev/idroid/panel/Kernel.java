@@ -615,9 +615,7 @@ final class Kernel {
         saveMacPanelSpec(c, null);
         // The processes are ending, not ended: the new device's system starts once the old
         // one's panel link is gone (its own socket), not beside the old one's last moments.
-        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
-        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
-            android.os.SystemClock.sleep(50);
+        awaitPanelGone(c);
         Device.select(c, d);
     }
 
@@ -955,6 +953,7 @@ final class Kernel {
         boolean restart = end == End.RESTART;
         Log.i(TAG, "iOS ended itself: " + (restart ? "restart" : "shut down"));
         shutdown(app);
+        if (restart) awaitPanelGone(app);  // both boots below look for a running system first
         EndListener listener = onEnd;
         if (listener != null) listener.onEnd(restart);
         else if (restart) boot(app);
@@ -1046,6 +1045,15 @@ final class Kernel {
     static synchronized void restart(Context c) {
         synchronized (bootLock) { ++generation; }  // a watcher's end belongs to this boot, not a failure
         shutdown(c);
+        awaitPanelGone(c);
+    }
+
+    /**
+     * Waits for the panel link of a system just killed to go away. Its processes may take a while
+     * to end where memory is short, and until they have, boot would take them for a system that
+     * still runs and start none.
+     */
+    private static void awaitPanelGone(Context c) {
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
