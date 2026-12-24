@@ -5,11 +5,13 @@
 // on both the calling thread (RUSAGE_THREAD fast path) and a peer thread (/proc/self/task/<tid>),
 // plus short-buffer, unknown-flavor, retired-thread, and invalid-kobject error handling.
 //   scripts/test-host.sh
+#include <linux/futex.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -26,11 +28,23 @@
 #include "../../kernel/memobj.h"
 #include "../../kernel/mig.h"
 #include "../../kernel/proc.h"
+#include "../../kernel/shm.h"
 #include "../../kernel/signals.h"
 #include "../../kernel/threads.h"
 #include "../../kernel/vm.h"
 
 namespace idroid {
+
+namespace shm {
+bool wait_raw(std::atomic<uint32_t>* w, uint32_t expect, int64_t, bool*) {
+  syscall(SYS_futex, w, FUTEX_WAIT, expect, nullptr, nullptr, 0);
+  return true;
+}
+void wake_all(std::atomic<uint32_t>* w) {
+  w->fetch_add(1, std::memory_order_release);
+  syscall(SYS_futex, w, FUTEX_WAKE, INT32_MAX, nullptr, nullptr, 0);
+}
+}  // namespace shm
 
 uint32_t g_log_mask = 0;
 char g_exe_path[1024] = "threadinfotest";
@@ -1989,6 +2003,36 @@ int main() {
     check(rc == 4, "task_policy_set TASK_SUPPRESSION_POLICY rejects kTaskName");
     identity::g_mac = false;
     proc::g_sup_ok = false;
+  }
+
+  // A held process (pid_suspend): its guest threads stand where they would next enter guest
+  // code, whether they return from a call or start, until the hold ends.
+  {
+    static TaskHold hold;
+    static std::atomic<int> through{0};
+    g_task_hold = &hold;
+    __atomic_store_n(&hold.held, 1, __ATOMIC_RELEASE);
+    pthread_t leaving, starting;
+    pthread_create(&leaving, nullptr, [](void*) -> void* {
+      static ThreadHost block{};
+      static ucontext_t regs{};
+      stop_if_suspended(&block, &regs);
+      ++through;
+      return nullptr;
+    }, nullptr);
+    pthread_create(&starting, nullptr, [](void*) -> void* {
+      wait_task_hold();
+      ++through;
+      return nullptr;
+    }, nullptr);
+    usleep(100 * 1000);
+    check(through.load() == 0, "a held process's threads do not enter guest code");
+    __atomic_store_n(&hold.held, 0, __ATOMIC_RELEASE);
+    shm::wake_all(&hold.seq);
+    pthread_join(leaving, nullptr);
+    pthread_join(starting, nullptr);
+    check(through.load() == 2, "they go on once the hold ends");
+    g_task_hold = nullptr;
   }
 
   printf(failures ? "FAILED\n" : "done\n");

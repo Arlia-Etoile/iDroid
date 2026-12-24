@@ -179,6 +179,26 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd);
 // Where a system call returns to guest code: stops there while the thread is suspended.
 void stop_if_suspended(ThreadHost* th, ucontext_t* uc);
 
+// pid_suspend on this process, as RunningBoard freezes an app some seconds after it leaves the
+// screen: in the process table (shared memory), since another process sets it. Every guest thread
+// stops where it would next enter guest code, on its way out of a system call or as it starts, so
+// none stops inside the kernel holding a lock. (One that computes without a system call goes on
+// until it makes one.) Null before the process has its table entry.
+struct TaskHold {
+  int32_t held;
+  std::atomic<uint32_t> seq;  // the futex word: bumped when the hold ends
+};
+// Read by the clock fast path in entry.S, so with a C name.
+extern "C" {
+inline TaskHold* g_task_hold = nullptr;
+}
+static_assert(__builtin_offsetof(TaskHold, held) == 0, "entry.S reads held at 0");
+inline bool task_held() {
+  return g_task_hold && __atomic_load_n(&g_task_hold->held, __ATOMIC_ACQUIRE) != 0;
+}
+// Waits out the hold; returns early in a thread that thread_terminate is ending.
+void wait_task_hold();
+
 // Guest POSIX signal disposition, mask, sigsuspend, sigaltstack, and sigreturn.
 int guest_sigaction(int dsig, uint64_t nsa_addr, uint64_t osa_addr);
 int guest_sigprocmask(ThreadHost* th, int how, uint64_t set_addr, uint64_t oset_addr);

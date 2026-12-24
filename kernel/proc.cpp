@@ -173,6 +173,7 @@ struct Proc {
   int32_t status;
   int32_t suspend_count;          // > 0: held before entering guest code
   std::atomic<uint32_t> suspend_seq;
+  TaskHold hold;                  // pid_suspend: its guest threads stand still (signals.h)
   std::atomic<uint32_t> spawn_state;  // 0: loading, 1: dyld published, 2: failed/exited
   int32_t spawn_err;                  // Darwin errno when spawn_state == 2
   bool spawn_pending;                 // START_SUSPENDED parent exclusively owns slot/reap until commit
@@ -864,6 +865,7 @@ void init_first(int32_t pid) {
   p.coalition_id[1] = 2;
   p.start_abstime = commpage::absolute_time();
   g_self = 0;
+  g_task_hold = &self().hold;
 }
 
 int32_t self_pid() { return self().pid; }
@@ -1610,6 +1612,7 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   threads::GuestRegs r{};
   r.pc = dyld.entry;
   r.sp = sp;
+  wait_task_hold();  // pid_suspend while this process was being made
   idroid_enter_guest_regs(&r.x[0]);
 }
 
@@ -2883,6 +2886,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   // Child (or exec in place).
   if (!setexec) {
     g_self = pslot;
+    g_task_hold = &self().hold;
     claim_reservation_or_exit(pslot, pid);
     ipc::become_task(slot);
     threads::reset_after_fork();
@@ -3082,6 +3086,7 @@ trap::Sys fork() {
     return trap::Sys::ok(static_cast<uint64_t>(pid), 0);
   }
   g_self = pslot;
+  g_task_hold = &self().hold;
   claim_reservation_or_exit(pslot, pid);
   ipc::become_task(slot);
   threads::reset_after_fork();
@@ -4491,6 +4496,29 @@ bool set_task_suppression_of_pid(int32_t pid, const TaskSuppressionPolicy& polic
 }
 
 trap::Sys getppid() { return trap::Sys::ok(static_cast<uint64_t>(self().ppid)); }
+
+// pid_suspend and pid_resume. One hold, not a count: XNU refuses to suspend a process twice, and
+// one resume ends the hold (task_pidsuspend, task_pidresume).
+trap::Sys pid_suspend_resume(int32_t pid, bool suspend) {
+  if (pid <= 0) return trap::Sys::fail(d::EPERM_);
+  {
+    shm::Hold h(g->lock);
+    Proc* p = by_pid(pid);
+    if (!p || p->exited) return trap::Sys::fail(d::ESRCH_);
+    if (!may_access_role(*p)) return trap::Sys::fail(d::EPERM_);
+    if (suspend) {
+      if (p->hold.held) return trap::Sys::fail(d::EPERM_);
+      __atomic_store_n(&p->hold.held, 1, __ATOMIC_RELEASE);
+      return trap::Sys::ok();
+    }
+    if (p->hold.held) {
+      __atomic_store_n(&p->hold.held, 0, __ATOMIC_RELEASE);
+      shm::wake_all(&p->hold.seq);
+      return trap::Sys::ok();
+    }
+  }
+  return suspend_resume(pid, false);  // a child still held by POSIX_SPAWN_START_SUSPENDED
+}
 
 trap::Sys suspend_resume(int32_t pid, bool suspend) {
   shm::Hold h(g->lock);

@@ -769,7 +769,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | Path | What |
 | --- | --- |
 | `kernel/` | `ikernel` (C++20, static, Android arm64) |
-| `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (`x18` and `TPIDR_EL0` switching) |
+| `kernel/entry.S`, `signals.cpp` | entering guest code; the signal path (`x18` and `TPIDR_EL0` switching); where a suspended thread, or a whole process `pid_suspend` holds, stands still |
 | `kernel/loader.cpp`, `commpage.cpp` | shared cache, `dyld`, executable, initial stack, commpages |
 | `kernel/trap.cpp`, `bsd*.cpp`, `mach.cpp` | trap dispatch; BSD calls, `sysctl`, `proc_info`; Mach traps |
 | `kernel/ipc.cpp`, `mig.cpp` | ports, rights, messages, port sets, timers; MIG routines of kernel objects |

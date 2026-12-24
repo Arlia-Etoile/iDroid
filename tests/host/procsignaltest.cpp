@@ -191,6 +191,31 @@ int main() {
     puts("ok jetsam leaves a daemon that went to work after it was picked");
   }
 
+  // pid_suspend holds a running process once (XNU refuses a second), and pid_resume ends the
+  // hold; a child held by POSIX_SPAWN_START_SUSPENDED is still let go by pid_resume.
+  {
+    using idroid::darwin::EPERM_;
+    using idroid::darwin::ESRCH_;
+    const uint32_t seq0 = child.hold.seq.load();
+    const int first = p::pid_suspend_resume(child.pid, true).err;
+    const int held = child.hold.held;
+    const int second = p::pid_suspend_resume(child.pid, true).err;
+    const int resumed = p::pid_suspend_resume(child.pid, false).err;
+    const bool let_go = !child.hold.held && child.hold.seq.load() != seq0;
+    child.suspend_count = 1;
+    const uint32_t start0 = child.suspend_seq.load();
+    const int started = p::pid_suspend_resume(child.pid, false).err;
+    if (first || held != 1 || second != EPERM_ || resumed || !let_go || started ||
+        child.suspend_count || child.suspend_seq.load() == start0 ||
+        p::pid_suspend_resume(0, true).err != EPERM_ ||
+        p::pid_suspend_resume(99999, true).err != ESRCH_ || table.lock.s_.load()) {
+      fprintf(stderr, "pid_suspend: first=%d held=%d second=%d resumed=%d let_go=%d started=%d\n", first,
+              held, second, resumed, let_go, started);
+      return 1;
+    }
+  }
+  puts("ok pid_suspend holds once and pid_resume lets go");
+
   // A kevent watcher reads its EVFILT_PROC targets in one batch (one lock hold per process
   // event, not one a knote): the batch must agree with event_state for each pid, including
   // an exited child and a pid that is gone (its status then from the knote's exit watch),

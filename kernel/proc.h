@@ -526,6 +526,7 @@ struct TaskSuppressionPolicy {
 bool task_suppression_of_pid(int32_t pid, TaskSuppressionPolicy* out);
 bool set_task_suppression_of_pid(int32_t pid, const TaskSuppressionPolicy& policy);
 trap::Sys suspend_resume(int32_t pid, bool suspend);
+trap::Sys pid_suspend_resume(int32_t pid, bool suspend);
 // task_suspend/task_resume on a task port (MIG), by task index.
 int task_suspend_resume(int task, bool suspend);
 

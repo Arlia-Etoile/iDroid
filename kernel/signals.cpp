@@ -265,10 +265,11 @@ void park(ThreadHost* th, ucontext_t* uc) {
     futex(&th->stopped, FUTEX_WAKE_PRIVATE, INT32_MAX);
     for (int32_t c; (c = load(&th->suspend_count)) > 0 && !load(&th->terminating);)
       futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+    wait_task_hold();
     __atomic_store_n(&th->stopped, 0, __ATOMIC_SEQ_CST);
     // A suspend between the count reaching 0 and `stopped` clearing saw the thread stopped:
     // it stays so.
-    if (load(&th->suspend_count) == 0 && !load(&th->terminating)) break;
+    if (load(&th->suspend_count) == 0 && !task_held() && !load(&th->terminating)) break;
   }
   errno = saved;
 }
@@ -622,7 +623,7 @@ inline void call_enter(ThreadHost* th, ucontext_t* uc) {
 
 inline void call_leave(ThreadHost* th, ucontext_t* uc) {
   int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
-  if (__builtin_expect(was == 2 || load(&th->suspend_count) > 0, 0)) park(th, uc);
+  if (__builtin_expect(was == 2 || load(&th->suspend_count) > 0 || task_held(), 0)) park(th, uc);
   th->in_call = nullptr;
   // Fast path after the SEQ_CST exchange above: skip atomic RMWs and signal delivery when
   // no pending signal, autoreap state, or syscall restart/sigsuspend restore is active.
@@ -638,7 +639,15 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
 }  // namespace
 
 void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
-  if (load(&th->suspend_count) > 0 || load(&th->terminating)) park(th, uc);
+  if (load(&th->suspend_count) > 0 || load(&th->terminating) || task_held()) park(th, uc);
+}
+
+void wait_task_hold() {
+  while (task_held() && !thread_ending()) {
+    const uint32_t seq = g_task_hold->seq.load(std::memory_order_acquire);
+    if (!task_held()) break;
+    shm::wait_raw(&g_task_hold->seq, seq, -1);
+  }
 }
 
 int thread_suspend_port(uint32_t port) {

@@ -3677,8 +3677,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_fork: return proc::fork();
     case B_wait4: case B_wait4_nocancel: return proc::wait4(c, a);
     case B_waitid: case B_waitid_nocancel: return proc::wait_id(c, a);
-    case B_pid_suspend: return proc::suspend_resume(static_cast<int32_t>(a[0]), true);
-    case B_pid_resume: return proc::suspend_resume(static_cast<int32_t>(a[0]), false);
+    case B_pid_suspend: return proc::pid_suspend_resume(static_cast<int32_t>(a[0]), true);
+    case B_pid_resume: return proc::pid_suspend_resume(static_cast<int32_t>(a[0]), false);
     case B_getuid: return Sys::ok(proc::cred().ruid);
     case B_geteuid: return Sys::ok(proc::cred().euid);
     case B_getgid: return Sys::ok(proc::cred().rgid);

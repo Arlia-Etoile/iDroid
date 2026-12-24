@@ -199,6 +199,8 @@ void* host_thread_main(void* arg) {
     s.state.x[18] = 0;
     th->tsd = 0;
     if (s.ready) sem_post(s.ready);
+    wait_task_hold();
+    end_if_terminating();
     idroid_enter_guest_state(&s.state.x[0]);
   }
   th->tsd = s.regs.x18;
@@ -214,6 +216,8 @@ void* host_thread_main(void* arg) {
     end_if_terminating();
     futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
   }
+  wait_task_hold();
+  end_if_terminating();
   idroid_enter_guest_regs(&s.regs.x[0]);
 }
 
