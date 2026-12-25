@@ -16,11 +16,11 @@
 // Where the panel has a camera hole in its middle, IDROID_CAMERA_HOLE is "centre,width,height",
 // in points, the centre from the top. The bar is level with the hole then, also on a phone given
 // a Dynamic Island, and the island grows out of the hole as an iPhone's does out of its sensors.
-struct Rect { double x, y, width, height; };
+struct Box { double x, y, width, height; };
 static const double kWidth = 402, kIsland = 95, kCentre = 74.5, kFont = 16, kHeight = 36.67;
 static const double kGap = 2, kContent = 28;  // around the hole; for the island's icons
 static Class (*originalProvider)(id, SEL, id, id);
-static struct Rect (*originalNotch)(id, SEL);
+static struct Box (*originalNotch)(id, SEL);
 static double (*originalLeading)(id, SEL), (*originalTrailing)(id, SEL);
 static Class split, islandBar;
 static bool besideIsland;
@@ -32,7 +32,7 @@ static double areaScale;  // pixels of a point
 static bool ours(id provider) { return across > 0 && object_getClass(provider) == split; }
 
 static Class ourProvider(id screen) {
-  struct Rect r = ((struct Rect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
+  struct Box r = ((struct Box (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
   across = r.width < r.height ? r.width : r.height;
   areaScale = ((double (*)(id, SEL))objc_msgSend)(screen, sel_registerName("scale"));
   return split;
@@ -52,11 +52,11 @@ static Class provider(id self, SEL cmd, id screen, id info) {
 }
 
 // The items are centred 7.74 points above the bottom of the notch.
-static struct Rect notch(id self, SEL cmd) {
-  struct Rect r = originalNotch(self, cmd);
+static struct Box notch(id self, SEL cmd) {
+  struct Box r = originalNotch(self, cmd);
   if (!ours(self)) return r;
   double width = kIsland * across / kWidth;
-  return (struct Rect){(across - width) / 2, 0, width, (line > 0 ? line : 24) + 7.74};
+  return (struct Box){(across - width) / 2, 0, width, (line > 0 ? line : 24) + 7.74};
 }
 
 static double leading(id self, SEL cmd) {
@@ -115,17 +115,17 @@ static struct Insets insets(id self, SEL cmd) {
 // With nothing in it the island is the hole itself: that is where it comes from and goes to.
 // What starts at the island, such as pulling down Search, keeps the whole island's place. So
 // does the idle pill where SpringBoard is to draw it (--dynamic-island always).
-static struct Rect (*originalFrame)(id, SEL, struct Rect);
+static struct Box (*originalFrame)(id, SEL, struct Box);
 
-static struct Rect sensorFrame(id self, SEL cmd, struct Rect bounds) {
-  struct Rect r = originalFrame(self, cmd, bounds);
+static struct Box sensorFrame(id self, SEL cmd, struct Box bounds) {
+  struct Box r = originalFrame(self, cmd, bounds);
   static signed char pill = -1;
   if (pill < 0) {
     id defaults = ((id (*)(id, SEL))objc_msgSend)((id)objc_lookUpClass("NSUserDefaults"), sel_registerName("standardUserDefaults"));
     pill = ((BOOL (*)(id, SEL, id))objc_msgSend)(defaults, sel_registerName("boolForKey:"), @"SBAlwaysRenderSystemApertureFillOnGPU");
   }
   if (pill || ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("_currentFirstElement"))) return r;
-  return (struct Rect){r.x + (r.width - holeWidth) / 2, line - holeHeight / 2, holeWidth, holeHeight};
+  return (struct Box){r.x + (r.width - holeWidth) / 2, line - holeHeight / 2, holeWidth, holeHeight};
 }
 
 // What an activity shows at the sides of the island is drawn for an island of the full height, so
@@ -145,14 +145,14 @@ static void content(id self, SEL cmd) {
 
 // The bar beside the island, and its place when the island grows, come from the screen's
 // exclusion area, the only shape that is at the top of the screen and away from its sides.
-static struct Rect (*originalArea)(id, SEL);
+static struct Box (*originalArea)(id, SEL);
 
-static struct Rect area(id self, SEL cmd) {
-  struct Rect r = originalArea(self, cmd);
+static struct Box area(id self, SEL cmd) {
+  struct Box r = originalArea(self, cmd);
   if (!besideIsland || !(r.x > 0) || r.width < r.height || r.y + r.height > 80) return r;
   struct Extent size = island(across, areaScale);
   // The items are centred 3.4 points above the middle of the area.
-  return (struct Rect){(across - size.width) / 2, line + 3.4 - size.height / 2, size.width, size.height};
+  return (struct Box){(across - size.width) / 2, line + 3.4 - size.height / 2, size.width, size.height};
 }
 
 static bool returns(Class cls, const char *name, const char *type) {

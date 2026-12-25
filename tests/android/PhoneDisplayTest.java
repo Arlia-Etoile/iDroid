@@ -288,11 +288,14 @@ public final class PhoneDisplayTest {
                 || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 511, 30, 583, 102) != null
                 || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 566, 30, 614, 78) != null)
             throw new AssertionError("a camera hole beside the middle");
-        // No hole, a wide notch, one in the corner, and a picture that stops short of the panel.
+        // No hole, a wide notch, one in the corner, a picture that stops short of the panel, and
+        // pillarboxed portrait tablets/foldables fitted by height.
         if (PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 0, 0, 0, 0) != null
                 || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 300, 0, 780, 90) != null
                 || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 60, 30, 130, 100) != null
-                || PhoneDisplay.cameraHole(1080, 2336, 3, 0, 0, 1080, 2400, 503.5f, 29.5f, 576, 102) != null)
+                || PhoneDisplay.cameraHole(1080, 2336, 3, 0, 0, 1080, 2400, 503.5f, 29.5f, 576, 102) != null
+                || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1600, 2400, 764, 30, 836, 102) != null
+                || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1812, 2176, 870, 30, 942, 102) != null)
             throw new AssertionError("no camera hole to line up with");
     }
 }

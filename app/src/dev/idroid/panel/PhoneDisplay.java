@@ -122,13 +122,15 @@ final class PhoneDisplay {
             return cameraHole(width, height, scale, navigation, turns - 1, panelHeight, panelWidth,
                     panelHeight - bottom, left, panelHeight - top, right);
         }
-        if (width <= 0 || scale <= 0 || panelWidth <= 0 || panelHeight <= panelWidth) return null;
+        if (width <= 0 || height <= 0 || scale <= 0 || panelWidth <= 0 || panelHeight <= panelWidth) return null;
         // PanelView fits the picture into the area above the bar, in the middle of it.
         int area = panelHeight - navigation;
+        if (area <= 0) return null;
         float ratio = Math.min((float) panelWidth / width, (float) area / height);
-        // Heights are even in points: up to two of them stay black.
-        if (area - height * ratio > 2 * scale * ratio) return null;
         float point = scale * ratio;
+        // Heights are even in points: up to two of them stay black; a phone above a navigation bar
+        // may leave at most the same seam on the sides. Pillarboxed tablets and foldables stay stock.
+        if (area - height * ratio > 2 * point || panelWidth - width * ratio > 2 * point) return null;
         float across = right - left;
         if (top <= 0) top = Math.max(0, bottom - across);
         if (across <= 0 || across > panelWidth * 0.3f || bottom <= top
