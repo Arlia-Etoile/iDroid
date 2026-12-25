@@ -113,8 +113,19 @@ static id blended(unsigned long options, id location) {
     }
     SEND(void, struct Image, id)(a, sel("setIconImageInfo:forGridSizeClass:"), x, *name);
   }
-  // A short screen has fewer rows rather than icons over each other's names.
   struct Edges in = SEND(struct Edges)(a, sel("portraitLayoutInsets"));
+  // The App Library is as wide as its icons, spaces and margins. Each of them was rounded, and a
+  // page a point wider than the screen scrolls sideways, and drags the Home Screen's pages along.
+  id library = get(a, "appLibraryVisualConfiguration");
+  unsigned long columns = SEND(unsigned long)(a, sel("numberOfPortraitColumns"));
+  double most = columns > 1 ? (screen.width - in.left - in.right - columns * icon) / (columns - 1) : 0;
+  for (int i = 0; most > 0 && i < COUNT(libraryFields); ++i) {
+    struct Size space = SEND(struct Size)(library, sel(libraryFields[i].get));
+    if (space.width <= most) continue;
+    space.width = __builtin_floor(most * pixels) / pixels;
+    SEND(void, struct Size)(library, sel(libraryFields[i].set), space);
+  }
+  // A short screen has fewer rows rather than icons over each other's names.
   unsigned long rows = SEND(unsigned long)(a, sel("numberOfPortraitRows"));
   if (rows == 6) {
     while (rows > 4 && (screen.height - in.top - in.bottom) / rows < icon + 18) --rows;
@@ -165,6 +176,7 @@ __attribute__((constructor)) static void installHomeLayout(void) {
       {"iconImageInfoForGridSizeClass:", "setIconImageInfo:forGridSizeClass:", 0},
       {"portraitListSizeForIconSpacingCalculation", "setPortraitListSizeForIconSpacingCalculation:", 0},
       {"numberOfPortraitRows", "setNumberOfPortraitRows:", 0},
+      {"numberOfPortraitColumns", "setNumberOfPortraitColumns:", 0},
     };
     static const struct Field side = {"contentWidth", "setContentWidth:", 0};
     if (!init || strcmp(method_getTypeEncoding(init), "@32@0:8Q16Q24") ||
