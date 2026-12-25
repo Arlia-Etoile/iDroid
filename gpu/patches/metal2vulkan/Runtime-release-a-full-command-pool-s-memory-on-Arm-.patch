@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Arlia=20=C3=89toile?=
+ <70079806+Arlia-Etoile@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 14:05:58 +0000
+Subject: [PATCH] Runtime: release a full command pool's memory on Arm's driver
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Arm's driver (r54p3) looks each vkCmdBeginRendering up in a cache its
+command pool holds, by a hash that takes in a number each image view gets
+at its making and no later view gets again. A rendering of a new view so
+adds an entry of about 30 KB, two memory mappings, and only a reset that
+releases the pool's memory frees them all: besides, the driver frees the
+entries idle for a second of one of the process's pools a second.
+
+iOS keeps making render targets while a list scrolls. On a Pixel 8,
+scrolling Settings added about 500 entries a second over 58 pools and took
+the process from 6,600 mappings to 60,800 in a minute. Frames took longer
+as it grew, and near the kernel's limit of 65,530 the process ended.
+
+Count the dynamic renderings a recorder's pool records and, on Arm's
+proprietary driver, release the pool's memory at the first reset after 64.
+The same scrolling then stays under 8,500 mappings. Other drivers keep
+their pools' memory as before.
+
+Upstream-Status: Pending
+Signed-off-by: Arlia Étoile <70079806+Arlia-Etoile@users.noreply.github.com>
+---
+ crates/metal2vulkan-runtime/README.md         |  6 ++
+ .../metal2vulkan-runtime/src/blit/samples.rs  |  1 +
+ crates/metal2vulkan-runtime/src/command.rs    |  7 ++
+ crates/metal2vulkan-runtime/src/device.rs     |  5 +-
+ crates/metal2vulkan-runtime/src/record.rs     | 64 ++++++++++++++++++-
+ .../src/render_encoder.rs                     | 14 ++++
+ .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
+ .../metal2vulkan-runtime/src/tests/layouts.rs | 48 ++++++++++++++
+ 8 files changed, 142 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index f854441220e3c9642fdf47520b0b5e0726650046..87bda7da2f0eed9528a864a737990e26849c8345 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -476,6 +476,12 @@ in its memory.
+   Iris Xe, so in those plays no recorder of steady use took the releasing reset. Its CPU cost per
+   frame is not resolved: on the Iris Xe the instructions per frame moved less than the plays' own
+   spread of 22%.
++  On Arm's proprietary driver a pool that recorded 64 dynamic renderings since its last release
++  releases its memory at its next reset all the same, and its recorder still idles as one that
++  kept it (`RENDERINGS_MAX`): r54p3 keeps about 30 KB in the pool for each rendering of an image
++  view new to it. Scrolling Settings on a Pixel 8 (Mali-G715) took the process from 6,600 memory
++  mappings to 60,800 of the 65,530 the kernel allows in a minute without the release, and to 7,600
++  with it.
+   A recorder keeps a command buffer for each segment of its largest use while the device is in
+   use. Once the device is quiet (below), the block-maker thread cuts the idle recorders to 32
+   command buffers past the first of each pool, over all of them, from the ones the next work would
+diff --git a/crates/metal2vulkan-runtime/src/blit/samples.rs b/crates/metal2vulkan-runtime/src/blit/samples.rs
+index d9954dd7e3ce8e2eb7e98088353ec7cd4c857d98..13f741612f494147b8f46bdf0c2953e55689dc44 100644
+--- a/crates/metal2vulkan-runtime/src/blit/samples.rs
++++ b/crates/metal2vulkan-runtime/src/blit/samples.rs
+@@ -422,6 +422,7 @@ impl BlitCommandEncoder {
+                     max_depth: 1.0,
+                 };
+                 let faces = vk::StencilFaceFlags::FRONT_AND_BACK;
++                building.rendering();
+                 // SAFETY: the command buffer records outside any rendering and keeps the texture,
+                 // its attachment view and the buffer until it retires; the view is of the placed
+                 // level and layer, every aspect, in `layout` between the barriers, and the render
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 89937cd5c7a2206a830d3d4496878a338ee02ee5..b48f73eec5c33f9eeefa7bb3f545357783046c9c 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -2761,6 +2761,13 @@ impl Building {
+         Ok(())
+     }
+ 
++    /// The primary recording begins a dynamic rendering ([`Recorder::rendering`]).
++    pub(crate) fn rendering(&mut self) {
++        if let Some(recorder) = &mut self.gpu.recorder {
++            recorder.rendering();
++        }
++    }
++
+     /// The hazard sets, once the command buffer records: they live with its recorder.
+     pub(crate) fn hazards(&mut self) -> &mut Hazards {
+         &mut self
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 6f85e337e59ff7aad3759ab831b31657edf546eb..1b56bf8f952c67437ffd3be3b3c2977a62dd91f3 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -1677,7 +1677,10 @@ impl Device {
+             claims: Mutex::new(HashMap::new()),
+             places: Places::new(),
+             filler: OnceLock::new(),
+-            recorders: Recorders::new(family),
++            recorders: Recorders::new(
++                family,
++                arm_proprietary.then_some(crate::record::RENDERINGS_MAX),
++            ),
+             work,
+             done,
+             reaper,
+diff --git a/crates/metal2vulkan-runtime/src/record.rs b/crates/metal2vulkan-runtime/src/record.rs
+index 76997a2613e700c3067b1759f299ac1ae66cca7a..31793859c83174df622b28bfb244ae3c0339540b 100644
+--- a/crates/metal2vulkan-runtime/src/record.rs
++++ b/crates/metal2vulkan-runtime/src/record.rs
+@@ -30,6 +30,16 @@ pub(crate) const WARM: usize = 48;
+ /// before was like it. The runtime's README (Memory blocks and buffers) has the measurement.
+ pub(crate) const QUIET_SPARE: usize = 32;
+ 
++/// On Arm's proprietary driver, how many dynamic renderings ([`Recorder::rendering`]) a command
++/// pool records before its next reset releases its memory. The driver (r54p3) keeps about 30 KB in
++/// the pool for each distinct `vkCmdBeginRendering`, and tells image views apart by a number no
++/// later view gets, so a guest that keeps making render targets adds to every pool it records with;
++/// the driver looks at one of the process's pools a second for what to free. Scrolling Settings on
++/// a Pixel 8 added about 500 a second, each two memory mappings, up to near the 65,530 a process
++/// may have, where it ends. By a replay of 9 s of that, a release every 64 leaves 840 of the 4,600
++/// kept without one, makes 12% more of them, and comes at one reset in 28.
++pub(crate) const RENDERINGS_MAX: u32 = 64;
++
+ /// A command pool and the command buffers of it, one level's. The first `used` are recording,
+ /// recorded or spent by a failed begin; the pool's reset recycles them all.
+ struct Buffers {
+@@ -39,6 +49,10 @@ struct Buffers {
+     /// How many command buffers freed since the pool's last trim no allocation took the place of:
+     /// Mesa's drivers keep each whole on the pool's own list for its next allocation.
+     freed: usize,
++    /// How many dynamic renderings of its passes, blits and conversions the pool recorded since
++    /// its memory was last released ([`RENDERINGS_MAX`]). An upload's own, of multisampled
++    /// contents, are not counted.
++    renderings: u32,
+ }
+ 
+ impl Buffers {
+@@ -55,6 +69,7 @@ impl Buffers {
+             buffers: Vec::new(),
+             used: 0,
+             freed: 0,
++            renderings: 0,
+         })
+     }
+ 
+@@ -102,6 +117,9 @@ impl Buffers {
+         flags: vk::CommandPoolResetFlags,
+     ) -> Result<(), vk::Result> {
+         self.used = 0;
++        if flags.contains(vk::CommandPoolResetFlags::RELEASE_RESOURCES) {
++            self.renderings = 0;
++        }
+         // SAFETY: the caller's.
+         unsafe { device.reset_command_pool(self.pool, flags) }
+     }
+@@ -192,6 +210,11 @@ impl Recorder {
+         secondaries.start(core, vk::CommandBufferLevel::SECONDARY, &begin)
+     }
+ 
++    /// The primary recording begins a dynamic rendering.
++    pub(crate) fn rendering(&mut self) {
++        self.primaries.renderings = self.primaries.renderings.saturating_add(1);
++    }
++
+     /// The command buffers it holds, primaries and secondaries.
+     fn held(&self) -> u64 {
+         let secondaries = (self.secondaries.as_ref()).map_or(0, |s| s.buffers.len());
+@@ -497,6 +520,8 @@ pub(crate) fn end(
+ /// all.
+ pub(crate) struct Recorders {
+     family: u32,
++    /// [`RENDERINGS_MAX`] on Arm's proprietary driver.
++    renderings_max: Option<u32>,
+     idle: Mutex<Idle>,
+     /// For the device tests: the command pool resets begun ([`resets`](Self::resets)).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -534,9 +559,12 @@ struct Idle {
+ }
+ 
+ impl Recorders {
+-    pub(crate) fn new(family: u32) -> Recorders {
++    /// The recorders of queue family `family`, whose pools keep their memory for fewer than
++    /// `renderings_max` dynamic renderings where there is such a bound ([`RENDERINGS_MAX`]).
++    pub(crate) fn new(family: u32, renderings_max: Option<u32>) -> Recorders {
+         Recorders {
+             family,
++            renderings_max,
+             idle: Mutex::new(Idle::default()),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             resets: std::sync::atomic::AtomicU64::new(0),
+@@ -586,10 +614,25 @@ impl Recorders {
+     /// of the count that another thread's give-back can pass meanwhile: a recorder whose reset kept
+     /// its memory then goes among the released ones, and holds it until its next use.
+     ///
++    /// On Arm's driver the reset of a pool that recorded [`RENDERINGS_MAX`] dynamic renderings or
++    /// more since its last release releases its memory all the same. The recorder keeps its hazard
++    /// table and goes idle as one that kept its memory.
++    ///
+     /// One that comes back on a device already quiet (a command buffer dropped uncommitted, or one
+     /// whose handlers ran on past the quiet time) wakes the block-maker thread to cut it
+     /// ([`cut_idle`](Self::cut_idle)).
+-    pub(crate) fn give_back(&self, core: &Core, mut recorder: Recorder) {
++    pub(crate) fn give_back(&self, core: &Core, recorder: Recorder) {
++        self.give_back_within(core, recorder, self.renderings_max);
++    }
++
++    /// [`give_back`](Self::give_back), where a pool keeps its memory for fewer than
++    /// `renderings_max` dynamic renderings, or for any number where there is no such bound.
++    pub(crate) fn give_back_within(
++        &self,
++        core: &Core,
++        mut recorder: Recorder,
++        renderings_max: Option<u32>,
++    ) {
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         (self.resets).fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+         let warm = lock(&self.idle).warm.len() < WARM;
+@@ -597,8 +640,13 @@ impl Recorders {
+             true => vk::CommandPoolResetFlags::empty(),
+             false => vk::CommandPoolResetFlags::RELEASE_RESOURCES,
+         };
++        let full = renderings_max.is_some_and(|max| recorder.primaries.renderings >= max);
++        let primaries = match full {
++            true => vk::CommandPoolResetFlags::RELEASE_RESOURCES,
++            false => flags,
++        };
+         // SAFETY: no command buffer of the recorder is pending.
+-        let mut reset = unsafe { recorder.primaries.reset(&core.device, flags) };
++        let mut reset = unsafe { recorder.primaries.reset(&core.device, primaries) };
+         // The secondaries' pool where one was recorded, or where it is to release its memory.
+         if let Some(secondaries) = &mut recorder.secondaries {
+             if reset.is_ok() && (secondaries.used > 0 || !warm) {
+@@ -687,6 +735,16 @@ impl Recorders {
+         true
+     }
+ 
++    /// For the device tests: how many dynamic renderings the idle recorders' pools recorded since
++    /// each last released its memory.
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    pub(crate) fn idle_renderings(&self) -> Vec<u32> {
++        let idle = lock(&self.idle);
++        (idle.warm.iter().chain(&idle.cold))
++            .map(|recorder| recorder.primaries.renderings)
++            .collect()
++    }
++
+     /// For the device tests: how many command pool resets ([`give_back`](Self::give_back)) began.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn resets(&self) -> u64 {
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 934b27ecf65c7cdbeeb259d678d5c653e2ccefea..cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -2412,6 +2412,7 @@ unsafe fn record_ycbcr_rendering(
+         .render_area(area)
+         .layer_count(1)
+         .color_attachments(attachments);
++    building.rendering();
+     let Some((pipeline, block)) = draw else {
+         // SAFETY: as the caller states. The attachment's load clears it.
+         unsafe {
+@@ -2461,6 +2462,13 @@ impl RenderCommandEncoder {
+             .expect("an encoder holds its command buffer's recording until it ends")
+     }
+ 
++    /// Counts the rendering the pass is about to begin in its primary, where it is a dynamic one.
++    fn count_rendering(&mut self) {
++        if self.pass.objects.is_none() {
++            self.building().rendering();
++        }
++    }
++
+     /// The pipeline state or a binding changed: the next draw finds its facts and fills its push
+     /// bytes again.
+     fn changed(&mut self) {
+@@ -8470,6 +8478,7 @@ impl RenderCommandEncoder {
+         self.begun = true;
+         // A secondary inherits the rendering. Its primary begins it in execute_secondary.
+         if final_store && !self.discard.is_empty() {
++            self.count_rendering();
+             let device = &self.core.device;
+             // SAFETY: the primary records inline outside rendering, the load layouts
+             // are ready and no draw or interruption can follow this final begin.
+@@ -8491,6 +8500,7 @@ impl RenderCommandEncoder {
+                 trace.discard(mask);
+             }
+         } else if !self.secondary {
++            self.count_rendering();
+             // SAFETY: the command buffer records outside any rendering and keeps each texture
+             // until it retires. The first barrier or a move to the feedback layout placed
+             // each attachment and stand-in in the layout the pass names.
+@@ -8549,6 +8559,7 @@ impl RenderCommandEncoder {
+         let (primary, ready) = self.building().end_secondary(secondary);
+         self.command = primary;
+         self.secondary = false;
++        self.count_rendering();
+         let device = &self.core.device;
+         if ready {
+             let mask = if finished {
+@@ -8654,6 +8665,9 @@ impl RenderCommandEncoder {
+         }
+         rendered(building, &self.pass, self.wrote);
+         let recorded = record(building, core, &mut self.pass);
++        if self.pass.objects.is_none() {
++            building.rendering();
++        }
+         // SAFETY: the command buffer records outside any rendering and keeps each attachment's
+         // texture until it retires; each attachment stays in the layout the pass renders it in,
+         // and what `record` recorded orders itself after the rendering and before the next by
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index b825486d2714666779ab09be3f7b9c804ee290f6..77fce54c633f3e6fa82041d7ec20fc75bf3d02cc 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -839,6 +839,7 @@ labels! {
+     Layered = "layered",
+     RenderAreaScratch = "render_area_scratch",
+     RenderAreaHintDepthStencil = "render_area_hint_depth_stencil",
++    RenderingsRelease = "renderings_release",
+     RenderAreaHintAndClearUndefined = "render_area_hint_and_clear_undefined",
+     Layouts = "layouts",
+     LazyOwnInputs = "lazy_own_inputs",
+diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+index 8b9438564b90bdc76307361d6c76aebba9751cbf..41c3d0f1f301fd1b073028719c206a05ea52a6ab 100644
+--- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
++++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
+@@ -3070,6 +3070,54 @@ mod on_device {
+         });
+     }
+ 
++    /// Within a bound on its dynamic renderings a command pool keeps its memory through a reset, and
++    /// releases it at the first past the bound; and a pass that begins one in its primary counts it.
++    #[test]
++    fn renderings_release_their_command_pool() {
++        const MAX: u32 = crate::record::RENDERINGS_MAX;
++        each_device(Label::RenderingsRelease, |name, _, device| {
++            let core = device.core();
++            let left = || core.recorders.idle_renderings().iter().sum::<u32>();
++            let given_back = |renderings: u32, max: Option<u32>| {
++                let mut recorder = core.recorders.take(core).unwrap();
++                let command = recorder.next(core).unwrap();
++                (0..renderings).for_each(|_| recorder.rendering());
++                crate::record::end_own(core, command).unwrap();
++                core.recorders.give_back_within(core, recorder, max);
++                left()
++            };
++            assert_eq!(given_back(MAX - 1, Some(MAX)), MAX - 1, "{name}: kept");
++            assert_eq!(given_back(1, None), MAX, "{name}: no bound");
++            assert_eq!(given_back(0, Some(MAX)), 0, "{name}: released");
++            if core.render_pass_inputs {
++                println!("SKIPPED: {name}: its passes begin through render pass objects");
++                return;
++            }
++            let mut desc =
++                TextureDescriptor::new(TextureType::Type2D, PixelFormat::Depth32Float, 64, 64);
++            desc.usage = TextureUsage::RENDER_TARGET;
++            desc.storage_mode = StorageMode::Private;
++            let depth = device
++                .new_texture(&desc, None)
++                .unwrap_or_else(|error| panic!("{name}: {error}"));
++            let queue = device.new_command_queue(1).unwrap();
++            for passes in 1..=4 {
++                let mut pass = RenderPassDescriptor::default();
++                pass.depth_attachment.texture = Some(depth.clone());
++                pass.depth_attachment.load_action = LoadAction::Clear;
++                pass.depth_attachment.store_action = StoreAction::Store;
++                let cmd = queue.command_buffer().unwrap();
++                cmd.render_command_encoder(&pass).unwrap().end_encoding();
++                cmd.commit().unwrap();
++                cmd.wait_until_completed().unwrap();
++                let status = cmd.status();
++                assert_eq!(status, crate::CommandBufferStatus::Completed, "{name}");
++                core.pool.await_internals();
++                assert_eq!(left(), passes, "{name}: each pass counts one");
++            }
++        });
++    }
++
+     /// The discard variant can skip scratch outside the scissor. A visible clear, a
+     /// late store decision or an interruption must leave the original area in place.
+     #[test]

@@ -86,5 +86,6 @@ Disable-bufferDeviceAddressCaptureReplay-on-Qualcomm.patch
 Runtime-record-a-render-pass-object-s-begins-and-end.patch
 Skip-the-final-command-buffer-end-on-a-lost-device.patch
 Runtime-allow-coherent-shader_tile_image-without-fee.patch
+Runtime-release-a-full-command-pool-s-memory-on-Arm-.patch
 Runtime-keep-renderable-two-plane-XR10-surface-targe.patch
 Runtime-query-the-copy-aspect-for-linear-image-align.patch
