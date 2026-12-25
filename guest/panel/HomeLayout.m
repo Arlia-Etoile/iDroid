@@ -105,7 +105,12 @@ static id blended(unsigned long options, id location) {
     if (!(x.size.width > 0) || !(y.size.width > 0)) continue;
     x.size = (struct Size){mix(x.size.width, y.size.width, t), mix(x.size.height, y.size.height, t)};
     x.radius += (y.radius - x.radius) * t;
-    if (i == 0) icon = x.size.height;
+    if (i == 0) {
+      // The cache keeps icons for 57 to 60 points, 61 to 64 and so on, and never finds one of
+      // 60.67: every start would draw the whole Home Screen's anew.
+      x.size = (struct Size){__builtin_round(x.size.width), __builtin_round(x.size.height)};
+      icon = x.size.height;
+    }
     SEND(void, struct Image, id)(a, sel("setIconImageInfo:forGridSizeClass:"), x, *name);
   }
   // A short screen has fewer rows rather than icons over each other's names.
