@@ -2,6 +2,7 @@
 
 // Darwin ABI values the kernel speaks to the guest, and conversions from Linux's.
 #pragma once
+#include <sys/types.h>
 #include <cerrno>
 #include <cstdint>
 #include <time.h>
@@ -81,6 +82,10 @@ inline size_t filesec_size(uint32_t magic, uint32_t count) {
   if (count == kFilesecNoAcl) return kFilesecHeader;
   return count > kAclMaxEntries ? 0 : kFilesecHeader + count * kAclEntrySize;
 }
+// The host xattr that keeps a file's kauth_filesec, under the name bsd_fs.cpp's
+// xattr_name translates "com.apple.system.Security" to.
+inline constexpr char kAclAttr[] = "user.com.apple.system.Security";
+inline constexpr size_t kAclMaxSize = kFilesecHeader + kAclMaxEntries * kAclEntrySize;
 
 // struct stat64 (Darwin, 144 bytes).
 struct timespec_ { int64_t sec; int64_t nsec; };
@@ -169,6 +174,15 @@ uint32_t get_guest_flags(const char* host_path, int fd, bool follow = true, uint
 // whose own XNU keeps (tests/abi/deviations.txt).
 int set_guest_crtime(const char* host_path, int fd, int64_t sec, int64_t nsec, bool follow = true);
 bool get_guest_crtime(const char* host_path, int fd, bool follow, int64_t* sec, int64_t* nsec);
+// A file's ACL (kauth_filesec), kept beside the file in kAclAttr so that setattrlist's
+// ATTR_CMN_EXTENDED_SECURITY and getattrlist's answer to it round-trip (needed by bird's
+// libfssync when creating an FPFS domain). Only regular files and directories keep one:
+// Linux has no user.* xattrs on a symbolic link. The stored bytes are not evaluated for
+// access control: the host enforces permissions. set with len == 0 removes the attribute;
+// get returns the number of bytes read, or 0 when none is stored. follow applies to
+// host_path; an fd is read as the file it refers to.
+int set_guest_acl(const char* host_path, int fd, bool follow, const void* data, size_t len);
+ssize_t get_guest_acl(const char* host_path, int fd, bool follow, void* data, size_t cap);
 // XNU (APFS) moves the creation time back to a modification time set before it, by utimes,
 // futimes or setattrlist without ATTR_CMN_CRTIME (tests/abi/setattrlist.c); call after the
 // times were set. old_ctime is the change time from before the call: a file with no

@@ -385,10 +385,14 @@ int at(int64_t dirfd, uint64_t p, bool follow, char* host_out, char* guest_out =
 
 // The xsecurity of a *_extended call: a kauth_filesec in the guest's memory (darwin.h,
 // filesec_size), or none at 0. XNU's kauth_copyinfilesec reads it whole before the call does
-// anything else: EFAULT where it cannot be read, EINVAL where it is not one. The ACL is not
-// kept: no file here has one (open_extended, stat64_extended).
-int copy_in_filesec(uint64_t addr) {
-  if (!addr) return 0;
+// anything else: EFAULT where it cannot be read, EINVAL where it is not one. When `out` is
+// given, a populated ACL (including a zero-entry ACL, excluding kFilesecNoAcl) is copied
+// there so a creation call can keep it.
+int copy_in_filesec(uint64_t addr, uint8_t* out = nullptr, size_t cap = 0, size_t* out_len = nullptr) {
+  if (!addr) {
+    if (out_len) *out_len = 0;
+    return 0;
+  }
   uint8_t header[d::kFilesecHeader];
   if (!copy_in(header, addr, sizeof header)) return d::EFAULT_;
   uint32_t magic, count;
@@ -396,9 +400,14 @@ int copy_in_filesec(uint64_t addr) {
   memcpy(&count, header + 36, 4);
   const size_t whole = d::filesec_size(magic, count);
   if (!whole) return d::EINVAL_;
+  if (out && (whole > cap || !out_len)) return d::EINVAL_;
+  if (out) memcpy(out, header, sizeof header);
   uint8_t entry[d::kAclEntrySize];
-  for (size_t off = d::kFilesecHeader; off < whole; off += sizeof entry)
+  for (size_t off = d::kFilesecHeader; off < whole; off += sizeof entry) {
     if (!copy_in(entry, addr + off, sizeof entry)) return d::EFAULT_;
+    if (out) memcpy(out + off, entry, sizeof entry);
+  }
+  if (out_len) *out_len = count == d::kFilesecNoAcl ? 0 : whole;
   return 0;
 }
 
@@ -455,7 +464,7 @@ struct CloneScratch {
   char names[4096], value[8192];
 };
 
-int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth) {
+int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scratch, int depth) {
   struct stat st;
   if (lstat(src, &st) != 0) return d::err(errno);
   // A copy of a file of the sealed System volume keeps the times the source reports.
@@ -471,8 +480,18 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
   } else if (S_ISDIR(st.st_mode)) {
     if (depth > 64) return d::ELOOP_;
     if (mkdir(dst, (st.st_mode & 07777) | 0700) != 0) return d::err(errno);
+    if (copy_acl) {
+      static_assert(sizeof scratch.value >= d::kAclMaxSize);
+      ssize_t alen = d::get_guest_acl(src, -1, false, scratch.value, d::kAclMaxSize);
+      if (alen > 0) {
+        if (int ae = d::set_guest_acl(dst, -1, false, scratch.value, static_cast<size_t>(alen))) {
+          rmdir(dst);
+          return ae;
+        }
+      }
+    }
     DIR* dir = opendir(src);
-    if (!dir) return d::err(errno);
+    if (!dir) { int e = d::err(errno); rmdir(dst); return e; }
     const size_t slen = strlen(src), dlen = strlen(dst);
     int e = 0;
     while (dirent* de = readdir(dir)) {
@@ -482,7 +501,7 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
       src[slen] = dst[dlen] = '/';
       memcpy(src + slen + 1, de->d_name, n);
       memcpy(dst + dlen + 1, de->d_name, n);
-      e = clone_entry(src, dst, own, scratch, depth + 1);
+      e = clone_entry(src, dst, own, copy_acl, scratch, depth + 1);
       src[slen] = dst[dlen] = 0;  // Restore both parents for siblings and directory metadata.
       if (e) break;
     }
@@ -568,12 +587,15 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
     return d::ENOTSUP_;
   }
   if (!S_ISLNK(st.st_mode)) {
-    // The firmware's own attributes (not the ones the mode and owner are kept in).
+    // The firmware's own attributes (not the ones the mode and owner are kept in, and not
+    // the ACL unless CLONE_ACL is set).
     auto& names = scratch.names;
     auto& value = scratch.value;
     ssize_t n = llistxattr(src, names, sizeof names);
     for (ssize_t i = 0; i < n; i += static_cast<ssize_t>(strlen(names + i)) + 1) {
-      if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0) continue;
+      if (strncmp(names + i, "user.", 5) != 0 || strncmp(names + i, "user.idroid.", 12) == 0 ||
+          strcmp(names + i, d::kAclAttr) == 0)
+        continue;
       ssize_t v = lgetxattr(src, names + i, value, sizeof value);
       if (v >= 0) lsetxattr(dst, names + i, value, static_cast<size_t>(v), 0);
     }
@@ -584,6 +606,16 @@ int clone_entry(char* src, char* dst, bool own, CloneScratch& scratch, int depth
       int64_t sec = st.st_ctim.tv_sec, nsec = st.st_ctim.tv_nsec;
       d::get_guest_crtime(src, -1, false, &sec, &nsec);  // leaves them where none is recorded
       d::set_guest_crtime(dst, -1, sec, nsec, false);
+      if (copy_acl && S_ISREG(st.st_mode)) {
+        static_assert(sizeof value >= d::kAclMaxSize);
+        ssize_t alen = d::get_guest_acl(src, -1, false, value, d::kAclMaxSize);
+        if (alen > 0) {
+          if (int ae = d::set_guest_acl(dst, -1, false, value, static_cast<size_t>(alen))) {
+            unlink(dst);
+            return ae;
+          }
+        }
+      }
     }
     // The copy was made through the host, under the caller's umask; a clone keeps the
     // source's mode whatever the umask, so it is set, not compared with what was asked for.
@@ -968,7 +1000,12 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
       case 0x80000: o.put32(0); break;
       case 0x100000: o.put32(document); break;
       case 0x200000: o.put32(7); break;  // user access: R|W|X
-      case 0x400000: o.ref("", 0); break;
+      case 0x400000: {  // ATTR_CMN_EXTENDED_SECURITY: the stored kauth_filesec, if any
+        uint8_t acl[d::kAclMaxSize];
+        ssize_t alen = d::get_guest_acl(host_path, fd, !nofollow, acl, sizeof acl);
+        o.ref(acl, alen > 0 ? static_cast<uint32_t>(alen) : 0);
+        break;
+      }
       case 0x800000: case 0x1000000: { uint8_t z[16] = {}; o.put(z, 16); break; }
       case 0x2000000: o.put64(st.st_ino); break;
       case 0x4000000: o.put64(parent_ino); break;
@@ -1273,13 +1310,17 @@ Sys vfs_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp, uint64
 // with the guest's modes, extended attributes and (unless the caller is to own the copy)
 // owners. APFS shares the blocks; here a reflink is tried and otherwise the data is
 // copied. Returns a Darwin errno. Keep the scratch space off unrelated fs_call paths.
-__attribute__((noinline)) int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
+__attribute__((noinline)) int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own, bool copy_acl) {
   // Between entries only directory descriptors are open, which do not make
   // a volume busy. Keep the source reserved across the entire recursive copy.
   VolumeAccess source(src);
   if (!source) return d::EBUSY_;
   CloneScratch scratch;
-  return clone_entry(src, dst, own, scratch, 0);
+  return clone_entry(src, dst, own, copy_acl, scratch, 0);
+}
+
+int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
+  return clone_tree(src, dst, own, false);
 }
 
 // Unlink must not let a new inode take a name between staging and rename.
@@ -1446,10 +1487,11 @@ namespace {
 // refuses such a descriptor directly it does through its name.)
 //
 // Kept: the owner, the group, the mode, the flags, the access, modification and creation
-// time (the last in an xattr, darwin.h set_guest_crtime). The other attributes that can be
-// set (change and backup time, Finder info, an ACL, the protection class, ...) have no place
-// on the host: they are validated, unpacked and dropped, which is what XNU's vnode_setattr
-// does on a file system that has none.
+// time (the last in an xattr, darwin.h set_guest_crtime), and an ACL (kauth_filesec, in an
+// xattr, darwin.h set_guest_acl). The other attributes that can be set (change and backup
+// time, Finder info, the protection class, ...) have no place on the host: they are
+// validated, unpacked and dropped, which is what XNU's vnode_setattr does on a file system
+// that has none.
 Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64_t options) {
   char host_path[32];
   path::format_proc_self_fd(host_path, sizeof host_path, held);
@@ -1474,6 +1516,9 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   uint64_t off = 0;
   bool has_times = false, has_uid = false, has_gid = false, has_mode = false, has_flags = false;
   bool mode_given = false, owner_given = false;
+  bool has_acl = false;
+  const uint8_t* acl_data = nullptr;
+  size_t acl_len = 0;
   struct timespec ts[2] = {{0, UTIME_OMIT}, {0, UTIME_OMIT}};  // access, modification
   struct timespec crtime{};
   bool has_crtime = false;
@@ -1520,8 +1565,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
       case 0x400000: {  // ATTR_CMN_EXTENDED_SECURITY
         // A reference to a kauth_filesec (darwin.h, filesec_size): the reference's length is
         // that of the whole, a length up to the count is refused (tests/abi/setattrlist.c).
-        // XNU takes none that is not whole, and neither does this, though the ACL itself is
-        // not kept.
+        // XNU takes none that is not whole, and neither does this.
         int32_t ref_off;
         uint32_t ref_len, magic, count;
         memcpy(&ref_off, p, 4);
@@ -1534,7 +1578,14 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
         const uint64_t whole = d::filesec_size(magic, count);
         if (!whole || whole != ref_len || static_cast<uint64_t>(start) + whole > size)
           return Sys::fail(d::EINVAL_);
-        dropped |= 1u << b;
+        if (count == d::kFilesecNoAcl) {
+          acl_data = nullptr;
+          acl_len = 0;
+        } else {
+          acl_data = data + start;
+          acl_len = static_cast<size_t>(whole);
+        }
+        has_acl = true;
         break;
       }
       default: dropped |= 1u << b; break;
@@ -1565,6 +1616,8 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   if (has_mode && !owner) return Sys::fail(d::EACCES_);  // not EPERM: tests/abi/setattrlist.c
   AttrHold attr_hold(st);
   if (is_link) has_flags = false;
+  // XNU's vnode_authattr requires ownership to replace a file's ACL (EPERM for others).
+  if (has_acl && !owner) return Sys::fail(d::EPERM_);
   const uint32_t old_flags = is_link ? 0 : d::get_guest_flags(host_path, fd, follow);
   if (has_flags) {
     if (new_flags == old_flags) has_flags = false;
@@ -1593,7 +1646,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // changes one of those flags. The host knows nothing of them: they are checked here.
   constexpr uint32_t kNoChange = 0x2u | 0x4u | 0x20000u | 0x40000u;
   if ((old_flags & kNoChange) && !(has_flags && ((new_flags ^ old_flags) & kNoChange)) &&
-      (has_times || has_mode || has_uid || has_gid || has_flags))
+      (has_times || has_mode || has_uid || has_gid || has_flags || has_acl))
     return Sys::fail(d::EPERM_);
 
   if ((has_uid || has_gid) && !is_link) {
@@ -1610,6 +1663,9 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
   // before is read under it as well.
   struct stat before;
   if (fstat(held, &before) != 0) before = st;
+  if (has_acl && !is_link) {
+    if (int e = d::set_guest_acl(host_path, fd, follow, acl_data, acl_len)) return Sys::fail(e);
+  }
   if (ts[0].tv_nsec != UTIME_OMIT || ts[1].tv_nsec != UTIME_OMIT) {
     if (utimensat(AT_FDCWD, host_path, ts, 0) != 0) return Sys::fail(d::err(errno));
   }
@@ -2741,15 +2797,25 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_mkdir: case B_mkdirat: case B_mkdir_extended: {
       // mkdir_extended(path, uid, gid, mode, xsecurity), Finder's (mkdirx_np) for each folder
       // it copies: XNU only audits uid and gid, as a new directory is its creator's, and
-      // takes the ACL xsecurity carries, which is checked here and not kept: a mkdir.
+      // takes the ACL xsecurity carries.
       bool isat = n == B_mkdirat;
-      if (n == B_mkdir_extended && (e = copy_in_filesec(a[4]))) { *out = Sys::fail(e); return true; }
+      uint8_t acl[d::kAclMaxSize];
+      size_t acl_len = 0;
+      if (n == B_mkdir_extended &&
+          (e = copy_in_filesec(a[4], acl, sizeof acl, &acl_len))) { *out = Sys::fail(e); return true; }
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
       uint32_t want = static_cast<uint32_t>(a[isat ? 2 : n == B_mkdir_extended ? 3 : 1]) & 07777;
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
+      if (acl_len) {
+        if (int ae = d::set_guest_acl(hp, -1, true, acl, acl_len)) {
+          rmdir(hp);
+          *out = Sys::fail(ae);
+          return true;
+        }
+      }
       if ((want & 0700) != 0700) d::set_guest_mode(hp, -1, want);
       d::set_owner(hp, -1, proc::cred().euid, proc::cred().egid, true, true);
       event_created(hp);
@@ -2778,7 +2844,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       struct stat st;
       if (lstat(hp2, &st) == 0) { *out = Sys::fail(d::EEXIST_); return true; }
       // Only root keeps the source's owners; anyone else owns the copy.
-      e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0);
+      // CLONE_ACL (4) opts into copying extended security metadata.
+      e = clone_tree(hp, hp2, (fl & 2) || proc::cred().euid != 0, (fl & 4) != 0);
       ILOG(kLoad, "clonefile %s -> %s flags %#x: %d", hp, hp2, fl, e);
       if (!e) event_created(hp2);
       *out = e ? Sys::fail(e) : Sys::ok();
@@ -3305,7 +3372,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_getdtablesize: *out = Sys::ok(1000); return true;
     // umask_extended(newmask, xsecurity): XNU sets the mask and does not look at xsecurity, so
     // not even a filesec of another magic fails it. mkfifo_extended(path, uid, gid, mode,
-    // xsecurity): as mkdir_extended, the ACL is checked and not kept, uid and gid only audited.
+    // xsecurity): validates xsecurity and audits uid/gid; ACLs are not persisted on FIFOs
+    // because Linux does not support user.* xattrs on special files.
     // mkfifoat(fd, path, mode): mkfifo with the name looked up from a directory's descriptor,
     // as mkdirat is to mkdir.
     case B_umask: case B_umask_extended:

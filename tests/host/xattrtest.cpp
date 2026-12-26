@@ -650,6 +650,66 @@ int main() {
     rmdir(udir);
   }
 
+  // A file's ACL (kauth_filesec) round-trips through the host xattr, by path and by fd, so
+  // setattrlist's ATTR_CMN_EXTENDED_SECURITY and getattrlist's answer to it agree.
+  {
+    char acl[512], acldir[512], acllnk[512], sealed[512];
+    snprintf(acl, sizeof acl, "%s/acl", dir);
+    snprintf(acldir, sizeof acldir, "%s/acldir", dir);
+    snprintf(acllnk, sizeof acllnk, "%s/acllnk", dir);
+    snprintf(sealed, sizeof sealed, "%s/System/acl", dir);
+    close(open(acl, O_CREAT | O_RDWR, 0644));
+    mkdir(acldir, 0755);
+    check(symlink("acl", acllnk) == 0, "create symlink for ACL check");
+    uint8_t filesec[darwin::kFilesecHeader + 2 * darwin::kAclEntrySize] = {};
+    const uint32_t magic = darwin::kFilesecMagic, count = 1;
+    memcpy(filesec, &magic, 4);
+    memcpy(filesec + 36, &count, 4);
+    filesec[darwin::kFilesecHeader + 16] = 1;  // KAUTH_ACE_PERMIT
+    const size_t whole = darwin::filesec_size(magic, count);
+    uint8_t back[sizeof filesec] = {};
+    check(darwin::set_guest_acl(acl, -1, true, filesec, whole) == 0 &&
+              darwin::get_guest_acl(acl, -1, true, back, sizeof back) == static_cast<ssize_t>(whole) &&
+              memcmp(back, filesec, whole) == 0,
+          "ACL round trip by path");
+    int afd = open(acl, O_RDONLY);
+    int pfd = open(acl, O_PATH);
+    memset(back, 0, sizeof back);
+    check(afd >= 0 && pfd >= 0 &&
+              darwin::get_guest_acl(nullptr, afd, true, back, sizeof back) == static_cast<ssize_t>(whole) &&
+              memcmp(back, filesec, whole) == 0,
+          "ACL read back by descriptor");
+    memset(back, 0, sizeof back);
+    check(darwin::get_guest_acl(nullptr, pfd, true, back, sizeof back) == static_cast<ssize_t>(whole) &&
+              memcmp(back, filesec, whole) == 0,
+          "ACL read back by O_PATH descriptor");
+    if (afd >= 0) close(afd);
+    if (pfd >= 0) close(pfd);
+    check(darwin::set_guest_acl(acldir, -1, true, filesec, whole) == 0 &&
+              darwin::get_guest_acl(acldir, -1, true, back, sizeof back) == static_cast<ssize_t>(whole),
+          "ACL round trip on a directory");
+    check(darwin::set_guest_acl(acllnk, -1, false, filesec, whole) == 0 &&
+              darwin::get_guest_acl(acllnk, -1, false, back, sizeof back) == 0,
+          "symlink keeps no ACL");
+    check(darwin::set_guest_acl(acl, -1, true, nullptr, 0) == 0 &&
+              darwin::get_guest_acl(acl, -1, true, back, sizeof back) == 0,
+          "removing the ACL leaves none");
+    uint8_t noacl[darwin::kFilesecHeader] = {};
+    const uint32_t none = darwin::kFilesecNoAcl;
+    memcpy(noacl, &magic, 4);
+    memcpy(noacl + 36, &none, 4);
+    check(darwin::set_guest_acl(acl, -1, true, noacl, sizeof noacl) == 0 &&
+              darwin::get_guest_acl(acl, -1, true, back, sizeof back) == 0,
+          "get_guest_acl treats kFilesecNoAcl as absent");
+    darwin::g_macos_ssv = true;
+    check(darwin::set_guest_acl(sealed, -1, true, filesec, whole) == darwin::EROFS_,
+          "ACL refused on the sealed System volume");
+    darwin::g_macos_ssv = false;
+    unlink(acllnk);
+    rmdir(acldir);
+    unlink(acl);
+  }
+
   unlink(reg);
   unlink(sock);
   unlink(fifo);

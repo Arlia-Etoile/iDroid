@@ -369,6 +369,70 @@ bool get_guest_crtime(const char* host_path, int fd, bool follow, int64_t* sec, 
   return true;
 }
 
+int set_guest_acl(const char* host_path, int fd, bool follow, const void* data, size_t len) {
+  if (len > kAclMaxSize) return EINVAL_;
+  if (host_path ? is_macos_sealed_host_path(host_path) : is_macos_sealed_fd(fd)) return EROFS_;
+  char name[4096];
+  if (const char* p = crtime_policy_path(host_path, fd, name, sizeof name); p && crtime_never_kept(p)) return 0;
+  struct ::stat st;
+  int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
+  if (r != 0) return err(errno);
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return 0;
+  if (len == 0) {
+    r = fd >= 0 ? fremovexattr(fd, kAclAttr)
+                : (follow ? removexattr(host_path, kAclAttr) : lremovexattr(host_path, kAclAttr));
+    if (r != 0 && fd >= 0 && errno == EBADF) {
+      char proc[32];
+      path::format_proc_self_fd(proc, sizeof proc, fd);
+      r = removexattr(proc, kAclAttr);
+    }
+    if (r != 0 && (errno == ENODATA || errno == ENOTSUP || errno == EOPNOTSUPP)) return 0;
+  } else if (fd >= 0) {
+    r = fsetxattr(fd, kAclAttr, data, len, 0);
+    // An O_PATH descriptor has no xattrs of its own (EBADF): its /proc/self/fd/N name
+    // leads to the same open file (as in get_guest_crtime).
+    if (r != 0 && errno == EBADF) {
+      char proc[32];
+      path::format_proc_self_fd(proc, sizeof proc, fd);
+      r = setxattr(proc, kAclAttr, data, len, 0);
+    }
+  } else {
+    r = follow ? setxattr(host_path, kAclAttr, data, len, 0)
+               : lsetxattr(host_path, kAclAttr, data, len, 0);
+  }
+  if (r != 0 && errno != ENOTSUP && errno != EOPNOTSUPP) return err(errno);
+  return 0;
+}
+
+ssize_t get_guest_acl(const char* host_path, int fd, bool follow, void* data, size_t cap) {
+  if (cap < kFilesecHeader) return 0;
+  char name[4096];
+  const char* p = crtime_policy_path(host_path, fd, name, sizeof name);
+  if (!p && fd < 0) return 0;
+  if (p && crtime_never_kept(p)) return 0;
+  ssize_t n;
+  if (fd >= 0) {
+    n = fgetxattr(fd, kAclAttr, data, cap);
+    if (n < 0 && errno == EBADF) {
+      struct ::stat st;
+      if (fstat(fd, &st) == 0 && !S_ISLNK(st.st_mode)) {
+        char proc[32];
+        path::format_proc_self_fd(proc, sizeof proc, fd);
+        n = getxattr(proc, kAclAttr, data, cap);
+      }
+    }
+  } else {
+    n = follow ? getxattr(host_path, kAclAttr, data, cap) : lgetxattr(host_path, kAclAttr, data, cap);
+  }
+  if (n < static_cast<ssize_t>(kFilesecHeader)) return 0;
+  uint32_t magic, count;
+  memcpy(&magic, data, 4);
+  memcpy(&count, static_cast<const uint8_t*>(data) + 36, 4);
+  const size_t whole = filesec_size(magic, count);
+  if (!whole || count == kFilesecNoAcl || whole > cap || static_cast<size_t>(n) != whole) return 0;
+  return n;
+}
+
 void lower_guest_crtime(const char* host_path, int fd, const struct ::timespec& old_ctime, bool follow) {
   struct ::stat st;
   int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
