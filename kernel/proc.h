@@ -356,6 +356,12 @@ ShedLevels shed_levels(long total_kb);
 // its work, which goes last and only once memory is critical. Its client would lose the
 // request (akd, a sign-in), and launchd starts it again for the client's next one.
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy = false);
+// The oom_score_adj a guest process runs with, to bias Linux OOM victim selection where the host
+// runs out before jetsam has acted. Scores cannot guarantee a kill order or prevent Android from
+// terminating the entire app cgroup, but left alike the largest process is favored (gpu-host or
+// SpringBoard). 0 (as the app and gpu-host have) for what iOS cannot run without; then the app in
+// use, WebKit's helpers, and persistent system UI hosts; other daemons; extensions; suspended apps.
+int oom_score_adj(const char* path, bool suspended);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
