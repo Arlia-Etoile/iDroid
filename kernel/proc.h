@@ -356,6 +356,11 @@ ShedLevels shed_levels(long total_kb);
 // its work, which goes last and only once memory is critical. Its client would lose the
 // request (akd, a sign-in), and launchd starts it again for the client's next one.
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy = false);
+// The oom_score_adj a guest process runs with, for where the host runs out before jetsam has
+// acted. Left alike, the largest process goes, which is the GPU's host, and all of iOS with it.
+// 0 (as the app and that host have) for what iOS cannot run without; then, in the order they go:
+// the app in use and WebKit's helpers, other daemons, extensions, suspended apps.
+int oom_score_adj(const char* path, bool suspended);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
