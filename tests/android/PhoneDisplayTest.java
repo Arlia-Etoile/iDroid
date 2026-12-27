@@ -88,6 +88,9 @@ public final class PhoneDisplayTest {
         if (!fhd20x9Auto.spec().equals("1080x2400@3") || !fhd20x9Auto.nativeFit()
                 || fhd20x9Auto.autoFit() != PhoneDisplay.AutoFit.NATIVE)
             throw new AssertionError(fhd20x9Auto.spec());
+        if (!fhd20x9Auto.fitsPhysicalPanel()) throw new AssertionError("1080x2400 fits 1080x2400");
+        if (new PhoneDisplay(390, 3, false, 1080, 2400).fitsPhysicalPanel())
+            throw new AssertionError("1170x2598 does not fit 1080x2400");
         PhoneDisplay qhdAuto = new PhoneDisplay(PhoneDisplay.AUTO, 3, false, 1440, 3120);
         if (!qhdAuto.spec().equals("1170x2538@3") || qhdAuto.autoFit() != PhoneDisplay.AutoFit.FITS)
             throw new AssertionError(qhdAuto.spec());

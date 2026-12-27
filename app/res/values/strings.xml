@@ -330,6 +330,14 @@
     <string name="settings_refresh">Refresh rate</string>
     <string name="settings_refresh_auto">Auto</string>
     <string name="settings_refresh_auto_detail">Auto: draws as fast as this screen refreshes</string>
+    <string name="settings_refresh_240">240 Hz</string>
+    <string name="settings_refresh_240_detail">240 Hz: ultra-high refresh rate</string>
+    <string name="settings_refresh_144">144 Hz</string>
+    <string name="settings_refresh_144_detail">144 Hz: high refresh rate</string>
+    <string name="settings_refresh_120">120 Hz</string>
+    <string name="settings_refresh_120_detail">120 Hz: smooth high refresh rate</string>
+    <string name="settings_refresh_90">90 Hz</string>
+    <string name="settings_refresh_90_detail">90 Hz: smoother motion with balanced battery use</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">60 Hz: steadier motion and less battery use</string>
     <string name="settings_refresh_30">30 Hz (low-end devices)</string>

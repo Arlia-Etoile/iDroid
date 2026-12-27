@@ -1163,7 +1163,7 @@ public final class SettingsActivity extends Activity {
                                 R.string.settings_refresh_60, R.string.settings_refresh_30),
                 Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
         String refreshTitle = getString(R.string.settings_refresh);
-        for (Gpu.RefreshMode mode : Gpu.RefreshMode.values()) {
+        for (Gpu.RefreshMode mode : Gpu.RefreshMode.supported(this)) {
             indexOption(getString(mode.label), Page.DISPLAY, refreshTitle,
                     "refresh display screen hz " + searchTranslations(mode.label)
                             + " " + searchTranslations(mode.detail),
@@ -2146,10 +2146,22 @@ public final class SettingsActivity extends Activity {
                     });
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
-            ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
-                    getString(R.string.phone_pixel_perfect_detail),
-                    prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
-                    (button, checked) -> prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, checked).apply());
+            PhoneDisplay autoFit = Device.phoneDisplay(this, PhoneDisplay.AUTO, display.quality);
+            if (display.fitsPhysicalPanel() || autoFit.nativeFit()) {
+                ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
+                        getString(R.string.phone_pixel_perfect_detail),
+                        prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
+                        (button, checked) -> {
+                            android.content.SharedPreferences.Editor ed = prefs.edit()
+                                    .putBoolean(PhoneDisplay.PIXEL_PERFECT, checked);
+                            if (checked && !display.fitsPhysicalPanel() && autoFit.nativeFit()) {
+                                ed.putInt(PhoneDisplay.WIDTH, PhoneDisplay.AUTO);
+                                hint = getString(R.string.phone_next_boot);
+                            }
+                            ed.apply();
+                            render();
+                        });
+            }
             android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
             String islandLabel = getString(R.string.settings_dynamic_island);
             String[] islands = {getString(R.string.settings_dynamic_island_off),
@@ -2789,11 +2801,12 @@ public final class SettingsActivity extends Activity {
     }
 
     private void chooseRefreshMode(Gpu.RefreshMode current) {
-        Gpu.RefreshMode[] modes = Gpu.RefreshMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
-        ui.choose(getString(R.string.settings_refresh), labels, current.ordinal(), which -> {
-            modes[which].save(this);
+        List<Gpu.RefreshMode> modes = Gpu.RefreshMode.supported(this);
+        String[] labels = new String[modes.size()];
+        for (int i = 0; i < modes.size(); i++) labels[i] = getString(modes.get(i).label);
+        int selected = Math.max(0, modes.indexOf(current));
+        ui.choose(getString(R.string.settings_refresh), labels, selected, which -> {
+            modes.get(which).save(this);
             render();
         });
     }

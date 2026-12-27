@@ -248,6 +248,9 @@ final class PhoneDisplay {
     /** Whether the iPhone's resolution matches the available portrait area. */
     boolean nativeFit() { return shortSide > 0 && width == shortSide && height == usableHeight; }
 
+    /** Whether the iPhone's rendered pixels fit within the physical portrait area without downscaling. */
+    boolean fitsPhysicalPanel() { return shortSide > 0 && usableHeight > 0 && width <= shortSide && height <= usableHeight; }
+
     /**
      * Classifies how an Auto width relates to the host panel: exact 1:1 native fit, fitting inside
      * the available portrait area, falling back to the smallest supported width (320 pt) because no

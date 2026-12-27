@@ -326,6 +326,14 @@
     <string name="settings_refresh">刷新率</string>
     <string name="settings_refresh_auto">自动</string>
     <string name="settings_refresh_auto_detail">自动：按此屏幕的刷新率绘制</string>
+    <string name="settings_refresh_240">240 Hz</string>
+    <string name="settings_refresh_240_detail">240 Hz：超高刷新率</string>
+    <string name="settings_refresh_144">144 Hz</string>
+    <string name="settings_refresh_144_detail">144 Hz：高刷新率</string>
+    <string name="settings_refresh_120">120 Hz</string>
+    <string name="settings_refresh_120_detail">120 Hz：流畅的高刷新率</string>
+    <string name="settings_refresh_90">90 Hz</string>
+    <string name="settings_refresh_90_detail">90 Hz：兼顾流畅与续航</string>
     <string name="settings_refresh_60">60 Hz</string>
     <string name="settings_refresh_60_detail">60 Hz：画面更平稳，也更省电</string>
     <string name="settings_refresh_30">30 Hz（低配设备）</string>

@@ -859,12 +859,17 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ240(R.string.settings_refresh_240, R.string.settings_refresh_240_detail, 240),
+        HZ144(R.string.settings_refresh_144, R.string.settings_refresh_144_detail, 144),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
         private static final String PREF = "refresh_mode";
         /** The earlier "Limit to 60 Hz" switch: still read, so that a person who set it keeps it. */
         private static final String LEGACY_CAP_60 = "cap-60hz";
+        private static final float RATE_TOLERANCE_HZ = 1.5f;
         final int label;
         final int detail;
         /** The limit in Hz; 0 for none. */
@@ -883,9 +888,70 @@ final class Gpu {
             catch (IllegalArgumentException e) { return AUTO; }
         }
 
+        /** Refresh modes supported by the host Android display at its current physical resolution. */
+        static List<RefreshMode> supported(Context c) {
+            return supportedForRates(supportedDisplayRates(c, Device.current(c)));
+        }
+
+        static List<RefreshMode> supportedForRates(float[] rates) {
+            List<RefreshMode> out = new ArrayList<>();
+            out.add(AUTO);
+            if (rates == null || rates.length == 0) {
+                out.add(HZ60);
+                out.add(HZ30);
+                return out;
+            }
+            float maxRate = 0f;
+            for (float r : rates) if (r > maxRate) maxRate = r;
+            for (RefreshMode mode : values()) {
+                if (mode == AUTO) continue;
+                if (mode == HZ30) {
+                    out.add(mode);
+                } else if (mode == HZ60) {
+                    if (maxRate >= 60f - RATE_TOLERANCE_HZ) out.add(mode);
+                } else if (hasRate(rates, mode.hz)) {
+                    out.add(mode);
+                }
+            }
+            return out;
+        }
+
+        private static boolean hasRate(float[] rates, int targetHz) {
+            for (float r : rates) {
+                if (Math.abs(r - targetHz) <= RATE_TOLERANCE_HZ) return true;
+            }
+            return false;
+        }
+
         void save(Context c) {
             c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
         }
+    }
+
+    /** Hardware refresh rates reported by Android for the active physical display resolution. */
+    private static float[] supportedDisplayRates(Context c, Device device) {
+        Display d = device == Device.MAC || device == Device.TV ? ExternalDisplay.pickDisplay(c) : null;
+        if (d == null) {
+            DisplayManager dm = c.getSystemService(DisplayManager.class);
+            d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        }
+        if (d == null) return new float[0];
+        Display.Mode now = d.getMode();
+        if (now == null) return new float[0];
+        List<Float> rates = new ArrayList<>();
+        rates.add(now.getRefreshRate());
+        for (Display.Mode m : d.getSupportedModes()) {
+            if (m.getPhysicalWidth() == now.getPhysicalWidth()
+                    && m.getPhysicalHeight() == now.getPhysicalHeight()) {
+                rates.add(m.getRefreshRate());
+                if (Build.VERSION.SDK_INT >= 31) {
+                    for (float alt : m.getAlternativeRefreshRates()) rates.add(alt);
+                }
+            }
+        }
+        float[] out = new float[rates.size()];
+        for (int i = 0; i < rates.size(); i++) out[i] = rates.get(i);
+        return out;
     }
 
     /**
