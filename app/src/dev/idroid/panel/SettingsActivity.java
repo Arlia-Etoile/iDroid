@@ -2407,6 +2407,19 @@ public final class SettingsActivity extends Activity {
                 ui.switchRow(g, getString(R.string.camera_wide), getString(R.string.camera_wide_detail),
                         prefs.getBoolean(CameraLink.PREFER_WIDE, false),
                         (button, checked) -> prefs.edit().putBoolean(CameraLink.PREFER_WIDE, checked).apply());
+            for (PhoneSync.Share share : PhoneSync.Share.values()) {
+                ui.switchRow(g, getString(share.title), getString(share.detail),
+                        share.on(this) && share.allowed(this),
+                        (button, checked) -> {
+                            if (checked && !share.allowed(this)) {
+                                button.setChecked(false);
+                                share.request(this, 700 + share.ordinal());
+                                return;
+                            }
+                            share.set(this, checked);
+                            PhoneSync.changed(this);
+                        });
+            }
             boolean optedIn = MicLink.optedIn(this);
             micEnabled = MicLink.enabled(this);
             ui.switchRow(g, getString(R.string.mic_input),

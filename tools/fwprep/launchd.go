@@ -852,6 +852,7 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
+const syncJobKey = "/System/Library/LaunchDaemons/dev.idroid.sync.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
 func daemonJob(takeDnssd bool) map[string]any {
@@ -903,7 +904,25 @@ func cellularJob() map[string]any {
 }
 
 // Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v4"
+func syncJob() map[string]any {
+	return map[string]any{
+		"Label":            "dev.idroid.sync",
+		"ProgramArguments": []any{"/usr/libexec/idroid-sync"},
+		"UserName":         "mobile",
+		"RunAtLoad":        true,
+		"KeepAlive":        map[string]any{"SuccessfulExit": false},
+		"ProcessType":      "Background",
+		"MachServices": map[string]any{
+			"com.apple.telephonyutilities.callservicesdaemon.callcapabilities":    true,
+			"com.apple.telephonyutilities.callservicesdaemon.callprovidermanager": true,
+			"com.apple.telephonyutilities.callservicesdaemon.callstatecontroller": true,
+			"com.apple.commcenter.coretelephony.xpc": true,
+			"com.apple.commcenter.xpc":               true,
+		},
+	}
+}
+
+const ownJobsStampVersion = "own-v5"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
@@ -911,12 +930,13 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
+	_, syncErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-sync"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
-		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t sync=%t size=%d mtime=%d ino=%d\n",
+		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, syncErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -1057,6 +1077,15 @@ func ownJobs(root string, lds map[string]any) bool {
 		lds[cellularJobKey] = job
 	} else if os.IsNotExist(err) && lds[cellularJobKey] != nil {
 		delete(lds, cellularJobKey)
+		changed = true
+	}
+	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-sync"))
+	if err == nil {
+		job := syncJob()
+		changed = changed || !reflect.DeepEqual(lds[syncJobKey], job)
+		lds[syncJobKey] = job
+	} else if os.IsNotExist(err) && lds[syncJobKey] != nil {
+		delete(lds, syncJobKey)
 		changed = true
 	}
 	return changed

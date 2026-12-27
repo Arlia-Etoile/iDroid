@@ -81,6 +81,7 @@ final class GuestFiles {
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
+        if (device == Device.PHONE) sync(c, root);
         if (device == Device.PHONE) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing
@@ -607,6 +608,13 @@ final class GuestFiles {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    /** The daemon that bridges phone calls and SMS with iOS while enabled (PhoneSync). */
+    private static void sync(Context c, File root) {
+        File daemon = new File(root, "usr/libexec/idroid-sync");
+        if (PhoneSync.anyOn(c)) copyCached(c, "assets/sync/", daemon.getParentFile());
+        else daemon.delete();
     }
 
     /** Same as {@link #copy(Context, String, File)} with a persistent fingerprint stamp for stable destinations. */

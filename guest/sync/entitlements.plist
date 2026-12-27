@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<plist version="1.0">
+<dict>
+  <key>platform-application</key><true/>
+  <key>com.apple.private.security.no-sandbox</key><true/>
+  <!-- Display.m -->
+  <key>com.apple.backboard.displaybrightness</key><true/>
+  <key>com.apple.backboardd.displaybrightness</key><true/>
+  <key>com.apple.private.corebrightness.client</key><true/>
+  <!-- Focus.m -->
+  <key>com.apple.private.donotdisturb.mode.assertion.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.mode.assertion.user-requested.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.modeconfiguration.request.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.modeconfiguration.updates.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.modeconfiguration.modify.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.state.request.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.donotdisturb.state.updates.client-identifiers</key>
+  <array><string>com.apple.focus.activity-manager</string></array>
+  <key>com.apple.private.sleepd</key><true/>
+  <key>com.apple.security.application-groups</key><array><string>group.com.apple.weather</string></array>
+  <key>com.apple.frontboard.launchapplications</key><true/>
+  <key>com.apple.springboard.launchapplications</key><true/>
+  <key>com.apple.developer.healthkit</key><true/>
+  <key>com.apple.private.healthkit</key><true/>
+  <key>com.apple.private.healthkit.authorization_bypass</key><true/>
+  <key>com.apple.private.healthkit.source_override</key><string>com.apple.mobiletimer</string>
+  <!-- Clock.m -->
+  <key>com.apple.mobiletimerd</key><true/>
+  <key>com.apple.private.mobiletimerd</key><true/>
+  <!-- Photos.m, Calls.m, Messages.m -->
+  <key>com.apple.private.tcc.allow</key>
+  <array>
+    <string>kTCCServicePhotos</string>
+    <string>kTCCServicePhotosAdd</string>
+    <string>kTCCServiceAddressBook</string>
+  </array>
+  <key>com.apple.private.CallHistory.read-write</key><true/>
+  <key>com.apple.private.security.storage.CallHistory</key><true/>
+  <key>com.apple.CallHistory.sync.allow</key><true/>
+  <key>com.apple.telephonyutilities.callservicesd</key>
+  <array>
+    <string>access-calls</string>
+    <string>modify-calls</string>
+    <string>access-call-providers</string>
+  </array>
+  <key>com.apple.imagent.chat</key><true/>
+  <key>com.apple.private.imcore.imagent</key><true/>
+  <key>com.apple.private.imcore.imdpersistence.database-access</key><true/>
+  <key>com.apple.private.imcore.spi.database-access</key><true/>
+  <key>com.apple.private.security.storage.Messages</key><true/>
+  <key>com.apple.private.security.storage.MessagesMetaData</key><true/>
+  <!-- Photos.m -->
+  <key>com.apple.photos.bourgeoisie</key><true/>
+  <key>com.apple.private.security.storage.Photos</key><true/>
+  <key>com.apple.private.photos.service.internal.library</key><true/>
+</dict>
+</plist>

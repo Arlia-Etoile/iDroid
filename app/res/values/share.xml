@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="share_calls">Calls</string>
+    <string name="share_calls_detail">Place calls dialed in iOS Phone through Android and keep call history in sync.</string>
+    <string name="share_messages">SMS and MMS</string>
+    <string name="share_messages_detail">Show Android SMS and MMS in iOS Messages and send texts written there through Android.</string>
+</resources>

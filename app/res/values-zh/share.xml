@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="share_calls">电话</string>
+    <string name="share_calls_detail">在 iOS「电话」里拨打的号码由 Android 拨出，两边的通话记录互相保存。</string>
+    <string name="share_messages">短信与彩信</string>
+    <string name="share_messages_detail">Android 的短信和彩信会出现在 iOS「信息」里，在那里发送的短信由 Android 发出。</string>
+</resources>
