@@ -2053,9 +2053,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void applyRate(int hz) {
         if (hz <= 0) return;
         DisplayLink.frameRate(this, hz);
+        boolean vrr = Gpu.ltpoVrr(getContext());
         post(() -> {
             Display display = getDisplay();
             if (display == null || !(getContext() instanceof Activity)) return;
+            Window window = ((Activity) getContext()).getWindow();
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            if (vrr) {
+                if (attrs.preferredDisplayModeId == 0 && attrs.preferredRefreshRate == 0f) return;
+                attrs.preferredDisplayModeId = 0;
+                attrs.preferredRefreshRate = 0f;
+                window.setAttributes(attrs);
+                return;
+            }
             Display.Mode now = display.getMode(), best = null;
             for (Display.Mode m : display.getSupportedModes()) {
                 if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
@@ -2067,8 +2077,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     best = m;
             }
             if (best == null) return;
-            Window window = ((Activity) getContext()).getWindow();
-            WindowManager.LayoutParams attrs = window.getAttributes();
             float rate = best.getRefreshRate();
             if (attrs.preferredDisplayModeId == best.getModeId() && attrs.preferredRefreshRate == rate) return;
             attrs.preferredDisplayModeId = best.getModeId();

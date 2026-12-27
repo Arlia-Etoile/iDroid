@@ -859,10 +859,63 @@ final class Gpu {
      * processor). The one source of the guest's --refresh, with allowedRate.
      */
     static final String FORCE_LOCK_REFRESH = "force-lock-refresh";
+    static final String LTPO_VRR = "ltpo-vrr";
 
     /** Whether Settings forces the display to stay locked at the target refresh rate. */
     static boolean forceLockRefresh(Context c) {
         return WatchSettings.flag(c, FORCE_LOCK_REFRESH, false);
+    }
+
+    /** Whether Settings enables LTPO variable refresh rate (mutually exclusive with force lock). */
+    static boolean ltpoVrr(Context c) {
+        return !forceLockRefresh(c) && WatchSettings.flag(c, LTPO_VRR, false) && ltpoVrrRange(c) != null;
+    }
+
+    /**
+     * Returns [minHz, maxHz] if the host display supports LTPO / adaptive variable refresh rate,
+     * or null when unsupported. Uses Android 15's Display.hasArrSupport() when available, and
+     * falls back to detecting low-rate LTPO alternative refresh rates on Android 12-14.
+     */
+    static int[] ltpoVrrRange(Context c) {
+        Device device = Device.current(c);
+        Display d = device == Device.MAC || device == Device.TV ? ExternalDisplay.pickDisplay(c) : null;
+        if (d == null) {
+            DisplayManager dm = c.getSystemService(DisplayManager.class);
+            d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        }
+        if (d == null) return null;
+        Boolean arr = displayHasArrSupport(d);
+        float[] rates = supportedDisplayRates(c, device);
+        return ltpoVrrRangeFor(arr, rates);
+    }
+
+    private static Boolean displayHasArrSupport(Display d) {
+        if (Build.VERSION.SDK_INT < 35) return null;
+        try {
+            Object res = Display.class.getMethod("hasArrSupport").invoke(d);
+            return res instanceof Boolean ? (Boolean) res : null;
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
+    }
+
+    static int[] ltpoVrrRangeFor(Boolean hasArrSupport, float[] rates) {
+        if (rates == null || rates.length == 0) return null;
+        float minRate = Float.MAX_VALUE, maxRate = 0f;
+        for (float r : rates) {
+            if (r < 1f) continue;
+            if (r < minRate) minRate = r;
+            if (r > maxRate) maxRate = r;
+        }
+        if (maxRate < 89f || minRate >= maxRate - 1f) return null;
+        if (hasArrSupport != null) {
+            if (!hasArrSupport) return null;
+        } else {
+            // Before Android 15 (no hasArrSupport API): require a low LTPO step (<= 48 Hz)
+            // so fixed dual-mode 60/120 Hz panels are not misidentified as LTPO.
+            if (minRate > 48.5f) return null;
+        }
+        return new int[]{Math.max(1, Math.round(minRate)), Math.round(maxRate)};
     }
 
     enum RefreshMode {

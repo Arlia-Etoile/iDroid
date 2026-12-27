@@ -2241,12 +2241,31 @@ public final class SettingsActivity extends Activity {
         }
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
+        android.content.SharedPreferences ratePrefs = getSharedPreferences("panel", MODE_PRIVATE);
+        int[] vrrRange = Gpu.ltpoVrrRange(this);
         if (Gpu.RefreshMode.supported(this).size() > 2) {
-            android.content.SharedPreferences ratePrefs = getSharedPreferences("panel", MODE_PRIVATE);
             ui.switchRow(rate, getString(R.string.settings_refresh_lock),
                     getString(R.string.settings_refresh_lock_detail),
                     ratePrefs.getBoolean(Gpu.FORCE_LOCK_REFRESH, false),
-                    (button, checked) -> ratePrefs.edit().putBoolean(Gpu.FORCE_LOCK_REFRESH, checked).apply());
+                    (button, checked) -> {
+                        android.content.SharedPreferences.Editor ed = ratePrefs.edit()
+                                .putBoolean(Gpu.FORCE_LOCK_REFRESH, checked);
+                        if (checked) ed.putBoolean(Gpu.LTPO_VRR, false);
+                        ed.apply();
+                        if (checked && vrrRange != null) render();
+                    });
+        }
+        if (vrrRange != null) {
+            ui.switchRow(rate, getString(R.string.settings_refresh_ltpo),
+                    getString(R.string.settings_refresh_ltpo_detail, vrrRange[0], vrrRange[1]),
+                    ratePrefs.getBoolean(Gpu.LTPO_VRR, false),
+                    (button, checked) -> {
+                        android.content.SharedPreferences.Editor ed = ratePrefs.edit()
+                                .putBoolean(Gpu.LTPO_VRR, checked);
+                        if (checked) ed.putBoolean(Gpu.FORCE_LOCK_REFRESH, false);
+                        ed.apply();
+                        if (checked) render();
+                    });
         }
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.cpuChosen(this)) {
