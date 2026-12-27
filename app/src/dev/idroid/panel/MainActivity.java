@@ -1623,6 +1623,7 @@ public class MainActivity extends Activity {
         CellularLink.start(this);  // the same for the phone's SIM cards, where the user turned that on
         // What iOS puts in On My iPhone > Send to Android, in Download/iOS.
         if (Device.current(this).ios()) SendToAndroid.start(this);
+        if (Device.current(this).ios()) PhoneFiles.start(this);
     }
 
     /**

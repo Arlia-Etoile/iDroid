@@ -2391,6 +2391,18 @@ public final class SettingsActivity extends Activity {
                 row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
             row(g, getString(R.string.folder_title), getString(R.string.folder_detail),
                     v -> AndroidFolder.choose(this, current));
+            ui.switchRow(g, getString(R.string.share_files), getString(R.string.share_files_detail),
+                    PhoneFiles.enabled(this) && PhoneFiles.allowed(),
+                    (button, checked) -> {
+                        if (checked && !PhoneFiles.allowed()) {
+                            button.setChecked(false);
+                            PhoneFiles.request(this);
+                            return;
+                        }
+                        PhoneFiles.setEnabled(this, checked);
+                        if (checked) PhoneFiles.start(this);
+                        else PhoneFiles.stop();
+                    });
         }
     }
 

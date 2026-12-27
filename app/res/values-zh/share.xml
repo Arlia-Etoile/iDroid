@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="share_files">下载与文稿双向同步</string>
+    <string name="share_files_detail">将 Android 的 Download、Documents 与「我的 iPhone」中的「下载」「文稿」双向同步，任一边的修改或删除都会同步到另一边。</string>
+    <string name="share_files_denied">请在 Android 设置中为 iDroid 开启“所有文件访问权限”，然后再试。</string>
+</resources>

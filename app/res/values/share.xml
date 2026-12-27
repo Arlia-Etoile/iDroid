@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="share_files">Mirror Downloads and Documents</string>
+    <string name="share_files_detail">Keep Android Download and Documents mirrored with On My iPhone Downloads and Documents. Changes and deletions apply on both sides.</string>
+    <string name="share_files_denied">Allow All files access for iDroid in Android settings, then try again.</string>
+</resources>
