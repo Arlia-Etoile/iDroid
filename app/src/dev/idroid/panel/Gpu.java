@@ -845,7 +845,8 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, a.small);
+        boolean forceLock = forceLockRefresh(c);
+        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, !forceLock && a.small);
         int limit = device == Device.VISION ? 60 : RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
@@ -857,6 +858,13 @@ final class Gpu {
      * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
      * processor). The one source of the guest's --refresh, with allowedRate.
      */
+    static final String FORCE_LOCK_REFRESH = "force-lock-refresh";
+
+    /** Whether Settings forces the display to stay locked at the target refresh rate. */
+    static boolean forceLockRefresh(Context c) {
+        return WatchSettings.flag(c, FORCE_LOCK_REFRESH, false);
+    }
+
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
         HZ240(R.string.settings_refresh_240, R.string.settings_refresh_240_detail, 240),
@@ -987,9 +995,10 @@ final class Gpu {
         Display.Mode now = d.getMode();
         if (now == null) return 0;
         float active = now.getRefreshRate();
-        if (external) return saver ? Math.min(active, 60f) : active;
-        float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
-        if (saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
+        boolean forceLock = forceLockRefresh(c);
+        if (external) return (!forceLock && saver) ? Math.min(active, 60f) : active;
+        float peak = forceLock ? 0 : Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
+        if (!forceLock && saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
         float allowed = 0;
         // No known cap (no setting): keep the fastest mode at this resolution, as
         // before. With a cap but no mode fitting under it, clamp to the cap.

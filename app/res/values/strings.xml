@@ -342,6 +342,8 @@
     <string name="settings_refresh_60_detail">60 Hz: steadier motion and less battery use</string>
     <string name="settings_refresh_30">30 Hz (low-end devices)</string>
     <string name="settings_refresh_30_detail">30 Hz: the least work for a slow processor</string>
+    <string name="settings_refresh_lock">Force lock refresh rate</string>
+    <string name="settings_refresh_lock_detail">Keep the screen locked at the chosen refresh rate at all times instead of letting the system step it down</string>
     <string name="settings_gpu_driver">GPU Driver</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>

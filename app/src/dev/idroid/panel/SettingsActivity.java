@@ -2241,6 +2241,13 @@ public final class SettingsActivity extends Activity {
         }
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
+        if (Gpu.RefreshMode.supported(this).size() > 2) {
+            android.content.SharedPreferences ratePrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(rate, getString(R.string.settings_refresh_lock),
+                    getString(R.string.settings_refresh_lock_detail),
+                    ratePrefs.getBoolean(Gpu.FORCE_LOCK_REFRESH, false),
+                    (button, checked) -> ratePrefs.edit().putBoolean(Gpu.FORCE_LOCK_REFRESH, checked).apply());
+        }
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.cpuChosen(this)) {
             // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
