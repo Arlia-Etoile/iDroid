@@ -1374,6 +1374,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onUserInteraction() {
+        if (haptics != null) haptics.onUserInteraction();
         super.onUserInteraction();
         bluetooth.input();
     }
@@ -1604,7 +1605,7 @@ public class MainActivity extends Activity {
             }
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
-        haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        haptics = HapticLink.open(this, panel, startSound::outputLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
                 this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
         linkDecided = false;  // the answer comes with this connection, before one of its records

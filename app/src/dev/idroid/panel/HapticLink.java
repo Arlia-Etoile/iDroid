@@ -14,6 +14,7 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
 import android.util.Log;
+import android.view.View;
 
 import java.io.Closeable;
 import java.io.File;
@@ -39,21 +40,35 @@ final class HapticLink implements Closeable {
     private final LocalServerSocket listener;
     private final DelayedSink sink;
     private volatile boolean closed;
+    private volatile boolean userInteracted;
     private LocalSocket current;  // guarded by this
 
     /** Null for macOS (its audio driver has no actuator) or if the socket cannot be made. */
     static HapticLink open(Context c, IntSupplier audioLatencyMs) {
+        return open(c, null, audioLatencyMs);
+    }
+
+    static HapticLink open(Context c, View hostView, IntSupplier audioLatencyMs) {
         Device device = Device.current(c);
         if (device == Device.MAC) return null;
         try {
-            return new HapticLink(c, device.home(c), audioLatencyMs);
+            return new HapticLink(c, hostView, device.home(c), audioLatencyMs);
         } catch (IOException e) {
             Log.w(TAG, "cannot serve haptics", e);
             return null;
         }
     }
 
-    private HapticLink(Context c, File home, IntSupplier audioLatencyMs) throws IOException {
+    /** Marks that the user is interacting with the UI (e.g. Apple ID login / setup before HomeReady). */
+    void onUserInteraction() {
+        userInteracted = true;
+    }
+
+    private boolean readyForHaptics() {
+        return userInteracted || HomeReady.isSince(app, STARTED_MS);
+    }
+
+    private HapticLink(Context c, View hostView, File home, IntSupplier audioLatencyMs) throws IOException {
         app = c.getApplicationContext();
         File path = new File(home, "haptic.sock");  // beside the root: where ikernel looks
         path.delete();  // only here: as this link closes, the next one's may be there
@@ -65,7 +80,7 @@ final class HapticLink implements Closeable {
             bound.close();
             throw e;
         }
-        sink = new DelayedSink(() -> Haptics.of(app), audioLatencyMs);
+        sink = new DelayedSink(() -> Haptics.of(app, hostView), audioLatencyMs);
         Thread t = new Thread(this::serve, "haptic-link");
         t.setPriority(Thread.MAX_PRIORITY);
         t.start();
@@ -120,18 +135,14 @@ final class HapticLink implements Closeable {
      *  a boot that never reaches the guard from pinning this thread on the connection. */
     private void play(FileDescriptor fd) throws ErrnoException {
         HapticDetector detector = null;
-        long deadline = System.currentTimeMillis() + 30_000;
         byte[] record = new byte[1 << 14];  // an IO cycle is 256 samples, 4096 at most
         StructPollfd poll = new StructPollfd();
         poll.fd = fd;
         poll.events = (short) OsConstants.POLLIN;
         try {
             while (!closed) {
-                if (detector == null) {
-                    if (HomeReady.isSince(app, STARTED_MS))
-                        detector = new HapticDetector(RATE, sink);
-                    else if (System.currentTimeMillis() > deadline) return;
-                }
+                if (detector == null && readyForHaptics())
+                    detector = new HapticDetector(RATE, sink);
                 int timeout = detector != null ? (detector.active() ? STOPPED_MS : -1) : 200;
                 if (detector != null && detector.awaitingAttack()) timeout = 16; // three 256-frame cycles
                 if (Os.poll(new StructPollfd[] {poll}, timeout) == 0) {
@@ -143,7 +154,7 @@ final class HapticLink implements Closeable {
                 // A record read while the guard was still closed may already postdate
                 // readiness (the poll above spanned it): start detection on it instead
                 // of discarding the first post-guard record.
-                if (detector == null && HomeReady.isSince(app, STARTED_MS))
+                if (detector == null && readyForHaptics())
                     detector = new HapticDetector(RATE, sink);
                 if (detector != null) detector.feed(record, n);
             }

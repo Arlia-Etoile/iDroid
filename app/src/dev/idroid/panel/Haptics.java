@@ -9,6 +9,10 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
+import android.view.HapticFeedbackConstants;
+import android.view.View;
+
+import java.lang.ref.WeakReference;
 
 /**
  * Plays iOS's haptic events on this device's motor. A tap is a primitive of its strength where
@@ -31,30 +35,30 @@ class Haptics implements HapticDetector.Sink {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
 
     private final Vibrator vibrator;
-    private final boolean amplitude, primitives;
-    private final int[] tapSupport;
+    private final WeakReference<View> hostView;
+    private final boolean amplitude;
     private long until;      // when the vibration under way ends by itself; 0: none
     private int amplitudeNow;
 
-    /** Try the vendor effects when Android cannot compose a tap at the requested strength. */
+    /** Uses Android's built-in per-scenario system haptic feedback so OEM motors work natively. */
     static Haptics of(Context c) {
-        Haptics h = new Haptics(c);
-        if (h.vibrator.hasVibrator() && !h.primitives) {
-            Haptics makers = LinearMotorHaptics.create(c);
-            if (makers == null) makers = RichTapHaptics.create(c);
-            if (makers != null) h = makers;
-        }
-        Log.i(TAG, "played by " + h.getClass().getSimpleName());
+        return of(c, null);
+    }
+
+    static Haptics of(Context c, View hostView) {
+        Haptics h = new Haptics(c, hostView);
+        Log.i(TAG, "played by " + h.getClass().getSimpleName() + (hostView != null ? " (system-view)" : " (system-effect)"));
         return h;
     }
 
     Haptics(Context c) {
+        this(c, null);
+    }
+
+    Haptics(Context c, View hostView) {
+        this.hostView = hostView != null ? new WeakReference<>(hostView) : null;
         vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
-        amplitude = vibrator.hasAmplitudeControl();
-        primitives = Build.VERSION.SDK_INT >= 30 && vibrator.areAllPrimitivesSupported(
-                VibrationEffect.Composition.PRIMITIVE_CLICK, VibrationEffect.Composition.PRIMITIVE_TICK);
-        tapSupport = Build.VERSION.SDK_INT >= 30 && amplitude && !primitives
-                ? vibrator.areEffectsSupported(TAP_EFFECTS) : null;
+        amplitude = vibrator != null && vibrator.hasAmplitudeControl();
     }
 
     private void play(VibrationEffect e) {
@@ -80,24 +84,40 @@ class Haptics implements HapticDetector.Sink {
         return 0.3f + 0.7f * (float) Math.sqrt(s);
     }
 
+    /** Maps an iOS tap (strength, frequency) to Android's corresponding system scenario constant. */
+    static int feedbackConstant(float strength, float hz) {
+        boolean sharp = hz >= SHARP_HZ;
+        if (strength < 0.45f) {
+            return sharp ? HapticFeedbackConstants.KEYBOARD_TAP : HapticFeedbackConstants.CLOCK_TICK;
+        }
+        if (strength < 0.85f) {
+            if (!sharp && Build.VERSION.SDK_INT >= 30) return HapticFeedbackConstants.CONFIRM;
+            return HapticFeedbackConstants.VIRTUAL_KEY;
+        }
+        if (sharp && Build.VERSION.SDK_INT >= 30) return HapticFeedbackConstants.REJECT;
+        return HapticFeedbackConstants.LONG_PRESS;
+    }
+
     @Override
     public void tap(float strength, float hz) {
-        boolean sharp = hz >= SHARP_HZ;
-        if (primitives) {
-            play(VibrationEffect.startComposition().addPrimitive(sharp && strength < 0.5f
-                    ? VibrationEffect.Composition.PRIMITIVE_TICK : VibrationEffect.Composition.PRIMITIVE_CLICK,
-                    felt(strength)).compose());
+        View view = hostView != null ? hostView.get() : null;
+        if (view != null && view.isAttachedToWindow()) {
+            int constant = feedbackConstant(strength, hz);
+            view.post(() -> {
+                if (view.isAttachedToWindow()) {
+                    view.performHapticFeedback(constant, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                }
+            });
             return;
         }
+        if (vibrator == null || !vibrator.hasVibrator()) return;
         if (Build.VERSION.SDK_INT >= 29) {
             int tap = strength < 0.45f ? 0 : strength < 0.85f ? 1 : 2;
-            if (!amplitude || (tapSupport != null && tapSupport[tap] == Vibrator.VIBRATION_EFFECT_SUPPORT_YES)) {
-                play(VibrationEffect.createPredefined(TAP_EFFECTS[tap]));
-                return;
-            }
+            play(VibrationEffect.createPredefined(TAP_EFFECTS[tap]));
+            return;
         }
         if (amplitude) {
-            play(VibrationEffect.createOneShot(sharp ? 8 : 12, amplitude(strength)));
+            play(VibrationEffect.createOneShot(hz >= SHARP_HZ ? 8 : 12, amplitude(strength)));
         } else {
             play(VibrationEffect.createOneShot(Math.round(8 + 14 * strength), VibrationEffect.DEFAULT_AMPLITUDE));
         }
