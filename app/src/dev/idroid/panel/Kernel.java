@@ -283,6 +283,15 @@ final class Kernel {
         boolean displayReady = CarPlay.enabled(c);
         boolean enableIap = regularPhone && (carPlay == BootStats.CarPlayMode.BLUETOOTH || displayReady);
         if (enableIap) cmd.add(displayReady ? "--carplay" : "--carplay-bluetooth");
+        // Preserve the old per-phone package opt-in independently of the tweak switch.
+        if (packages && device == Device.PHONE
+                && panelPrefs.getBoolean(PackageBootstrap.ENABLED + device.model, false)) {
+            try {
+                DaemonClient.adoptLegacyBootstrap(root);
+            } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+                Log.w(TAG, "Cannot register the existing Irisin installation", e);
+            }
+        }
         boolean tweaks = packages
                 && panelPrefs.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false)
                 && DaemonClient.readLocalBootstrap(root) != null;
