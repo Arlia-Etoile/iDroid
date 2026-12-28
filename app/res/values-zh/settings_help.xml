@@ -4,7 +4,7 @@
     <string name="settings_developer_diagnostics">开发者诊断</string>
     <string name="settings_help_button">查看“%1$s”的说明</string>
     <string name="settings_mac_resolution_help">限制 macOS 在本机内置屏幕上的渲染分辨率，同时保持宽高比。不影响外接显示器或电脑桌面模式。调低分辨率可减轻高分辨率平板和中端 GPU 的图形处理和内存负担。更改将在下次启动 macOS 时生效。</string>
-    <string name="settings_refresh_help">“自动”会跟随 Android 允许的屏幕刷新率。限制到 60 Hz 或 30 Hz 可以省电，但画面可能不够流畅。更改在下次启动客体系统时生效。</string>
+    <string name="settings_refresh_help">“自动”跟随 Android 允许的刷新率。所选数值是客体系统下次启动时的刷新率上限。CPU 渲染最高为 60 Hz。</string>
     <string name="settings_turnip_help">仅当 iDroid 使用 Turnip 图形驱动时，此设置才会生效。如果画面出现黑点或失真，请选择“安全模式（禁用 UBWC）”，然后重启客体系统。</string>
     <string name="settings_logs_help">点按“分享日志”会在本机生成 ZIP 文件，再由你选择分享目标。文件中可能包含设备信息、文件名和崩溃报告。公开发布前请检查是否含有个人信息。 ZIP 可能包含上次启动日志的最后 64 KiB。</string>
     <string name="rebuild_icons">重建应用图标</string>

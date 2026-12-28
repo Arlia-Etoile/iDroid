@@ -8,7 +8,7 @@
     <string name="phone_immersive">Immersive</string>
     <string name="phone_immersive_detail">Gives the iPhone layout more vertical room on phones taller than 21:9, up to 22.5:9, so the picture keeps its shape and fills the screen instead of leaving black bars. The iPhone 14 interface-size preset stays 390 × 844 pt, so that choice can still leave bars. Applies at the next iPhone boot. Pixel-perfect display still centers the picture at 1:1 and can leave black bars.</string>
     <string name="phone_pixel_perfect">Pixel-perfect display</string>
-    <string name="phone_pixel_perfect_detail">Centers the iPhone display at 1:1 with black bars when it fits. Scales it down to fit smaller windows.</string>
+    <string name="phone_pixel_perfect_detail">Centers the iPhone display at 1:1 when it fits. Turning this on may set the interface width to Auto to match the screen. Smaller windows scale the picture down.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt for apps with keyboard overlap</string>
     <string name="phone_points">%1$d pt wide · fewer points enlarge the interface</string>
     <string name="phone_points_native">%1$d pt wide · matches this screen\'s resolution at 3×</string>

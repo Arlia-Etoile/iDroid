@@ -173,6 +173,12 @@ final class Gpu {
         return Device.current(c) != Device.VISION && WatchSettings.flag(c, CPU_PREF, false);
     }
 
+    // Permission to fall back says nothing about which attempt actually started.
+    static boolean cpuDisplay(Context c) {
+        BootStats boot = Kernel.stats;
+        return (boot != null && boot.cpuDisplay()) || new File(Kernel.home(c), "no-gpu").exists();
+    }
+
     static void chooseCpu(Context c, boolean on) {
         c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(CPU_PREF, on).apply();
     }
@@ -846,7 +852,7 @@ final class Gpu {
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
         float allowed = device == Device.VISION ? 60 : allowedRate(c, device, a.small);
-        int limit = device == Device.VISION ? 60 : RefreshMode.current(c).hz;
+        int limit = device == Device.VISION ? 60 : RefreshMode.current(c, false).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
@@ -880,10 +886,10 @@ final class Gpu {
             this.hz = hz;
         }
 
-        static RefreshMode current(Context c) {
+        static RefreshMode current(Context c, boolean cpu) {
             String saved = WatchSettings.string(c, PREF, null);
             if (saved == null) return WatchSettings.flag(c, LEGACY_CAP_60, false) ? HZ60 : AUTO;
-            return effective(saved, supported(c), cpuAllowed(c, Kernel.home(c)));
+            return effective(saved, supportedForRates(supportedDisplayRates(c, Device.current(c)), cpu), cpu);
         }
 
         // Keep the stored cap for when the original display or renderer returns.
@@ -897,7 +903,7 @@ final class Gpu {
 
         /** Refresh modes supported by the host Android display at its current physical resolution. */
         static List<RefreshMode> supported(Context c) {
-            return supportedForRates(supportedDisplayRates(c, Device.current(c)), cpuAllowed(c, Kernel.home(c)));
+            return supportedForRates(supportedDisplayRates(c, Device.current(c)), cpuDisplay(c));
         }
 
         static List<RefreshMode> supportedForRates(float[] rates, boolean cpu) {
@@ -958,7 +964,7 @@ final class Gpu {
      * selected ceiling bounded by the screen, including equality; Auto remains 0.
      */
     static int limitedRate(Context c) {
-        int limit = RefreshMode.current(c).hz;
+        int limit = RefreshMode.current(c, true).hz;
         if (limit <= 0) return 0;
         float rate = Math.min(60, Math.min(limit, allowedRate(c, false)));
         return rate >= 10 ? Math.round(rate) : 0;

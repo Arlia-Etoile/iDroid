@@ -6,7 +6,7 @@
     <string name="phone_quality">渲染質量</string>
     <string name="phone_quality_no_clock">狀態列不顯示時間</string>
     <string name="phone_pixel_perfect">像素對點顯示</string>
-    <string name="phone_pixel_perfect_detail">視窗夠大時，iPhone 畫面會以 1:1 比例置中顯示，周圍留黑邊。視窗較小時，畫面會縮小以符合視窗大小。</string>
+    <string name="phone_pixel_perfect_detail">視窗夠大時，iPhone 畫面會以 1:1 比例置中顯示。啟用時可能會將介面寬度改為「自動」以符合螢幕。視窗較小時會縮小畫面。</string>
     <string name="phone_points">寬 %1$d 點 · 點數越少，介面越大</string>
     <string name="phone_points_native">寬 %1$d 點 · 以 3× 渲染時符合此螢幕的解析度</string>
     <string name="phone_next_boot">已儲存。在安卓應用設定中強行停止 iDroid，再重新開啟即可生效。預設寬度為 390 點，倍率為 3×。</string>

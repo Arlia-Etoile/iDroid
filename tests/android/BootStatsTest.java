@@ -239,6 +239,16 @@ public class BootStatsTest {
                 || BootStats.dynamicIslandOverride(java.util.Arrays.asList("--only", "--dynamic-island")) != null
                 || !"always".equals(BootStats.dynamicIslandOverride(java.util.Arrays.asList("--dynamic-island", "always"))))
             throw new AssertionError("dynamic island mode resolution");
+        BootStats renderer = new BootStats(100, 0);
+        if (renderer.cpuDisplay()) throw new AssertionError("renderer unresolved");
+        renderer.launched = 101;
+        if (!renderer.cpuDisplay()) throw new AssertionError("CPU only");
+        renderer.gpu = true;
+        if (renderer.cpuDisplay()) throw new AssertionError("successful GPU");
+        renderer.serviceGpu = true;
+        if (!renderer.cpuDisplay()) throw new AssertionError("wallpaper GPU");
+        renderer.failed = true;
+        if (renderer.cpuDisplay()) throw new AssertionError("stale renderer");
         System.out.println("BootStats OK");
     }
 }

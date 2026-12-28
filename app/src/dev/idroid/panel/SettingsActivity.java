@@ -2111,7 +2111,7 @@ public final class SettingsActivity extends Activity {
     /** Return the effective frame when it fits now or Auto can match the panel exactly. */
     private PhoneDisplay pixelPerfectDisplay() {
         android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-        int scale = Gpu.cpuAllowed(this, Kernel.home(this)) ? 2 : prefs.getInt(PhoneDisplay.SCALE, 3);
+        int scale = Gpu.cpuDisplay(this) ? 2 : prefs.getInt(PhoneDisplay.SCALE, 3);
         PhoneDisplay frame = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390), scale);
         return frame.fitsPhysicalPanel() || Device.phoneDisplay(this, PhoneDisplay.AUTO, scale).nativeFit()
                 ? frame : null;
@@ -2215,7 +2215,7 @@ public final class SettingsActivity extends Activity {
                         MainActivity.refreshBrightnessFromPrefs();
                     });
         }
-        Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this);
+        Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this, Gpu.cpuDisplay(this));
         LinearLayout rate = group(null);
         if (current == Device.MAC) {
             boolean desktopOverride = MacDesktopPrefs.load(this).enabled;
@@ -3149,7 +3149,7 @@ public final class SettingsActivity extends Activity {
     private String pointsLabel(int requested, PhoneDisplay current) {
         if (requested == PhoneDisplay.IPHONE_14) return getString(R.string.phone_points_iphone14);
         if (requested == PhoneDisplay.AUTO) {
-            if (Gpu.cpuChosen(this)) {
+            if (Gpu.cpuDisplay(this)) {
                 PhoneDisplay cpuFit = Device.phoneDisplay(this, PhoneDisplay.AUTO, 2);
                 return getString(R.string.phone_points_auto_cpu, cpuFit.points, cpuFit.mode());
             }

@@ -235,6 +235,11 @@ final class BootStats {
         return "activities".equals(mode) || "always".equals(mode) ? mode : "off";
     }
 
+    // A GPU host serving only wallpapers still leaves display rendering to the CPU.
+    synchronized boolean cpuDisplay() {
+        return launched >= 0 && !ended() && (!gpu || serviceGpu);
+    }
+
     synchronized boolean ended() {
         return failed || (child != null && !child.isAlive());
     }
