@@ -26,6 +26,10 @@ REAL = [
     "enum End ",
     "static End takeEnd(",
     "private static void watchEnd(",
+    "static final class DisplayFailure ",
+    "static DisplayFailure displayFailure(",
+    "private static void watchDisplay(",
+    "private static synchronized void displayEnded(",
     "private static synchronized boolean guestEnded(",
     "private static synchronized void guestFailed(",
     "private static void watchReattached(",
@@ -43,6 +47,7 @@ STUBS = {
     "android/util/Log.java": """package android.util;
         public class Log {
             public static int i(String t, String m) { return 0; }
+            public static int e(String t, String m) { return 0; }
             public static int w(String t, String m) { return 0; }
         }""",
     "android/os/SystemClock.java": """package android.os;
@@ -58,6 +63,11 @@ STUBS = {
         class BackgroundService { static volatile boolean running; static void stop() { running = false; } }
         class WifiLink { static void stop() {} }
         class NativeStopwatch { static void stop() {} }
+        class Gpu { static final String HOST = "host"; }
+        class LogShare {
+            static final String LOST_GPU = "lost";
+            static void saveTail(java.io.File dir, String src, String dst) { Kernel.did.add("saved"); }
+        }
         class ExitReport { static void finish() {} }
         class TorchLink { static void turnOff() {} }
         class HomeReady { static volatile boolean marker; static boolean isSince(Context c, long ms) { return marker; } }
@@ -76,6 +86,14 @@ final class Kernel {
     static final String TAG = "test";
     static final int HALT_STATUS = 'H', RESTART_STATUS = 'R';
     static Process process;
+    static boolean shuttingDown;
+    static DisplayFailure failedDisplay;
+    enum State { RUNNING, FAILED }
+    static State bootResult = State.RUNNING;
+    static final long PHANTOM_SETTLE_MS = 10;
+    static File home(Context c) { return null; }
+    static final java.util.EnumMap<Device, BootWait.DisplayRecovery> displayRecovery =
+            new java.util.EnumMap<>(Device.class);
     static volatile int generation;
     static final Object bootLock = new Object(), exitLock = new Object();
     static int analyzedBoot, phantomKilledBoot;
@@ -93,7 +111,7 @@ final class Kernel {
     static void closeVideo() {}
     static void stopForBoot(Context c) { did.add("shutdown, the companion too"); }
     static void awaitPanelGone(Context c) { did.add("await"); }
-    static void boot(Context c) { did.add("boot"); }
+    static State boot(Context c) { did.add("boot"); return bootResult; }
     static void killAll(boolean others, boolean watch) { did.add("kill " + others + " " + watch); }
     static String why(Context c) { return "why"; }
     static boolean inspectUnexpectedExit(Context c, Process p, int boot, int status) {
@@ -160,6 +178,23 @@ final class Kernel {
         launchd = false;
         for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().startsWith("ikernel-")) t.join(5000);
         check(did.equals(java.util.Arrays.asList(expected)), "reattached, expected " + java.util.Arrays.asList(expected));
+    }
+
+    static void display(File marker, Runnable between, String... expected) throws Exception {
+        Process child = start("exit 0");
+        Process host = new ProcessBuilder("/bin/sh", "-c", "read line; exit 137").start();
+        try {
+            watchDisplay(new Context(), host, child, marker, ++generation);
+            between.run();
+            end(host);
+            for (Thread t : Thread.getAllStackTraces().keySet())
+                if (t.getName().equals("gpu-host-end")) t.join(5000);
+            check(did.equals(java.util.Arrays.asList(expected)), "GPU host exit");
+        } finally {
+            host.destroyForcibly();
+            child.destroyForcibly();
+            Files.deleteIfExists(marker.toPath());
+        }
     }
 
     static void mark(File marker, String word) {
@@ -244,6 +279,33 @@ final class Kernel {
         reattached(marker, () -> shutdown(new Context()), "shutdown, the companion too");
         reattached(marker, () -> mark(marker, "restart\n"), "shutdown, the companion too", "await", "restarted");
         reattached(marker, () -> { synchronized (bootLock) { ++generation; } });
+        onEnd = activity;
+        display(marker, () -> mark(marker, "halt"));
+        display(marker, () -> mark(marker, "restart"));
+        display(marker, () -> ++generation);
+        display(marker, () -> shutdown(new Context()), "shutdown, the companion too");
+        display(marker, nothing, "saved", "shutdown, the companion too", "await", "restarted");
+        check(BackgroundService.running, "lost foreground service during restart");
+        onEnd = null; // replacement host fails before the new Activity attaches
+        display(marker, nothing, "saved", "kill true false", "await");
+        check(!BackgroundService.running, "service still running after repeated failure");
+        DisplayFailure card = displayFailure();
+        check(card != null && card.detail.equals("host (137) · lost"), "failure not retained");
+        card.leave(true);
+        check(displayFailure() == card, "recreation lost failure");
+        card.leave(false);
+        check(displayFailure() == null, "reopen still blocked");
+        onEnd = activity;
+        display(marker, nothing, "saved", "kill true false", "await", "did not start, host (137) · lost");
+        displayRecovery.clear();
+        onEnd = null;
+        display(marker, nothing, "saved", "shutdown, the companion too", "await", "boot");
+        check(BackgroundService.running, "lost background service without listener");
+        check(displayFailure() == null, "failure from an earlier generation");
+        bootResult = State.FAILED;
+        displayRecovery.clear();
+        display(marker, nothing, "saved", "shutdown, the companion too", "await", "boot");
+        check(!BackgroundService.running, "failed background restart retained service");
         System.out.println("guest end OK");
     }
 }

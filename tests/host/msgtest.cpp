@@ -134,6 +134,9 @@ int32_t audit_auid_of(int32_t asid) {
   ++queries;
   return asid == 100011 ? 71 : -1;
 }
+// bsd_misc.cpp's answer: 0 = whatever was sent (a process that may take on any persona).
+uint32_t g_only_persona = 0;
+uint32_t received_persona(uint32_t sent) { return g_only_persona ? g_only_persona : sent; }
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!n) return true;
   if (!vm::range_in_guest(src, n)) return false;
@@ -164,17 +167,62 @@ void port_gone(uint32_t) { ++port_gone_calls; }
 }
 namespace mig {
 constexpr uint32_t kTestRequest = 0x7373;
+constexpr uint32_t kTestComplexReply = 0x7374;
+constexpr uint32_t kTestNoReply = 0x7375;
+constexpr uint32_t kTestDestroyReply = 0x7376;
 constexpr uint32_t kTestSize = 4096 + 512;
-bool parse(Request& rq) { return rq.id == kTestRequest; }
+int serve_calls = 0;
+uint32_t test_wake_port = 0;
+uint64_t last_notifier = 0;
+bool parse(Request& rq) {
+  return rq.id == kTestRequest || rq.id == kTestComplexReply || rq.id == kTestNoReply ||
+         rq.id == kTestDestroyReply;
+}
 uint64_t serve(trap::Ctx&, Kobj kind, const Request& rq, uint8_t* out, uint32_t cap, uint32_t* out_size,
                uint64_t* reply_notifier) {
   *out_size = 0;
   *reply_notifier = 0;
-  if (kind == Kobj::kIoObject && rq.kobj_data == 42 && cap >= kTestSize) {
+  ++serve_calls;
+  if (kind == Kobj::kIoObject && rq.id == kTestRequest && rq.kobj_data == 42 && cap >= kTestSize) {
     uint32_t header[6] = {0, kTestSize, 0, 0, 0, rq.id + 100};
     memcpy(out, header, sizeof header);
     memset(out + sizeof header, 0x12, kTestSize - sizeof header);
     *out_size = kTestSize;
+  } else if (kind == Kobj::kIoObject &&
+             (rq.id == kTestComplexReply || rq.id == kTestDestroyReply) && cap >= 24 + 4 + 12 + 16) {
+    uint32_t sem = ipc::semaphore_create(1);
+    uint64_t ool = 0;
+    const bool with_ool = rq.kobj_data == 88;
+    if (with_ool) vm::map_anon(&ool, 64, 0, 0, 0);
+    if (rq.id == kTestDestroyReply && rq.local) ipc::port_destroy(ipc::current_task(), rq.local);
+    const uint32_t ndesc = with_ool ? 2u : 1u;
+    const uint32_t sz = 24u + 4u + 12u + (with_ool ? 16u : 0u);
+    uint32_t header[6] = {0x80000000u | (18u << 8), sz, 0, rq.local, 0, rq.id + 100};
+    memcpy(out, header, sizeof header);
+    memcpy(out + 24, &ndesc, 4);
+    memset(out + 28, 0, 12);
+    memcpy(out + 28, &sem, 4);
+    out[28 + 10] = 17;  // MACH_MSG_TYPE_MOVE_SEND
+    out[28 + 11] = 0;   // MACH_MSG_PORT_DESCRIPTOR
+    if (with_ool) {
+      memset(out + 40, 0, 16);
+      memcpy(out + 40, &ool, 8);
+      out[40 + 8] = 1;  // deallocate
+      out[40 + 9] = 1;  // virtual copy
+      out[40 + 11] = 1;  // MACH_MSG_OOL_DESCRIPTOR
+      uint32_t olen = 64;
+      memcpy(out + 40 + 12, &olen, 4);
+    }
+    *out_size = sz;
+    if (test_wake_port) {
+      last_notifier = ipc::io_interest_create(test_wake_port, rq.kobj_data);
+      *reply_notifier = last_notifier;
+    }
+  } else if (kind == Kobj::kIoObject && rq.id == kTestNoReply) {
+    if (test_wake_port) {
+      last_notifier = ipc::io_interest_create(test_wake_port, rq.kobj_data);
+      *reply_notifier = last_notifier;
+    }
   }
   return 0;
 }
@@ -931,6 +979,70 @@ static bool send_right(uint32_t port, uint32_t right, uint8_t disposition) {
   a.id = id;
   a.buf = reinterpret_cast<uint64_t>(msg);
   return ipc::mach_msg(ctx, a) == ipc::MACH_MSG_SUCCESS;
+}
+
+// A thread waits for an exception handler's answer while another thread's exit ends the task: the
+// reply port goes with the task, and its place may be another port's at once, in any process. The
+// thread takes no message from that port and leaves it alone. Runs before any helper thread starts.
+static void exception_raise_task_ends() {
+  const int me = ipc::current_task();
+  const int32_t cpid = 613;
+  const uint32_t port = ipc::port_allocate(1);
+  ipc::port_insert_right(port, port, 20 /*MAKE_SEND*/);
+  ipc::exception_ports_set(ipc::ExcTarget::kTask, me, ipc::pid_of_task(me), 1u << 1, port,
+                           static_cast<int32_t>(0x80000002u), 6);
+  const int child = ipc::task_create_for_spawn(cpid, me);  // which has the handler too
+  ipc::exception_ports_set(ipc::ExcTarget::kTask, me, ipc::pid_of_task(me), 1u << 1, 0, 0, 0);
+  int done[2];
+  if (child < 0 || pipe(done)) {
+    check(false, "exception_raise: a child task and a pipe");
+    return;
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    check(false, "exception_raise: fork");
+    close(done[0]);
+    close(done[1]);
+    ipc::task_destroy(child, cpid);
+    ipc::port_mod_refs(port, 1 /*MACH_PORT_RIGHT_RECEIVE*/, -1);
+    return;
+  }
+  if (pid == 0) {
+    ipc::become_task(child);
+    const int64_t code[2] = {1, 0};
+    uint32_t state[ipc::kThreadState64Words] = {};
+    const char handled = ipc::exception_raise(0, 77, 1, code, state);
+    _exit(write(done[1], &handled, 1) != 1);
+  }
+  close(done[1]);
+  uint32_t size = 0;
+  bool asked = false;
+  for (int i = 0; i < 2000 && !(asked = ipc::peek(port, &size, nullptr, 0)); ++i) usleep(1000);
+  check(asked, "exception_raise: the child's request");
+  usleep(20000);  // it sleeps
+  // Free places are given out again, the oldest first, while there are 512 or more.
+  uint32_t many[1400], mine[700];
+  for (uint32_t& p : many) p = ipc::port_allocate(1);
+  ipc::task_destroy(child, cpid);
+  for (uint32_t p : many) ipc::port_mod_refs(p, 1 /*MACH_PORT_RIGHT_RECEIVE*/, -1);
+  for (uint32_t& p : mine) {
+    p = ipc::port_allocate(1);
+    send_empty(p, 0x7575);
+  }
+  char handled = 1;
+  struct pollfd pf = {done[0], POLLIN, 0};
+  const bool back = poll(&pf, 1, 2000) == 1 && read(done[0], &handled, 1) == 1;
+  check(back && !handled, "exception_raise: the task ends, and the wait with it");
+  int lost = 0;
+  for (uint32_t p : mine) {
+    if (!ipc::peek(p, &size, nullptr, 0)) ++lost;
+    ipc::port_mod_refs(p, 1, -1);
+  }
+  check(!lost, "exception_raise: another port in the reply port's place keeps its message");
+  if (!back) kill(pid, SIGKILL);
+  waitpid(pid, nullptr, 0);
+  close(done[0]);
+  ipc::port_mod_refs(port, 1, -1);
 }
 
 // A child process (task `child`, sharing the IPC tables) blocks receiving on a port of its
@@ -1873,6 +1985,142 @@ static void qlimit_and_send_timeout() {
   }
 }
 
+// A fault offered to the exception handlers: what each kind of reply does, and what one that
+// cannot come does (tests/guest/machexc.c has the messages as a program gets them).
+static void exception_raise_replies() {
+  constexpr uint32_t kBadAccess = 1u << 1;
+  constexpr int32_t kStateCodes = static_cast<int32_t>(0x80000002u);  // EXCEPTION_STATE | MACH_EXCEPTION_CODES
+  constexpr uint32_t kWords = ipc::kThreadState64Words;
+  const int me = ipc::current_task();
+  const int32_t mypid = ipc::pid_of_task(me);
+  const uint32_t port = ipc::port_allocate(1);
+  check(port && ipc::port_insert_right(port, port, 20 /*MAKE_SEND*/) == 0, "exception_raise: handler port");
+  check(!ipc::exception_has_handler(0, 1), "exception_raise: no handler set");
+
+  struct Raise {
+    uint32_t state[kWords];
+    bool handled;
+    std::atomic<bool> done;
+  };
+  enum class Reply { kNewState, kNoState, kRefused, kShort, kLongCount, kLongState, kUnified, kOtherFlavor, kOtherId, kDropped, kPortGone };
+  auto round = [&](Reply how, uint32_t dest, bool with_token = false) {
+    Raise r{};
+    for (uint32_t i = 0; i < kWords; ++i) r.state[i] = i;
+    pthread_t t;
+    pthread_create(&t, nullptr, [](void* p) -> void* {
+      auto* x = static_cast<Raise*>(p);
+      const int64_t code[2] = {2, 0x500004000};
+      x->handled = ipc::exception_raise(0, 77, 1, code, x->state);
+      x->done = true;
+      return nullptr;
+    }, &r);
+    if (how == Reply::kPortGone) {
+      uint32_t size = 0;
+      while (!ipc::peek(dest, &size, nullptr, 0)) usleep(1000);
+      ipc::port_mod_refs(dest, 1 /*MACH_PORT_RIGHT_RECEIVE*/, -1);
+    } else {
+      uint32_t q[128] = {};
+      trap::Ctx ctx{};
+      ipc::MsgArgs a{};
+      a.options = 2;
+      a.rcv_name = dest;
+      a.rcv_size = sizeof q;
+      a.buf = reinterpret_cast<uint64_t>(q);
+      // With a token, its descriptor and the thread's id come around the NDR. Then type, count, two
+      // codes, flavor, count, state.
+      const bool got = ipc::mach_msg(ctx, a) == 0;
+      const uint32_t extra = with_token ? 6 : 0;
+      const uint32_t* w = q + 8 + extra;
+      check(got && q[5] == (with_token ? 2410 : 2406) && q[1] == 24 + 4 * extra + 8 + 8 + 16 + 8 + 4 * kWords &&
+                w[0] == 1 && w[1] == 2 && w[2] == 2 && w[4] == 0x4000 && w[5] == 5 && w[6] == 6 && w[7] == kWords &&
+                w[8 + 67] == 67,
+            "exception_raise: the request");
+      if (with_token) ipc::port_deallocate(q[7]);
+      if (how == Reply::kDropped) {
+        ipc::port_deallocate(q[2]);
+      } else {
+        uint32_t m[128] = {18 /*MOVE_SEND_ONCE*/, 44 + 4 * kWords, q[2], 0, 0, 2506, 0, 1, 0, 6, kWords};
+        for (uint32_t i = 0; i < kWords; ++i) m[11 + i] = 1000 + i;
+        if (with_token) m[5] = 2510;
+        if (how == Reply::kUnified) {  // arm_unified_thread_state, whose own count XNU does not look at
+          m[1] += 8, m[9] = 1, m[10] = 2 + kWords, m[11] = 6, m[12] = 0;
+          for (uint32_t i = 0; i < kWords; ++i) m[13 + i] = 1000 + i;
+        }
+        if (how == Reply::kNoState) m[10] = 0, m[1] = 44;
+        if (how == Reply::kRefused) m[8] = 5, m[1] = 36;
+        if (how == Reply::kShort) m[1] = 32;
+        if (how == Reply::kLongCount) m[1] = 44 + 4 * 20;
+        if (how == Reply::kLongState) m[10] += 1, m[1] += 4;
+        if (how == Reply::kOtherFlavor) m[9] = 17;
+        if (how == Reply::kOtherId) m[5] = 2505;
+        ipc::MsgArgs s{};
+        s.options = 1;
+        s.bits = m[0];
+        s.send_size = m[1];
+        s.remote = m[2];
+        s.id = static_cast<int32_t>(m[5]);
+        s.buf = reinterpret_cast<uint64_t>(m);
+        check(ipc::mach_msg(ctx, s) == 0, "exception_raise: the reply is sent");
+      }
+    }
+    for (int i = 0; i < 5000 && !r.done; ++i) usleep(1000);
+    if (!r.done) {
+      check(false, "exception_raise: the thread goes on");
+      _exit(1);
+    }
+    pthread_join(t, nullptr);
+    const bool replaced = r.state[0] == 1000 && r.state[67] == 1067, kept = r.state[0] == 0 && r.state[67] == 67;
+    if (how == Reply::kNewState || how == Reply::kUnified) return r.handled && replaced;
+    return !r.handled && kept;
+  };
+  auto set = [&](uint32_t to, int32_t behavior = kStateCodes) {
+    return ipc::exception_ports_set(ipc::ExcTarget::kTask, me, mypid, kBadAccess, to, behavior, 6) == 0;
+  };
+  check(set(port) && ipc::exception_has_handler(0, 1) && !ipc::exception_has_handler(0, 2),
+        "exception_raise: a handler for one type");
+  check(round(Reply::kNewState, port), "exception_raise: handled, with a new state");
+  check(round(Reply::kUnified, port), "exception_raise: handled, with a new state in the unified form");
+  check(round(Reply::kNoState, port), "exception_raise: success without a state is not handled");
+  check(round(Reply::kRefused, port), "exception_raise: refused");
+  check(round(Reply::kShort, port), "exception_raise: a reply too short for a return code");
+  check(round(Reply::kLongCount, port), "exception_raise: a count past the reply's end");
+  check(round(Reply::kLongState, port), "exception_raise: a state with a word too many");
+  check(round(Reply::kOtherFlavor, port), "exception_raise: a state of another flavor");
+  check(round(Reply::kOtherId, port), "exception_raise: a reply to something else");
+  check(round(Reply::kDropped, port), "exception_raise: the reply right destroyed");
+  check(set(port, 5) && round(Reply::kNewState, port, true),
+        "exception_raise: EXCEPTION_STATE_IDENTITY_PROTECTED has 64-bit codes without the flag too");
+  // A kernel object as the thread's or the task's handler answers nothing: the next one is asked.
+  const uint32_t object = ipc::task_port_name(me, mypid);
+  check(object && set(object), "exception_raise: a kernel object as the handler");
+  std::atomic<int> answer{-1};
+  pthread_t asker;
+  pthread_create(&asker, nullptr, [](void* p) -> void* {
+    const int64_t code[2] = {1, 0};
+    uint32_t state[kWords] = {};
+    *static_cast<std::atomic<int>*>(p) = ipc::exception_raise(0, 77, 1, code, state);
+    return nullptr;
+  }, &answer);
+  for (int i = 0; i < 2000 && answer < 0; ++i) usleep(1000);
+  if (answer < 0) {
+    check(false, "exception_raise: a kernel object is not waited for");
+    _exit(1);
+  }
+  pthread_join(asker, nullptr);
+  check(answer == 0, "exception_raise: a kernel object does not handle it");
+  check(ipc::exception_ports_set(ipc::ExcTarget::kHost, 0, 0, kBadAccess, port, kStateCodes, 6) == 0 &&
+            round(Reply::kNewState, port),
+        "exception_raise: the host's handler comes after the task's kernel object");
+  check(ipc::exception_ports_set(ipc::ExcTarget::kHost, 0, 0, kBadAccess, 0, 0, 0) == 0 && set(port),
+        "exception_raise: back to one handler");
+  ipc::port_deallocate(object);
+  check(round(Reply::kPortGone, port), "exception_raise: the handler's port ends with the request in it");
+  int64_t code[2] = {1, 0};
+  uint32_t state[kWords] = {};
+  check(!ipc::exception_raise(0, 77, 1, code, state), "exception_raise: a dead handler is passed over");
+  check(set(0) && !ipc::exception_has_handler(0, 1), "exception_raise: the handler taken away");
+}
+
 // Host/task/thread exception port storage, atomic swap, spawn inheritance, and cleanup.
 static void exception_ports_lifecycle() {
   constexpr uint32_t kBadAccess = 1u << 1;  // EXC_MASK_BAD_ACCESS
@@ -2074,6 +2322,32 @@ static void exception_ports_lifecycle() {
         "exception_ports: host swap to null returns previous handler");
   check(ipc::port_deallocate(ep.ports[0]) == 0, "exception_ports: release host swap send right");
   check(ipc::port_destruct(h3, 0, 0) == 0, "exception_ports: destroy h3");
+}
+
+// CALENDAR_CLOCK's service is a send right like any other: each lookup adds a reference to one
+// name, and the name goes with the last of them. The port is the system's and stays, also when
+// nobody holds a right to it.
+static void calendar_clock_right() {
+  const int me = ipc::current_task();
+  auto refs = [&](uint32_t name) {
+    uint32_t n = 0;
+    return ipc::port_get_refs(me, name, 0, &n) ? UINT32_MAX : n;  // UINT32_MAX: no such name
+  };
+  auto clock = [&](uint32_t name) {
+    uint64_t data = 0;
+    return ipc::kobject_of(name, &data) == mig::Kobj::kClock && data == 1;
+  };
+  for (int way = 0; way < 3; ++way) {
+    const uint32_t name = ipc::calendar_clock_port();
+    check(clock(name) && refs(name) == 1, "calendar clock: a lookup gives the service");
+    check(ipc::calendar_clock_port() == name && refs(name) == 2, "calendar clock: a second lookup, the same name");
+    const int kr = way == 0 ? ipc::port_deallocate(name) | ipc::port_deallocate(name)
+                 : way == 1 ? ipc::port_mod_refs(name, 0, -2)
+                            : ipc::port_destroy(me, name);
+    check(kr == 0 && refs(name) == UINT32_MAX, "calendar clock: the name goes with its last reference");
+  }
+  check(ipc::port_deallocate(ipc::kClockName) == 0 && refs(ipc::kClockName) == 1,
+        "SYSTEM_CLOCK's fixed name stays");
 }
 
 // mach_port_mod_refs: a right the name does not hold is KERN_INVALID_RIGHT, a count below zero or a
@@ -2342,12 +2616,14 @@ int main(int argc, char** argv) {
         "terminated waiter releases the eventlink claim");
   ipc::eventlink_destroy(ends[0]);
   ipc::port_deallocate(ends[1]);
+  exception_raise_task_ends();
   blocked_receiver_wakes();
   blocked_receiver_round_trip();
   uint32_t port = ipc::port_allocate(1);  // MACH_PORT_RIGHT_RECEIVE
   descriptor_validation(port);
   receive_copyout_failure();
   mod_refs_bounds();
+  calendar_clock_right();
   deallocate_port_set();
   receive_rights_in_circles();
 
@@ -4650,6 +4926,7 @@ int main(int argc, char** argv) {
   dead_send_once_after_reuse();
   qlimit_and_send_timeout();
   exception_ports_lifecycle();
+  exception_raise_replies();
   // Voucher transport (msgh_voucher_port / MACH_RCV_VOUCHER).
   {
     uint32_t dest = ipc::port_allocate(1);
@@ -4708,6 +4985,37 @@ int main(int argc, char** argv) {
               ipc::port_get_refs(ipc::current_task(), hdr[4], 0, &refs) == 0 && refs == 1,
           "voucher: MOVE_SEND arrives intact with refcount 1");
     check(ipc::port_deallocate(hdr[4]) == 0, "voucher: deallocate moved voucher");
+
+    // A receiver that may not take on the sender's persona gets its own, in another voucher;
+    // the sender's stays as it is.
+    trap::g_only_persona = 1000;
+    check(send_v(dest, 19, 19 /*COPY_SEND*/, v1) == ipc::MACH_MSG_SUCCESS &&
+              recv_v(dest, 0x800, hdr) == ipc::MACH_MSG_SUCCESS && hdr[4] != 0 && hdr[4] != v1 &&
+              ((hdr[0] >> 16) & 0x1F) == 17 &&
+              ipc::kobject_of(hdr[4], &kdata) == mig::Kobj::kVoucher && kdata == 1000 &&
+              ipc::port_get_refs(ipc::current_task(), hdr[4], 0, &refs) == 0 && refs == 1 &&
+              ipc::kobject_of(v1, &kdata) == mig::Kobj::kVoucher && kdata == 1001 &&
+              ipc::port_get_refs(ipc::current_task(), v1, 0, &refs) == 0 && refs == 1,
+          "voucher: receiver that may not adopt the persona gets its own");
+    check(ipc::port_deallocate(hdr[4]) == 0, "voucher: deallocate redeemed voucher");
+    // Neither voucher leaves its port behind, whether the message is delivered or its copyout
+    // fails: more rounds than there are ports (65536).
+    bool redeemed = true;
+    for (int i = 0; i < 70000 && redeemed; ++i) {
+      uint8_t buf[256] = {};
+      uint32_t size = 0;
+      const bool fault = i & 1;
+      redeemed = send_v(dest, 19, 17 /*MOVE_SEND*/, ipc::kobject_port(mig::Kobj::kVoucher, 1001)) ==
+                 ipc::MACH_MSG_SUCCESS;
+      g_guest_write_fail_after = fault ? 0 : -1;
+      const uint64_t r = ipc::receive_into(dest, 2 | 0x800, reinterpret_cast<uint64_t>(buf), sizeof buf, &size);
+      g_guest_write_fail_after = -1;
+      memcpy(hdr, buf, sizeof hdr);
+      redeemed = redeemed && (fault ? r == ipc::MACH_RCV_INVALID_DATA
+                                    : r == ipc::MACH_MSG_SUCCESS && ipc::port_deallocate(hdr[4]) == 0);
+    }
+    check(redeemed, "voucher: redeemed vouchers leave no ports");
+    trap::g_only_persona = 0;
 
     // Receiving without MACH_RCV_VOUCHER strips the voucher and releases its ref.
     uint32_t v3 = ipc::kobject_port(mig::Kobj::kVoucher, 1003);
@@ -4923,6 +5231,19 @@ int main(int argc, char** argv) {
     for (uint32_t n : dead) ipc::port_mod_refs(n, 4, -1);
     dead.clear();
 
+    // Queued before the ports run out: a message whose voucher the sender keeps.
+    const uint32_t vport = ipc::port_allocate(1), voucher = ipc::kobject_port(mig::Kobj::kVoucher, 1001);
+    uint32_t vmsg[6] = {20 /*MAKE_SEND*/ | (19 /*COPY_SEND*/ << 16), 24, vport, 0, voucher, 0x5151};
+    ipc::MsgArgs va{};
+    va.options = 1;
+    va.bits = vmsg[0];
+    va.send_size = sizeof vmsg;
+    va.remote = vport;
+    va.voucher = voucher;
+    va.id = vmsg[5];
+    va.buf = reinterpret_cast<uint64_t>(vmsg);
+    check(vport && voucher && ipc::mach_msg(ctx, va) == 0, "full tables: a message with a voucher is queued");
+
     // Ports are fewer than names: fill this task's names with sets, then a child's, until the
     // table itself is full.
     const int32_t cpid = 614;
@@ -4952,6 +5273,15 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 100 && mine == 6; ++i) ipc::port_allocate(1, &mine);
     check(mine == 6 || mine == 3, "ports used up: asked again and again, the same answer");
     check(ipc::mk_timer_create() == 0, "ports used up: a timer is MACH_PORT_NULL");
+    // A receiver that needs a voucher of its own gets none, and is in its own persona without.
+    uint8_t vrcv[256] = {};
+    uint32_t vsize = 0, vhdr[6] = {};
+    trap::g_only_persona = 1000;
+    const uint64_t vr = ipc::receive_into(vport, 2 | 0x800 /*MACH_RCV_VOUCHER*/, reinterpret_cast<uint64_t>(vrcv), sizeof vrcv, &vsize);
+    trap::g_only_persona = 0;
+    memcpy(vhdr, vrcv, sizeof vhdr);
+    check(vr == 0 && vhdr[5] == 0x5151 && vhdr[4] == 0 && ((vhdr[0] >> 16) & 0x1F) == 0,
+          "ports used up: a voucher the receiver may not adopt is dropped, no abort");
     // Give back ports that are known to be there, from the child if it holds some and from this
     // task otherwise (this one may have filled the table itself), and the child can have a port again.
     int freed = 0;
@@ -5056,6 +5386,244 @@ int main(int argc, char** argv) {
     }
   }
 
+  // mk_timer_destroy() follows port_destroy semantics, and port_destruct() orders
+  // PORT_DESTROYED before NO_SENDERS while handling INT32_MIN srdelta without UB.
+  {
+    auto recv_id_and_port = [](uint32_t port, uint32_t* out_id, uint32_t* out_moved_recv) -> bool {
+      uint8_t buf[128] = {};
+      uint32_t got = 0;
+      if (ipc::receive_into(port, 2 /*RCV_TIMEOUT*/, reinterpret_cast<uint64_t>(buf), sizeof buf, &got) != 0)
+        return false;
+      memcpy(out_id, buf + 20, 4);
+      uint32_t bits = 0;
+      memcpy(&bits, buf, 4);
+      if ((bits & 0x80000000u) && got >= 40 && out_moved_recv) {
+        memcpy(out_moved_recv, buf + 28, 4);
+      } else if (out_moved_recv) {
+        *out_moved_recv = 0;
+      }
+      return true;
+    };
+
+    // Case A: mk_timer_destroy with PORT_DESTROYED + NO_SENDERS + send + send-once.
+    uint32_t t = ipc::mk_timer_create();
+    uint32_t np = ipc::port_allocate(1);
+    uint32_t prev = 0, id1 = 0, id2 = 0, id3 = 0, rescued = 0, type = 0;
+    int32_t st[10] = {};
+    check(t != 0 && np != 0 &&
+              ipc::port_insert_right(t, t, 20 /*MAKE_SEND*/) == 0 &&
+              ipc::port_insert_right(t, t, 21 /*MAKE_SEND_ONCE*/) == 0 &&
+              ipc::port_request_notification(t, 69 /*PORT_DESTROYED*/, 0, np, 21, &prev) == 0 &&
+              ipc::port_request_notification(t, 70 /*NO_SENDERS*/, 0, np, 21, &prev) == 0,
+          "mk_timer_destroy rescue: setup");
+    check(ipc::mk_timer_destroy(t) == 0, "mk_timer_destroy rescue: destroy returns 0");
+    check(ipc::port_type(t, &type) == 15 /*KERN_INVALID_NAME*/,
+          "mk_timer_destroy rescue: original name released");
+    bool got1 = recv_id_and_port(np, &id1, &rescued);
+    bool got2 = recv_id_and_port(np, &id2, nullptr);
+    bool got3 = rescued != 0 && recv_id_and_port(rescued, &id3, nullptr);
+    check(got1 && id1 == 69 && rescued != 0,
+          "mk_timer_destroy rescue: PORT_DESTROYED arrives first with rescued port");
+    check(got2 && id2 == 70, "mk_timer_destroy rescue: NO_SENDERS delivered");
+    check(got3 && id3 == 71, "mk_timer_destroy rescue: SEND_ONCE delivered");
+    uint32_t cnt = 10;
+    check(rescued != 0 &&
+              guest_port_get_attributes(rescued, 2 /*MACH_PORT_RECEIVE_STATUS*/, st, &cnt) == 0 &&
+              cnt == 10 && st[6] == 0,
+          "mk_timer_destroy rescue: rescued port has no leaked srights");
+    if (rescued) ipc::port_destroy(ipc::current_task(), rescued);
+    ipc::port_destroy(ipc::current_task(), np);
+
+    // Case B: mk_timer_destroy with DEAD_NAME emits PORT_DELETED (65) instead of DEAD_NAME (72).
+    t = ipc::mk_timer_create();
+    np = ipc::port_allocate(1);
+    prev = 0;
+    id1 = 0;
+    check(t != 0 && np != 0 &&
+              ipc::port_insert_right(t, t, 20 /*MAKE_SEND*/) == 0 &&
+              ipc::port_request_notification(t, 72 /*DEAD_NAME*/, 0, np, 21, &prev) == 0 &&
+              ipc::mk_timer_destroy(t) == 0 &&
+              ipc::port_type(t, &type) == 15 /*KERN_INVALID_NAME*/ &&
+              recv_id_and_port(np, &id1, nullptr) && id1 == 65,
+          "mk_timer_destroy: DEAD_NAME becomes PORT_DELETED and removes name");
+    ipc::port_destroy(ipc::current_task(), np);
+
+    // Case C: port_destruct orders PORT_DESTROYED before NO_SENDERS and handles INT32_MIN.
+    uint32_t p = ipc::port_allocate(1);
+    np = ipc::port_allocate(1);
+    prev = 0;
+    id1 = id2 = rescued = 0;
+    check(p != 0 && np != 0 &&
+              ipc::port_insert_right(p, p, 20 /*MAKE_SEND*/) == 0 &&
+              ipc::port_request_notification(p, 69 /*PORT_DESTROYED*/, 0, np, 21, &prev) == 0 &&
+              ipc::port_request_notification(p, 70 /*NO_SENDERS*/, 0, np, 21, &prev) == 0 &&
+              ipc::port_destruct(p, -1, 0) == 0,
+          "port_destruct rescue: destroy with srdelta=-1");
+    got1 = recv_id_and_port(np, &id1, &rescued);
+    got2 = recv_id_and_port(np, &id2, nullptr);
+    check(got1 && id1 == 69 && rescued != 0 && got2 && id2 == 70,
+          "port_destruct rescue: PORT_DESTROYED precedes NO_SENDERS");
+    if (rescued) ipc::port_destroy(ipc::current_task(), rescued);
+    ipc::port_destroy(ipc::current_task(), np);
+
+    p = ipc::port_allocate(1);
+    check(p != 0 && ipc::port_destruct(p, INT32_MIN, 0) == 0,
+          "port_destruct: INT32_MIN srdelta does not overflow");
+
+    // Case D: port_destruct with NO_SENDERS + DEAD_NAME delivers NO_SENDERS (70) before
+    // PORT_DELETED (65), matching port_destroy.
+    p = ipc::port_allocate(1);
+    np = ipc::port_allocate(1);
+    prev = 0;
+    id1 = id2 = 0;
+    check(p != 0 && np != 0 &&
+              ipc::port_insert_right(p, p, 20 /*MAKE_SEND*/) == 0 &&
+              ipc::port_request_notification(p, 70 /*NO_SENDERS*/, 0, np, 21, &prev) == 0 &&
+              ipc::port_request_notification(p, 72 /*DEAD_NAME*/, 0, np, 21, &prev) == 0 &&
+              ipc::port_destruct(p, -1, 0) == 0,
+          "port_destruct order: destroy with NO_SENDERS and DEAD_NAME armed");
+    got1 = recv_id_and_port(np, &id1, nullptr);
+    got2 = recv_id_and_port(np, &id2, nullptr);
+    check(got1 && id1 == 70 && got2 && id2 == 65,
+          "port_destruct order: NO_SENDERS precedes PORT_DELETED");
+    ipc::port_destroy(ipc::current_task(), np);
+  }
+
+  // Kobject replies must never leak carried port rights, OOL buffers, or IO notifiers when
+  // the reply port is null, invalid, dead, destroyed mid-call, or omitted (rsize == 0).
+  {
+    const int self = ipc::current_task();
+    uint32_t kobj = ipc::kobject_port(mig::Kobj::kIoObject, 88);
+    uint32_t wake = ipc::port_allocate(1);
+    check(kobj != 0 && wake != 0, "kobj reply cleanup: allocate fixtures");
+    mig::test_wake_port = wake;
+    auto send_kobj = [&](uint32_t id, uint32_t local, uint32_t local_disp, uint32_t voucher = 0,
+                         uint32_t vdisp = 0) -> uint64_t {
+      uint8_t buf[64] = {};
+      trap::Ctx ctx{};
+      ipc::MsgArgs a{};
+      a.options = 1;  // MACH_SEND_MSG
+      a.bits = 19u /*COPY_SEND*/ | (local_disp << 8) | (vdisp << 16);
+      a.send_size = 24;
+      a.remote = kobj;
+      a.local = local;
+      a.voucher = voucher;
+      a.id = id;
+      a.buf = reinterpret_cast<uint64_t>(buf);
+      return ipc::mach_msg(ctx, a);
+    };
+
+    uint32_t tsz = 0, names0 = 0, names1 = 0;
+    check(ipc::port_space_basic_info(self, tsz, names0), "kobj reply cleanup: baseline names");
+    const int deallocs0 = vm::g_test_deallocs;
+
+    // 1. Null reply port (both disp=0 and MAKE_SEND_ONCE) discards complex reply rights,
+    // OOL dealloc buffers, and any reply_notifier.
+    mig::last_notifier = 0;
+    check(send_kobj(mig::kTestComplexReply, 0, 0) == ipc::MACH_MSG_SUCCESS &&
+              mig::last_notifier != 0 && !ipc::io_interest_alive(mig::last_notifier),
+          "kobj reply cleanup: null reply (disp=0) drops notifier");
+    mig::last_notifier = 0;
+    check(send_kobj(mig::kTestComplexReply, 0, 21 /*MAKE_SEND_ONCE*/) == ipc::MACH_MSG_SUCCESS &&
+              mig::last_notifier != 0 && !ipc::io_interest_alive(mig::last_notifier),
+          "kobj reply cleanup: null reply (MAKE_SEND_ONCE) drops notifier");
+    check(ipc::port_space_basic_info(self, tsz, names1) && names1 == names0 &&
+              vm::g_test_deallocs == deallocs0 + 2,
+          "kobj reply cleanup: null replies leak no port names and run OOL deallocs");
+
+    // 2. Invalid or dead reply port returns MACH_SEND_INVALID_REPLY before mig::serve runs,
+    // preserving caller dead-name and MOVE_SEND voucher refs.
+    uint32_t v = ipc::kobject_port(mig::Kobj::kVoucher, 2001);
+    uint32_t vrefs = 0;
+    int before_calls = mig::serve_calls;
+    check(send_kobj(mig::kTestComplexReply, 0xdead0003u, 21, v, 17 /*MOVE_SEND*/) == 0x10000009ull &&
+              mig::serve_calls == before_calls &&
+              ipc::port_get_refs(self, v, 0 /*SEND*/, &vrefs) == 0 && vrefs == 1,
+          "kobj reply cleanup: invalid reply skips serve and keeps voucher");
+    uint32_t dead_port = ipc::port_allocate(1);
+    check(dead_port != 0 && ipc::port_insert_right(dead_port, dead_port, 20) == 0 &&
+              ipc::port_mod_refs(dead_port, 1 /*RECEIVE*/, -1) == 0,
+          "kobj reply cleanup: construct dead name");
+    uint32_t drefs = 0;
+    before_calls = mig::serve_calls;
+    check(send_kobj(mig::kTestComplexReply, dead_port, 17 /*MOVE_SEND*/, v, 17) == 0x10000009ull &&
+              mig::serve_calls == before_calls &&
+              ipc::port_get_refs(self, dead_port, 4 /*DEAD_NAME*/, &drefs) == 0 && drefs == 1 &&
+              ipc::port_get_refs(self, v, 0 /*SEND*/, &vrefs) == 0 && vrefs == 1,
+          "kobj reply cleanup: dead reply skips serve and keeps dead-name and voucher refs");
+    check(ipc::port_deallocate(dead_port) == 0 && ipc::port_deallocate(v) == 0 &&
+              ipc::port_space_basic_info(self, tsz, names1) && names1 == names0,
+          "kobj reply cleanup: invalid/dead reply leaks no names");
+
+    // 3. Valid reply port destroyed during mig::serve drops complex reply rights and OOL.
+    uint32_t doomed = ipc::port_allocate(1);
+    const int deallocs_mid = vm::g_test_deallocs;
+    mig::last_notifier = 0;
+    check(doomed != 0 &&
+              send_kobj(mig::kTestDestroyReply, doomed, 21 /*MAKE_SEND_ONCE*/) == 0x10000009ull &&
+              mig::last_notifier != 0 && !ipc::io_interest_alive(mig::last_notifier) &&
+              vm::g_test_deallocs == deallocs_mid + 1 &&
+              ipc::port_space_basic_info(self, tsz, names1) && names1 == names0,
+          "kobj reply cleanup: mid-call destroyed reply drops complex rights, OOL and notifier");
+
+    // 4. Simpleroutine (rsize == 0) with valid MAKE_SEND_ONCE reply port releases the reply
+    // right (delivering MACH_NOTIFY_SEND_ONCE) and drops any reply_notifier.
+    uint32_t nrport = ipc::port_allocate(1);
+    mig::last_notifier = 0;
+    check(nrport != 0 &&
+              send_kobj(mig::kTestNoReply, nrport, 21 /*MAKE_SEND_ONCE*/) == ipc::MACH_MSG_SUCCESS &&
+              mig::last_notifier != 0 && !ipc::io_interest_alive(mig::last_notifier),
+          "kobj reply cleanup: simpleroutine drops notifier");
+    uint8_t nbuf[64] = {};
+    uint32_t ngot = 0, nid = 0;
+    check(ipc::receive_into(nrport, 2, reinterpret_cast<uint64_t>(nbuf), sizeof nbuf, &ngot) ==
+              ipc::MACH_MSG_SUCCESS,
+          "kobj reply cleanup: simpleroutine releases send-once reply right");
+    memcpy(&nid, nbuf + 20, 4);
+    check(nid == 71 /*MACH_NOTIFY_SEND_ONCE*/ && ipc::port_destroy(self, nrport) == 0,
+          "kobj reply cleanup: send-once notification delivered and cleaned up");
+
+    // 5. Direct failing kernel_send() drops carried MOVE_SEND port right and notifier.
+    uint32_t leaked_sem = ipc::semaphore_create(1);
+    uint64_t ks_notif = ipc::io_interest_create(wake, 88);
+    uint8_t kreply[24 + 4 + 12] = {};
+    uint32_t kbits = 0x80000000u, ksize = sizeof kreply, kndesc = 1;
+    memcpy(kreply, &kbits, 4);
+    memcpy(kreply + 4, &ksize, 4);
+    memcpy(kreply + 24, &kndesc, 4);
+    memcpy(kreply + 28, &leaked_sem, 4);
+    kreply[28 + 10] = 17;  // MACH_MSG_TYPE_MOVE_SEND
+    kreply[28 + 11] = 0;   // MACH_MSG_PORT_DESCRIPTOR
+    check(leaked_sem != 0 && ks_notif != 0 &&
+              ipc::kernel_send(0xdead0003u, 21, kreply, sizeof kreply, ks_notif) ==
+                  ipc::MACH_SEND_INVALID_DEST &&
+              !ipc::io_interest_alive(ks_notif) &&
+              ipc::port_space_basic_info(self, tsz, names1) && names1 == names0,
+          "kobj reply cleanup: failing kernel_send drops carried port right and notifier");
+
+    // 6. Valid reply port still delivers complex reply normally.
+    mig::test_wake_port = 0;
+    uint32_t rport = ipc::port_allocate(1);
+    check(rport != 0 &&
+              send_kobj(mig::kTestComplexReply, rport, 21 /*MAKE_SEND_ONCE*/) ==
+                  ipc::MACH_MSG_SUCCESS,
+          "kobj reply cleanup: valid reply delivers complex reply");
+    uint8_t rcv[128] = {};
+    uint32_t got = 0, got_sem = 0;
+    check(ipc::receive_into(rport, 2, reinterpret_cast<uint64_t>(rcv), sizeof rcv, &got) ==
+              ipc::MACH_MSG_SUCCESS,
+          "kobj reply cleanup: receive complex reply");
+    memcpy(&got_sem, rcv + 28, 4);
+    uint64_t got_ool = 0;
+    memcpy(&got_ool, rcv + 40, 8);
+    if (got_ool) vm::deallocate(got_ool, 64);
+    check(got_sem != 0 && ipc::port_deallocate(got_sem) == 0 && ipc::port_destroy(self, rport) == 0 &&
+              ipc::port_space_basic_info(self, tsz, names1) && names1 == names0,
+          "kobj reply cleanup: valid complex reply cleaned up with zero leaks");
+
+    ipc::port_deallocate(kobj);
+    ipc::port_destroy(self, wake);
+  }
   if (failures) {
     fprintf(stderr, "msgtest: %d failed\n", failures);
     return 1;

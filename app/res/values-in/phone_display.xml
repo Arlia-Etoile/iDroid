@@ -6,7 +6,7 @@
     <string name="phone_quality">Kualitas rendering</string>
     <string name="phone_quality_no_clock">tanpa jam di bilah status</string>
     <string name="phone_immersive">Imersif</string>
-    <string name="phone_immersive_detail">Memberi tata letak iPhone ruang vertikal lebih banyak di ponsel yang lebih tinggi dari 21:9, hingga 22,5:9, agar gambar tetap proporsional dan memenuhi layar tanpa bilah hitam. Preset ukuran antarmuka iPhone 14 tetap 390 × 844 pt, jadi pilihan itu masih bisa menyisakan bilah hitam. Berlaku saat iPhone dimulai lagi. Tampilan presisi piksel tetap memosisikan gambar di tengah dengan skala 1:1 dan bisa menyisakan bilah hitam.</string>
+    <string name="phone_immersive_detail">Memberi ruang vertikal ekstra untuk tata letak iPhone di ponsel yang lebih tinggi dari 21:9 (hingga 22,5:9) agar tampilan tetap proporsional dan memenuhi layar tanpa bilah hitam. Preset iPhone 14 tetap 390 × 844 pt sehingga masih bisa menyisakan bilah hitam, begitu juga opsi Tampilan presisi piksel (skala 1:1 di tengah). Berlaku saat iPhone dimulai lagi.</string>
     <string name="phone_pixel_perfect">Tampilan presisi piksel</string>
     <string name="phone_pixel_perfect_detail">Memosisikan layar iPhone di tengah dengan skala 1:1 dan bilah hitam jika muat. Memperkecilnya agar pas di jendela yang lebih kecil.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt untuk aplikasi yang tertutup keyboard</string>
@@ -25,5 +25,5 @@
     <string name="settings_dynamic_island_always">Selalu</string>
     <string name="settings_dynamic_island_detail">iOS menampilkan Dynamic Island-nya sendiri di posisi notch iPhone 14, dengan ukuran menyesuaikan antarmuka. Dengan Aktivitas Langsung, Dynamic Island hanya muncul saat ada aktivitas berjalan; Selalu juga menampilkan bentuk pilnya saat tidak ada aktivitas, seperti di iPhone. Berlaku saat iPhone dimulai lagi.</string>
     <string name="settings_lock_screen">Layar Terkunci</string>
-    <string name="settings_lock_screen_detail">Mengunci iOS saat Anda keluar dari iDroid atau layar Android mati, lalu membangunkannya ke Layar Terkunci iOS saat Anda kembali. Geser ke atas untuk membuka kunci. Tidak ada kode sandi di sistem tamu, jadi ini bukan perlindungan keamanan; kunci Android yang melindunginya. Mulai ulang iOS setelah mengaktifkan atau menonaktifkan opsi ini.</string>
+    <string name="settings_lock_screen_detail">Mengunci iOS saat Anda keluar dari iDroid atau layar Android mati, lalu menampilkan Layar Terkunci iOS saat kembali (geser ke atas untuk membuka). Sistem tamu tidak memiliki kode sandi, jadi fitur ini bukan pengaman; perlindungan tetap bergantung pada kunci layar Android. Mulai ulang iOS setelah mengubah opsi ini.</string>
 </resources>

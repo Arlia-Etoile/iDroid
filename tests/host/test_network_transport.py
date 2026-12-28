@@ -242,6 +242,42 @@ public class TransportReplay {
         cm.vpn.onLost(defaultVpn);
         cm.primary.onLost(defaultVpn);
         expectNoLink();
+        // A non-default full-tunnel VPN's onLinkPropertiesChanged callback is authoritative
+        // even when synchronous cm.getLinkProperties(vpn) still returns stale routes or DNS.
+        cm.active = a;
+        cm.primary.onAvailable(a);
+        cm.primary.onCapabilitiesChanged(a, wifi);
+        cm.primary.onLinkPropertiesChanged(a, p);
+        expectLink(0x0727, "192.0.2.1", "192.0.2.53");
+        Network sideVpn = new Network();
+        LinkProperties staleSide = link("13", "198.51.100.2", "198.51.100.52");
+        staleSide.routes = java.util.Collections.singletonList(new RouteInfo("10.0.0.0", 8));
+        LinkProperties freshSide = link("13", "198.51.100.8", "198.51.100.58");
+        freshSide.routes = java.util.Arrays.asList(
+                new RouteInfo("0.0.0.1", 1), new RouteInfo("128.0.0.1", 1));
+        cm.links.put(sideVpn, staleSide);
+        cm.caps.put(sideVpn, vpn);
+        cm.vpn.onAvailable(sideVpn);
+        expectLink(0x0727, "192.0.2.1", "192.0.2.53");
+        cm.vpn.onLinkPropertiesChanged(sideVpn, freshSide);
+        expect(0x0d65, 0x0727);
+        byte[] sideBytes = Files.readAllBytes(home.resolve("network-v4"));
+        byte[] sideAddr = java.util.Arrays.copyOfRange(sideBytes, 0, 4);
+        if (!InetAddress.getByAddress(sideAddr).getHostAddress().equals("198.51.100.8"))
+            throw new AssertionError("stale non-default VPN address");
+        if (!new String(Files.readAllBytes(home.resolve("network-dns")), "UTF-8").equals("198.51.100.58\n"))
+            throw new AssertionError("stale non-default VPN DNS");
+        // An explicit null callback update withdraws the VPN instead of falling back to stale data.
+        cm.links.put(sideVpn, freshSide);
+        cm.vpn.onLinkPropertiesChanged(sideVpn, null);
+        expectLink(0x0727, "192.0.2.1", "192.0.2.53");
+        // Losing and re-adding the same Network instance clears the cached properties.
+        cm.vpn.onLost(sideVpn);
+        cm.links.put(sideVpn, freshSide);
+        cm.vpn.onAvailable(sideVpn);
+        expect(0x0d65, 0x0727);
+        cm.vpn.onLost(sideVpn);
+        expectLink(0x0727, "192.0.2.1", "192.0.2.53");
         // If the active network disappears during callback registration, start()
         // must not seed and publish its disconnected properties.
         Path startupHome = Files.createDirectory(home.resolve("startup"));

@@ -116,14 +116,17 @@ final class VideoDecoderLink implements Closeable {
             if (e.errno != OsConstants.ENOENT) throw new IOException(e);
         }
         LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_STREAM);
+        LocalServerSocket listener = null;
         try {
             socket.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
             bound = socket;
-            LocalServerSocket listener = new LocalServerSocket(socket.getFileDescriptor());
-            new Thread(() -> serve(listener), "video-link").start();
+            listener = new LocalServerSocket(socket.getFileDescriptor());
+            final LocalServerSocket server = listener;
+            new Thread(() -> serve(server), "video-link").start();
         } catch (IOException | RuntimeException e) {
             if (bound != null) path.delete();
             bound = null;
+            if (listener != null) try { listener.close(); } catch (IOException ignored) {}
             socket.close();
             throw e;
         }
@@ -142,7 +145,6 @@ final class VideoDecoderLink implements Closeable {
         for (LocalSocket peer : current) shutdown(peer);
         if (bound != null) {
             shutdown(bound); // wake accept(); the listener thread owns the descriptors
-            path.delete();
         }
     }
 

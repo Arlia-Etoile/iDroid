@@ -100,7 +100,9 @@ static struct Extent sensors(id self, SEL cmd) {
   double scale = sensorScale(self), wide = points.width < points.height ? points.width : points.height;
   if (!(scale > 0 && wide > 0)) return originalSensors(self, cmd);
   struct Extent size = island(wide, scale);
-  contentScale = size.height / kHeight;
+  // Only shrink Live Activity side views when the island is shorter than stock kHeight;
+  // scaling above 1.0 clips icons and text inside their container bounds (#5128).
+  contentScale = size.height < kHeight ? size.height / kHeight : 1;
   return size;
 }
 
@@ -137,7 +139,7 @@ static void content(id self, SEL cmd) {
   originalContent(self, cmd);
   id element = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("elementView"));
   BOOL card = element && ((id (*)(id, SEL))objc_msgSend)(element, sel_registerName("customTransformView")) == self;
-  double by = card || contentScale <= 0 ? 1 : contentScale;
+  double by = card || contentScale <= 0 || contentScale > 1 ? 1 : contentScale;
   struct Transform t = {{by, 0, 0, 0, 0, by, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
   id layer = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("layer"));
   ((void (*)(id, SEL, struct Transform))objc_msgSend)(layer, sel_registerName("setSublayerTransform:"), t);
@@ -180,7 +182,13 @@ __attribute__((constructor)) static void installStatusBar(void) {
     hole[i] = strtod(camera, &end);
     camera = *end == ',' ? end + 1 : NULL;
   }
-  if (hole[0] >= 12 && hole[0] <= 36 && hole[1] > 0 && hole[1] <= 130 && hole[2] > 0 && hole[2] <= 48) {
+  double minIsland = hole[2] + 2 * kGap;
+  if (minIsland < kContent) minIsland = kContent;
+  // IDROID_CAMERA_HOLE formats line and holeHeight to %.2f (up to 0.005 pt each, 0.015 pt
+  // combined in minIsland - 2 * (line - kGap)); allow 0.02 pt slack so an exact-fit cutout
+  // whose values round in opposite directions is not dropped.
+  if (hole[0] >= 12 && hole[0] <= 36 && hole[1] > 0 && hole[1] <= 130 &&
+      hole[2] > 0 && hole[2] <= kHeight && minIsland <= 2 * (hole[0] - kGap) + 0.02) {
     line = hole[0];
     holeWidth = hole[1];
     holeHeight = hole[2];

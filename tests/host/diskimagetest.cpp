@@ -27,6 +27,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -53,6 +54,7 @@
 #include "../../kernel/sandbox.h"
 #include "../../kernel/shm.h"
 #include "../../kernel/trap.h"
+#include "../../kernel/vm.h"
 
 namespace idroid {
 uint32_t g_log_mask = 0;
@@ -1167,6 +1169,143 @@ static void test_quarantine_container(const std::string& top) {
   darwin::g_macos_ssv = was_mac;
 }
 
+static void test_fsopt_return_realdev_and_data_flags(const std::string& top) {
+  std::string root = top + "/realdev";
+  mkdir(root.c_str(), 0755);
+  std::string lib = root + "/Library";
+  mkdir(lib.c_str(), 0755);
+  path::set_root(root.c_str());
+  trap::init_ino_cache();
+
+  const bool was_mac = darwin::g_macos_ssv;
+  darwin::g_macos_ssv = true;
+
+  // getattrlist rejects output buffers outside the guest address range.
+  void* gpage = mmap(reinterpret_cast<void*>(vm::kGuestLo), vm::kPage, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  if (gpage != reinterpret_cast<void*>(vm::kGuestLo)) fatal("mmap guest memory: %s", strerror(errno));
+  auto* gbuf = static_cast<uint8_t*>(gpage);
+
+  uint32_t al_dev[6] = {5, 0x2u | 0x4u, 0, 0, 0, 0};  // ATTR_CMN_DEVID | ATTR_CMN_FSID
+  uint8_t* dbuf = gbuf;
+  memset(dbuf, 0, 32);
+  trap::Sys r_log = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_dev),
+                                           reinterpret_cast<uint64_t>(dbuf), 32, 0x1u);
+  uint32_t log_len = 0, log_dev = 0;
+  int32_t log_fsid[2] = {};
+  memcpy(&log_len, dbuf, 4);
+  memcpy(&log_dev, dbuf + 4, 4);
+  memcpy(log_fsid, dbuf + 8, 8);
+  check(!r_log.err && log_len == 16 && log_dev == 0x1000001u && log_fsid[0] == 0x1000001 &&
+            log_fsid[1] == 0x1a,
+        "getattrlist on firmlink returns logical / dev/fsid without FSOPT_RETURN_REALDEV");
+
+  memset(dbuf, 0, 32);
+  trap::Sys r_real = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_dev),
+                                            reinterpret_cast<uint64_t>(dbuf), 32, 0x201u);
+  uint32_t real_len = 0, real_dev = 0;
+  int32_t real_fsid[2] = {};
+  memcpy(&real_len, dbuf, 4);
+  memcpy(&real_dev, dbuf + 4, 4);
+  memcpy(real_fsid, dbuf + 8, 8);
+  check(!r_real.err && real_len == 16 && real_dev == 0x1000002u && real_fsid[0] == 0x1000002 &&
+            real_fsid[1] == 0x1a,
+        "getattrlist on firmlink returns Data dev/fsid with FSOPT_RETURN_REALDEV");
+
+  uint32_t al_sfe[6] = {5, 0x4u, 0x80080000u, 0, 0, 0};  // ATTR_CMN_FSID | ATTR_VOL_INFO | ATTR_VOL_MOUNTEXTFLAGS
+  uint8_t* sbuf = gbuf + 64;
+  memset(sbuf, 0, 32);
+  trap::Sys r_sfe = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_sfe),
+                                           reinterpret_cast<uint64_t>(sbuf), 32, 0x201u);
+  uint32_t sfe_len = 0, flags_ext = 0;
+  int32_t sfe_fsid[2] = {};
+  memcpy(&sfe_len, sbuf, 4);
+  memcpy(sfe_fsid, sbuf + 4, 8);
+  memcpy(&flags_ext, sbuf + 12, 4);
+  check(!r_sfe.err && sfe_len == 16 && sfe_fsid[0] == 0x1000002 && flags_ext == 0x1u,
+        "getattrlist with FSOPT_RETURN_REALDEV matches Data fsid and MNT_EXT_ROOT_DATA_VOL");
+
+  uint32_t al_caps[6] = {5, 0, 0x80020000u, 0, 0, 0};  // ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
+  uint8_t* cbuf = gbuf + 128;
+  memset(cbuf, 0, 64);
+  trap::Sys r_caps = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_caps),
+                                            reinterpret_cast<uint64_t>(cbuf), 64, 0);
+  uint32_t fmt_caps = 0;
+  memcpy(&fmt_caps, cbuf + 4, 4);
+  check(!r_caps.err && (fmt_caps & 0x01000000u) != 0,
+        "macOS Data volume advertises VOL_CAP_FMT_VOL_GROUPS");
+
+  // Volume UUID resolver hook overrides synthetic fallback for fixed APFS mounts.
+  trap::set_volume_uuid_resolver([](const char* bsd, uint8_t out[16]) -> bool {
+    if (strcmp(bsd, "disk1s2") != 0) return false;
+    for (int i = 0; i < 16; ++i) out[i] = static_cast<uint8_t>(0xA0 + i);
+    return true;
+  });
+  uint32_t al_uuid[6] = {5, 0, 0x80040000u, 0, 0, 0};  // ATTR_VOL_INFO | ATTR_VOL_UUID
+  uint8_t* ubuf = gbuf + 256;
+  memset(ubuf, 0, 32);
+  trap::Sys r_uuid = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_uuid),
+                                            reinterpret_cast<uint64_t>(ubuf), 32, 0);
+  bool uuid_ok = !r_uuid.err;
+  for (int i = 0; i < 16 && uuid_ok; ++i) uuid_ok = (ubuf[4 + i] == static_cast<uint8_t>(0xA0 + i));
+  check(uuid_ok, "ATTR_VOL_UUID resolves fixed APFS volume UUID via resolver hook");
+  trap::set_volume_uuid_resolver(nullptr);
+
+  // Concurrent ATTR_VOL_UUID lookup while another thread forks must not deadlock in the child.
+  {
+    static std::atomic<bool> entered{false};
+    static std::atomic<bool> release{false};
+    static std::atomic<bool> block_calls{true};
+    entered.store(false);
+    release.store(false);
+    block_calls.store(true);
+    trap::set_volume_uuid_resolver([](const char* bsd, uint8_t out[16]) -> bool {
+      if (strcmp(bsd, "disk1s2") != 0) return false;
+      if (block_calls.load()) {
+        entered.store(true);
+        while (!release.load()) usleep(1000);
+      }
+      for (int i = 0; i < 16; ++i) out[i] = static_cast<uint8_t>(0xB0 + i);
+      return true;
+    });
+    uint8_t* tbuf = gbuf + 320;
+    std::thread holder([&] {
+      (void)trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_uuid),
+                                   reinterpret_cast<uint64_t>(tbuf), 32, 0);
+    });
+    while (!entered.load()) usleep(1000);
+    pid_t pid = fork();
+    if (pid == 0) {
+      alarm(5);
+      trap::reset_volume_uuid_cache_after_fork();
+      block_calls.store(false);
+      uint8_t* c_ubuf = gbuf + 384;
+      memset(c_ubuf, 0, 32);
+      trap::Sys cr = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_uuid),
+                                            reinterpret_cast<uint64_t>(c_ubuf), 32, 0);
+      bool ok = !cr.err;
+      for (int i = 0; i < 16 && ok; ++i) ok = (c_ubuf[4 + i] == static_cast<uint8_t>(0xB0 + i));
+      _exit(ok ? 0 : 1);
+    }
+    release.store(true);
+    holder.join();
+    int st = 0;
+    bool fork_ok = pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    check(fork_ok, "ATTR_VOL_UUID cache mutex resets cleanly after fork while held by another thread");
+    trap::set_volume_uuid_resolver(nullptr);
+  }
+
+  struct stat vst{};
+  char cached_log[path::kMax] = {};
+  check(stat(lib.c_str(), &vst) == 0 &&
+            trap::lookup_inode_path(0x1000001, vst.st_ino, cached_log, sizeof cached_log) &&
+            strcmp(cached_log, "/Library") == 0,
+        "FSOPT_RETURN_REALDEV keeps inode-path cache indexed under logical / device");
+
+  munmap(gpage, vm::kPage);
+  darwin::g_macos_ssv = was_mac;
+}
+
 int main() {
   shm::init();
   proc::init_first(getpid());  // the guest's process table: in_use looks at it
@@ -1196,6 +1335,7 @@ int main() {
   test_indeterminate_owner(top);
   test_eject_open_directory(top);
   test_quarantine_container(top);
+  test_fsopt_return_realdev_and_data_flags(top);
   std::string rm = std::string("rm -rf '") + top + "'";
   if (system(rm.c_str()) != 0) {}
 

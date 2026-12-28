@@ -5,7 +5,7 @@
 // {pid, u64* responsible pid, u64* its unique id, 0, 0}), and Chromium PCHECKs the answer
 // when an Electron app starts. The call is made directly (iOS has no libquarantine to link
 // against). Which process answers depends on who started the test (on a Mac, the terminal
-// app; under ikernel, the process itself), so only that there is one is recorded.
+// app; under ikernel, what launchd started), so only that there is one is recorded.
 #include "abi.h"
 #include <errno.h>
 #include <stdint.h>

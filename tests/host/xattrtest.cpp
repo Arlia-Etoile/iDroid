@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <string>
 #include <thread>
 
 #include "../../kernel/darwin.h"
@@ -133,6 +134,39 @@ int main() {
   check(darwin::set_owner(lnk, -1, 0, 1, false) == 0, "set_owner(nofollow) on symlink");
   check(darwin::set_guest_flags(lnk, -1, 0x20, false) == 0, "set_guest_flags(nofollow) on symlink");
 
+  // Symlink mode hooks: set_guest_mode(nofollow) records the symlink's own mode and
+  // apply_guest_mode restores it, while set_guest_mode(follow) changes the target file.
+  {
+    static uint64_t s_dev = 0, s_ino = 0;
+    static uint16_t s_mode = 0;
+    static bool s_has = false;
+    s_has = false;
+    darwin::g_set_symlink_mode = [](uint64_t dev, uint64_t ino, uint16_t mode) {
+      s_dev = dev;
+      s_ino = ino;
+      s_mode = mode & 07777;
+      s_has = true;
+    };
+    darwin::g_get_symlink_mode = [](uint64_t dev, uint64_t ino, uint16_t* mode) -> bool {
+      if (!s_has || dev != s_dev || ino != s_ino) return false;
+      *mode = s_mode;
+      return true;
+    };
+    check(darwin::set_guest_mode(lnk, -1, 0755, false) == 0, "set_guest_mode(nofollow) 0755 on symlink");
+    check(lstat(lnk, &st) == 0 && S_ISLNK(st.st_mode), "lstat symlink");
+    darwin::apply_guest_mode(st, lnk, -1, false);
+    check((st.st_mode & 07777) == 0755, "apply_guest_mode restores symlink mode 0755");
+    check(darwin::set_guest_mode(lnk, -1, 0644, true) == 0, "set_guest_mode(follow) 0644 updates target");
+    check(stat(reg, &st) == 0, "stat target after follow chmod");
+    darwin::apply_guest_mode(st, reg, -1, true);
+    check((st.st_mode & 07777) == 0644, "follow chmod changed target to 0644");
+    check(lstat(lnk, &st) == 0 && S_ISLNK(st.st_mode), "lstat symlink after follow chmod");
+    darwin::apply_guest_mode(st, lnk, -1, false);
+    check((st.st_mode & 07777) == 0755, "follow chmod preserved symlink mode 0755");
+    darwin::g_set_symlink_mode = nullptr;
+    darwin::g_get_symlink_mode = nullptr;
+  }
+
   // Restrictive guest modes (e.g. 0440 read-only package files) keep host files owner-writable,
   // allowing subsequent set_owner xattr updates and persisting 0440 across stat/apply_guest_mode.
   check(darwin::set_guest_mode(reg, -1, 0440) == 0, "set_guest_mode 0440");
@@ -189,6 +223,19 @@ int main() {
             darwin::is_macos_sealed_guest_path("/System/Volumes/HardwareOther") &&
             darwin::is_macos_sealed_guest_path("/System/Volumes"),
         "the Hardware volume, but not its parent or a similar name, is writable");
+  check(!darwin::is_macos_sealed_guest_path("/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/MobileDevices-0001.bundle") &&
+            !darwin::is_macos_sealed_guest_path("/usr/local/bin/foo") &&
+            !darwin::is_macos_sealed_guest_path("/System/Library/Caches/test") &&
+            !darwin::is_macos_sealed_guest_path("/System/Library/AssetsV2/x") &&
+            !darwin::is_macos_sealed_guest_path("/System/Library/Speech/Voices") &&
+            !darwin::is_macos_sealed_guest_path("/usr/libexec/cups/filter") &&
+            !darwin::is_macos_sealed_guest_path("/usr/share/snmp/mibs") &&
+            darwin::is_macos_sealed_guest_path("/System/Library/CoreServices/CoreTypes.bundle/Contents/Info.plist") &&
+            darwin::is_macos_sealed_guest_path("/System/Library/CoreServices/CoreTypes.bundle/Contents/LibraryOther") &&
+            darwin::is_macos_sealed_guest_path("/usr/local2") &&
+            darwin::is_macos_sealed_guest_path("/usr/bin/ls") &&
+            darwin::is_macos_sealed_guest_path("/System/Library/Caches2"),
+        "macOS writable firmlinks are excluded from sealed paths with component boundaries");
   int hfd = open(hardware, O_RDONLY | O_DIRECTORY);
   check(hfd >= 0 && !darwin::is_macos_sealed_fd(hfd) &&
             darwin::set_guest_flags(hardware, -1, 0x20, false) == 0 &&
@@ -708,6 +755,64 @@ int main() {
     unlink(acllnk);
     rmdir(acldir);
     unlink(acl);
+  }
+
+  // Nested macOS firmlink Data aliases (/System/Volumes/Data/<firmlink>) resolve back
+  // to the original inode via path::resolve.
+  {
+    path::set_root(dir);
+    auto mkp = [&](const std::string& rel) {
+      std::string full = std::string(dir) + rel;
+      mkdir(full.c_str(), 0755);
+      return full;
+    };
+    mkp("/usr");
+    mkp("/usr/local");
+    mkp("/usr/local/bin");
+    std::string tool = std::string(dir) + "/usr/local/bin/tool";
+    int tfd = open(tool.c_str(), O_CREAT | O_RDWR, 0755);
+    if (tfd >= 0) close(tfd);
+    mkp("/System");
+    mkp("/System/Library");
+    mkp("/System/Library/AssetsV2");
+    std::string asset = std::string(dir) + "/System/Library/AssetsV2/a.plist";
+    int afd = open(asset.c_str(), O_CREAT | O_RDWR, 0644);
+    if (afd >= 0) close(afd);
+    mkp("/System/Volumes");
+    mkp("/System/Volumes/Data");
+    mkp("/System/Volumes/Data/usr");
+    mkp("/System/Volumes/Data/System");
+    mkp("/System/Volumes/Data/System/Library");
+    std::string alias_local = std::string(dir) + "/System/Volumes/Data/usr/local";
+    std::string alias_assets = std::string(dir) + "/System/Volumes/Data/System/Library/AssetsV2";
+    check(symlink("/usr/local", alias_local.c_str()) == 0 &&
+              symlink("/System/Library/AssetsV2", alias_assets.c_str()) == 0,
+          "create Data-volume firmlink aliases");
+    char hp1[path::kMax] = {}, hp2[path::kMax] = {};
+    struct stat st_orig1{}, st_alias1{}, st_orig2{}, st_alias2{};
+    check(path::resolve("/System/Volumes/Data/usr/local/bin/tool", true, hp1) == 0 &&
+              stat(tool.c_str(), &st_orig1) == 0 && stat(hp1, &st_alias1) == 0 &&
+              st_orig1.st_ino == st_alias1.st_ino && st_orig1.st_dev == st_alias1.st_dev,
+          "physical /System/Volumes/Data/usr/local/bin/tool resolves to original inode");
+    check(path::resolve("/System/Volumes/Data/System/Library/AssetsV2/a.plist", true, hp2) == 0 &&
+              stat(asset.c_str(), &st_orig2) == 0 && stat(hp2, &st_alias2) == 0 &&
+              st_orig2.st_ino == st_alias2.st_ino && st_orig2.st_dev == st_alias2.st_dev,
+          "physical /System/Volumes/Data/System/Library/AssetsV2/a.plist resolves to original inode");
+    unlink(alias_local.c_str());
+    unlink(alias_assets.c_str());
+    rmdir((std::string(dir) + "/System/Volumes/Data/System/Library").c_str());
+    rmdir((std::string(dir) + "/System/Volumes/Data/System").c_str());
+    rmdir((std::string(dir) + "/System/Volumes/Data/usr").c_str());
+    rmdir((std::string(dir) + "/System/Volumes/Data").c_str());
+    rmdir((std::string(dir) + "/System/Volumes").c_str());
+    unlink(asset.c_str());
+    rmdir((std::string(dir) + "/System/Library/AssetsV2").c_str());
+    rmdir((std::string(dir) + "/System/Library").c_str());
+    rmdir((std::string(dir) + "/System").c_str());
+    unlink(tool.c_str());
+    rmdir((std::string(dir) + "/usr/local/bin").c_str());
+    rmdir((std::string(dir) + "/usr/local").c_str());
+    rmdir((std::string(dir) + "/usr").c_str());
   }
 
   unlink(reg);

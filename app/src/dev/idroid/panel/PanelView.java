@@ -200,6 +200,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int layoutWidth, layoutHeight;  // guarded by lock
     private boolean surfaceCleared;    // guarded by lock
     private int settleFrames;          // guarded by lock; frames a resized surface is still redrawn on
+    private boolean settleRetried;     // guarded by lock; one retry if the last clear failed
     private boolean trackpadDrawn;     // guarded by lock
     private volatile boolean panelOn = true;
     private BootStats stats;
@@ -775,6 +776,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         if (!hasExternal) {
             DisplayLink.surface(this, holder.getSurface());
+            color.setGpuBaked(DisplayLink.bakedColor(this));
             color.target(this);
             syncCursorLayer();
             placeLayer();
@@ -793,6 +795,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             surfaceWidth = width;
             surfaceHeight = height;
             settleFrames = hasExternal ? 0 : SETTLE_FRAMES;
+            settleRetried = false;
             if (hasExternal) trackpadDrawn = false;
         }
         if (!hasExternal) {
@@ -818,6 +821,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             more = --settleFrames > 0;
         }
         draw();
+        // An idle GPU panel has no more canvas draws coming. If the last lock
+        // or post failed, or the canvas still had the old size, give the new
+        // surface one more frame. Never spin on an unavailable surface.
+        if (!more) {
+            synchronized (lock) {
+                if (!settleRetried && surfaceReady && externalHolder == null && !watch && !mac
+                        && !surfaceCleared && frame == null && !failed && splashStart == 0) {
+                    settleRetried = true;
+                    settleFrames = 1;
+                    more = true;
+                }
+            }
+        }
         if (more) postOnAnimation(settle);
     }
 
@@ -889,6 +905,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             if (targetChanged) {
                 DisplayLink.surface(this, activeView, activeSurface);
+                color.setGpuBaked(activeSurface != null ? DisplayLink.bakedColor(this) : null);
                 color.target(activeSurface != null ? activeView : null);
                 if (activeSurface != null) syncCursorLayer();
             }
@@ -1655,8 +1672,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         layoutScreen(w, h);
     }
 
+    /** Syncs SurfaceFlinger colour transform with the GPU layer's baked display colour matrix. */
+    void syncColorTransform() {
+        color.setGpuBaked(DisplayLink.bakedColor(this));
+    }
+
+    /** Commits a GPU buffer/visibility transaction atomically with any parent colour transform change. */
+    boolean applyWithColor(float[] baked, long nativeCtx) {
+        return color.applyGpuBakedAtomic(baked, tx -> DisplayLink.commitNativeTx(nativeCtx, tx));
+    }
+
     /** Clears the CPU fallback bitmap and its staging buffer once the GPU layer has completed on screen. */
     void onLayerShown() {
+        syncColorTransform();
         if (!DisplayLink.onScreen(this)) return;
         boolean hadFrame;
         synchronized (lock) {

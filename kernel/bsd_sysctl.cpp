@@ -16,6 +16,7 @@
 #include <ctime>
 #include <vector>
 
+#include "amfi.h"
 #include "bluetooth.h"
 #include "cellular.h"
 #include "commpage.h"
@@ -203,7 +204,7 @@ const Entry kEntries[] = {
     {"kern.exclaves_relaxed_requirements", {0}, [] { return i32(1); }},
     {"kern.initproc_spawned", {0}, [] { return i32(1); }},
     {"kern.minimalboot", {0}, [] { return i32(0); }},
-    {"kern.bootargs", {0}, [] { return str(""); }},
+    {"kern.bootargs", {0}, [] { return str(identity::get().boot_args); }},
     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
     {"kern.dyld_flags", {0}, [] { return i64(0); }},
     {"hw.osenvironment", {0}, [] { return str(""); }},
@@ -232,7 +233,7 @@ const Entry kEntries[] = {
     {"hw.logicalcpu", {0}, [] { return i32(ncpu()); }},
     {"hw.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
-    {"hw.cpusubtype", {0}, [] { return i32(2); }},
+    {"hw.cpusubtype", {0}, [] { return i32(static_cast<int32_t>(identity::get().cpu_subtype)); }},
     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
     {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(loader::is_macos() ? 0x1b588bb3u : 0xda33d83du)); }},
     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
@@ -286,9 +287,14 @@ const Entry kEntries[] = {
     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
     {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
+    {"machdep.cpu.features", {0}, [] { return str(""); }},
+    {"machdep.cpu.leaf7_features", {0}, [] { return str(""); }},
     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
+    {"security.codesigning.monitor", {0}, [] { return i32(amfi::boot_monitor(identity::ios()).type); }},
+    {"security.codesigning.config", {0}, [] { return i32(amfi::boot_monitor(identity::ios()).config); }},
+    {"security.codesigning.security_boot_mode_complete", {0}, [] { return i32(amfi::boot_mode_complete() ? 1 : 0); }},
     // The package tree survives turning the package manager off. Only the boot option authorizes its service.
     {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},
     {"kern.idroid.tweaks", {0}, [] { return i32(proc::g_tweaks_enabled && !proc::safe_mode_active()); }},
@@ -307,6 +313,33 @@ const Entry* by_name(const char* n, size_t len) {
   for (const auto& e : kEntries)
     if (strlen(e.name) == len && memcmp(e.name, n, len) == 0)
       return entry_visible(e) ? &e : nullptr;
+  return nullptr;
+}
+
+// The names of variables that take an argument after their OID (a pid, a user, ...), which
+// sysctl answers by number: they have no value of their own for kEntries. A caller looks the
+// name up once and appends the argument, as Go's unix.SysctlKinfoProc("kern.proc.pid", pid)
+// does. The names and numbers are those a Mac's sysctlnametomib gives (tests/abi/procnames.c).
+struct ArgName {
+  const char* name;
+  int oid[3];
+  unsigned count;
+};
+constexpr ArgName kArgNames[] = {
+    {"kern.proc", {1, 14}, 2},
+    {"kern.proc.all", {1, 14, 0}, 3},
+    {"kern.proc.pid", {1, 14, 1}, 3},
+    {"kern.proc.pgrp", {1, 14, 2}, 3},
+    {"kern.proc.tty", {1, 14, 4}, 3},
+    {"kern.proc.uid", {1, 14, 5}, 3},
+    {"kern.proc.ruid", {1, 14, 6}, 3},
+    {"kern.proc.lcid", {1, 14, 7}, 3},
+    {"kern.procargs2", {1, 49}, 2},
+};
+
+const ArgName* arg_name(const char* n, size_t len) {
+  for (const auto& e : kArgNames)
+    if (strlen(e.name) == len && memcmp(e.name, n, len) == 0) return &e;
   return nullptr;
 }
 
@@ -383,12 +416,47 @@ constexpr int kDynBase = 0x2000;  // OIDs {kDynBase + index} for these
 constexpr char kIfCountName[] = "net.link.generic.system.ifcount";
 constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
 constexpr int kLocationDemandOid = 0x1ff7;  // net.idroid.location.demand (bypassing g_dyn)
+constexpr int kCellularOid = 0x1ff8;      // net.idroid.cellular (bypassing g_dyn)
 constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
 constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
 constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
 constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
+constexpr char kCellularName[] = "net.idroid.cellular";
 constexpr char kProcCpuTypeName[] = "sysctl.proc_cputype";
 constexpr char kResolve4Name[] = "net.idroid.resolve4";
+constexpr char kGradeCpuTypeName[] = "kern.grade_cputype";
+constexpr int kGradeCpuType = 0x1ffc;  // its OID (sysctl.name2oid), as libc's sysctlbyname asks
+
+// kern.grade_cputype: newp is a {cpu_type_t, cpu_subtype_t} pair, oldp an int, the grade the
+// kernel would give a Mach-O of that architecture when it picks a slice to exec (0: it does not
+// run here; the higher, the better). libdyld asks it for each slice of /usr/lib/dyld to know the
+// architectures a process can be launched as, and installd from those which apps are
+// compatible: without an answer an arm64e_x1 firmware (an iPhone Duo's) has nothing runnable.
+// Answered there only: the other firmwares ran without it, as they are.
+bool grades_cputype() { return identity::get().cpu_subtype == 12; }
+
+Sys grade_cputype(uint64_t oldp, uint64_t oldlenp, uint64_t newp, uint64_t newlen) {
+  if (!newp || newlen < sizeof(int32_t) * 2) return Sys::fail(d::EINVAL_);
+  int32_t pair[2];
+  if (!copy_in(pair, newp, sizeof pair)) return Sys::fail(d::EFAULT_);
+  const uint32_t subtype = static_cast<uint32_t>(pair[1]) & 0x00ffffffu;  // less CPU_SUBTYPE_MASK
+  int32_t grade = 0;
+  if (pair[0] == 0x0100000C) {  // CPU_TYPE_ARM64
+    if (subtype == 0 || subtype == 1) grade = 1;      // arm64, arm64v8
+    else if (subtype == 2) grade = 2;                 // arm64e
+    else if (subtype == 12) grade = 3;                // arm64e_x1
+  }
+  if (!oldlenp) return oldp ? Sys::fail(d::EFAULT_) : Sys::ok();
+  uint64_t cap = 0;
+  if (!copy_in(&cap, oldlenp, sizeof cap)) return Sys::fail(d::EFAULT_);
+  if (oldp) {
+    if (cap < sizeof grade) return Sys::fail(d::ENOMEM_);
+    if (!copy_out(oldp, &grade, sizeof grade)) return Sys::fail(d::EFAULT_);
+  }
+  const uint64_t l = sizeof grade;
+  if (!copy_out(oldlenp, &l, sizeof l)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
 
 Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t newp) {
   if (newp) return Sys::fail(d::EPERM_);
@@ -403,6 +471,20 @@ constexpr int kDns4Oid = 0x1ffa;  // net.idroid.dns4 (bypassing g_dyn)
 constexpr char kDns4Name[] = "net.idroid.dns4";
 constexpr char kMotionName[] = "net.idroid.motion";
 constexpr int kMotionOid = 0x1ffb;
+
+// The OIDs answered here before g_dyn: each its own, or the first in sysctl()'s order answers the
+// others' too (net.idroid.dns4's took kern.grade_cputype's, and apps on an arm64e_x1 firmware all
+// "needed to be updated").
+constexpr bool distinct_oids() {
+  constexpr int oids[] = {kCellularOid, kLocationDemandOid, kLocationWaitOid, kLocationOid,
+                          kResolve4Oid, kProcCpuType,       kGradeCpuType,    kDns4Oid,
+                          kMotionOid};
+  for (size_t i = 0; i < sizeof(oids) / sizeof(oids[0]); ++i)
+    for (size_t j = i + 1; j < sizeof(oids) / sizeof(oids[0]); ++j)
+      if (oids[i] == oids[j]) return false;
+  return true;
+}
+static_assert(distinct_oids(), "two of iDroid's sysctl OIDs are the same");
 
 // One foreground sample, shared by the motion and heading callbacks in the app.
 Sys motion_value(const uint64_t* a) {
@@ -430,9 +512,6 @@ Sys motion_value(const uint64_t* a) {
   if (!ok) return Sys::fail(d::EAGAIN_);
   return copy_out(a[2], sample, sizeof sample) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
-
-constexpr char kCellularName[] = "net.idroid.cellular";
-constexpr int kCellularOid = 0x1ff8;
 
 // net.idroid.cellular: the phone's SIM cards (kernel/cellular.h) for guest/cellular, on an
 // iPhone and for root only. The new value is the number of the report the caller has (u32,
@@ -831,6 +910,9 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     if (nl == sizeof(kProcCpuTypeName) - 1 && !memcmp(nm, kProcCpuTypeName, nl)) {
       return reply_oid(&kProcCpuType, sizeof kProcCpuType);
     }
+    if (grades_cputype() && nl == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, nl)) {
+      return reply_oid(&kGradeCpuType, sizeof kGradeCpuType);
+    }
     if (nl == sizeof(kIfCountName) - 1 && !memcmp(nm, kIfCountName, nl)) {
       return reply_oid(kIfCountOid, sizeof kIfCountOid);
     }
@@ -858,6 +940,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
       int oid = kLocationDemandOid;
       return reply_oid(&oid, sizeof oid);
     }
+    if (const ArgName* v = arg_name(nm, nl)) return reply_oid(v->oid, v->count * sizeof(int));
     const Entry* e = by_name(nm, nl);
     ILOG(kTrap, "  name2oid %.*s", static_cast<int>(nl), nm);
     if (!e && nl < sizeof g_dyn[0].name) {
@@ -890,6 +973,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
     return oid_meta(name[1], name + 2, n - 2, a[2], a[3]);
   if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);
   if (n == 1 && name[0] == kDns4Oid) return dns4(a);
+  if (n == 1 && name[0] == kGradeCpuType && grades_cputype()) return grade_cputype(a[2], a[3], a[4], a[5]);
   if ((n == 1 || n == 2) && name[0] == kProcCpuType)
     return read_proc_cputype(n == 2 ? name[1] : proc::self_pid(), a[2], a[3], a[4]);
   if (n == 1 && name[0] == kMotionOid) return motion_value(a);
@@ -956,6 +1040,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
     return location_value(a, true, c.th);
   if (a[1] == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, a[1]))
     return location_demand(a);
+  if (grades_cputype() && a[1] == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, a[1]))
+    return grade_cputype(a[2], a[3], a[4], a[5]);
   const Entry* e = by_name(nm, a[1]);
   if (!e) {
     Dyn* dv = dyn_find(nm, a[1]);

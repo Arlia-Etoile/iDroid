@@ -606,6 +606,43 @@ public final class PackageBootstrapTest {
                     + "Status: install ok installed\n"),
                     "non-installed Status preserved and stanza ends at blank line: " + deinstOut);
 
+            // 8. When hard links are denied (e.g. Android SELinux EACCES), the copy fallback must
+            //    preserve the target file's permissions instead of forcing 0755 on mode-0 hardlinks.
+            Path denyLinkRoot = Files.createDirectory(tmp.resolve("deny-link-root"));
+            ByteArrayOutputStream denyLinkTar = new ByteArrayOutputStream();
+            writeTarEntry(denyLinkTar, "data/plain.txt", 0644, (byte) '0', null,
+                    "hello".getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(denyLinkTar, "data/private.key", 0600, (byte) '0', null,
+                    "secret".getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(denyLinkTar, "bin/tool", 0755, (byte) '0', null,
+                    "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(denyLinkTar, "data/plain-link.txt", 0, (byte) '1', "data/plain.txt", null);
+            writeTarEntry(denyLinkTar, "data/private-link.key", 0, (byte) '1', "data/private.key", null);
+            writeTarEntry(denyLinkTar, "bin/tool-link", 0, (byte) '1', "bin/tool", null);
+            writeTarEntry(denyLinkTar, "data/placeholder-link.key", 0777, (byte) '1', "data/private.key", null);
+            denyLinkTar.write(new byte[1024]);
+            Map<String, Integer> linkModes = new HashMap<>();
+            PackageBootstrap.extractTar(new ByteArrayInputStream(denyLinkTar.toByteArray()),
+                    denyLinkRoot.toFile(),
+                    (file, mode, dir) -> {
+                        if (!dir) {
+                            String rel = denyLinkRoot.relativize(file.toPath()).toString().replaceFirst("\\.new$", "");
+                            linkModes.put(rel, mode);
+                        }
+                        PackageBootstrap.setPosixMode(file, mode, dir);
+                    },
+                    (lnk, target) -> {
+                        throw new java.nio.file.AccessDeniedException(lnk.toString(), target.toString(), "denied");
+                    });
+            check(Integer.valueOf(0644).equals(linkModes.get("data/plain-link.txt")),
+                    "mode-0 hardlink fallback preserves 0644: " + linkModes);
+            check(Integer.valueOf(0600).equals(linkModes.get("data/private-link.key")),
+                    "mode-0 hardlink fallback preserves 0600: " + linkModes);
+            check(Integer.valueOf(0755).equals(linkModes.get("bin/tool-link")),
+                    "mode-0 hardlink fallback preserves 0755: " + linkModes);
+            check(Integer.valueOf(0600).equals(linkModes.get("data/placeholder-link.key")),
+                    "placeholder-mode hardlink fallback matches target 0600: " + linkModes);
+
         } finally {
             deleteTree(tmp);
         }

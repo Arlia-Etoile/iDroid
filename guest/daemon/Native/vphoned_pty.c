@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vphoned_session.h"
 
+#include "../../installer/pkg_spawn.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -285,16 +287,13 @@ int vp_spawn_collect_lines(const char *path, const char *const *argv, const char
     vp_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO);
     vp_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
     vp_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
-    posix_spawnattr_t attributes;
-    vp_spawnattr_init(&attributes);
+
     // Only the three descriptors above reach the child: vphoned holds the
     // VSOCK listener and every client connection.
-    vp_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
-
     pid_t child = -1;
-    int failure = vp_spawn(&child, path, &actions, &attributes, (char *const *)argv, environ);
+    int failure = pkgSpawn(&child, path, &actions, POSIX_SPAWN_CLOEXEC_DEFAULT,
+                           (char *const *)argv, environ);
     vp_spawn_file_actions_destroy(&actions);
-    vp_spawnattr_destroy(&attributes);
     close(in[0]);
     close(out[1]);
     close(err[1]);
@@ -452,15 +451,12 @@ char *vp_session_evaluate(const char *source, double timeout, int *status) {
     // The session keeps vphoned's stderr: a crash report from a script belongs
     // in the guest log, and its stdout carries nothing but the reply.
     vp_spawn_file_actions_adddup2(&actions, STDERR_FILENO, STDERR_FILENO);
-    posix_spawnattr_t attributes;
-    vp_spawnattr_init(&attributes);
-    vp_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
 
     char *arguments[] = {executable, "--session", "eval", NULL};
     pid_t child = -1;
-    int failure = vp_spawn(&child, executable, &actions, &attributes, arguments, environ);
+    int failure = pkgSpawn(&child, executable, &actions, POSIX_SPAWN_CLOEXEC_DEFAULT,
+                           arguments, environ);
     vp_spawn_file_actions_destroy(&actions);
-    vp_spawnattr_destroy(&attributes);
     close(in[0]);
     close(out[1]);
     if (failure != 0) {

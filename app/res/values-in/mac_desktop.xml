@@ -10,8 +10,8 @@
     <string name="mac_shortcut_full_screen">Layar Penuh</string>
     <string name="mac_unicode_input">Ketik dengan metode input Android. Mac akan sementara memakai Unicode Hex Input.</string>
     <string name="mac_unicode_unavailable">Input Unicode tidak tersedia. Masuk ke Mac lalu coba lagi.</string>
-    <string name="mac_unicode_modifier">Tidak ada yang dikirim. Lepaskan tombol pengubah sebelum memasukkan teks.</string>
-    <string name="mac_unicode_unsupported">Tidak ada yang dikirim. Teks ini berisi karakter yang tidak didukung. Gunakan Papan klip untuk menyalinnya ke Mac.</string>
+    <string name="mac_unicode_modifier">Teks tidak terkirim. Lepaskan tombol modifier sebelum mengetik.</string>
+    <string name="mac_unicode_unsupported">Teks tidak terkirim karena berisi karakter yang tidak didukung. Gunakan Papan klip untuk menyalinnya ke Mac.</string>
     <string name="mac_unicode_retry">Teks tidak terkirim. Tunggu pengetikan selesai, lalu coba lagi dengan maksimal 256 karakter sekaligus.</string>
     <string name="mac_desktop_title">Desktop di komputer</string>
     <string name="mac_desktop_summary_off">Gunakan macOS layar penuh di komputer lewat scrcpy atau layar eksternal</string>
@@ -58,7 +58,7 @@
     <string name="mac_desktop_options_heading">Layar &amp; input</string>
     <string name="mac_desktop_enable">Aktifkan Desktop di komputer</string>
     <string name="mac_desktop_enable_on">Menggunakan preferensi resolusi dan input di bawah ini saat macOS dimulai</string>
-    <string name="mac_desktop_enable_off">Nonaktif: menggunakan ukuran layar bawaan atau ukuran layar eksternal</string>
+    <string name="mac_desktop_enable_off">Nonaktif: memakai ukuran layar bawaan atau layar eksternal</string>
     <string name="mac_desktop_resolution">Resolusi &amp; rasio aspek</string>
     <string name="mac_desktop_resolution_auto_detail">Otomatis · menyesuaikan layar target (%1$s)</string>
     <string name="mac_desktop_resolution_custom_detail">Khusus · %1$s</string>
@@ -102,7 +102,7 @@
     <string name="mac_desktop_full_range_color_off">Menggunakan rentang dan matriks warna bawaan encoder</string>
 
     <string name="mac_desktop_swap_alt_cmd">Tukar Alt ↔ Cmd</string>
-    <string name="mac_desktop_swap_alt_cmd_on">Alt berfungsi sebagai Command (⌘) dan Meta/Win berfungsi sebagai Option (⌥), praktis untuk keyboard Windows/Linux</string>
+    <string name="mac_desktop_swap_alt_cmd_on">Alt berfungsi sebagai Command (⌘) dan Meta/Win sebagai Option (⌥), praktis untuk keyboard Windows/Linux</string>
     <string name="mac_desktop_swap_alt_cmd_off">Pemetaan standar: Alt → Option (⌥), Meta/Win/Cmd → Command (⌘)</string>
     <string name="mac_desktop_natural_scroll">Gulir alami</string>
     <string name="mac_desktop_natural_scroll_on">Arah gulir mengikuti gerakan jari pada trackpad</string>
@@ -116,7 +116,7 @@
     <string name="mac_desktop_turn_screen_off">Matikan layar ponsel</string>
     <string name="mac_desktop_turn_screen_off_on">Mematikan layar ponsel selama pencerminan (--turn-screen-off)</string>
     <string name="mac_desktop_turn_screen_off_off">Membiarkan layar ponsel tetap menyala selama pencerminan</string>
-    <string name="mac_desktop_footer">Resolusi dan rasio aspek berlaku saat macOS dimulai atau dimulai ulang.</string>
+    <string name="mac_desktop_footer">Resolusi dan rasio aspek berlaku saat macOS mulai atau dimulai ulang.</string>
 
     <string name="mac_desktop_restart_title">Mulai ulang macOS pada %1$s?</string>
     <string name="mac_desktop_restart_body">macOS saat ini berjalan pada %1$s. Mulai ulang sekarang agar resolusi dan rasio aspek baru berlaku?</string>

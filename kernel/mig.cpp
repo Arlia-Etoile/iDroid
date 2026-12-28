@@ -25,6 +25,7 @@
 #include "vm.h"
 #include "threads.h"
 #include "ipc.h"
+#include "kcdata.h"
 #include "proc.h"
 #include "memobj.h"
 #include "iokit.h"
@@ -613,7 +614,8 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
   switch (flavor) {
     case 1: {  // HOST_BASIC_INFO
       int32_t v[12] = {ncpu(), ncpu(), static_cast<int32_t>(memsize() > 0x80000000ull ? 0x80000000u : memsize()),
-                       0x0100000C, 2, 0, ncpu(), ncpu(), ncpu(), ncpu(), 0, 0};
+                       0x0100000C, static_cast<int32_t>(identity::get().cpu_subtype), 0, ncpu(), ncpu(), ncpu(),
+                       ncpu(), 0, 0};
       uint64_t mm = memsize();
       memcpy(&v[10], &mm, 8);
       uint32_t n = cap < 12 ? cap : 12;
@@ -640,7 +642,7 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
     case 12: {  // HOST_PREFERRED_USER_ARCH
       if (cap < 2) return 0;
       out[0] = 0x0100000C;
-      out[1] = 2;
+      out[1] = static_cast<int32_t>(identity::get().cpu_subtype);
       return 2;
     }
     default: {
@@ -648,6 +650,44 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
       uint32_t n = cap > 64 ? 64 : cap;
       memset(out, 0, n * 4);
       ILOG(kMissing, "host_info flavor %d: zeroes", flavor);
+      return n;
+    }
+  }
+}
+
+// host_statistics[64] flavors other than the VM ones. Their numbers overlap host_info's
+// (host_info.h): 1 and 3 are the load averages and CPU ticks here, basic and scheduling info there.
+// 0: `cap` is too small for the flavor.
+uint32_t host_statistics(int32_t flavor, int32_t* out, uint32_t cap) {
+  switch (flavor) {
+    case 1: {  // HOST_LOAD_INFO: avenrun[3], mach_factor[3], in thousandths (LOAD_SCALE)
+      if (cap < 6) return 0;
+      struct sysinfo si{};
+      sysinfo(&si);
+      const int64_t cpus = ncpu();
+      for (int i = 0; i < 3; ++i) {
+        const int64_t load = static_cast<int64_t>(si.loads[i]) * 1000 >> SI_LOAD_SHIFT;
+        out[i] = static_cast<int32_t>(load);
+        // The CPUs left idle, or each runnable thread's share once there are none.
+        out[3 + i] = static_cast<int32_t>(load <= cpus * 1000 ? cpus * 1000 - load
+                                                             : cpus * 1000 * 1000 / (load + 1000));
+      }
+      return 6;
+    }
+    case 3: {  // HOST_CPU_LOAD_INFO: user, system, idle, nice ticks of all CPUs
+      if (cap < 4) return 0;
+      const int cpus = ncpu();
+      std::vector<uint32_t> ticks(cpus * 4, 0);
+      processor_load(ticks.data(), cpus);
+      uint32_t sum[4] = {};
+      for (int i = 0; i < cpus * 4; ++i) sum[i % 4] += ticks[i];
+      memcpy(out, sum, sizeof sum);
+      return 4;
+    }
+    default: {
+      uint32_t n = cap > 64 ? 64 : cap;
+      memset(out, 0, n * 4);
+      ILOG(kMissing, "host_statistics flavor %d: zeroes", flavor);
       return n;
     }
   }
@@ -748,8 +788,12 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
     }
     case 14:  // TASK_SCHED_INFO (obsolete in XNU osfmk/kern/task.c -> KERN_INVALID_ARGUMENT)
       return 0;
-    case 19:  // TASK_EXTMOD_INFO (16-byte uuid + vm_extmod_statistics_data_t 6 * int64_t = 16 words)
-      return cap < 16 ? 0 : 16;
+    case 19: {  // TASK_EXTMOD_INFO: task_uuid followed by six 64-bit counters
+      proc::ExecImage image;
+      if (cap < 16 || !proc::image_of(pid, nullptr, 0, &image)) return 0;
+      memcpy(out, image.uuid, sizeof image.uuid);
+      return 16;
+    }
     case 15: {  // TASK_AUDIT_TOKEN: auid euid egid ruid rgid pid asid pidversion
       if (cap < 8) return 0;
       proc::Cred cr{};
@@ -993,7 +1037,7 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       if (flavor == 1) {  // PROCESSOR_BASIC_INFO
         words.clear();
         for (int i = 0; i < count; ++i)
-          words.insert(words.end(), {0x0100000c, 2, 1, uint32_t(i), uint32_t(i == 0)});
+          words.insert(words.end(), {0x0100000c, identity::get().cpu_subtype, 1, uint32_t(i), uint32_t(i == 0)});
       } else {  // PROCESSOR_CPU_LOAD_INFO
         words.assign(count * 4, 0);
         processor_load(words.data(), count);
@@ -1025,10 +1069,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
                  (rq.id == gen::MIG_host_statistics_from_user && flavor == 4)) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
-      } else {
+      } else if (rq.id == gen::MIG_host_info) {
         got = host_info(flavor, buf, cnt);
+      } else {
+        got = host_statistics(flavor, buf, cnt);
       }
-      if (!got && rq.id != gen::MIG_host_info && (flavor == 2 || flavor == 4)) {
+      if (!got && rq.id != gen::MIG_host_info && flavor >= 1 && flavor <= 4) {
         n = r.simple(KERN_FAILURE);
         return 0;
       }
@@ -1050,7 +1096,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_host_get_clock_service: {
       uint32_t name = ipc::kClockName, disp = MACH_MSG_TYPE_COPY_SEND;
-      n = r.ports(&name, &disp, 1);
+      int32_t id = arg<int32_t>(rq, 0);
+      if (id == 1 /* CALENDAR_CLOCK */) {
+        name = ipc::calendar_clock_port();
+        disp = MACH_MSG_TYPE_MOVE_SEND;
+      }
+      n = id == 0 || id == 1 ? r.ports(&name, &disp, 1) : r.simple(KERN_INVALID_ARGUMENT);
       return 0;
     }
     case gen::MIG_host_get_special_port_from_user: {
@@ -1850,6 +1901,78 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       n = kr ? r.simple(kr) : r.simple(KERN_SUCCESS, &refs, sizeof refs);
       return 0;
     }
+    case 3225:  // mach_port_kernel_object (32-bit object_addr)
+    case gen::MIG_mach_port_kobject_from_user: {  // 3230 (64-bit object_addr)
+      if (kind != Kobj::kTask || rq.data_size < 4 || static_cast<int>(rq.kobj_data) != ipc::current_task()) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      const uint32_t name = arg<uint32_t>(rq, 0);
+      uint32_t ptype = 0;
+      if (int kr = ipc::port_type(name, &ptype)) {
+        n = r.simple(kr);
+        return 0;
+      }
+      uint64_t kdata = 0;
+      const Kobj ko = ipc::kobject_of(name, &kdata);
+      // XNU osfmk/kern/ipc_kobject.h IKOT_* values.
+      uint32_t ikot = 0;  // IKOT_NONE
+      switch (ko) {
+        case Kobj::kThread: ikot = 1; break;             // IKOT_THREAD_CONTROL
+        case Kobj::kTask: ikot = 2; break;               // IKOT_TASK_CONTROL
+        case Kobj::kHost: ikot = 3; break;               // IKOT_HOST
+        case Kobj::kHostPriv: ikot = 4; break;           // IKOT_HOST_PRIV
+        case Kobj::kClock: ikot = 25; break;             // IKOT_CLOCK
+        case Kobj::kSemaphore: ikot = 27; break;         // IKOT_SEMAPHORE
+        case Kobj::kIoMain:
+        case Kobj::kIoObject:
+        case Kobj::kIoIterator:
+        case Kobj::kIoConnect: ikot = 29; break;         // IKOT_IOKIT_OBJECT
+        case Kobj::kMemEntry: ikot = 32; break;          // IKOT_NAMED_ENTRY
+        case Kobj::kTaskName: ikot = 37; break;          // IKOT_TASK_NAME
+        case Kobj::kVoucher: ikot = 39; break;           // IKOT_VOUCHER
+        case Kobj::kTaskIdentityToken: ikot = 50; break; // IKOT_TASK_ID_TOKEN
+        case Kobj::kKcdata: ikot = 52; break;            // IKOT_KCDATA
+        default: ikot = 0; break;
+      }
+      if (rq.id == 3225) {
+        struct {
+          uint32_t type;
+          uint32_t addr;
+        } out_v{ikot, 0};
+        n = r.simple(KERN_SUCCESS, &out_v, sizeof out_v);
+      } else {
+        struct {
+          uint32_t type;
+          uint64_t addr;
+        } __attribute__((packed)) out_v{ikot, 0};
+        n = r.simple(KERN_SUCCESS, &out_v, sizeof out_v);
+      }
+      return 0;
+    }
+    case gen::MIG_task_map_kcdata_object_64: {
+      if (kind != Kobj::kTask || static_cast<int>(rq.kobj_data) != ipc::current_task() || rq.nports != 1) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint64_t slot = 0;
+      if (ipc::kobject_of(rq.ports[0], &slot) != Kobj::kKcdata) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
+      uint64_t addr = 0, size = 0;
+      int kr = kcdata::map_into_self(slot, &addr, &size);
+      if (kr) {
+        n = r.simple(kr);
+        return 0;
+      }
+      struct {
+        uint64_t addr;
+        uint64_t size;
+      } out_v{addr, size};
+      n = r.simple(KERN_SUCCESS, &out_v, sizeof out_v);
+      return 0;
+    }
     case gen::MIG_mach_port_extract_right: {
       // (name, msgt_name) -> the right, taken from the caller's space as a message would
       // (MOVE_RECEIVE, MAKE_SEND, COPY_SEND, ...) and handed back in the reply.
@@ -1965,7 +2088,15 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_mach_port_get_context_from_user: {
       // (name) -> context (this task's own ports: another task's names are other ports here)
-      if (kind == Kobj::kTask && static_cast<int>(rq.kobj_data) != ipc::current_task()) {
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.data_size != 4) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      if (kind != Kobj::kTask) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (static_cast<int>(rq.kobj_data) != ipc::current_task()) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
       }
@@ -1976,7 +2107,15 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_mach_port_set_context: {
       // (name: u32, context: u64 at offset 4 after NDR); this task's own ports, as above
-      if (kind == Kobj::kTask && static_cast<int>(rq.kobj_data) != ipc::current_task()) {
+      if ((rq.bits & MACH_MSGH_BITS_COMPLEX) || rq.data_size != 12) {
+        n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+        return 0;
+      }
+      if (kind != Kobj::kTask) {
+        n = r.simple(16 /*KERN_INVALID_TASK*/);
+        return 0;
+      }
+      if (static_cast<int>(rq.kobj_data) != ipc::current_task()) {
         n = r.simple(KERN_INVALID_ARGUMENT);
         return 0;
       }
@@ -2008,7 +2147,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     case gen::MIG_clock_get_time: {
       struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
+      // The service's id: 0 SYSTEM_CLOCK (uptime), 1 CALENDAR_CLOCK (time since 1970).
+      clock_gettime(rq.kobj_data == 1 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts);
       uint32_t v[2] = {static_cast<uint32_t>(ts.tv_sec), static_cast<uint32_t>(ts.tv_nsec)};
       n = r.simple(KERN_SUCCESS, v, 8);
       return 0;

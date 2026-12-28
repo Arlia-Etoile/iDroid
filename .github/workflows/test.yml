@@ -135,15 +135,17 @@ jobs:
             # Host Python fixtures also exercise sources that need another job above.
             case "$f" in
               app/jni/display.c|\
+              app/src/dev/idroid/panel/AndroidFolder.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothPairing.java|\
               app/src/dev/idroid/panel/BluetoothInquiry.java|app/src/dev/idroid/panel/BluetoothDiscovery.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothRfcomm.java|\
               app/src/dev/idroid/panel/BluetoothHandoff.java|app/src/dev/idroid/panel/BootWait.java|\
               app/src/dev/idroid/panel/BootStats.java|app/src/dev/idroid/panel/Kernel.java|\
-              app/src/dev/idroid/panel/CarPlay.java|app/src/dev/idroid/panel/CarPlayRoute.java|\
+              app/src/dev/idroid/panel/CameraLink.java|app/src/dev/idroid/panel/CarPlay.java|app/src/dev/idroid/panel/CarPlayRoute.java|\
               app/src/dev/idroid/panel/LocalSocketInput.java|app/src/dev/idroid/panel/LocationLink.java|\
               app/src/dev/idroid/panel/Gpu.java|app/src/dev/idroid/panel/NetworkLink.java|app/src/dev/idroid/panel/PanelView.java|\
               app/src/dev/idroid/panel/WifiLink.java|fw/isa_census.py|gpu/host/*|guest/dns/idroid-dns.c|kernel/*|\
+              app/src/dev/idroid/panel/MainActivity.java|\
               tests/host/queuewaiterstest.cpp|tests/host/surfacewritestest.cpp)
                 host_py=true ;;
             esac
@@ -217,6 +219,7 @@ jobs:
             app/src/dev/idroid/panel/MacDesktop.java tests/android/MacDesktopTest.java \
             app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java \
             app/src/dev/idroid/panel/PenState.java tests/android/PenStateTest.java \
+            app/src/dev/idroid/panel/FolderStream.java tests/android/AndroidFolderStreamTest.java \
             app/src/dev/idroid/panel/MacKeyMap.java tests/android/MacKeyMapTest.java \
             tests/host/MacKeyMapCharTest.java \
             app/src/dev/idroid/panel/ExternalTrackpad.java tests/android/ExternalTrackpadTest.java \
@@ -270,6 +273,7 @@ jobs:
             app/src/dev/idroid/panel/PhantomGuide.java tests/android/PhantomGuideTest.java \
             app/src/dev/idroid/panel/BatteryPrompt.java tests/android/BatteryPromptTest.java \
             app/src/dev/idroid/panel/LockScreen.java tests/android/LockScreenTest.java \
+            app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java
           for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest AudioCatchUpTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      AudioIdlePolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
@@ -283,7 +287,7 @@ jobs:
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
-                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest CellularMappingTest BluetoothSbcTest BluetoothRfcommTest PinTest; do
+                     UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest ColorTransformStateTest CellularMappingTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           # Against small stand-ins for Android's classes, which are kept out of the other tests.

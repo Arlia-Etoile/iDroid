@@ -2,7 +2,9 @@
 
 package dev.idroid.panel;
 
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -31,6 +33,14 @@ final class RichTapWorker implements Thread.UncaughtExceptionHandler {
      */
     void arm() {
         if (worker != null) worker.execute(() -> Thread.currentThread().setUncaughtExceptionHandler(this));
+    }
+
+    /** Waits until the worker has made every call that the player has queued so far. */
+    void drain() throws InterruptedException, ExecutionException {
+        if (worker == null) return;
+        FutureTask<Void> last = new FutureTask<>(() -> { }, null);
+        worker.execute(last);
+        last.get();
     }
 
     /** Whether a call of the player's has thrown on the worker. */

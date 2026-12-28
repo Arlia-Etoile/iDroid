@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="repair_perms">修复权限</string>
+    <string name="repair_perms_detail">当登录卡住或应用无法保存凭据时，恢复钥匙串（Keychain）和 trustd 数据库缺失的归属信息。</string>
+    <string name="repair_perms_confirm_message">将恢复钥匙串（Keychain）和 trustd 数据库文件缺失的客体归属属性，并检查标准系统目录权限。已有的归属设置、应用与数据会保留。修复期间会暂停 iOS，完成后可重新启动。</string>
+    <string name="repair_perms_action">开始修复</string>
+    <string name="repair_perms_running">正在修复权限…</string>
+    <string name="repair_perms_done_updated">权限已修复（共更新 %1$d 项）。</string>
+    <string name="repair_perms_done_updated_skipped">权限已修复（更新 %1$d 项，保留 %2$d 项现有或自定义设置）。</string>
+    <string name="repair_perms_done_skipped">未做更改（已保留 %1$d 项现有或自定义权限设置）。</string>
+    <string name="repair_perms_done_clean">未发现需要自动修复的权限项。</string>
+    <string name="repair_perms_failed">修复权限失败：%1$s</string>
+    <string name="repair_perms_restart">立即重启</string>
+    <string name="repair_perms_later">稍后</string>
+</resources>

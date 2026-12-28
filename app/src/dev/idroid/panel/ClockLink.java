@@ -9,7 +9,7 @@ import java.io.IOException;
 abstract class ClockLink implements Runnable {
     private final File phone, watch;
     volatile boolean stopped;
-    private volatile HostSocket phoneLink, watchLink;
+    private HostSocket phoneLink, watchLink; // guarded by this
 
     ClockLink(Context c, String path) {
         phone = new File(Device.PHONE.home(c), path);
@@ -17,9 +17,15 @@ abstract class ClockLink implements Runnable {
     }
 
     void stop() {
-        stopped = true;
-        close(phoneLink);
-        close(watchLink);
+        HostSocket p, w;
+        synchronized (this) {
+            stopped = true;
+            p = phoneLink;
+            w = watchLink;
+            phoneLink = watchLink = null;
+        }
+        close(p);
+        close(w);
     }
 
     private static void close(HostSocket s) {
@@ -34,13 +40,18 @@ abstract class ClockLink implements Runnable {
 
     private void link() throws IOException, InterruptedException {
         try (HostSocket p = HostSocket.connect(phone); HostSocket w = HostSocket.connect(watch)) {
-            phoneLink = p;
-            watchLink = w;
+            synchronized (this) {
+                if (stopped) return;
+                phoneLink = p;
+                watchLink = w;
+            }
             p.setSoTimeout(3000);
             w.setSoTimeout(3000);
             sync(p, w);
         } finally {
-            phoneLink = watchLink = null;
+            synchronized (this) {
+                phoneLink = watchLink = null;
+            }
         }
     }
 

@@ -48,6 +48,7 @@ struct Host {
   bool completed = false, disconnected = false, timeout = false;
   unsigned waits = 0;
   bool still_runs(uint64_t, uint64_t) { return !completed; }
+  bool finished_alone(uint64_t, uint64_t) { return false; }
   struct Waiters {
     Host* host;
     void wait_until(std::unique_lock<TrackedMutex>& lock, uint64_t, uint64_t,

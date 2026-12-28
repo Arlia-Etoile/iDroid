@@ -390,6 +390,56 @@ static void check_concurrent_fork_sync() {
         "remove concurrent fork sync segments");
 }
 
+static void check_supplementary_group_perms() {
+  g_cred = {1000, 1000, 1000, 3000, 3000, 3000};
+  auto r = sv::get(0x4343, 4096, 01660 /*IPC_CREAT|0660*/);
+  check(!r.err, "create keyed 0660 segment owned by 1000:3000");
+  int id = static_cast<int>(r.v0);
+
+  // Supplementary group matching creator group grants group access (shmget, shmat, IPC_STAT).
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {3000}};
+  check(sv::get(0x4343, 0, 0600).v0 == static_cast<uint64_t>(id),
+        "supplementary group member opens 0660 segment");
+  ShmInfo st{};
+  check(!sv::control(id, 2 /*IPC_STAT*/, reinterpret_cast<uint64_t>(&st)).err,
+        "supplementary group member runs IPC_STAT on 0660 segment");
+  auto rw = sv::attach(id, 0, 0);
+  check(!rw.err && rw.v0 != 0 && !sv::detach(rw.v0).err,
+        "supplementary group member attaches 0660 segment read-write");
+  auto ro = sv::attach(id, 0, 010000 /*SHM_RDONLY*/);
+  check(!ro.err && ro.v0 != 0 && !sv::detach(ro.v0).err,
+        "supplementary group member attaches 0660 segment SHM_RDONLY");
+
+  // IPC_SET moves gid to 4000 while creator group stays 3000: both groups match.
+  g_cred = {1000, 1000, 1000, 3000, 3000, 3000};
+  st.gid = 4000;
+  check(!sv::control(id, 1 /*IPC_SET*/, reinterpret_cast<uint64_t>(&st)).err,
+        "owner moves segment gid to 4000");
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {3000}};
+  check(!sv::control(id, 2, reinterpret_cast<uint64_t>(&st)).err,
+        "supplementary member of creator group 3000 keeps IPC_STAT access");
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {4000}};
+  check(!sv::control(id, 2, reinterpret_cast<uint64_t>(&st)).err,
+        "supplementary member of gid 4000 gains IPC_STAT access");
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {5000}};
+  check(sv::control(id, 2, reinterpret_cast<uint64_t>(&st)).err == d::EACCES_,
+        "unrelated supplementary group 5000 is denied IPC_STAT");
+
+  // Group class denial must not fall through to world bits (mode 0606).
+  g_cred = {1000, 1000, 1000, 3000, 3000, 3000};
+  st.mode = 0606;
+  check(!sv::control(id, 1, reinterpret_cast<uint64_t>(&st)).err, "owner sets mode 0606");
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {4000}};
+  check(sv::control(id, 2, reinterpret_cast<uint64_t>(&st)).err == d::EACCES_,
+        "supplementary group member uses denied group bits on 0606 (no other fallback)");
+  g_cred = {2000, 2000, 2000, 2000, 2000, 2000, false, 1, {5000}};
+  check(!sv::control(id, 2, reinterpret_cast<uint64_t>(&st)).err,
+        "non-member uses allowed other bits on 0606");
+
+  g_cred = {1000, 1000, 1000, 1000, 1000, 1000};
+  check(!sv::control(id, 0, 0).err, "remove supplementary group test segment");
+}
+
 int main() {
   const char* base = getenv("TMPDIR");
   if (!base || !base[0]) base = access("/tmp", W_OK | X_OK) == 0 ? "/tmp" : "/data/local/tmp";
@@ -412,6 +462,7 @@ int main() {
 
   check_private_and_rmid();
   check_keyed_perms_and_errors();
+  check_supplementary_group_perms();
   check_attach_fork_and_deferred_rmid();
   check_umask_independence();
   check_maps_gen_and_pending_opens();

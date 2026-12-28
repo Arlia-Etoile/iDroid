@@ -79,8 +79,10 @@ void test_fallback_never_paces() {
   check(!gate.showing(), "starts in fallback state");
 
   const auto init_start = std::chrono::steady_clock::now();
-  check(!gate.wait_until_showing(kLongWait) && ms_since(init_start) < kImmediateMs,
-        "initial fallback state returns false immediately without pacing");
+  bool still_hidden = true;
+  check(!gate.wait_until_showing(kLongWait, &still_hidden) && !still_hidden &&
+            ms_since(init_start) < kImmediateMs,
+        "initial fallback state returns false immediately without pacing or still_hidden");
 
   gate.set_state(DisplayGate::State::kShowing);
   check(gate.showing(), "set_state(kShowing) marks display showing");
@@ -98,15 +100,17 @@ void test_hidden_wait_sleeps_cadence() {
   check(!gate.showing(), "set_state(kHidden) clears showing");
 
   const auto zero_start = std::chrono::steady_clock::now();
-  check(!gate.wait_until_showing(std::chrono::milliseconds(0)) &&
+  bool zero_hidden = false;
+  check(!gate.wait_until_showing(std::chrono::milliseconds(0), &zero_hidden) && zero_hidden &&
             ms_since(zero_start) < kImmediateMs,
-        "zero timeout returns false immediately while hidden");
+        "zero timeout returns false immediately with still_hidden while hidden");
 
   const auto start = std::chrono::steady_clock::now();
-  const bool showed = gate.wait_until_showing(std::chrono::milliseconds(150));
+  bool timed_out_hidden = false;
+  const bool showed = gate.wait_until_showing(std::chrono::milliseconds(150), &timed_out_hidden);
   const int64_t elapsed = ms_since(start);
-  check(!showed && elapsed >= 120,
-        "hidden wait sleeps for the requested interval while explicitly hidden");
+  check(!showed && timed_out_hidden && elapsed >= 120,
+        "hidden wait sleeps for the requested interval and reports still_hidden");
 }
 
 void test_showing_wakes_immediately() {
@@ -114,11 +118,14 @@ void test_showing_wakes_immediately() {
   gate.set_state(DisplayGate::State::kHidden);
   std::atomic<bool> entered{false};
   std::atomic<bool> showed{false};
+  std::atomic<bool> still_hidden{true};
   std::chrono::steady_clock::time_point woke_at{};
 
   std::thread waiter([&] {
     entered.store(true, std::memory_order_release);
-    showed.store(gate.wait_until_showing(kLongWait), std::memory_order_release);
+    bool h = true;
+    showed.store(gate.wait_until_showing(kLongWait, &h), std::memory_order_release);
+    still_hidden.store(h, std::memory_order_release);
     woke_at = std::chrono::steady_clock::now();
   });
 
@@ -132,9 +139,9 @@ void test_showing_wakes_immediately() {
 
   const int64_t wake_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(woke_at - signal_at).count();
-  check(showed.load(std::memory_order_acquire) && gate.showing() &&
-            wake_ms >= 0 && wake_ms < kImmediateMs,
-        "set_state(kShowing) wakes hidden waiter immediately");
+  check(showed.load(std::memory_order_acquire) && !still_hidden.load(std::memory_order_acquire) &&
+            gate.showing() && wake_ms >= 0 && wake_ms < kImmediateMs,
+        "set_state(kShowing) wakes hidden waiter immediately with still_hidden=false");
 
   const auto fast_start = std::chrono::steady_clock::now();
   check(gate.wait_until_showing(kLongWait) && ms_since(fast_start) < kImmediateMs,
@@ -154,11 +161,14 @@ void test_fallback_wakes_hidden_waiter_immediately() {
   gate.set_state(DisplayGate::State::kHidden);
   std::atomic<bool> entered{false};
   std::atomic<bool> showed{true};
+  std::atomic<bool> still_hidden{true};
   std::chrono::steady_clock::time_point woke_at{};
 
   std::thread waiter([&] {
     entered.store(true, std::memory_order_release);
-    showed.store(gate.wait_until_showing(kLongWait), std::memory_order_release);
+    bool h = true;
+    showed.store(gate.wait_until_showing(kLongWait, &h), std::memory_order_release);
+    still_hidden.store(h, std::memory_order_release);
     woke_at = std::chrono::steady_clock::now();
   });
 
@@ -172,9 +182,9 @@ void test_fallback_wakes_hidden_waiter_immediately() {
 
   const int64_t wake_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(woke_at - fb_at).count();
-  check(!showed.load(std::memory_order_acquire) && !gate.showing() &&
-            wake_ms >= 0 && wake_ms < kImmediateMs,
-        "set_state(kFallback) wakes hidden waiter immediately with false");
+  check(!showed.load(std::memory_order_acquire) && !still_hidden.load(std::memory_order_acquire) &&
+            !gate.showing() && wake_ms >= 0 && wake_ms < kImmediateMs,
+        "set_state(kFallback) wakes hidden waiter immediately with false and still_hidden=false");
 
   const auto after_fb = std::chrono::steady_clock::now();
   check(!gate.wait_until_showing(kLongWait) && ms_since(after_fb) < kImmediateMs,

@@ -100,9 +100,10 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   hostlink::volume_before_fork();
   torch::before_fork();
   hostlink::torch_before_fork();
+  // Closing a file port's descriptor takes wifi's lock under fileport's.
+  fileport::before_fork();
   wifi::before_fork();
   hostlink::wifi_before_fork();
-  fileport::before_fork();
   trap::necp_before_fork();
   // IOSurface attach acquires its local lock before the GPU RAM lock.
   iosurface::before_fork();
@@ -111,9 +112,9 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
     sysv_shm::after_fork(false);
     iosurface::after_fork(false);
     trap::necp_after_fork();
-    fileport::after_fork(false);
     hostlink::wifi_after_fork(false);
     wifi::after_fork(false);
+    fileport::after_fork(false);
     hostlink::torch_after_fork(false);
     torch::after_fork(false);
     hostlink::volume_after_fork(false);
@@ -163,9 +164,9 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
   sysv_shm::after_fork(child == 0);
   iosurface::after_fork(child == 0);
   trap::necp_after_fork();
-  fileport::after_fork(child == 0);
   hostlink::wifi_after_fork(child == 0);
   wifi::after_fork(child == 0);
+  fileport::after_fork(child == 0);
   hostlink::torch_after_fork(child == 0);
   torch::after_fork(child == 0);
   hostlink::volume_after_fork(child == 0);
@@ -224,6 +225,7 @@ struct Proc {
   Cred cred;                      // inherited by spawned children
   uint32_t persona;               // kNoPersona, or the persona it was spawned into (inherited)
   int32_t asid;                   // audit session id (default 100000, inherited)
+  int32_t responsible;            // see responsible_of (inherited; 0: itself)
   bool task_gone;                 // its task (port space) has been destroyed
   bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
   bool sandbox_bypass;            // running executable has container-bypass entitlement (set at exec)
@@ -532,6 +534,13 @@ void claim_reservation_or_exit(int pslot, int32_t pid) {
 void set_comm(Proc& p, const char* full_path) {
   const char* base = strrchr(full_path, '/');
   snprintf(p.comm, sizeof p.comm, "%s", base ? base + 1 : full_path);
+}
+
+// The responsible process a child of this one starts with, as XNU's fork copies
+// p_responsible_pid. launchd answers for none: what it starts answers for itself.
+int32_t responsible_for_child_of(const Proc& parent) {
+  if (parent.pid == 1) return 0;
+  return parent.responsible ? parent.responsible : parent.pid;
 }
 
 Proc* by_pid(int32_t pid) {
@@ -937,7 +946,7 @@ void init_first(int32_t pid) {
   g->next_pid = pid + 1;
   g->pressure.store({80, false});  // until the first pressure sample
   shared_slot("personas", 32 * 1024);
-  shared_slot("audit", 16 * 1024);
+  shared_slot("audit", 32 * 1024);
   shared_slot("loopback", sizeof(shm::Lock));
   shared_slot("ptys", sizeof(uint32_t) * kMaxPtys);
   shared_slot("necp-offers", 72 * 1024);
@@ -1136,8 +1145,22 @@ int task_of_pid(int32_t pid) {
   return p && !p->exited ? p->task : -1;
 }
 
+// Gives the process at `host` the oom_score_adj of what it runs. Raising it needs no privilege, nor
+// does lowering it again as far as what the app was started with; where Android refuses, it stays.
+static void write_oom_score_adj(pid_t host, int score) {
+  if (host <= 0) return;
+  char file[48], value[16];
+  path::format_proc_pid(file, sizeof file, host, "/oom_score_adj");
+  const int fd = open(file, O_WRONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  const int n = snprintf(value, sizeof value, "%d", score);
+  if (n > 0 && static_cast<size_t>(n) < sizeof value)
+    (void)!write(fd, value, static_cast<size_t>(n));
+  close(fd);
+}
+
 void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_cap, int argc,
-                       const char* const* argv) {
+                       const char* const* argv, bool own_responsibility) {
   ExecImage img = {};
   img.host_pid = getpid();
   img.fd = -1;
@@ -1164,6 +1187,7 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
     snprintf(me.path, sizeof me.path, "%s", stored);
     set_comm(me, stored);
     me.image = img;
+    if (own_responsibility) me.responsible = 0;
     // What KERN_PROCARGS2 answers others with (ps, pkill -f): the arguments that fit. With the
     // path, under the one hold, so that no one reads the new path with the old arguments.
     me.argc = 0;
@@ -1175,6 +1199,8 @@ void record_exec_image(const char* gpath, char* canonical_out, size_t canonical_
       me.args_len = static_cast<uint16_t>(me.args_len + n);
       ++me.argc;
     }
+    // Here, for pid_suspend may already hold this process, and sets this under the same lock.
+    write_oom_score_adj(getpid(), oom_score_adj(me.path, me.hold.held));
   }
   if (canonical_out && canonical_cap) snprintf(canonical_out, canonical_cap, "%s", stored);
 }
@@ -1374,9 +1400,11 @@ static void clear_assumed_identity();
 
 // Replaces this process's guest image with `path_in` and enters dyld. When `notify_exec` is
 // true (execve / POSIX_SPAWN_SETEXEC), NOTE_EXEC is published atomically with the new dyld
-// info so observers never see stale pre-exec or cleared state.
+// info so observers never see stale pre-exec or cleared state. own_responsibility: see
+// record_exec_image.
 [[noreturn]] void exec_image_impl(const char* path_in, const char* invoked_path, const char* const* argv_in,
-                                  const char* const* envp_in, bool notify_exec) {
+                                  const char* const* envp_in, bool notify_exec,
+                                  bool own_responsibility = false) {
   // Copy everything that may live in the old image first.
   char path_buf[path::kMax];
   snprintf(path_buf, sizeof path_buf, "%s", path_in);
@@ -1448,7 +1476,7 @@ static void clear_assumed_identity();
 
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
-  record_exec_image(path_buf, resolved, sizeof resolved, argc, argv);
+  record_exec_image(path_buf, resolved, sizeof resolved, argc, argv, own_responsibility);
   launch_boost::end();
   g_frame_thread_sent = false;
   exec_affinity(resolved);
@@ -1677,6 +1705,10 @@ static void clear_assumed_identity();
     _exit(127);
   }
   {
+    shm::Hold h(g->lock);
+    memcpy(self().image.uuid, exe.uuid, sizeof exe.uuid);
+  }
+  {
     // XNU clears per-thread assumed credentials (UT_SETUID / settid) on exec.
     clear_assumed_identity();
     char host_path[path::kMax], canonical_path[path::kMax];
@@ -1744,7 +1776,7 @@ static void clear_assumed_identity();
   // An execve's call does not return to the old image: the thread is in no call.
   th->in_call = nullptr;
   th->call_state = 0;
-  th->suspend_count = 0;
+  th->suspend_count = th->suspend_holds = 0;
   th->stopped = 0;
   guest_signals_on_exec(th);
   // Publish the new thread port key after guest_signals_on_exec, which clears the old image's.
@@ -1864,7 +1896,7 @@ bool ending() { return g_ending.load(std::memory_order_acquire) != 0; }
 void stay_if_ending() {
   const int by = g_ending.load(std::memory_order_acquire);
   if (by == 0 || by == gettid()) return;
-  while (true) pause();  // (until the host ends the process)
+  while (true) shm::wait_for_signal();  // (until the host ends the process)
 }
 
 void note_tweak_culprit(const char* dylib_name, bool from_backtrace) {
@@ -2128,6 +2160,15 @@ bool is_webkit_helper(std::string_view gp) {
          gp.find("com.apple.WebKit.GPU") != std::string_view::npos;
 }
 
+bool is_protected_suspended_app_base(std::string_view base) {
+  static constexpr std::string_view kProtectedApps[] = {
+      "PosterBoard", "InputUI", "Spotlight", "SpringBoard", "Carousel",
+  };
+  for (std::string_view k : kProtectedApps)
+    if (base == k) return true;
+  return false;
+}
+
 }  // namespace
 
 bool is_early_shed_appex(const char* path) {
@@ -2183,6 +2224,21 @@ int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy) {
     return pct < levels.critical_pct ? 2 : -1;
   }
   return -1;
+}
+
+int oom_score_adj(const char* path, bool suspended) {
+  if (!path || !*path || is_protected_daemon(path)) return 0;
+  const std::string_view gp(path);
+  if (is_webkit_helper(gp)) return 200;  // on macOS in an .xpc, not an extension
+  if (gp.find(".appex/") != std::string_view::npos) return 500;
+  if (gp.find(".app/") != std::string_view::npos) {
+    const size_t slash = gp.rfind('/');
+    const std::string_view base = slash == std::string_view::npos ? gp : gp.substr(slash + 1);
+    if (is_protected_suspended_app_base(base)) return 200;
+    if (gp.starts_with("/System/Library/")) return 300;
+    return suspended ? 600 : 200;
+  }
+  return 300;
 }
 
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
@@ -2376,18 +2432,18 @@ uint64_t IdleExitHistory::hash(const char* path) {
   return h ? h : 1;
 }
 
-bool IdleExitHistory::may_reap(const char* path, int64_t clean_at_ns) {
-  if (!path || !*path || clean_at_ns <= 0) return false;
+bool IdleExitHistory::may_reap(const char* path, int64_t back_ns) {
+  if (!path || !*path || back_ns <= 0) return false;
   const uint64_t h = hash(path);
   for (Entry& e : entries_) {
     if (e.hash != h) continue;
     if (e.pinned) return false;
-    // A pre-existing sibling instance of the same binary went clean before the reap and is
+    // A pre-existing sibling instance of the same binary was there before the reap and is
     // not a respawn; allow reaping it without false-pinning the path.
-    if (clean_at_ns <= e.last_reap_ns) return true;
-    // Reappeared and went clean again quickly after reaping: held by an auto-reconnecting
-    // live client. Pin it out of proactive idle-exit to avoid respawn storms.
-    if ((clean_at_ns - e.last_reap_ns) < kFastRespawnNs) {
+    if (back_ns <= e.last_reap_ns) return true;
+    // Reappeared quickly after reaping: held by an auto-reconnecting live client. Pin it
+    // out of proactive idle-exit to avoid respawn storms.
+    if ((back_ns - e.last_reap_ns) < kFastRespawnNs) {
       e.pinned = true;
       return false;
     }
@@ -2417,15 +2473,6 @@ void IdleExitHistory::reaped(const char* path, int64_t now_ns) {
 }
 
 namespace {
-
-bool is_protected_suspended_app_base(std::string_view base) {
-  static constexpr std::string_view kProtectedApps[] = {
-      "PosterBoard", "InputUI", "Spotlight", "SpringBoard", "Carousel",
-  };
-  for (std::string_view k : kProtectedApps)
-    if (base == k) return true;
-  return false;
-}
 
 bool is_helper_app_path(std::string_view gp, std::string_view base) {
   if (!gp.starts_with("/Applications/")) return false;
@@ -2668,6 +2715,7 @@ void shed_under_pressure() {
   // extensions, stale suspended apps, and idle daemons accumulate gigabytes of VmSwap and
   // push core processes (gpu-host, backboardd, SpringBoard) into swap.
   ShedLevels levels = shed_levels(total_kb);
+  const long low_pct = levels.interactive_pct;  // 12%, for a Mac too
   // A Mac shows its interactive extensions in place: System Settings' panes (the open one's
   // loss reads "Extension process exited") and the desktop's wallpaper providers. macOS has no
   // jetsam for them, so they go only with WebKit's helpers, at the severe level.
@@ -2701,7 +2749,7 @@ void shed_under_pressure() {
     int32_t host;
     int tier;
     bool from_swap_policy;
-    int64_t stamp_ns;  // held_since_ns (susp_apps) or clean_at_ns (idle_cands)
+    int64_t stamp_ns;  // held_since_ns (susp_apps), clean_at_ns (idle_cands), tracked_at_ns (swap)
     char path[256];
   };
   static thread_local Victim victims[kMaxProcs];
@@ -2752,7 +2800,7 @@ void shed_under_pressure() {
         victims[n].host = p.host_pid;
         victims[n].tier = tier;
         victims[n].from_swap_policy = from_swap_policy;
-        victims[n].stamp_ns = 0;
+        victims[n].stamp_ns = from_swap_policy ? p.dirty.tracked_at_ns : 0;
         snprintf(victims[n].path, sizeof victims[n].path, "%s", p.path);
         ++n;
       }
@@ -2787,6 +2835,7 @@ void shed_under_pressure() {
   // Keep kills under the swap/background policy strictly bounded by sp.swap_budget,
   // independent of orig_budget reserved for candidates eligible under the original policy.
   static ShedHistory history;
+  static IdleExitHistory idle_history;
   const bool severe = pct < levels.severe_pct;
   int orig_killed = 0;
   int swap_killed = 0;
@@ -2854,6 +2903,13 @@ void shed_under_pressure() {
         if (orig_killed >= orig_budget) continue;
       }
       if (!history.may_shed(victims[i].path, now, severe)) continue;
+      // Swap use can stay high however much is shed. A daemon that came straight back is in use:
+      // spare it, as step 3 does, or it is killed and started again for as long as iOS runs. Not
+      // once memory itself is low: what it holds until it is back may keep the guest above severe.
+      if (victims[i].from_swap_policy && pct >= low_pct &&
+          !idle_history.may_reap(victims[i].path, victims[i].stamp_ns)) {
+        continue;
+      }
       if (!shed_picked(victims[i].pid, victims[i].host, tier, pct, levels, now,
                        victims[i].from_swap_policy && sp.shed_idle_daemons)) {
         continue;
@@ -2866,6 +2922,7 @@ void shed_under_pressure() {
       }
       record_killed(victims[i].pid);
       history.shed(victims[i].path, now);
+      if (victims[i].from_swap_policy) idle_history.reaped(victims[i].path, now);
       logf("ikernel: jetsam: pid %d (%s, host %d) shed at memory level %d (available %ld of %ld kB)%s",
            victims[i].pid, victims[i].path, victims[i].host, memorystatus_level(), avail_kb, total_kb,
            tier == 2 ? ", at work" : "");
@@ -2875,7 +2932,6 @@ void shed_under_pressure() {
   // 3. Proactive XNU-style idle-exit for clean kIdleExit processes (longest-idle first),
   // strictly capped by iep.budget and protected by IdleExitHistory so daemons respawned
   // quickly by live clients are pinned out and never churned in a loop.
-  static IdleExitHistory idle_history;
   if (iep.budget > 0 && nidle > 0) {
     std::sort(idle_cands, idle_cands + nidle, [](const Victim& a, const Victim& b) {
       return a.stamp_ns < b.stamp_ns;
@@ -3402,6 +3458,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   int32_t spawn_jetsam_priority = 0;
   idroid::cred::SpawnPosixCred spawn_pcred;
   bool have_pcred = false;
+  uint32_t persona[4] = {};
+  bool have_persona = false;
   std::vector<uint8_t> fa_actions;
   if (a[2]) {
     if (!trap::copy_in(desc, a[2], sizeof desc)) return trap::Sys::fail(d::EFAULT_);
@@ -3444,6 +3502,16 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
              spawn_pcred.flags, spawn_pcred.uid, spawn_pcred.gid, spawn_pcred.ngroups);
       }
     }
+    if (desc[10] >= 16 && desc[11]) {
+      // _posix_spawn_persona_info: id, flags, uid, gid, ...
+      if (!trap::copy_in(persona, desc[11], sizeof persona)) return trap::Sys::fail(d::EFAULT_);
+      // As on XNU, an exec in place takes none: a process keeps the persona it was spawned with,
+      // and self_persona() reads it without a lock.
+      if (flags & 0x40) return trap::Sys::fail(d::ENOTSUP_);
+      have_persona = true;
+      ILOG(kLoad, "posix_spawn %s: persona id %u flags %#x uid %u gid %u", gpath, persona[0], persona[1],
+           persona[2], persona[3]);
+    }
   }
   bool resolved = false;
   if (!may_fork()) {
@@ -3480,10 +3548,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (int e = validate_exec_image(canonical, effective_cwd[0] ? effective_cwd : nullptr))
     return trap::Sys::fail(e);
 
-  uint32_t persona[4] = {};
-  bool have_persona = false;
   uint64_t spawn_coal[2] = {};
   bool spawn_sandbox = false;
+  bool own_responsibility = false;  // a Quarantine policy extension came with the spawn
   char spawn_container[512] = {};
   if (a[2]) {
     if (desc[8] >= 48 && desc[9]) {
@@ -3492,6 +3559,18 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
       if (!trap::copy_in(ci, desc[9], sizeof ci)) return trap::Sys::fail(d::EFAULT_);
       memcpy(&spawn_coal[0], ci, 8);
       memcpy(&spawn_coal[1], ci + 24, 8);
+    }
+    if (desc[6] >= 8 && desc[7] && identity::mac()) {
+      // The extensions below. What libquarantine's says is not read: a spawn that has one keeps
+      // the child responsible for itself, rather than give it a permission its parent waived.
+      int32_t count = 0;
+      if (!trap::copy_in(&count, desc[7] + 4, 4)) return trap::Sys::fail(d::EFAULT_);
+      for (int32_t i = 0; i < count && 8 + static_cast<uint64_t>(i + 1) * 144ull <= desc[6]; ++i) {
+        char name[128];
+        if (!trap::copy_in(name, desc[7] + 8 + static_cast<uint64_t>(i) * 144ull, sizeof name))
+          return trap::Sys::fail(d::EFAULT_);
+        if (!strncmp(name, "Quarantine", sizeof name)) own_responsibility = true;
+      }
     }
     if (desc[6] >= 8 && desc[7] && !identity::mac()) {
       // _posix_spawn_mac_policy_extensions: {alloc, count, {policy name[128], data, length}...}.
@@ -3543,13 +3622,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
           }
         }
       }
-    }
-    if (desc[10] >= 16 && desc[11]) {
-      // _posix_spawn_persona_info: id, flags, uid, gid, ...
-      if (!trap::copy_in(persona, desc[11], sizeof persona)) return trap::Sys::fail(d::EFAULT_);
-      have_persona = true;
-      ILOG(kLoad, "posix_spawn %s: persona id %u flags %#x uid %u gid %u", gpath, persona[0], persona[1],
-           persona[2], persona[3]);
     }
   }
   struct SpawnPortAction {
@@ -3663,10 +3735,6 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (have_persona) {
-      shm::Hold h(g->lock);
-      adopt_persona(self(), persona);
-    }
     if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
       shm::Hold h(g->lock);
@@ -3709,6 +3777,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     p.cred = self().cred;
     p.persona = self().persona;
     p.asid = self().asid ? self().asid : 100000;
+    p.responsible = own_responsibility ? 0 : responsible_for_child_of(self());
     p.coalition_id[0] = spawn_coal[0] ? spawn_coal[0] : (self().coalition_id[0] ? self().coalition_id[0] : 1);
     p.coalition_id[1] = spawn_coal[1] ? spawn_coal[1] : (self().coalition_id[1] ? self().coalition_id[1] : 2);
     p.start_abstime = commpage::absolute_time();
@@ -3845,8 +3914,9 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   } else {
     stay_if_ending();
     threads::kill_others();
-    trap::reset_sync_after_fork();
+    trap::reset_sync_after_fork(/*exec=*/true);
     gpu::reset_after_fork();
+    iokit::forget_credentials();
     // Collapse any per-thread __pthread_chdir into the process cwd before PSFA_CHDIR runs.
     path::fork_child();
     set_cwd(path::process_cwd());
@@ -4008,7 +4078,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   if (spawn_proc_type) g_proc_type = spawn_proc_type;
   trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
-  exec_image_impl(gpath, gpath, argv, envp, setexec);
+  // (A child's own was set as it was made.)
+  exec_image_impl(gpath, gpath, argv, envp, setexec, setexec && own_responsibility);
 }
 
 // fork(): the child is a copy of this process (the host's fork) with only the calling
@@ -4041,6 +4112,7 @@ trap::Sys fork() {
     p.cred = self().cred;
     p.persona = self().persona;
     p.asid = self().asid ? self().asid : 100000;
+    p.responsible = responsible_for_child_of(self());
     p.coalition_id[0] = self().coalition_id[0] ? self().coalition_id[0] : 1;
     p.coalition_id[1] = self().coalition_id[1] ? self().coalition_id[1] : 2;
     p.start_abstime = commpage::absolute_time();
@@ -4122,7 +4194,7 @@ static void prepare_exec_replace() {
   iosurface::reset_after_fork();
   sysv_shm::reset_after_fork();
   iokit::reset_after_fork();
-  trap::reset_sync_after_fork();
+  trap::reset_sync_after_fork(/*exec=*/true);
   trap::close_exec_pipes();
   trap::necp_reset(trap::NecpReset::Exec);
 }
@@ -4415,13 +4487,18 @@ bool container_of_pid(int32_t pid, char* out, size_t cap) {
   return true;
 }
 
+static uint32_t persona_of(const Proc& p) {
+  if (p.persona == kNoPersona && (identity::watch() || identity::tv())) return kSystemPersona;
+  return p.persona;
+}
+
 uint32_t persona_of_pid(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
-  if (!p) return kNoPersona;
-  if (p->persona == kNoPersona && (identity::watch() || identity::tv())) return kSystemPersona;
-  return p->persona;
+  return p ? persona_of(*p) : kNoPersona;
 }
+
+uint32_t self_persona() { return persona_of(self()); }
 
 int32_t asid() {
   int32_t v = __atomic_load_n(&self().asid, __ATOMIC_RELAXED);
@@ -5276,6 +5353,26 @@ int terminate_process(int32_t gpid) {
   return 0;
 }
 
+// Whether a signal this process causes itself is handed to the host. pid 1 is left alone by a
+// signal it does not catch: its end would be the system's.
+static bool host_takes_own(int dsig) {
+  return self().pid == 1 ? guest_signal_is_caught(dsig) : guest_signal_for_host(dsig);
+}
+
+// Whether kill() of the calling process itself is not handed to the host.
+static bool keep_from_self(int sig, int dsig) {
+  if (sig == SIGKILL || sig == SIGSTOP || sig == SIGCONT) return false;
+  return !host_takes_own(dsig);
+}
+
+void signal_self(int dsig) {
+  const int sig = darwin_signal_to_linux(dsig);
+  if (sig <= 0) return;
+  post_signal(self().pid, dsig);
+  if (host_takes_own(dsig)) ::kill(getpid(), sig);
+  else ILOG(kMissing, "signal %d to itself: not sent", dsig);
+}
+
 // kill(pid, signum, posix)
 trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   int32_t gpid = static_cast<int32_t>(a[0]);
@@ -5314,14 +5411,20 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
         // Posted to every live target of the group, as XNU does (a signal a process ignores
         // still posts its note), whether or not it is delivered below.
         gpids[nposts++] = p.pid;
-        if (p.pid == self().pid && sig != 0 && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-            !guest_signal_is_caught(dsig))
-          continue;
+        if (p.pid == self().pid && dsig != 0 && keep_from_self(sig, dsig)) continue;
         targets[ntargets] = p.host_pid;
         target_gpids[ntargets] = p.pid;
         ++ntargets;
       }
     }
+    // The caller last: a signal that ends it does so as it is sent, and XNU has given the whole
+    // group its signal by then.
+    for (int i = 0; i + 1 < ntargets; ++i)
+      if (target_gpids[i] == self().pid) {
+        std::swap(targets[i], targets[ntargets - 1]);
+        std::swap(target_gpids[i], target_gpids[ntargets - 1]);
+        break;
+      }
     // Post first, so a group that holds only this process still fires its note even when the
     // signal is not delivered to it below (XNU posts an ignored signal's note). A zero signal
     // only probes, so it posts nothing. With nobody to signal, a group that exists answers
@@ -5369,9 +5472,8 @@ trap::Sys kill(trap::Ctx& c, const uint64_t* a) {
   // Posted whether or not it reaches a handler: a masked or ignored signal still fires the
   // EVFILT_SIGNAL watch (XNU posts the note from psignal_internal).
   post_signal(gpid, dsig);
-  if (gpid == self().pid && sig != SIGKILL && sig != SIGSTOP && sig != SIGCONT &&
-      !guest_signal_is_caught(static_cast<int>(a[1]))) {
-    ILOG(kMissing, "kill(self, %d): guest signal has no handler", static_cast<int>(a[1]));
+  if (gpid == self().pid && keep_from_self(sig, dsig)) {
+    ILOG(kMissing, "kill(self, %d): not sent", dsig);
     return trap::Sys::ok();
   }
   if ((sig == SIGKILL ? sigkill_from(gpid, hpid, self().pid) : ::kill(hpid, sig)) != 0)
@@ -5390,6 +5492,42 @@ bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out
   memcpy(out, p->args, n);
   *len = n;
   *argc = n ? p->argc : 0;
+  return true;
+}
+
+// g->lock held.
+static const Proc* responsible_locked(int32_t pid) {
+  const Proc* p = by_pid(pid);
+  const Proc* r = p && p->responsible ? by_pid(p->responsible) : nullptr;
+  return r && !r->exited ? r : p;
+}
+
+int32_t responsible_of(int32_t pid) {
+  shm::Hold h(g->lock);
+  const Proc* r = responsible_locked(pid);
+  return r ? r->pid : 0;
+}
+
+bool set_responsible(int32_t pid, int32_t responsible) {
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  if (!p || p->exited) return false;
+  if (responsible && responsible != pid) {
+    const Proc* r = by_pid(responsible);
+    if (!r || r->exited) return false;
+  }
+  p->responsible = responsible == pid ? 0 : responsible;
+  return true;
+}
+
+bool responsible_process_of(int32_t pid, ResponsibleProcess* out) {
+  shm::Hold h(g->lock);
+  const Proc* r = responsible_locked(pid);
+  if (!r) return false;
+  out->pid = r->pid;
+  out->asid = r->asid ? r->asid : 100000;
+  out->cred = r->cred;
+  snprintf(out->path, sizeof out->path, "%s", r->path);
   return true;
 }
 
@@ -5518,7 +5656,7 @@ int DirtyState::track(uint32_t want, int64_t now_ns) {
   if (!(want & kTracked) && (want & (kIdleExit | kLaunching))) return d::EINVAL_;
   if ((want & kDefer) && (want & kDeferAlways)) return d::EINVAL_;
   if ((want & (kDefer | kDeferAlways)) && !(want & kIdleExit)) return d::EINVAL_;
-  if ((want & kTracked) && !(flags & kTracked)) clean_at_ns = now_ns;
+  if ((want & kTracked) && !(flags & kTracked)) clean_at_ns = tracked_at_ns = now_ns;
   flags |= want;  // cumulative: a later call takes nothing back
   return 0;
 }
@@ -5947,9 +6085,13 @@ trap::Sys pid_suspend_resume(int32_t pid, bool suspend) {
                                  .count();
       p->held_since_ns = now_ns > 0 ? now_ns : 1;
       __atomic_store_n(&p->hold.held, 1, __ATOMIC_RELEASE);
+      const int next = oom_score_adj(p->path, true);
+      if (next != oom_score_adj(p->path, false)) write_oom_score_adj(p->host_pid, next);
       return trap::Sys::ok();
     }
     if (p->hold.held) {
+      const int next = oom_score_adj(p->path, false);
+      if (next != oom_score_adj(p->path, true)) write_oom_score_adj(p->host_pid, next);
       p->held_since_ns = 0;
       __atomic_store_n(&p->hold.held, 0, __ATOMIC_RELEASE);
       shm::wake_all(&p->hold.seq);

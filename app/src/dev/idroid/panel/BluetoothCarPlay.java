@@ -271,7 +271,8 @@ final class BluetoothCarPlay extends BroadcastReceiver {
 
         private boolean isHandoffSpentLocked() {
             return handoffTarget != null && handoffTarget.requested() && !joining()
-                    && CarPlay.route() == null && CarPlay.requestSession() == 0;
+                    && (handoffTarget.requestSpent()
+                        || (CarPlay.route() == null && CarPlay.requestSession() == 0));
         }
 
         boolean isHandoffSpent() {
@@ -486,9 +487,11 @@ final class BluetoothCarPlay extends BroadcastReceiver {
                     if (peer == null || peer.getBondState() != BluetoothDevice.BOND_BONDED) return -1;
                     if (Build.VERSION.SDK_INT >= 37 && peer.getBondStatus(BluetoothDevice.TRANSPORT_BREDR) == null)
                         return -1;
-                    if (joining() || CarPlay.route() != null || CarPlay.requestSession() != 0) {
+                    boolean spent = isHandoffSpentLocked();
+                    if (joining() || (!spent
+                            && (CarPlay.route() != null || CarPlay.requestSession() != 0))) {
                         reattachUntil = now + REATTACH_WINDOW_MS;
-                    } else if (isHandoffSpentLocked() && socket == null && pendingSocket == null) {
+                    } else if (spent && socket == null && pendingSocket == null) {
                         return -1;
                     } else if (now >= reattachUntil) {
                         return -1;

@@ -143,8 +143,12 @@ int set_guest_mode(const char* host_path, int fd, uint32_t mode, bool follow) {
   struct ::stat st;
   int r = fd >= 0 ? fstat(fd, &st) : (follow ? stat(host_path, &st) : lstat(host_path, &st));
   if (r != 0) return err(errno);
-  if (S_ISLNK(st.st_mode)) return 0;  // symlink modes do not matter on Linux
   uint32_t perms = mode & 07777;
+  if (S_ISLNK(st.st_mode)) {
+    if (g_set_symlink_mode)
+      g_set_symlink_mode(st.st_dev, st.st_ino, static_cast<uint16_t>(perms));
+    return 0;
+  }
   uint32_t host_perms = (perms & 0777) | (S_ISDIR(st.st_mode) ? 0700 : 0600);
   r = fd >= 0 ? fchmod(fd, host_perms) : chmod(host_path, host_perms);
   if (r != 0) return err(errno);
@@ -466,8 +470,18 @@ bool is_macos_sealed_guest_path(const char* guest_path) {
   // /usr/local is a firmlink into the Data volume (/usr/share/firmlinks): installers and
   // package managers write there.
   return (pfx("/System", 7) && !pfx("/System/Volumes/Data", 20) &&
-          !pfx("/System/Volumes/Hardware", 24)) ||
-         (pfx("/usr", 4) && !pfx("/usr/local", 10)) || pfx("/bin", 4) || pfx("/sbin", 5);
+          !pfx("/System/Volumes/Hardware", 24) &&
+          !pfx("/System/Library/Caches", 22) &&
+          !pfx("/System/Library/Assets", 22) &&
+          !pfx("/System/Library/PreinstalledAssets", 34) &&
+          !pfx("/System/Library/AssetsV2", 24) &&
+          !pfx("/System/Library/PreinstalledAssetsV2", 36) &&
+          !pfx("/System/Library/CoreServices/CoreTypes.bundle/Contents/Library", 62) &&
+          !pfx("/System/Library/Speech", 22)) ||
+         (pfx("/usr", 4) && !pfx("/usr/local", 10) &&
+          !pfx("/usr/libexec/cups", 17) &&
+          !pfx("/usr/share/snmp", 15)) ||
+         pfx("/bin", 4) || pfx("/sbin", 5);
 }
 
 bool is_macos_sealed_host_path(const char* host_path) {
@@ -501,6 +515,9 @@ void sealed_volume_times(const char* host_path, struct ::stat& st) {
 
 bool (*g_read_only_folders)() = nullptr;
 bool (*g_on_attached_volume)(const char* host_path) = nullptr;
+void (*g_set_symlink_mode)(uint64_t dev, uint64_t ino, uint16_t mode) = nullptr;
+bool (*g_get_symlink_mode)(uint64_t dev, uint64_t ino, uint16_t* mode) = nullptr;
+void (*g_forget_symlink_mode)(uint64_t dev, uint64_t ino) = nullptr;
 
 bool is_read_only_host_path(const char* host_path) {
   return host_path && (is_macos_sealed_host_path(host_path) ||
@@ -833,7 +850,15 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
       st.st_gid = def.gid;
     }
   }
-  if (!need_mode || S_ISLNK(st.st_mode)) return;
+  if (!need_mode) return;
+  if (S_ISLNK(st.st_mode)) {
+    if (g_get_symlink_mode) {
+      uint16_t v = 0;
+      if (g_get_symlink_mode(st.st_dev, st.st_ino, &v))
+        st.st_mode = (st.st_mode & S_IFMT) | (v & 07777);
+    }
+    return;
+  }
   uint16_t v;
   ssize_t n = fd >= 0 ? fgetxattr(fd, kModeAttr, &v, 2)
                       : (follow ? getxattr(host_path, kModeAttr, &v, 2) : lgetxattr(host_path, kModeAttr, &v, 2));

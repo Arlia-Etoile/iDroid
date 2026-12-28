@@ -439,12 +439,45 @@ public final class AvcProtocolTest {
         submit(hstream, 1, hevcSample);
     }
 
+    private static void flexibleInput() throws IOException {
+        byte[] src = {1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16, 17,18,19,20, 21,22,23,24};
+        // Four visible rows in a six-row luma allocation. Chroma ends beyond
+        // the packed 24 bytes, and the codec exposes only part of the buffer.
+        ByteBuffer input = ByteBuffer.allocate(40);
+        input.position(2).limit(34);
+        int offset = input.position();
+        int size = AvcProtocol.flexibleInputSize(input, src.length);
+        ByteBuffer v = input.duplicate();
+        v.position(offset + 6 * 4 + 1);
+        AvcProtocol.copyPlane(src, 4, 4, 2, v, 4, 2);
+        if (size != 32 || input.get(offset + size - 1) != 24)
+            throw new AssertionError("queued range misses last padded chroma sample");
+        ByteBuffer y = ByteBuffer.allocate(22);
+        AvcProtocol.copyPlane(src, 4, 4, 0, y, 6, 1);
+        if (y.get(4) != 0 || y.get(6) != 5 || y.get(21) != 16) throw new AssertionError("Y padding");
+        for (int step : new int[]{1, 2}) {
+            for (int plane = 1; plane <= 2; plane++) {
+                ByteBuffer out = ByteBuffer.allocate(8);
+                out.position(1);
+                AvcProtocol.copyPlane(src, 4, 4, plane, out, 4, step);
+                if (out.get(0) != 0 || out.get(1) != 16 + plane || out.get(1 + step) != 18 + plane
+                        || out.get(5) != 20 + plane || out.get(5 + step) != 22 + plane)
+                    throw new AssertionError("chroma plane " + plane);
+            }
+        }
+        try {
+            AvcProtocol.copyPlane(src, 4, 4, 2, ByteBuffer.allocate(6), 4, 2);
+            throw new AssertionError("short chroma plane");
+        } catch (IOException expected) {}
+    }
+
     public static void main(String[] args) throws IOException {
         // AVC is independent. Main alone cannot guarantee Main 10 before the SPS arrives.
         int[] masks = {0x80, 0x81, 0x80, 0x81, 0x80, 0x81, 0x82, 0x83};
         for (int i = 0; i < masks.length; i++)
             if (AvcProtocol.admission((i & 1) != 0, (i & 2) != 0, (i & 4) != 0) != masks[i])
                 throw new AssertionError("decoder admission " + i);
+        flexibleInput();
         videoRange();
         encoderParameters();
         if (args.length == 1) {

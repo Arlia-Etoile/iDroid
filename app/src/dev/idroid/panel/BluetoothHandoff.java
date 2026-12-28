@@ -41,6 +41,9 @@ final class BluetoothHandoff {
         /** Whether the only network request this target can make was made, even if it failed. */
         default boolean requested() { return false; }
 
+        /** Whether a completed handoff attempt failed or no longer owns the active request. */
+        default boolean requestSpent() { return false; }
+
         /** Cancel a deferred credential-only join without closing the target. */
         default void cancelDeferred() {}
 

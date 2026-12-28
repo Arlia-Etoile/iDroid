@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -25,6 +26,7 @@
 #include "loader.h"
 #include "log.h"
 #include "path.h"
+#include "persona.h"
 #include "mig.h"
 #include "proc.h"
 #include "shm.h"
@@ -81,13 +83,13 @@ struct AuditSession {
   uint64_t flags;
 };
 struct AuditTable {
-  static constexpr int kCapacity = 128;
+  static constexpr int kCapacity = 512;
   shm::Lock changes;  // serialize creation, adoption and new port references
   shm::Lock lock;
   int32_t next_asid;
   AuditSession sessions[kCapacity];
 };
-static_assert(sizeof(AuditTable) <= 16 * 1024);  // preallocated by proc::init_first
+static_assert(sizeof(AuditTable) <= 32 * 1024);  // preallocated by proc::init_first
 std::atomic<AuditTable*> g_audit;
 
 AuditTable* audit_table() {
@@ -131,19 +133,19 @@ AuditSession* audit_alloc_locked(AuditTable* t, int32_t asid) {
 // Caller holds changes. IPC message construction reads the audit table
 // with the IPC lock held, so never query ports under the table lock.
 void audit_make_room(AuditTable* t, int32_t requested) {
-  int32_t ids[AuditTable::kCapacity];
-  int n = 0;
+  std::vector<int32_t> ids;
+  ids.reserve(AuditTable::kCapacity);
   {
     shm::Hold h(t->lock);
     for (const auto& s : t->sessions) {
       if (!s.used || s.asid == requested) return;
-      if (s.asid != 100000) ids[n++] = s.asid;
+      if (s.asid != 100000) ids.push_back(s.asid);
     }
   }
-  for (int i = 0; i < n; ++i) {
-    if (proc::audit_session_in_use(ids[i])) continue;
+  for (int32_t id : ids) {
+    if (proc::audit_session_in_use(id)) continue;
     shm::Hold h(t->lock);
-    if (auto* s = audit_find_locked(t, ids[i])) s->used = false;
+    if (auto* s = audit_find_locked(t, id)) s->used = false;
     return;
   }
 }
@@ -187,7 +189,7 @@ PersonaTable* personas() {
       // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
       persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
                    "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], 1001, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
+      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->n = 2;
       g_personas->next_id = 2;
       // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
@@ -388,6 +390,15 @@ Sys persona_call(Ctx& c, const uint64_t* a) {
 
 }  // namespace
 
+uint32_t received_persona(uint32_t sent) {
+  const uint32_t own = proc::self_persona();
+  if (own == sent) return sent;
+  PersonaTable* t = personas();
+  if (!t) return sent;
+  shm::Hold h(t->lock);
+  return persona_for_receiver(t->info, t->n, own, sent);
+}
+
 int32_t audit_auid_of(int32_t asid) {
   auto* t = audit_table();
   shm::Hold h(t->lock);
@@ -399,6 +410,13 @@ AuditIdentity audit_identity_of_pid(int32_t pid) {
   shm::Hold change(audit_table()->changes);
   int32_t asid = proc::asid_of_pid(pid);
   return {asid, audit_auid_of(asid)};
+}
+
+bool responsible_identity(int32_t pid, proc::ResponsibleProcess* out, int32_t* auid) {
+  shm::Hold change(audit_table()->changes);
+  if (!proc::responsible_process_of(pid, out)) return false;
+  *auid = audit_auid_of(out->asid);
+  return true;
 }
 
 // launchd's exit status after reboot(): the app (Kernel.watchEnd) tells a shut down from a

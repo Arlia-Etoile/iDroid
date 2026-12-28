@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cred.h"
+#include "path.h"
 #include "trap.h"
 
 struct rusage;
@@ -77,6 +78,9 @@ void event_states(EventState* st, int n);
 // while that process has a signal watch. All of them take the process table lock, so none may
 // be called while it is held: post after releasing it.
 void post_signal(int32_t pid, int dsig);
+// A signal the kernel sends the calling process (a finished aio request's): posted, and
+// delivered as kill() of the own process is, so not to a pid 1 that does not catch it.
+void signal_self(int dsig);
 uint32_t signal_posts(int32_t pid, int dsig);
 // signal_posts of every signal number to `pid` in one lock hold (out[0] is 0).
 void signal_posts_all(int32_t pid, uint32_t (&out)[32]);
@@ -89,9 +93,10 @@ uint32_t watch_signal(int32_t dsig);
 // Resolves `guest_path` to its canonical guest path (falling back to `guest_path` if resolution
 // fails), opens and holds the executable for csops, and stores path, comm, and image under the
 // process table lock, with the exec's arguments (argv, argc of them: see exec_of). Writes the
-// stored path to `canonical_out` when non-null.
+// stored path to `canonical_out` when non-null. With own_responsibility the process answers for
+// itself from this image on (responsible_of).
 void record_exec_image(const char* guest_path, char* canonical_out, size_t canonical_cap,
-                       int argc = 0, const char* const* argv = nullptr);
+                       int argc = 0, const char* const* argv = nullptr, bool own_responsibility = false);
 
 // Read the 16-byte _posix_spawnattr prefix, plus process type (+36) and jetsam flags/priority
 // (+64/+68) when present. A zero size ignores attr; absent fields are zero.
@@ -183,6 +188,7 @@ struct DirtyState {
   bool by_self;         // dirty, as the process itself says
   bool by_other;        // and as another one said of it (launchd, shutting down)
   int64_t clean_at_ns;  // when it last went clean, or began to be tracked
+  int64_t tracked_at_ns;  // when it began to be tracked: soon after it started
 
   bool dirty() const { return by_self || by_other; }
   // In the middle of its work, or so shortly after it that more may follow: a daemon goes
@@ -293,6 +299,12 @@ struct MemoryStatus {
 trap::Sys memorystatus_control(uint32_t cmd, int32_t pid, uint32_t flags, uint64_t buffer,
                                uint64_t buffersize);
 trap::Sys getppid();
+// The process that answers for this one (libquarantine's responsible process): the one its
+// parent answers to, or itself where launchd started it or that one is gone. 0: no such process.
+int32_t responsible_of(int32_t pid);
+// Has `responsible` answer for pid from now on (0 or pid: itself). false, and nothing changed:
+// one of the two is no live process.
+bool set_responsible(int32_t pid, int32_t responsible);
 // The canonical guest path of a process's executable (false: no such process).
 bool path_of(int32_t pid, char* out, size_t cap);
 // The executable's path (as path_of) and the arguments of the process's exec (the first
@@ -307,6 +319,7 @@ bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out
 // process can still read it once the path names another file. ino 0: not known (the
 // process has not entered an image yet).
 struct ExecImage {
+  uint8_t uuid[16];
   uint64_t dev, ino, size;
   int64_t mtime_ns;
   int32_t host_pid;
@@ -373,6 +386,12 @@ ShedLevels shed_levels(long total_kb);
 // its work, which goes last and only once memory is critical. Its client would lose the
 // request (akd, a sign-in), and launchd starts it again for the client's next one.
 int shed_tier(const char* path, long pct, const ShedLevels& levels, bool busy = false);
+// The oom_score_adj a guest process runs with, to bias Linux OOM victim selection where the host
+// runs out before jetsam has acted. Scores cannot guarantee a kill order or prevent Android from
+// terminating the entire app cgroup, but left alike the largest process is favored (gpu-host or
+// SpringBoard). 0 (as the app and gpu-host have) for what iOS cannot run without; then the app in
+// use, WebKit's helpers, and persistent system UI hosts; other daemons; extensions; suspended apps.
+int oom_score_adj(const char* path, bool suspended);
 // Maximum processes to shed this tick given host memory and the live count of
 // restartable widget, poster and wallpaper extensions. Zero leaves them alone.
 int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free_kb,
@@ -431,7 +450,9 @@ bool is_reapable_idle_managed_appex(const char* path, const DirtyState& dirty,
 class IdleExitHistory {
  public:
   static constexpr int64_t kFastRespawnNs = 300000000000LL;  // 5 minutes
-  bool may_reap(const char* path, int64_t clean_at_ns);
+  // back_ns: when the process was first seen again, on reaped()'s clock. Idle-exit gives when it
+  // last went idle, a swap shed when it began to be tracked, however long it worked after that.
+  bool may_reap(const char* path, int64_t back_ns);
   void reaped(const char* path, int64_t now_ns);
 
  private:
@@ -646,6 +667,9 @@ extern const char* g_panel_env;
 inline constexpr uint32_t kNoPersona = 0xffffffffu;
 inline constexpr uint32_t kSystemPersona = 99;  // PERSONA_SYSTEM_UID
 uint32_t persona_of_pid(int32_t pid);
+// The calling process's, without the process table's lock: it is set before the process runs
+// and never changes after that (posix_spawn takes no persona with POSIX_SPAWN_SETEXEC).
+uint32_t self_persona();
 // The audit session id (au_asid_t) of this process or another (default 100000).
 int32_t asid();
 void set_asid(int32_t id);
@@ -687,6 +711,14 @@ void issue_container(int32_t pid, const char* path);
 bool consume_container(const char* path);
 // Another process's credentials (false: no such process).
 bool cred_of_pid(int32_t pid, Cred* out);
+// The process responsible_of names and what is said of it, all of one moment: it can end while
+// pid runs on.
+struct ResponsibleProcess {
+  int32_t pid, asid;
+  Cred cred;
+  char path[path::kMax];
+};
+bool responsible_process_of(int32_t pid, ResponsibleProcess* out);
 // The guest process with this host PID, read under one hold of the process table's lock (the
 // LOCAL_PEER* socket options). False: it is no guest process, or one that has been reaped.
 struct PeerIdentity {

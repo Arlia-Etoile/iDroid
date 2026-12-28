@@ -63,8 +63,10 @@ final class BluetoothAttributes<T> {
     private final HashSet<List<UUID>> repeated = new HashSet<>();
     private final Declarations known;
     private final ArrayDeque<byte[]> early = new ArrayDeque<>();
-    private Attribute<T> pending;
-    private boolean write, subscribe;
+    private Attribute<T> pending, longRow;
+    private byte[] longValue;  // the value whose first part the guest has, for its Read Blob requests
+    private int operation, offset;
+    private boolean subscribe;
 
     // 24B156 may skip discovery on reconnect. Never reinterpret a cached
     // value handle as another characteristic if the server changed its table.
@@ -174,16 +176,20 @@ final class BluetoothAttributes<T> {
         if (op == 2) return p.length == 3 && word(p, 1) >= MTU ? new byte[]{3, MTU, 0} : error(op, 0, 4);
         int handle = p.length >= 3 ? word(p, 1) : 0;
         if (op == 4 || op == 6 || op == 8 || op == 16) return discover(p, op, handle);
-        if (op != 10 && op != 18) return error(op, 0, 6);
-        if (p.length < 3 || (op == 10 && p.length != 3)) return error(op, 0, 4);
+        if (op != 10 && op != 12 && op != 18) return error(op, 0, 6);
+        if (p.length < 3 || (op == 10 && p.length != 3) || (op == 12 && p.length != 5)) return error(op, 0, 4);
         if (handle == 0 || handle > rows.size()) return error(op, handle, 1);
         Attribute<T> row = rows.get(handle - 1);
-        write = op == 18;
+        boolean write = op == 18;
+        operation = op;
+        offset = op == 12 ? word(p, 3) : 0;
         if (row.value != null) {
             if (write) return error(op, handle, 3);
             if (known.values.containsKey(handle)) return error(op, handle, 0x12);
-            discovered(row);
-            return buffer(1 + row.value.length).put((byte) 11).put(row.value).array();
+            // The first part holds a whole declaration. A later one alone, or a
+            // refused offset, does not tell the guest what is declared.
+            if (offset == 0) discovered(row);
+            return part(row, row.value);
         }
         int valueHandle = row.configuration ? handle - 1 : handle;
         List<UUID> definition = definitions.get(valueHandle);
@@ -191,14 +197,26 @@ final class BluetoothAttributes<T> {
                 && (repeated.contains(definition) || !definition.equals(known.values.get(valueHandle))))
             return error(op, handle, 0x12);  // Database Out Of Sync
         if (row.configuration) {
-            if (!write) return new byte[]{11, (byte) (row.subscribed ? 1 : 0), 0};
+            if (!write) return part(row, shortId(row.subscribed ? 1 : 0));
             if (p.length != 5 || word(p, 3) > 1) return error(op, handle, 0x13);
             subscribe = p[3] == 1;
         } else if ((row.properties & (write ? WRITE : READ)) == 0) {
             return error(op, handle, write ? 3 : 2);
         }
+        // Android reads the whole value at once: serve every part from that read.
+        if (offset != 0 && row == longRow) return part(row, longValue);
+        longRow = null;
+        longValue = null;
         pending = row;
         return null;
+    }
+
+    // Vol 3, Part F, 3.4.4.4 and 3.4.4.6: at most MTU - 1 bytes. After a full
+    // response the guest asks for the rest, with an empty part at the end.
+    private byte[] part(Attribute<T> row, byte[] value) {
+        if (offset > value.length) return error(operation, row.handle, 7);
+        int length = Math.min(value.length - offset, MTU - 1);
+        return buffer(1 + length).put((byte) (operation + 1)).put(value, offset, length).array();
     }
 
     Attribute<T> pending() { return pending; }
@@ -208,14 +226,18 @@ final class BluetoothAttributes<T> {
         pending = null;
         if (!success) {
             early.clear();
-            return error(write ? 18 : 10, row.handle, 14);
+            return error(operation, row.handle, 14);
         }
-        if (write) {
+        if (operation == 18) {
             if (row.configuration) row.subscribed = subscribe;
             return new byte[]{19};
         }
-        if (value == null || value.length >= MTU) return error(10, row.handle, 13);
-        return buffer(1 + value.length).put((byte) 11).put(value).array();
+        if (value == null) return error(operation, row.handle, 13);
+        if (value.length >= MTU - 1) {
+            longRow = row;
+            longValue = value.clone();
+        }
+        return part(row, value);
     }
 
     byte[] notification(T target, byte[] value) {

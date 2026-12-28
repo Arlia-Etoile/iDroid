@@ -69,7 +69,7 @@ index 9f7f3e0eeb31de64cf8b17a3160c76ff7296ce74..573879e064d886b8f417e06be8103004
      // writes the colour of the fragments its fragment shader demoted where the shader needs the
      // quad (a derivative, an interpolation at an offset) and a neighbour in the quad lives, and a
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index c652032b86aac59f56378922dc61683bd5a38003..ff82738533038a3b3bcb2c6dd9d768790635ba57 100644
+index d5e33c346571296f84d7ac00f78fdb5df3273948..977ac47ce143b7c626448c83db2ac41ba624d789 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1476,6 +1476,9 @@ pub enum DriverBug {

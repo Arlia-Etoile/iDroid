@@ -89,6 +89,7 @@ struct Image {
   Format f;
   Plane pl[2];
   int w, h;
+  uint8_t matrix;  // the one the surface names (iosurface::Props)
   bool yuv() const { return f.kind == Kind::kYuv8 || f.kind == Kind::kYuv10; }
   bool ten() const { return f.kind == Kind::kYuv10; }
 };
@@ -130,7 +131,7 @@ namespace {
 Image image_of(const iosurface::Props& p, const uint8_t* base) {
   Image m{};
   m.f = format_of(p.pixel_format);
-  m.w = int(p.width), m.h = int(p.height);
+  m.w = int(p.width), m.h = int(p.height), m.matrix = p.matrix;
   uint8_t* b = const_cast<uint8_t*>(base);
   if (m.yuv()) {
     for (int i = 0; i < 2; ++i)
@@ -182,12 +183,22 @@ struct Csc {
   int64_t off[3];
 };
 
-// Luma coefficients: BT.709 for high definition, BT.601 below it, as CoreVideo picks for a
-// buffer that carries no matrix.
+// Luma coefficients: those of the matrix the surface names, by its CICP code. As the device's
+// driver has them, 1 and 7 (SMPTE 240M) are BT.709, 9 is BT.2020, and any other is BT.601. For a
+// surface that names none, BT.709 for high definition and BT.601 below it, as CoreVideo picks for
+// a buffer that carries no matrix.
 struct Matrix {
   double kr, kb;
 };
-Matrix matrix_for(const Image& m) { return m.h >= 720 || m.w >= 1280 ? Matrix{.2126, .0722} : Matrix{.299, .114}; }
+Matrix matrix_for(const Image& m) {
+  constexpr Matrix k601{.299, .114}, k709{.2126, .0722}, k2020{.2627, .0593};
+  switch (m.matrix) {
+    case 0: return m.h >= 720 || m.w >= 1280 ? k709 : k601;
+    case 1: case 7: return k709;
+    case 9: return k2020;
+    default: return k601;
+  }
+}
 
 // A Y'CbCr image's levels, as fractions of its largest code (255 or 1023): black and the
 // span of Y', the centre and the span of Cb and Cr. Video range puts black at 16 and white at

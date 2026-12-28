@@ -69,9 +69,11 @@ void release(uint64_t addr, uint64_t len) { munmap(reinterpret_cast<void*>(addr)
 }  // namespace vm
 namespace iosurface {
 std::atomic<uint64_t> unconfirmed{0};
-bool pages_for_gpu(uint32_t id, uint64_t, uint64_t, uint64_t* at, uint64_t* bytes) {
+std::atomic<bool> mock_may_defer{false};
+bool pages_for_gpu(uint32_t id, uint64_t, uint64_t, uint64_t* at, uint64_t* bytes, bool* may_defer) {
   *at = *bytes = 16384;
-  return id == 11;
+  if (may_defer) *may_defer = mock_may_defer.load(std::memory_order_acquire);
+  return id == 11 || id == 12;
 }
 void registration_done(uint32_t id, uint64_t client) {
   if (id == 11) unconfirmed = client;
@@ -156,9 +158,14 @@ struct MockHost {
   std::atomic<bool> open_seen{false};
   std::atomic<bool> advertise_one_way{false};
   std::atomic<bool> advertise_shm_rpc{false};
+  std::atomic<bool> advertise_shm_rpc_watch{false};
+  std::atomic<bool> refuse_shm_rpc_watch{false};
   std::atomic<bool> crash_after_shm_attach{false};
   std::atomic<uint32_t> shm_calls{0};
+  std::atomic<uint32_t> shm_v1_attaches{0};
+  std::atomic<uint32_t> shm_v2_attaches{0};
   std::atomic<bool> registering{false}, complete{false}, drained{false};
+  std::atomic<uint64_t> last_surface_flags{UINT64_MAX};
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> next_seqno{41};
   std::atomic<int> surface_hold_count{1};
@@ -251,6 +258,9 @@ struct MockHost {
             const auto deadline = now_ms() + 3000;
             while (!complete && !stop && now_ms() < deadline) usleep(1000);
             drained = true;
+          } else if (rq.selector == 0x109 && rq.scalars_in == 8 && rq.in[4] == 12) {
+            last_surface_flags.store(rq.in[5], std::memory_order_release);
+            rp.scalars_out = rq.scalars_out;
           }
           break;
         case gpulink::kMethodNoReply:
@@ -276,6 +286,8 @@ struct MockHost {
           uint64_t caps = 0;
           if (advertise_one_way.load(std::memory_order_acquire)) caps |= gpulink::kOpenOneWay;
           if (advertise_shm_rpc.load(std::memory_order_acquire)) caps |= gpulink::kOpenShmRpc;
+          if (advertise_shm_rpc_watch.load(std::memory_order_acquire))
+            caps |= gpulink::kOpenShmRpcWatch;
           if (caps) {
             rp.scalars_out = 1;
             rp.out[0] = caps;
@@ -283,28 +295,42 @@ struct MockHost {
           pass_fd = region_fd;
           break;
         }
-        case gpulink::kAttachShmRpc: {
+        case gpulink::kAttachShmRpc:
+        case gpulink::kAttachShmRpcWatch: {
+          const bool with_watch = (rq.op == gpulink::kAttachShmRpcWatch);
+          if (with_watch && refuse_shm_rpc_watch.load(std::memory_order_acquire)) {
+            rp.result = -1;
+            break;
+          }
+          const size_t map_bytes =
+              with_watch ? sizeof(gpulink::ShmRpcWatch) : sizeof(gpulink::ShmRpc);
           const int rpc_fd = memfd_create("gpulocktest-rpc", MFD_CLOEXEC);
-          if (rpc_fd < 0 || ftruncate(rpc_fd, static_cast<off_t>(sizeof(gpulink::ShmRpc))) != 0) {
+          if (rpc_fd < 0 || ftruncate(rpc_fd, static_cast<off_t>(map_bytes)) != 0) {
             if (rpc_fd >= 0) close(rpc_fd);
             rp.result = -1;
             break;
           }
-          void* mapped = mmap(nullptr, sizeof(gpulink::ShmRpc), PROT_READ | PROT_WRITE, MAP_SHARED, rpc_fd, 0);
+          void* mapped = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, rpc_fd, 0);
           if (mapped == MAP_FAILED) {
             close(rpc_fd);
             rp.result = -1;
             break;
           }
           auto* rpc = static_cast<gpulink::ShmRpc*>(mapped);
-          gpulink::shm_rpc_init(rpc);
+          if (with_watch) {
+            gpulink::shm_rpc_watch_init(static_cast<gpulink::ShmRpcWatch*>(mapped));
+            shm_v2_attaches.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            gpulink::shm_rpc_init(rpc);
+            shm_v1_attaches.fetch_add(1, std::memory_order_relaxed);
+          }
           rp.scalars_out = 1;
-          rp.out[0] = sizeof(gpulink::ShmRpc);
+          rp.out[0] = map_bytes;
           const bool sent = send_reply(fd, rp, nullptr, 0, rpc_fd);
           close(rpc_fd);
           if (sent && crash_after_shm_attach.load(std::memory_order_acquire)) {
             // Simulate abrupt gpu-host crash: close companion socket without setting rpc->closed.
-            munmap(rpc, sizeof(gpulink::ShmRpc));
+            munmap(mapped, map_bytes);
             close(fd);
             return;
           }
@@ -370,7 +396,7 @@ struct MockHost {
             }
           }
           gpulink::shm_rpc_close(rpc);
-          munmap(rpc, sizeof(gpulink::ShmRpc));
+          munmap(mapped, map_bytes);
           close(fd);
           return;
         }
@@ -492,6 +518,31 @@ int main() {
   while (!host.drained && now_ms() - finishing < 2000) usleep(1000);
   check(gpu::surface_client_gone(1) && !gpu::surface_client_gone(2) && !gpu::surface_client_gone(3),
         "only the drained client releases its registration pin");
+
+  // SurfaceBlock defer bit: kernel sets kSurfaceBlockDefer only when cached AND may_defer,
+  // and strips any guest-supplied bit when may_defer is false.
+  check(gpu::open(gpu::kBundleClient) == 0, "open for surface block defer flag checks");
+  {
+    std::vector<uint64_t> out(5);
+    std::vector<uint8_t> bytes;
+    iosurface::mock_may_defer.store(true, std::memory_order_release);
+    const uint64_t cached_in[] = {0x4000, 16384, 16384, 1, 12, 1};
+    check(gpu::method(gpu::kBundleClient, 0x109, cached_in, "", 0, out, bytes) == 0 &&
+              host.last_surface_flags.load(std::memory_order_acquire) ==
+                  (1u | gpulink::kSurfaceBlockDefer),
+          "cached SurfaceBlock with may_defer sets kSurfaceBlockDefer");
+    const uint64_t uncached_in[] = {0x4000, 16384, 16384, 1, 12, 0};
+    check(gpu::method(gpu::kBundleClient, 0x109, uncached_in, "", 0, out, bytes) == 0 &&
+              host.last_surface_flags.load(std::memory_order_acquire) == 0,
+          "uncached SurfaceBlock does not set kSurfaceBlockDefer");
+    iosurface::mock_may_defer.store(false, std::memory_order_release);
+    const uint64_t spoof_in[] = {0x4000, 16384, 16384, 1, 12, 1u | gpulink::kSurfaceBlockDefer};
+    check(gpu::method(gpu::kBundleClient, 0x109, spoof_in, "", 0, out, bytes) == 0 &&
+              host.last_surface_flags.load(std::memory_order_acquire) == 1u,
+          "SurfaceBlock strips guest-supplied kSurfaceBlockDefer when may_defer is false");
+  }
+  gpu::close(gpu::kBundleClient);
+
   gpu::reset_after_fork();  // close cached idle plain connection
   host.stop.store(true, std::memory_order_release);
   host.thread.join();
@@ -624,21 +675,62 @@ int main() {
   gpu::close(gpu::kBundleClient);
   host.advertise_one_way.store(false, std::memory_order_release);
 
-  // Verify shared-memory SPSC RPC ring: upgrade via kAttachShmRpc, struct_out payload,
-  // ring wrap-around past 256 KiB, mixed one-way + sync FIFO, and pooled TakeAnswers drain.
+  // Verify v1-only host compatibility (G7: host advertises kOpenShmRpc without kOpenShmRpcWatch)
+  // AND v2 watch negotiation / fallback to v1.
   host.advertise_one_way.store(true, std::memory_order_release);
   host.advertise_shm_rpc.store(true, std::memory_order_release);
+  host.advertise_shm_rpc_watch.store(false, std::memory_order_release);
+  host.refuse_shm_rpc_watch.store(false, std::memory_order_release);
   host.shm_calls.store(0, std::memory_order_relaxed);
+  host.shm_v1_attaches.store(0, std::memory_order_relaxed);
+  host.shm_v2_attaches.store(0, std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> hold(host.log_lock);
     host.seen.clear();
   }
-  check(gpu::open(gpu::kBundleClient) == 0, "open with kOpenOneWay | kOpenShmRpc host");
+  check(gpu::open(gpu::kBundleClient) == 0, "open with v1-only kOpenOneWay | kOpenShmRpc host");
   {
     std::vector<uint64_t> out5(5, 0);
     std::vector<uint8_t> bytes;
     check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, out5, bytes) == 0 && out5[0] == 7,
-          "shm RPC OpenContext returns context 7");
+          "v1-only host attaches kAttachShmRpc (v1) and returns context 7");
+    check(host.shm_v1_attaches.load() == 1 && host.shm_v2_attaches.load() == 0,
+          "v1-only host uses kAttachShmRpc without attempting kAttachShmRpcWatch");
+  }
+  gpu::close(gpu::kBundleClient);
+
+  // Verify v2 watch host cleanly falls back to v1 if kAttachShmRpcWatch is declined.
+  host.advertise_shm_rpc_watch.store(true, std::memory_order_release);
+  host.refuse_shm_rpc_watch.store(true, std::memory_order_release);
+  host.shm_v1_attaches.store(0, std::memory_order_relaxed);
+  host.shm_v2_attaches.store(0, std::memory_order_relaxed);
+  check(gpu::open(gpu::kBundleClient) == 0, "open with kOpenShmRpcWatch declined host");
+  {
+    std::vector<uint64_t> out5(5, 0);
+    std::vector<uint8_t> bytes;
+    check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, out5, bytes) == 0 && out5[0] == 7 &&
+              host.shm_v1_attaches.load() == 1 && host.shm_v2_attaches.load() == 0,
+          "declined kAttachShmRpcWatch falls back cleanly to v1 kAttachShmRpc");
+  }
+  gpu::close(gpu::kBundleClient);
+  host.refuse_shm_rpc_watch.store(false, std::memory_order_release);
+
+  // Verify v2 shared-memory SPSC RPC ring with watch bitmaps: upgrade via kAttachShmRpcWatch,
+  // struct_out payload, ring wrap-around past 256 KiB, mixed one-way + sync FIFO, and drain.
+  host.shm_calls.store(0, std::memory_order_relaxed);
+  host.shm_v1_attaches.store(0, std::memory_order_relaxed);
+  host.shm_v2_attaches.store(0, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> hold(host.log_lock);
+    host.seen.clear();
+  }
+  check(gpu::open(gpu::kBundleClient) == 0, "open with kOpenOneWay | kOpenShmRpc | kOpenShmRpcWatch host");
+  {
+    std::vector<uint64_t> out5(5, 0);
+    std::vector<uint8_t> bytes;
+    check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, out5, bytes) == 0 && out5[0] == 7 &&
+              host.shm_v2_attaches.load() == 1 && host.shm_v1_attaches.load() == 0,
+          "shm RPC v2 watch OpenContext returns context 7");
     std::vector<uint64_t> none;
     check(gpu::method(gpu::kBundleClient, 0x10b, {}, "", 16, none, bytes) == 0 && bytes.size() == 16 &&
               bytes[0] == 0x5a && bytes[15] == 0x5a,
@@ -691,6 +783,7 @@ int main() {
   host.crash_after_shm_attach.store(false, std::memory_order_release);
   host.advertise_one_way.store(false, std::memory_order_release);
   host.advertise_shm_rpc.store(false, std::memory_order_release);
+  host.advertise_shm_rpc_watch.store(false, std::memory_order_release);
 
   // Exercise ShmRpc ring-full host crash and host disconnect/fallback race between last check and FUTEX_WAIT.
   {

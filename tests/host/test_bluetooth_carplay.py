@@ -241,6 +241,7 @@ STUBS = {
         static volatile Object activeRoute;
         static volatile int pendingSession;
         static volatile boolean requestApproved;
+        static volatile boolean failNextHandoff;
         static int targetCreations;
         static int handoffCalls;
         static int cancels;
@@ -256,13 +257,18 @@ STUBS = {
                     if (used || port < 1 || port > 65535 || CarPlayRoute.ipv4(h) == null) return;
                     used = true;
                     ++handoffCalls;
+                    boolean fail = failNextHandoff;
+                    failNextHandoff = false;
                     new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                        pendingSession = 1;
-                        joined = true;
+                        if (!fail) {
+                            pendingSession = 1;
+                            joined = true;
+                        }
                         requested = true;
                     });
                 }
                 @Override public boolean requested() { return requested; }
+                @Override public boolean requestSpent() { return requested && !joined; }
                 @Override public void cancel() { ++cancels; }
                 @Override public boolean joining() {
                     return joined && requestApproved && (pendingSession != 0 || activeRoute != null);
@@ -275,6 +281,7 @@ STUBS = {
             void handoff(String s, String p, String h, int port);
             default boolean joining() { return false; }
             default boolean requested() { return false; }
+            default boolean requestSpent() { return false; }
             default void cancel() {}
         }
         private final Target target;
@@ -887,6 +894,40 @@ public class BluetoothCarPlaySessionTest {
         Build.VERSION.SDK_INT = 36;
         car.encStatus.keySize = 16;
         reverseKeySession.close();
+
+        // 13. A failed handoff must be marked spent even when an unrelated CarPlay session
+        // and route remain active, and keySize() must not extend reattachUntil for it.
+        CarPlay.pendingSession = 99;
+        CarPlay.activeRoute = new Object();
+        CarPlay.failNextHandoff = true;
+        BluetoothSocket failedSock = new BluetoothSocket(car);
+        PipedOutputStream failedOut = new PipedOutputStream();
+        failedSock.in = new PipedInputStream(failedOut);
+        BluetoothCarPlay.Session failedSession = new BluetoothCarPlay.Session(act, failedSock, 16);
+        failedSession.attachOwner();
+        Handler.drain();
+        int[] failedDisc = {0};
+        failedSession.open(new BluetoothRfcomm.GuestPort() {
+            @Override public void send(byte[] d) {}
+            @Override public void disconnected() { ++failedDisc[0]; }
+        });
+        int callsBefore = CarPlay.handoffCalls;
+        failedOut.write(new byte[]{0x7f});
+        failedOut.flush();
+        for (int i = 0; i < 200 && CarPlay.handoffCalls == callsBefore; ++i) {
+            failedSession.pump();
+            Thread.sleep(2);
+        }
+        Handler.drain();
+        check(failedSession.isHandoffSpent(),
+                "failed handoff must be spent even while an unrelated CarPlay session and route remain active");
+        failedOut.close();
+        for (int i = 0; i < 200 && failedDisc[0] == 0; ++i) { failedSession.pump(); Thread.sleep(2); }
+        check(failedSession.keySize() == -1,
+                "keySize() must return -1 for a spent failed handoff despite an unrelated active route");
+        failedSession.close();
+        CarPlay.pendingSession = 0;
+        CarPlay.activeRoute = null;
 
         System.out.println("BluetoothCarPlaySessionTest: ok");
     }

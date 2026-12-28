@@ -55,7 +55,7 @@ index 8a1c97c74ef145d9e614cca67c29e6fc549b207a..bc5b541b29f09c94f7012bf30d3a7a08
  
  A fragment function whose group operations read, combine or count other lanes has one form: its
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 0a52f226b6443ce5321506ce20eddc2d1191515c..61bff6932d02b18760e383b0f1a3be940af6cc11 100644
+index 1c7db86a63db375490ee4dec8aa28446a75a7619..53097f77788e0543cb637ee3c8e5e065d636bbeb 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -872,11 +872,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
@@ -100,7 +100,7 @@ index 0a52f226b6443ce5321506ce20eddc2d1191515c..61bff6932d02b18760e383b0f1a3be94
          .chain(MIN_LOD_CLAMPS)
          .chain(FILL_MODES)
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 6488994a572874e3dfd19017052140ff9074f56d..81739656c356fe419d83a5cc16a779bc4b218465 100644
+index a5d1e33511c840b4233607d0093339ea8f0168a5..cb0e4973906127fd5a1626fd7bdaf8814c3d3c00 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -10,8 +10,8 @@ use crate::floor::{

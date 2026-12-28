@@ -27,11 +27,23 @@ static char g_dir[256];
 const char* shm_dir() { return g_dir; }
 }  // namespace path
 namespace vm {
+// As in the kernel, a released range is reserved still, and a later allocation gets it: here the next
+// of its length. (Both are called with the mappings' lock, or by a process's only thread.)
+std::vector<std::pair<uint64_t, uint64_t>> g_released;
 uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
+  for (size_t i = g_released.size(); i-- > 0;)
+    if (g_released[i].second == len) {
+      const uint64_t addr = g_released[i].first;
+      g_released.erase(g_released.begin() + static_cast<long>(i));
+      return addr;
+    }
   void* p = mmap(nullptr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   return p == MAP_FAILED ? 0 : reinterpret_cast<uint64_t>(p);
 }
-void release(uint64_t addr, uint64_t len) { munmap(reinterpret_cast<void*>(addr), len); }
+void release(uint64_t addr, uint64_t len) {
+  mmap(reinterpret_cast<void*>(addr), len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  g_released.emplace_back(addr, len);
+}
 int deallocate(uint64_t, uint64_t) { fatal("unexpected guest memory"); }
 }  // namespace vm
 namespace trap {
@@ -349,6 +361,21 @@ void gpu_host() {
   puts("ok the GPU host's holds and requests, and the video decoder's");
 }
 
+// The use count is the state page's word at 0x18, a category in each half. The kernel takes a
+// process's uses back with its last reference to the surface.
+struct Uses {
+  // A second mapping of the page, which a fork's child keeps.
+  explicit Uses(const Made& m)
+      : word(static_cast<uint8_t*>(mremap(reinterpret_cast<uint8_t*>(m.pixels) - idroid::vm::kPage, 0,
+                                          idroid::vm::kPage, MREMAP_MAYMOVE)) + 0x18) {}
+  uint64_t operator()() const { return __atomic_load_n(reinterpret_cast<uint64_t*>(word), __ATOMIC_ACQUIRE); }
+  uint8_t* word;
+};
+void use(uint32_t id, uint32_t category, bool more = true) {
+  const uint64_t args[6] = {id, category};
+  check(ios::trap(more ? 0 : 1, args) == 0, "use count call");
+}
+
 // SIGKILL at any instant of taking and returning references. At most what each thread was in the
 // middle of stays behind, and a surface of the living process's never goes.
 int g_kills = 200;
@@ -359,6 +386,7 @@ void random_kills() {
   for (int i = 0; i < kShared; ++i) {
     shared[i] = create();
     shared[i].pixels[1] = 0xabc0 + i;
+    use(shared[i].id, i % 2);
   }
   const uint32_t first = create().id;
   release(first);
@@ -369,11 +397,15 @@ void random_kills() {
       for (int t = 0; t < kThreads; ++t)
         std::thread([&, t] {
           for (uint32_t n = t;; ++n) {
-            const Made& s = shared[n % kShared];
+            // One use a thread at a time, for the bound below. The first thread has a surface of its
+            // own, whose last reference takes the use along.
+            const Made& s = shared[t ? n % (kShared - 1) : kShared - 1];
             const uint64_t args[6] = {s.id, 0, 0};
             ios::Props layout;
             void* base;
             lookup(4, s.id);
+            use(s.id, n / kShared % 2);
+            if (t) use(s.id, n / kShared % 2, false);
             ios::trap(2, args);
             ios::trap(3, args);
             const Made own = create();
@@ -391,14 +423,204 @@ void random_kills() {
       check(again.id && again.pixels[1] == 0xabc0u + i && release(again.id), "a living process's surface was taken");
     }
   }
-  int left = 0;
+  int left = 0, used = 0;
+  for (int i = 0; i < kShared; ++i) {
+    const uint64_t now = Uses(shared[i])() - (uint64_t{1} << (32 * (i % 2)));
+    check(now >> 32 < 1u << 20 && static_cast<uint32_t>(now) < 1u << 20, "a living process's use was taken");
+    used += static_cast<int>((now >> 32) + static_cast<uint32_t>(now));
+  }
   const uint32_t last = create().id;
   for (uint32_t id = first; id < last; ++id) left += exists(id);
   release(last);
-  printf("   %d kills, %u surfaces made, %d left behind\n", rounds, last - first, left);
+  printf("   %d kills, %u surfaces made, %d left behind, and %d uses\n", rounds, last - first, left, used);
+  check(used <= rounds * kThreads, "only uses being counted are left behind");
   check(left <= rounds * kThreads, "only references being taken or returned are left behind");
   for (const Made& s : shared) check(release(s.id), "the shared surfaces are still the owner's");
   puts("ok kills at random moments");
+}
+
+void use_counts(bool ram) {
+  constexpr uint64_t kFirst = 1, kSecond = uint64_t{1} << 32;
+  if (!ram) idroid::gpu::g_ram_bytes = 0;  // as without the GPU's host: a file each
+  const Made m = create();
+  check(m.id && in_ram(m) == ram, "surface for use counts");
+  const Uses uses(m);
+  use(m.id, 1);
+  check(uses() == kSecond, "a use of the second category is not one of the first");
+  use(m.id, 1, false);
+  check(uses() == 0, "and goes from the one it was of");
+  use(m.id, 0);
+  // A player killed with a frame on the screen, or one that ends by itself.
+  for (int i = 0; i < 6; ++i) {
+    Process c = start([&] {
+      const bool found = lookup(4, m.id).id && lookup(4, m.id).id;
+      use(m.id, 0), use(m.id, 0), use(m.id, 1);
+      return static_cast<int32_t>(found);
+    }, i % 3 == 0);
+    check(c.said == 1 && (i % 3 == 0 || uses() == 3 * kFirst + kSecond), "uses in another process");
+    if (i % 3) end(c, i % 2);
+    else reap(c, i % 2);
+    check(uses() == kFirst, "an ended process uses no surface, and the living one still does");
+  }
+  // The last holder's end too: a process that looks the surface up just then finds no use of its.
+  Process c = start([&] {
+    const uint32_t id = create().id;
+    use(id, 0);
+    return static_cast<int32_t>(id);
+  });
+  const Made theirs = lookup(4, c.said);
+  const Uses last(theirs);
+  check(last() == kFirst && release(theirs.id), "a use of the only holder's");
+  end(c);
+  check(last() == 0 && !exists(theirs.id), "ends with it");
+  c = start([&] {
+    lookup(4, m.id), lookup(4, m.id);
+    use(m.id, 0), use(m.id, 1);
+    release(m.id);
+    if (uses() != 2 * kFirst + kSecond) return 1;
+    release(m.id);
+    if (uses() != kFirst) return 2;
+    lookup(4, m.id);
+    use(m.id, 1);
+    ios::reset();
+    return uses() == kFirst ? 3 : 4;
+  });
+  check(c.said != 1, "uses last while there is a reference");
+  check(c.said != 2, "a process's last reference takes its uses along");
+  check(c.said == 3, "and so does exec");
+  end(c);
+  if (ram) {  // A request to the GPU's host keeps the mapping after the last reference.
+    c = start([&] {
+      const Made s = lookup(4, m.id);
+      uint64_t at, bytes;
+      if (!ios::pages_for_gpu(s.id, reinterpret_cast<uint64_t>(s.pixels), idroid::vm::kPage, &at, &bytes)) return 0;
+      release(s.id);
+      const uint64_t args[6] = {s.id, 0};
+      ios::trap(1, args);
+      ios::registration_done(s.id, 0);
+      return 1;
+    });
+    end(c);
+    check(c.said == 1 && uses() == kFirst, "a process that let go of it takes no use of another's");
+  }
+  use(m.id, 0, false);
+  use(m.id, 0, false);
+  check(uses() == 0 && release(m.id) && !exists(m.id), "no use is left, nor the surface");
+  const Made next = create();
+  check(Uses(next)() == 0 && release(next.id), "nor in the next surface");
+  puts(ram ? "ok use counts in the surface RAM" : "ok use counts in files");
+}
+
+// A thread uses a surface while another lets go of it, which unmaps it, looks another one up, which
+// gets that address, and then the first again. A signal stops the first thread anywhere in its call.
+std::atomic<int> g_stops, g_goes, g_ends;  // how often it was stopped, let go on, and went on
+void stop_here(int) {
+  const int n = ++g_stops;
+  timespec from, now;
+  clock_gettime(CLOCK_MONOTONIC, &from);
+  do {  // (not for good: it may have a lock that the other thread waits for)
+    clock_gettime(CLOCK_MONOTONIC, &now);
+  } while (g_goes < n && (now.tv_sec - from.tv_sec) * 1000000000ll + now.tv_nsec - from.tv_nsec < 3000000);
+  ++g_ends;
+}
+void reused_mapping() {
+  const Made one = create(), two = create();
+  use(one.id, 0), use(two.id, 0);
+  const Uses of_one(one), of_two(two);
+  int* rounds = static_cast<int*>(
+      mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  check(rounds != MAP_FAILED, "shared page");
+  Process c = start([&] {
+    signal(SIGUSR1, stop_here);
+    std::atomic<bool> stop{false};
+    std::thread user([&] {
+      const uint64_t args[6] = {one.id, 0};
+      while (!stop) ios::trap(0, args);
+    });
+    int32_t right = 1;
+    for (; *rounds < 1500 && right == 1; ++*rounds) {
+      lookup(4, one.id);
+      pthread_kill(user.native_handle(), SIGUSR1);
+      while (g_stops <= *rounds) sched_yield();
+      release(one.id), lookup(4, two.id), lookup(4, one.id);
+      ++g_goes;
+      while (g_ends <= *rounds) sched_yield();
+      release(two.id), release(one.id);
+      if (of_one() != 1 || of_two() != 1) right = 2;
+    }
+    stop = true;
+    user.join();
+    return right;
+  });
+  printf("   %d rounds, uses %llu and %llu\n", *rounds, static_cast<unsigned long long>(of_one()),
+         static_cast<unsigned long long>(of_two()));
+  check(c.said != -1, "a use count call wrote to memory that was unmapped");
+  check(c.said == 1, "a use was counted for another surface than it was recorded for");
+  end(c);
+  check(of_one() == 1 && of_two() == 1, "the living process's uses are left");
+  munmap(rounds, 4096);
+  puts("ok a use while another thread lets go of the surface");
+}
+
+// A process that came when eight others held the surface is not counted. Once one of them has ended
+// it can have a counted reference beside the first: that one's end takes no use of its along.
+enum class Crowded { Undone, Killed, LetGo };
+void crowded_uses(Crowded how) {
+  const Made m = create();
+  const Uses uses(m);
+  use(m.id, 0);
+  auto* step = static_cast<std::atomic<int>*>(
+      mmap(nullptr, sizeof(std::atomic<int>), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  check(step != MAP_FAILED, "shared page");
+  auto until = [&](int n) {
+    while (step->load() < n) usleep(1000);
+  };
+  Process others[7];
+  for (auto& other : others) other = start([&] { return static_cast<int32_t>(lookup(4, m.id).id); });
+  Process last = start([&] {
+    lookup(4, m.id);
+    std::thread([&, step] {  // goes on once the process has said it is ready
+      until(1);
+      lookup(4, m.id), use(m.id, 0), use(m.id, 0), release(m.id);
+      if (how == Crowded::LetGo) release(m.id);
+      *step = 2;
+      until(3);
+      use(m.id, 0, false), lookup(4, m.id), release(m.id), use(m.id, 0, false);
+      *step = 4;
+    }).detach();
+    return 1;
+  });
+  end(others[0]);
+  *step = 1;
+  until(2);
+  check(uses() > 1, "uses last while the process has a reference that is not counted");
+  if (how == Crowded::Killed) {
+    end(last);
+    check(uses() == 1, "a killed process's recorded uses go, though its counted reference went before");
+    for (int i = 1; i < 7; ++i) end(others[i]);
+    check(uses() == 1 && exists(m.id), "and nobody else's");
+  } else if (how == Crowded::LetGo) {
+    // The surface goes before that process does, and another gets its slot in the table.
+    for (int i = 1; i < 7; ++i) end(others[i]);
+    check(release(m.id) && !exists(m.id), "the surface ends with its last holder");
+    const Made next = create();
+    const Uses of_next(next);
+    for (int i = 0; i < 3; ++i) use(next.id, 0);
+    end(last);
+    check(of_next() == 3 && exists(next.id), "uses of a surface that is gone are not the next one's");
+    check(release(next.id) && !exists(next.id), "nor is a reference left on it");
+  } else {
+    *step = 3;
+    until(4);
+    check(uses() == 1, "and are taken back by the process that added them, and no other's");
+    Process late = start([&] { return lookup(4, m.id), use(m.id, 0), use(m.id, 0), 1; });
+    check(uses() == 3, "uses of one that comes then");
+    end(late);
+    check(uses() == 1, "which has the place of the uses that are gone, and is counted");
+    for (int i = 1; i < 7; ++i) end(others[i]);
+    end(last);
+  }
+  munmap(step, sizeof *step);
 }
 
 // Each test has a system of its own, with a process table, an arena and a surface RAM.
@@ -432,7 +654,13 @@ int main(int argc, char** argv) {
   if (argc > 2) g_kills = atoi(argv[2]);
   const struct { const char* name; void (*run)(); } tests[] = {
       {"ended", ended_processes}, {"shared", shared_surfaces}, {"slot", reused_slot}, {"port", port_in_flight},
-      {"exec", exec_image}, {"fork", forked_child}, {"gpu", gpu_host}, {"random", random_kills}};
+      {"exec", exec_image}, {"fork", forked_child}, {"gpu", gpu_host}, {"random", random_kills},
+      {"uses", [] { use_counts(true); }}, {"usesfile", [] { use_counts(false); }},
+      {"mapping", reused_mapping},
+      {"crowded", [] {
+        crowded_uses(Crowded::Undone), crowded_uses(Crowded::Killed), crowded_uses(Crowded::LetGo);
+        puts("ok uses of more processes than are counted");
+      }}};
   int failed = 0;
   for (const auto& t : tests) {
     if (argc > 1 && strcmp(argv[1], t.name)) continue;

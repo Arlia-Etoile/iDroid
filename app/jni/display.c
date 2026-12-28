@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <sched.h>
 #include <jni.h>
 #include <linux/sync_file.h>
@@ -97,6 +98,11 @@ static int g_on_screen;                       // a frame of this client's is the
 static int g_layer_shown;                     // the layer's buffer has completed its first transaction
                                               // (since the host last hid it)
 static int g_hidden;                          // the host hid the layer until its next frame
+static const float kIdentityColor[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+static int g_color_applied;                   // current frame carries kDisplayColorApplied
+static float g_baked_color[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+static int g_told_color_applied;              // last effective colour-applied state told to Java
+static float g_told_baked_color[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 static uint32_t g_on_screen_seq;
 static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static int g_size_changed;                     // the frames' size is not the one last told
@@ -120,6 +126,28 @@ static JavaVM* g_vm;
 static jclass g_display_link;
 static jmethodID g_on_frame_size;
 static jmethodID g_on_layer_shown;
+static jmethodID g_on_color_applied;
+static jmethodID g_apply_with_color;
+typedef ASurfaceTransaction* (*TxFromJavaFn)(JNIEnv*, jobject);
+static TxFromJavaFn g_tx_from_java;
+
+static int effective_color_applied_locked(void) {  // g_lock held
+  return g_layer != NULL && g_on_screen && !g_hidden && g_color_applied;
+}
+
+static int take_color_applied_change_locked(void) {  // g_lock held
+  const int now = effective_color_applied_locked();
+  if (now != g_told_color_applied) {
+    g_told_color_applied = now;
+    if (now) memcpy(g_told_baked_color, g_baked_color, sizeof g_told_baked_color);
+    return 1;
+  }
+  if (now && memcmp(g_baked_color, g_told_baked_color, sizeof g_told_baked_color) != 0) {
+    memcpy(g_told_baked_color, g_baked_color, sizeof g_told_baked_color);
+    return 1;
+  }
+  return 0;
+}
 
 static int32_t transform_for_quarter_turns(int q) {
   switch (q & 3) {
@@ -248,7 +276,7 @@ static SetBufferWithRelease buffer_release_api(void) {  // g_lock held
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
   const uint32_t flags = ((!g_layer && !g_has_surface) ? kDisplayShowingHidden : 0u) | kDisplayTellsGlassTimes |
-                         kDisplayPacesFrames;
+                         kDisplayPacesFrames | kDisplayDefersColor;
   struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, buffer_release_api() != NULL, kDisplayVersion, flags};
   ssize_t sent;
   do sent = send(g_client, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -965,20 +993,35 @@ static void set_look(ASurfaceTransaction* t) {
   g_layer->told_any = 1;
 }
 
-// Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it, which
-// the screen is not to show before its refresh at `not_before_ns` (0: as soon as it can).
-static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
-                  uint32_t flags, int64_t not_before_ns) {
-  if (!g_layer) return;
-  ASurfaceTransaction* t = ASurfaceTransaction_create();
-  if (buffer) {
+struct PendingTx {
+  AHardwareBuffer* buffer;
+  uint32_t width, height;
+  int fence;
+  uint32_t seq;
+  uint32_t flags;
+  int64_t not_before_ns;
+  const float* baked_color;
+  int clear_buffer;  // release the layer's buffer in this same transaction (disconnect)
+  int committed;     // set once `populate_and_apply_locked` has consumed `fence` and applied `t`
+};
+
+// Populates `t` with the pending buffer/visibility/rate updates and applies it (g_lock held).
+static void populate_and_apply_locked(ASurfaceTransaction* t, struct PendingTx* tx) {
+  if (tx->clear_buffer) {
+    if (g_on_screen) {
+      SetBufferWithRelease set = buffer_release_api();
+      if (set) set(t, g_layer->control, NULL, -1, NULL, on_buffer_release);
+    }
+    g_on_screen = 0;
+  }
+  if (tx->buffer) {
     // A frame that comes with its time is kept to it by SurfaceFlinger itself, which takes the
     // transaction at the first refresh past its desired present time: one ready early waits
     // there for its refresh, and does not replace the frame before it unseen. The others are
     // paced here, by the commit of the frame before.
-    if (not_before_ns) ASurfaceTransaction_setDesiredPresentTime(t, not_before_ns);
+    if (tx->not_before_ns) ASurfaceTransaction_setDesiredPresentTime(t, tx->not_before_ns);
     pthread_mutex_lock(&g_pace);
-    const int64_t now = g_pace_end && !not_before_ns ? mono_ns() : 0;
+    const int64_t now = g_pace_end && !tx->not_before_ns ? mono_ns() : 0;
     uintptr_t ticket = !g_retouch && now && now < g_pace_end ? ++g_ticket : 0;
     if (!g_retouch) {
       if (ticket) g_commit_deadline = now + g_wait_ns;
@@ -987,27 +1030,27 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     pthread_mutex_unlock(&g_pace);
     if (ticket) g_on_commit(t, (void*)ticket, on_commit);
     SetBufferWithRelease set = buffer_release_api();
-    const int timed = (flags & kDisplayGlassTime) != 0;
+    const int timed = (tx->flags & kDisplayGlassTime) != 0;
     struct Timing timing = {0};
-    if (timed && (flags & kDisplayTimeline)) timing = timeline_target(t, not_before_ns);
-    if (timed && (timing.period || (flags & kDisplayMeasure))) {
+    if (timed && (tx->flags & kDisplayTimeline)) timing = timeline_target(t, tx->not_before_ns);
+    if (timed && (timing.period || (tx->flags & kDisplayMeasure))) {
       // Keep our own descriptor: setBuffer takes the original. Read its
       // signal time on the present worker without blocking the listener.
-      timing.acquire = fence >= 0 ? fcntl(fence, F_DUPFD_CLOEXEC, 0) : -1;
-      if (fence < 0 || timing.acquire >= 0) timing.submitted = mono_ns();
+      timing.acquire = tx->fence >= 0 ? fcntl(tx->fence, F_DUPFD_CLOEXEC, 0) : -1;
+      if (tx->fence < 0 || timing.acquire >= 0) timing.submitted = mono_ns();
     }
     if (set) {
       struct FrameRelease* frame = malloc(sizeof *frame);
-      *frame = (struct FrameRelease){.generation = g_generation, .seq = seq,
-                                     .forward_fence = (flags & kDisplayReleaseFences) != 0};
-      set(t, g_layer->control, buffer, fence, frame, on_buffer_release);
+      *frame = (struct FrameRelease){.generation = g_generation, .seq = tx->seq,
+                                     .forward_fence = (tx->flags & kDisplayReleaseFences) != 0};
+      set(t, g_layer->control, tx->buffer, tx->fence, frame, on_buffer_release);
       // The first frame, or the first since the host hid the layer; and any the host asks the
       // time of.
       if (!g_on_screen || g_hidden || timed) {
         struct Shown* shown = calloc(1, sizeof *shown);
         if (shown) {
           shown->generation = g_generation;
-          shown->seq = seq;
+          shown->seq = tx->seq;
           shown->timing = timing;
           shown->timed = timed;
           shown->layer = g_layer;
@@ -1016,13 +1059,13 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
         } else if (timing.submitted && timing.acquire >= 0) close(timing.acquire);
       }
     } else {
-      ASurfaceTransaction_setBuffer(t, g_layer->control, buffer, fence);
+      ASurfaceTransaction_setBuffer(t, g_layer->control, tx->buffer, tx->fence);
       struct Shown* shown = calloc(1, sizeof *shown);
       shown->generation = g_generation;
       shown->timing = timing;
       shown->replaced = g_on_screen;
       shown->replaced_seq = g_on_screen_seq;
-      shown->seq = seq;
+      shown->seq = tx->seq;
       shown->timed = timed;
       shown->layer = g_layer;
       ++g_layer->holds;
@@ -1030,9 +1073,15 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     }
     g_on_screen = 1;
     g_hidden = 0;
-    g_on_screen_seq = seq;
-    if (width != g_frame_width || height != g_frame_height) g_size_changed = 1;
-    g_frame_width = width, g_frame_height = height;
+    g_color_applied = (tx->flags & kDisplayColorApplied) != 0;
+    if (g_color_applied && tx->baked_color) {
+      memcpy(g_baked_color, tx->baked_color, sizeof g_baked_color);
+    } else {
+      memcpy(g_baked_color, kIdentityColor, sizeof g_baked_color);
+    }
+    g_on_screen_seq = tx->seq;
+    if (tx->width != g_frame_width || tx->height != g_frame_height) g_size_changed = 1;
+    g_frame_width = tx->width, g_frame_height = tx->height;
   }
   // The layer's place and look go with the transaction only where they are not what
   // SurfaceFlinger was last told, so a frame's transaction is as a rule its buffer and nothing
@@ -1047,7 +1096,75 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
   if (!g_layer->told_any || memcmp(&look, &g_layer->told, sizeof look) != 0) set_look(t);
   set_rate(t);
   ASurfaceTransaction_apply(t);
+  tx->committed = 1;
+}
+
+// Invokes DisplayLink.applyWithColor(baked, &tx) on Android 14+ so parent colour/corner-radius
+// changes and this layer's buffer/visibility update commit in one atomic SurfaceFlinger
+// transaction (g_lock held; DisplayLink.applyWithColor never acquires g_lock or DisplayLink.class).
+static void call_apply_with_color_locked(const float* baked, struct PendingTx* tx) {
+  if (!g_vm || !g_display_link || !g_apply_with_color || !g_tx_from_java) return;
+  JNIEnv* env = NULL;
+  int attached = 0;
+  if ((*g_vm)->GetEnv(g_vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK) {
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return;
+    attached = 1;
+  }
+  jfloatArray arr = NULL;
+  if (baked) {
+    arr = (*env)->NewFloatArray(env, 9);
+    if (arr) (*env)->SetFloatArrayRegion(env, arr, 0, 9, baked);
+  }
+  if (!baked || arr) {
+    (*env)->CallStaticBooleanMethod(env, g_display_link, g_apply_with_color, arr, (jlong)(uintptr_t)tx);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  }
+  if (arr) (*env)->DeleteLocalRef(env, arr);
+  if (attached) (*g_vm)->DetachCurrentThread(g_vm);
+}
+
+// Places the layer and shows or hides it (g_lock held). With a buffer, a frame of it, which
+// the screen is not to show before its refresh at `not_before_ns` (0: as soon as it can).
+// Sets `*out_async_notify` to 1 when Java still needs an asynchronous colour notification
+// (API 29-33 or no live owner during atomic commit).
+static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int fence, uint32_t seq,
+                  uint32_t flags, int64_t not_before_ns, const float* baked_color, int clear_buffer,
+                  int* out_async_notify) {
+  if (out_async_notify) *out_async_notify = 0;
+  if (!g_layer) {
+    if (buffer && fence >= 0) close(fence);
+    if (out_async_notify) *out_async_notify = take_color_applied_change_locked();
+    return;
+  }
+  const int next_applied = buffer != NULL && (flags & kDisplayColorApplied) != 0;
+  const float* next_baked = (next_applied && baked_color) ? baked_color : kIdentityColor;
+  const int color_changed =
+      (next_applied != g_told_color_applied) ||
+      (next_applied && memcmp(next_baked, g_told_baked_color, sizeof g_told_baked_color) != 0);
+  if (color_changed) {
+    g_told_color_applied = next_applied;
+    if (next_applied) memcpy(g_told_baked_color, next_baked, sizeof g_told_baked_color);
+  }
+  struct PendingTx tx = {
+      .buffer = buffer,
+      .width = width,
+      .height = height,
+      .fence = fence,
+      .seq = seq,
+      .flags = flags,
+      .not_before_ns = not_before_ns,
+      .baked_color = baked_color,
+      .clear_buffer = clear_buffer,
+      .committed = 0,
+  };
+  if (color_changed && g_tx_from_java && g_apply_with_color) {
+    call_apply_with_color_locked(next_applied ? next_baked : NULL, &tx);
+    if (tx.committed) return;
+  }
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  populate_and_apply_locked(t, &tx);
   ASurfaceTransaction_delete(t);
+  if (color_changed && out_async_notify) *out_async_notify = 1;
 }
 
 static void forget_buffers(void) {
@@ -1070,17 +1187,28 @@ static void serve(int fd) {
   g_on_screen = 0;
   g_layer_shown = 0;
   g_hidden = 0;
+  g_color_applied = 0;
+  memcpy(g_baked_color, kIdentityColor, sizeof g_baked_color);
+  const int color_changed_start = take_color_applied_change_locked();
   send_showing();
   send_display_refresh();
   pthread_mutex_unlock(&g_lock);
+  if (color_changed_start) tell_java(g_on_color_applied);
   LOGI("display link: the host is here");
   // The time sent ahead of a frame ('IDTM'), and the sequence of the frame it is of.
   uint32_t timed_seq = 0;
   int64_t timed_ns = 0;
+  // The row-major 3x3 colour matrix baked into subsequent GPU frames ('IDFC').
+  float pending_color[9];
+  memcpy(pending_color, kIdentityColor, sizeof pending_color);
+  int have_pending_color = 0;
   for (;;) {
-    struct DisplayPacket p;
+    union {
+      struct DisplayPacket p;
+      struct DisplayColorPacket color;
+    } pkt;
     _Alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4)];
-    struct iovec iov = {&p, sizeof p};
+    struct iovec iov = {&pkt, sizeof pkt};
     struct msghdr msg = {0};
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
@@ -1101,10 +1229,26 @@ static void serve(int fd) {
         if (fence < 0) fence = got; else close(got);
       }
     }
-    if (n != (ssize_t)sizeof p || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC))) {
+    if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
       if (fence >= 0) close(fence);
       break;
     }
+    if (n == (ssize_t)sizeof pkt.color && pkt.color.magic == kDisplayFrameColor) {
+      if (fence >= 0) close(fence);
+      if (descriptors != 0) break;
+      int valid = 1;
+      for (int i = 0; i < 9; ++i)
+        if (!isfinite(pkt.color.m[i])) valid = 0;
+      if (!valid) break;
+      memcpy(pending_color, pkt.color.m, sizeof pending_color);
+      have_pending_color = 1;
+      continue;
+    }
+    if (n != (ssize_t)sizeof pkt.p) {
+      if (fence >= 0) close(fence);
+      break;
+    }
+    const struct DisplayPacket p = pkt.p;
     uint64_t id = (uint64_t)p.b << 32 | p.a;
     if (p.magic == kDisplayBuffer) {
       if (fence >= 0) close(fence);
@@ -1146,8 +1290,12 @@ static void serve(int fd) {
         pthread_mutex_lock(&g_lock);
         g_hidden = 1;
         g_layer_shown = 0;
-        apply(NULL, 0, 0, -1, 0, 0, 0);
+        g_color_applied = 0;
+        memcpy(g_baked_color, kIdentityColor, sizeof g_baked_color);
+        int color_changed = 0;
+        apply(NULL, 0, 0, -1, 0, 0, 0, NULL, 0, &color_changed);
         pthread_mutex_unlock(&g_lock);
+        if (color_changed) tell_java(g_on_color_applied);
         continue;
       }
       // Its time, where one came ahead of it that the screen can still keep it to: one long
@@ -1163,10 +1311,12 @@ static void serve(int fd) {
       for (int i = 0; i < kBuffers; ++i)
         if (g_buffers[i].buffer && g_buffers[i].id == id) b = &g_buffers[i];
       int resized = 0;
+      int color_changed = 0;
       const int had_frame = b && g_layer;
       if (had_frame) ++g_frames;
       if (had_frame && !skip) {
-        apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
+        apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns,
+              have_pending_color ? pending_color : NULL, 0, &color_changed);
         resized = g_size_changed;
         g_size_changed = 0;
         pthread_mutex_unlock(&g_lock);
@@ -1202,6 +1352,7 @@ static void serve(int fd) {
         if (dt > 0) g_hint_report_work(g_hint_session, dt);
       }
       if (resized) tell_java(g_on_frame_size);
+      if (color_changed) tell_java(g_on_color_applied);
     } else {
       if (fence >= 0) close(fence);
       break;
@@ -1218,25 +1369,22 @@ static void serve(int fd) {
   shutdown(fd, SHUT_RDWR);
   pthread_mutex_unlock(&g_client_lock);
   pace(0, 0, 0);
-  if (g_layer && g_on_screen) {
-    SetBufferWithRelease set = buffer_release_api();
-    if (set) {
-      ASurfaceTransaction* t = ASurfaceTransaction_create();
-      set(t, g_layer->control, NULL, -1, NULL, on_buffer_release);
-      ASurfaceTransaction_apply(t);
-      ASurfaceTransaction_delete(t);
-    }
-  }
-  g_on_screen = 0;
+  const int had_buffer = g_layer != NULL && g_on_screen;
+  if (!had_buffer) g_on_screen = 0;
   g_layer_shown = 0;
   g_hidden = 0;
+  g_color_applied = 0;
+  memcpy(g_baked_color, kIdentityColor, sizeof g_baked_color);
   // The size stays: it is the guest's panel, which a new host draws the same, and a panel laid
   // out while no frame is coming (the app coming back to the front) reads it. The next frame is
   // news either way.
   g_size_changed = 1;
   forget_buffers();
-  apply(NULL, 0, 0, -1, 0, 0, 0);  // the layer hides: what is under it shows
+  int color_changed_end = 0;
+  apply(NULL, 0, 0, -1, 0, 0, 0, NULL, had_buffer, &color_changed_end);  // clear & hide atomically
+  g_on_screen = 0;
   pthread_mutex_unlock(&g_lock);
+  if (color_changed_end) tell_java(g_on_color_applied);
   close(fd);
   LOGI("display link: the host is gone");
 }
@@ -1351,6 +1499,17 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_on_layer_shown = (*env)->GetStaticMethodID(env, cls, "onLayerShown", "()V");
     if (g_on_layer_shown == NULL) (*env)->ExceptionClear(env);
   }
+  if (g_on_color_applied == NULL) {
+    g_on_color_applied = (*env)->GetStaticMethodID(env, cls, "onColorApplied", "()V");
+    if (g_on_color_applied == NULL) (*env)->ExceptionClear(env);
+  }
+  if (g_apply_with_color == NULL) {
+    g_apply_with_color = (*env)->GetStaticMethodID(env, cls, "applyWithColor", "([FJ)Z");
+    if (g_apply_with_color == NULL) (*env)->ExceptionClear(env);
+  }
+  if (g_tx_from_java == NULL) {
+    g_tx_from_java = (TxFromJavaFn)dlsym(RTLD_DEFAULT, "ASurfaceTransaction_fromJava");
+  }
   pthread_mutex_lock(&g_lock);
   // The parent the layer lies on: the view's own control (Android 14's bridge from
   // SurfaceView.getSurfaceControl()), else a host layer of ours on the window.
@@ -1433,6 +1592,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     g_on_screen = 0;
     g_layer_shown = 0;
     g_hidden = 0;
+    g_color_applied = 0;
+    g_told_color_applied = 0;
+    memcpy(g_baked_color, kIdentityColor, sizeof g_baked_color);
+    memcpy(g_told_baked_color, kIdentityColor, sizeof g_told_baked_color);
     if (new_parent) {
       ASurfaceControl* control = ASurfaceControl_create(new_parent, "iDroid panel");
       if (control) {
@@ -1578,6 +1741,43 @@ JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_DisplayLink_onScreenNative(JNIE
   jboolean shown = g_layer_shown ? JNI_TRUE : JNI_FALSE;
   pthread_mutex_unlock(&g_lock);
   return shown;
+}
+
+// Commits the pending GPU buffer/visibility update into `jtx` (when non-null, obtained via
+// ASurfaceTransaction_fromJava) or into a fresh native transaction so parent colour updates
+// and GPU frame commits land atomically in SurfaceFlinger. Invoked synchronously inside
+// call_apply_with_color_locked() with g_lock already held on the calling thread.
+JNIEXPORT jboolean JNICALL Java_dev_idroid_panel_DisplayLink_commitNativeTx(JNIEnv* env, jclass cls,
+                                                                            jlong ctx_ptr, jobject jtx) {
+  (void)cls;
+  struct PendingTx* tx = (struct PendingTx*)(uintptr_t)ctx_ptr;
+  if (!tx || tx->committed || !g_layer) return JNI_FALSE;
+  if (jtx) {
+    ASurfaceTransaction* t = g_tx_from_java ? g_tx_from_java(env, jtx) : NULL;
+    if (!t) return JNI_FALSE;
+    populate_and_apply_locked(t, tx);
+    return JNI_TRUE;
+  }
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  populate_and_apply_locked(t, tx);
+  ASurfaceTransaction_delete(t);
+  return JNI_TRUE;
+}
+
+// The row-major 3x3 linear-RGB display colour matrix baked into the GPU layer's current frame,
+// or NULL when the GPU layer is not currently applying display colour.
+JNIEXPORT jfloatArray JNICALL Java_dev_idroid_panel_DisplayLink_bakedColorNative(JNIEnv* env, jclass cls) {
+  (void)cls;
+  float m[9];
+  pthread_mutex_lock(&g_lock);
+  const int applied = effective_color_applied_locked();
+  if (applied) memcpy(m, g_baked_color, sizeof m);
+  pthread_mutex_unlock(&g_lock);
+  if (!applied) return NULL;
+  jfloatArray out = (*env)->NewFloatArray(env, 9);
+  if (!out) return NULL;
+  (*env)->SetFloatArrayRegion(env, out, 0, 9, m);
+  return out;
 }
 
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorImage(

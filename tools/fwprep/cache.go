@@ -1584,6 +1584,34 @@ func patchCache(dir string) error {
 	return saveRestoreFiles(dir)
 }
 
+// syncCache flushes the cache files in dir, before a stamp says they were changed. The changes
+// are made in mapped pages, and the stamp is flushed as it is written: a phone that restarts on
+// its own soon after would keep the stamp and lose the changes, and no later boot would make
+// them again. Replaced in tests.
+var syncCache = func(dir string) error {
+	all, err := os.ReadDir(dir) // filepath.Glob hides a failed read
+	if err != nil {
+		return err
+	}
+	for _, e := range all {
+		if !cacheFileName.MatchString(e.Name()) {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("flush %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
 // A root prepared by an older fwprep gets the code patches added since, before a boot
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
@@ -1617,6 +1645,9 @@ func refreshCachePatches(root string) error {
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
+		return err
+	}
+	if err := syncCache(dir); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
@@ -1707,6 +1738,9 @@ func refreshSoftPacga(root string, cores func() []coreCode) error {
 		}); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 		}
+	}
+	if err := syncCache(dir); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
@@ -1937,6 +1971,9 @@ func refreshMacCachePatches(root string) error {
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
+		return err
+	}
+	if err := syncCache(dir); err != nil {
 		return err
 	}
 	// mac-4 already has the data repairs. The code-only upgrades after it need not

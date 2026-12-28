@@ -128,6 +128,50 @@ static int renamed_hint(const char* dir) {
   return ok;
 }
 
+// A metadata-only descriptor passes fstat but cannot read a file or
+// enumerate a directory. For a symlink the ID must still name the link.
+static int reopen_symlink_flag(const char* path) {
+  struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_FSID | ATTR_CMN_FILEID};
+  struct __attribute__((packed)) { uint32_t len; fsid_t fsid; uint64_t ino; } r;
+  struct stat before, after;
+  if (lstat(path, &before) || getattrlist(path, &al, &r, sizeof r, FSOPT_NOFOLLOW)) return 0;
+  fsid_t fs = r.fsid;
+  uint64_t ino = r.ino;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  int fd = syscall(SYS_openbyid_np, &fs, &ino, O_RDONLY | O_SYMLINK | O_CLOEXEC);
+#pragma clang diagnostic pop
+  if (fd < 0) return 0;
+  int ok = !fstat(fd, &after) && before.st_ino == after.st_ino && before.st_dev == after.st_dev &&
+           (before.st_mode & S_IFMT) == (after.st_mode & S_IFMT) && fcntl(fd, F_GETFD) == FD_CLOEXEC;
+  if (ok && S_ISDIR(before.st_mode)) {
+    DIR* d = fdopendir(fd);
+    if (d) {
+      ok = readdir(d) != NULL;
+      closedir(d);
+      return ok;
+    }
+    ok = 0;
+  } else if (ok && S_ISREG(before.st_mode)) {
+    char c;
+    ok = read(fd, &c, 1) == 1 && c == 'x';
+  }
+  close(fd);
+  return ok;
+}
+
+static int symlink_flag(const char* dir) {
+  char file[256], link[256];
+  snprintf(file, sizeof file, "%s/data", dir);
+  snprintf(link, sizeof link, "%s/alias", dir);
+  int fd = open(file, O_CREAT | O_EXCL | O_WRONLY, 0600);
+  if (fd < 0) return 0;
+  int wrote = write(fd, "x", 1) == 1;
+  close(fd);
+  return wrote && !symlink("data", link) && reopen_symlink_flag(file) && reopen_symlink_flag(dir) &&
+         reopen_symlink_flag(link) && !unlink(file) && reopen_symlink_flag(link);
+}
+
 static const char* packed_string(const unsigned char* r, unsigned len, unsigned at) {
   attrreference_t ref;
   if (at > len || sizeof ref > len - at) return NULL;
@@ -200,9 +244,11 @@ int main(void) {
   printf("bookmark after miss: %s\n", kept ? "found" : "lost");
   int renamed = renamed_hint(dir);
   printf("open by id after rename: %s\n", renamed ? "found" : "lost");
+  int links = symlink_flag(dir);
+  printf("open by id with O_SYMLINK: %s\n", links ? "ok" : "failed");
   int rr = removefile(dir, NULL, REMOVEFILE_RECURSIVE);
   printf("removefile: %d, directory %s\n", rr, access(dir, F_OK) == 0 ? "still there" : "gone");
-  printf(root && total == kFiles && once == kFiles && !bad && walked == kFiles + 1 && kept && renamed && rr == 0
+  printf(root && total == kFiles && once == kFiles && !bad && walked == kFiles + 1 && kept && renamed && links && rr == 0
              ? "done\n" : "FAILED\n");
   return 0;
 }

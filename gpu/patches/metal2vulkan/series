@@ -100,3 +100,11 @@ Runtime-raise-Private-pool-unit-to-32-MiB-and-widen-.patch
 Runtime-raise-Private-pool-unit-to-64-MiB-keep-2-res.patch
 Runtime-add-bounded-in-memory-cache-for-decoded-tran.patch
 Runtime-persist-hot-render-record-manifest-and-prelo.patch
+Runtime-skip-eager-home-move-clear-for-pooled-Memory.patch
+Runtime-preserve-DontCare-load-op-for-host-display-d.patch
+Runtime-allow-view-format-list-on-external-drawable-.patch
+Runtime-cap-idle-pipeline-cache-checkpoint-threshold.patch
+Runtime-prune-unused-trailing-Memoryless-color-attac.patch
+Runtime-keep-extended-range-texture-lowering-lazy-pe.patch
+Emit-multi-unit-joined-PSB-loads-as-flat-NonWritable.patch
+The-drawless-resolve-row-covers-every-Qualcomm-drive.patch

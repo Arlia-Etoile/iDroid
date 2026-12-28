@@ -11,3 +11,7 @@ const noXattr = unix.ENODATA
 func publishApps(stage string, dir int, name string) error {
 	return unix.Renameat2(unix.AT_FDCWD, stage, dir, name, unix.RENAME_NOREPLACE)
 }
+
+func clearGuestModeXattr(path string) {
+	_ = unix.Removexattr(path, "user.idroid.mode")
+}

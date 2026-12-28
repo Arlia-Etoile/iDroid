@@ -96,7 +96,7 @@ index 88df77c63f0bd3cd176333f0e691a7865b98ea1e..f0a73c5c8c3c8a353f92574a95f74368
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version`, in the table's
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index a0f9f4b675ee0eae08e0b590eaec1e8d4a5a8124..53d3a9798b67b2b81e15f9633c94f0b644a0e304 100644
+index 418eb25ca2b2fabbd9ba604b3602d859a552c3e1..2219afeb03b2ccda7d1747bb3d7bb277ab6dfd7a 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1462,6 +1462,10 @@ pub enum DriverBug {

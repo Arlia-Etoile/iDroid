@@ -91,7 +91,7 @@
     <string name="mac_desktop_natural_scroll_off">일반 컴퓨터 마우스 휠의 스크롤 방향</string>
     <string name="mac_desktop_hide_overlay">화면 키보드 버튼 숨기기</string>
     <string name="mac_desktop_hide_overlay_on">물리 키보드가 연결된 동안 떠 있는 ⌨ 버튼을 숨깁니다</string>
-    <string name="mac_desktop_hide_overlay_off">떠 있는 ⌨ 버튼을 항상 화면에 표시합니다</string>
+    <string name="mac_desktop_hide_overlay_off">설정에서 켜져 있으면 떠 있는 ⌨ 버튼을 화면에 계속 표시합니다</string>
     <string name="mac_desktop_forward_audio">컴퓨터로 소리 보내기</string>
     <string name="mac_desktop_forward_audio_on">scrcpy를 통해 macOS 소리를 컴퓨터 스피커로 보냅니다</string>
     <string name="mac_desktop_forward_audio_off">소리를 휴대전화에서 재생합니다(--no-audio)</string>

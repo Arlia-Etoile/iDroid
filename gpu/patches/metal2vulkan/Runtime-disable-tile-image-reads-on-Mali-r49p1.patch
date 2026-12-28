@@ -54,7 +54,7 @@ index 097eb1dfe8efef539b33df7924cf73e31085618f..20fe17a140f65e0a558e73d778a66ca1
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version` and
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 4d021f2924f96139b81c9053fdd953e5280b1f13..8b608a39c88e46cc23401591eabdac7c0467d8a2 100644
+index abb615955dab906cac9a5f24de427e321166c162..1f7ac371cb52dc8bb21c520663bd1a7b966f6ceb 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1478,6 +1478,12 @@ pub enum DriverBug {
@@ -182,7 +182,7 @@ index 7ac4cc1effb095d66d0b3fe1852fe8baf4c23c91..3f8c1f4608a85c5c76f6bdf84eede03b
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index b364bede2fba4667870fe61de528b03e66357d6b..192218778fc22c54759a0e4021a2cc06d8a85e45 100644
+index 55c7d4a6f6f8cff0f7a31599e5a52ee55d5ae1d2..be76552655970f5cff7e1ef9b585f49302c468c7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -3272,6 +3272,25 @@ fn shader_tile_image_color_read_requires_coherent_acceleration_without_feedback_

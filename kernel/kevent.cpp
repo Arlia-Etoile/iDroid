@@ -100,7 +100,11 @@ struct Knote {
   uint32_t sock_state;  // EVFILT_SOCK: last observed connection and half-close flags
   bool wl_woken;     // workloop sync waiter: SYNC_WAKE arrived
   proc::ExitWatch* exit_watch;
-  uint32_t p_execs, p_forks;  // EVFILT_PROC: the target's counters when last seen
+  union {
+    uint32_t p_execs;      // EVFILT_PROC: the target's exec count when last seen
+    uint32_t vnode_links;  // EVFILT_VNODE: the file's link count when last seen
+  };
+  uint32_t p_forks;  // EVFILT_PROC: the target's fork count when last seen
   union {
     uint32_t p_pending;      // EVFILT_PROC: NOTE_* bits not yet delivered
     uint32_t vnode_pending;  // EVFILT_VNODE: NOTE_* bits not yet delivered
@@ -721,6 +725,33 @@ void update_epoll(int fd) {
   set_epoll_events(fd, events);
 }
 
+// A stream socket's read and write filters stay quiet until the connect, connectx or listen
+// that releases its waiting entry, so Linux's hangup on a socket with no peer never reaches
+// the guest (epoll_arm). Deciding that from the entry alone left a socket that arrives
+// already connected -- sent over SCM_RIGHTS, or connected through a descriptor another
+// process holds -- waiting for a call that never comes here, and the guest waited with it.
+// Ask the socket instead: while the entry is there, defer only while the socket is not
+// listening and has no peer.
+//
+// Only a stream socket has a connect or a listen to read that way. The PF_SYSTEM control
+// socket is a datagram pair whose host ends are connected from the moment they exist
+// (bsd_net), waiting for the guest's connect; taking its peer for the guest's would arm
+// EVFILT_WRITE early, and an EV_CLEAR consumer would miss the edge the connect makes.
+bool still_waiting_for_connect(int fd) {
+  if (!waiting_socket(fd)) return false;
+  int type = 0;
+  socklen_t type_len = sizeof type;
+  getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len);
+  if (type != SOCK_STREAM) return true;
+  int listening = 0;
+  socklen_t listening_len = sizeof listening;
+  getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &listening_len);
+  if (listening) return false;
+  sockaddr_storage peer{};
+  socklen_t peer_len = sizeof peer;
+  return getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peer_len) != 0;
+}
+
 // EPOLL_CTL_MOD polls again, so sharing the one-shot registration with
 // EV_CLEAR would replay writable events every time the read side is armed.
 bool persistent_edge(uint16_t flags) {
@@ -746,11 +777,14 @@ int register_edge(int i, int fd) {
   mark_tracked_fd(static_cast<int>(k.kev.ident));
   // Reserve the private duplicate at EV_ADD, so any allocation error reaches
   // the caller. Defer EPOLL_CTL_ADD itself until connect or listen.
-  if (waiting_socket(static_cast<int>(k.kev.ident))) {
+  if (still_waiting_for_connect(static_cast<int>(k.kev.ident))) {
     k.edge_fd = fd;
     k.watch_key = 0;
     return 0;
   }
+  // A connect or listen for this socket arms the same knote through arm_waiting(), and a
+  // second EPOLL_CTL_ADD on that descriptor fails with EEXIST.
+  if (k.watch_key && k.edge_fd == fd) return 0;
   return arm_edge(i, fd, EPOLL_CTL_ADD);
 }
 
@@ -807,7 +841,9 @@ uint32_t inotify_mask_for_vnode(uint32_t fflags) {
   if (fflags & (NOTE_WRITE | NOTE_EXTEND)) {
     mask |= IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
   }
-  if (fflags & (NOTE_ATTRIB | NOTE_LINK)) mask |= IN_ATTRIB;
+  // The watched descriptor keeps the file open, so its removal comes as IN_ATTRIB too:
+  // IN_DELETE_SELF waits for the last close.
+  if (fflags & (NOTE_ATTRIB | NOTE_LINK | NOTE_DELETE)) mask |= IN_ATTRIB;
   if (fflags & NOTE_RENAME) mask |= IN_MOVE_SELF;
   return mask ? mask : (IN_DELETE_SELF | IN_MOVE_SELF | IN_ATTRIB | IN_MODIFY | IN_CREATE | IN_DELETE |
                         IN_MOVED_FROM | IN_MOVED_TO);
@@ -818,15 +854,33 @@ uint32_t vnode_notes_from_inotify(uint32_t mask) {
   if (mask & (IN_DELETE_SELF | IN_UNMOUNT)) notes |= NOTE_DELETE | NOTE_LINK | NOTE_REVOKE;
   if (mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO))
     notes |= NOTE_WRITE | NOTE_EXTEND;
-  if (mask & IN_ATTRIB) notes |= NOTE_ATTRIB | NOTE_LINK;
+  if (mask & IN_ATTRIB) notes |= NOTE_ATTRIB;  // and vnode_link_notes
   if (mask & IN_MOVE_SELF) notes |= NOTE_RENAME;
   return notes;
 }
 
-void arm_vnode_watch(int i, int fd) {
+// IN_ATTRIB is any change of the inode: its mode, owner, times or extended attributes as well
+// as its links. Only a link count that differs is NOTE_LINK. SQLite takes that note as its
+// database being linked elsewhere and fails every later use of it with SQLITE_IOERR, so a
+// chmod of a database just made (securityd's keychain) must not tell it.
+uint32_t vnode_link_notes(Knote& k) {
+  struct stat st{};
+  if (fstat(static_cast<int>(k.kev.ident), &st) != 0) return 0;
+  const auto links = static_cast<uint32_t>(st.st_nlink);
+  if (links == k.vnode_links) return 0;
+  k.vnode_links = links;
+  return links ? NOTE_LINK : NOTE_DELETE | NOTE_LINK;
+}
+
+// `counted`: the watch already there told of every change of the link count.
+void arm_vnode_watch(int i, int fd, bool counted = false) {
   Knote& k = g_knotes[i];
   struct stat st{};
-  if (fstat(fd, &st) == 0 && st.st_nlink == 0) {
+  const bool known = fstat(fd, &st) == 0;
+  // Before the watch, so that no change is missed. A count kept up so far stays: a change of
+  // it may still be queued.
+  if (known && (k.vnode_wd < 0 || !counted)) k.vnode_links = static_cast<uint32_t>(st.st_nlink);
+  if (known && st.st_nlink == 0) {
     uint32_t matched = (NOTE_DELETE | NOTE_LINK) & k.kev.fflags;
     if (matched) {
       k.vnode_pending |= matched;
@@ -885,7 +939,9 @@ void drain_vnode_events() {
         Knote& k = g_knotes[j];
         if (!k.used || k.dying || k.kev.filter != EVFILT_VNODE || k.vnode_wd != ev->wd) continue;
         if (ev->mask & IN_IGNORED) k.vnode_wd = -1;
-        uint32_t matched = notes & k.kev.fflags;
+        uint32_t matched = notes;
+        if (ev->mask & IN_ATTRIB) matched |= vnode_link_notes(k);
+        matched &= k.kev.fflags;
         if (matched) {
           k.vnode_pending |= matched;
           activate(j);
@@ -1346,7 +1402,7 @@ void epoll_arm(int i) {
   // offline"). Armed once the socket connects or listens (socket_ready).
   if ((k.kev.filter == EVFILT_READ || k.kev.filter == EVFILT_WRITE ||
        k.kev.filter == EVFILT_EXCEPT) &&
-      waiting_socket(static_cast<int>(k.kev.ident)))
+      still_waiting_for_connect(static_cast<int>(k.kev.ident)))
     return;
   k.in_epoll = true;
   update_epoll(static_cast<int>(k.kev.ident));
@@ -1727,8 +1783,9 @@ int apply(int kq, const Kev& c) {
       timer_set(i);
     }
     if (c.filter == EVFILT_VNODE && k.kev.fflags != c.fflags) {
+      const bool counted = inotify_mask_for_vnode(k.kev.fflags) & IN_ATTRIB;
       k.kev.fflags = c.fflags;
-      arm_vnode_watch(i, static_cast<int>(c.ident));
+      arm_vnode_watch(i, static_cast<int>(c.ident), counted);
     }
     // A descriptor knote re-added with EV_ADD is watched again if it is still enabled
     // and inactive (epoll_arm is a no-op if already armed or edge-watched).

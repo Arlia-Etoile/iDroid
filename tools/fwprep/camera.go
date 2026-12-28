@@ -175,17 +175,19 @@ func configureCameraProfile(source []byte, lenses map[string]cameraLens, withMic
 		name := profileLensName(unique)
 		if unique == padFrontCamera && !hasFront {
 			// Presented as the phone's front camera: under its own name, with the phone's port
-			// type, iPadOS never opened it. Its distortion correction is the Apple ISP's.
+			// type, iPadOS never opened it.
 			name = "Front Camera"
 			device["uniqueName"] = name
-			delete(device, "geometricDistortionCorrection")
-			delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
 		}
 		lens, ok := lenses[name]
 		if !ok || seen[name] {
 			continue
 		}
 		seen[name] = true
+		// Camera2 delivers processed buffers. The provider has no Apple ISP lens
+		// calibration, so the guest must not plan a second geometric correction pass.
+		delete(device, "geometricDistortionCorrection")
+		delete(device, "GeometricDistortionCorrectionExpandsImageDimensions")
 		multi, _ := device["MultiStream"].(map[string]any)
 		presets, _ := multi["AVCaptureSessionPresets"].(map[string]any)
 		if len(presets) == 0 && name == ultraWideCamera {

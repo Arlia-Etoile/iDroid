@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="repair_perms">Perbaiki izin</string>
+    <string name="repair_perms_detail">Pulihkan kepemilikan yang hilang untuk database Keychain dan trustd jika proses masuk macet atau aplikasi gagal menyimpan kredensial.</string>
+    <string name="repair_perms_confirm_message">Tindakan ini memulihkan metadata kepemilikan sistem tamu yang hilang pada file database Keychain dan trustd yang terverifikasi, serta memeriksa mode direktori sistem standar. Pengaturan kepemilikan yang sudah ada, aplikasi, dan data pengguna tetap dipertahankan. iOS akan berhenti selama perbaikan berlangsung; Anda dapat memulai ulang setelahnya.</string>
+    <string name="repair_perms_action">Perbaiki</string>
+    <string name="repair_perms_running">Memperbaiki izin…</string>
+    <string name="repair_perms_done_updated">Izin diperbaiki (%1$d item diperbarui).</string>
+    <string name="repair_perms_done_updated_skipped">Izin diperbaiki (%1$d diperbarui, %2$d item yang sudah ada atau khusus dipertahankan).</string>
+    <string name="repair_perms_done_skipped">Tidak ada perubahan yang memenuhi syarat (%1$d item yang sudah ada atau khusus dipertahankan).</string>
+    <string name="repair_perms_done_clean">Tidak diperlukan perubahan izin yang memenuhi syarat.</string>
+    <string name="repair_perms_failed">Tidak dapat memperbaiki izin: %1$s</string>
+    <string name="repair_perms_restart">Mulai ulang sekarang</string>
+    <string name="repair_perms_later">Nanti</string>
+</resources>

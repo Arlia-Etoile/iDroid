@@ -89,6 +89,12 @@ final class MacKeyMap {
             return keys != null && keys.get(usage);
         }
 
+        boolean pressOrRepeat(int device, int usage) {
+            // A held Caps Lock is one toggle, not a new toggle on each Android repeat.
+            if (pressedBy(device, usage)) return !isModifier(usage) && usage != HID_CAPS_LOCK;
+            return press(device, usage);
+        }
+
         boolean press(int device, int usage) {
             boolean first = !get(usage);
             devices.computeIfAbsent(device, ignored -> new BitSet()).set(usage);
@@ -269,6 +275,7 @@ final class MacKeyMap {
             case 123: return HID_LANG2_EISU;         // KEY_HANJA
             case 127: return HID_MENU;               // KEY_COMPOSE
             case 99: return HID_SYSRQ;               // KEY_SYSRQ
+            case 58: return HID_CAPS_LOCK;           // KEY_CAPSLOCK
             case 70: return HID_SCROLL_LOCK;         // KEY_SCROLLLOCK
             case 119: return HID_PAUSE;              // KEY_PAUSE
             case 110: return HID_INSERT;             // KEY_INSERT

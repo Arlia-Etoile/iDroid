@@ -84,7 +84,11 @@ final class Pin {
 
     /** Prepends taskset to a command list in place, on the devices that need it. */
     static java.util.List<String> wrap(java.util.List<String> cmd) {
-        if (!applies()) return cmd;
+        return wrap(applies(), cmd);
+    }
+
+    static java.util.List<String> wrap(boolean pin, java.util.List<String> cmd) {
+        if (!pin) return cmd;
         cmd.add(0, TASKSET);
         cmd.add(1, MASK);
         return cmd;
@@ -92,7 +96,11 @@ final class Pin {
 
     /** Prepends taskset to varargs arguments. */
     static String[] wrap(String... cmd) {
-        if (!applies()) return cmd;
+        return wrap(applies(), cmd);
+    }
+
+    static String[] wrap(boolean pin, String... cmd) {
+        if (!pin) return cmd;
         String[] out = new String[cmd.length + 2];
         out[0] = TASKSET;
         out[1] = MASK;

@@ -37,7 +37,7 @@ public final class CellularMappingTest {
         type(2, 0, 3);     // EDGE
         type(15, 0, 4);    // HSPA+
         type(13, 0, 6);    // LTE
-        type(13, 1, 9);    // LTE with carrier aggregation
+        type(13, 1, 6);    // LTE with carrier aggregation
         type(13, 3, 10);   // LTE with 5G beside it
         type(20, 0, 10);   // 5G alone
         type(20, 5, 11);

@@ -251,6 +251,12 @@ int main(void) {
   assert(T(47, b, MSG_SEND | MSG_VECTOR, 1ull << 32, 0, 0, 0, 0, 0) == SEND_INVALID_DATA);
   assert(T(47, b, MSG_SEND | MSG_VECTOR, 0, 0, 0, 0, 0, 0) == SEND_MSG_TOO_SMALL);
   assert(T(47, b, MSG_RCV | MSG_VECTOR, 0, 0, 0, (uint64_t)name << 32, 1, 0) == RCV_INVALID_ARGUMENTS);
+  // Zero send/receive vector counts must fail before reading v0, even when readable.
+  uint64_t fake_vec[3] = {b, 0, 24ull | (4096ull << 32)};
+  assert(T(47, (uint64_t)(uintptr_t)fake_vec, MSG_SEND | MSG_VECTOR, 0, 0, 0, 0, 0, 0) ==
+         SEND_MSG_TOO_SMALL);
+  assert(T(47, (uint64_t)(uintptr_t)fake_vec, MSG_RCV | 0x100 | MSG_VECTOR, 0, 0, 0,
+           (uint64_t)name << 32, 0, 0) == RCV_INVALID_ARGUMENTS);
 
   assert(mprotect(ro, page, PROT_READ) == 0);
   unreturned_ports(b, (uint64_t)(uintptr_t)ro);

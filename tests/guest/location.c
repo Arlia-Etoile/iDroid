@@ -44,6 +44,25 @@ static int receiver_first(void) {
   return 0;
 }
 
+// Exercise demand-check generation gating: a stale idle-timer or queued query
+// completion must not overwrite a newer demand check, while an unrelated check
+// before the timer fires must not block the timer once it fires.
+static int demand_generation(void) {
+  struct HostDemandGate gate = {0};
+  uint64_t check1 = host_demand_next(&gate);
+  if (!host_demand_is_current(&gate, check1)) return fail("first demand check not current");
+  uint64_t idle_gen = host_demand_current(&gate);
+  uint64_t check2 = host_demand_next(&gate);
+  if (host_demand_is_current(&gate, check1)) return fail("superseded demand check stayed current");
+  if (host_demand_is_current(&gate, idle_gen)) return fail("stale idle timer stayed current");
+  if (!host_demand_is_current(&gate, check2)) return fail("newest demand check not current");
+  // Idle timer captures the latest generation when it fires (after check2).
+  uint64_t idle_after_check2 = host_demand_current(&gate);
+  if (!host_demand_is_current(&gate, idle_after_check2))
+    return fail("idle timer captured after check2 not current");
+  return 0;
+}
+
 // Reads by name and by OID; both must end alike: 0 (with the whole value) or `err`.
 static int read_both(int* err) {
   uint8_t value[64];
@@ -78,7 +97,7 @@ int main(int argc, char** argv) {
     if (err != 0 && err != ENOENT) return fail("the entitled reader is refused");
     return 0;
   }
-  if (receiver_first() || read_both(&err)) return 1;
+  if (receiver_first() || demand_generation() || read_both(&err)) return 1;
   if (err != EPERM) return fail("an unentitled read is not refused");
   uint8_t value[52] = {0};
   errno = 0;

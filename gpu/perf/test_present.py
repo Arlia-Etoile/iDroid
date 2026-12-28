@@ -18,6 +18,17 @@ CAPTURE = ("10000000\n1 10000000 1\n2 20000000 2\n"
 
 
 class PresentTest(unittest.TestCase):
+    def test_oplus_frame_tracker_footer(self):
+        windows = ("10000000\n1 10000000 1\n2 20000000 2\nOPlusFrameTracker\n\n"
+                   "10000000\n2 20000000 2\n3 40000000 3\nOPlusFrameTracker\n")
+        self.assertEqual(frames(windows.splitlines()), (10000000, [10000000, 20000000, 40000000]))
+        with self.assertRaisesRegex(ValueError, "line 4: expected integer timings"):
+            frames(windows.replace("OPlusFrameTracker", "OPlusFrameTracker error").splitlines())
+        with self.assertRaisesRegex(ValueError, "line 1: expected integer timings"):
+            frames(["OPlusFrameTracker", *windows.splitlines()])
+        with self.assertRaisesRegex(ValueError, "non-overlapping windows"):
+            frames(windows.replace("2 20000000 2", "0 0 0").splitlines())
+
     def test_overlap_repeats_and_long_gap(self):
         period, times = frames("""
             8333333

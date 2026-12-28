@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 17:28:08 +0800
+Subject: [PATCH] cmdbuf: forward used color attachment mask to runtime render
+ passes
+
+Extend render_pass_hints() in cmdbuf decoding to compute the conservative
+union of RenderPipeline::used_color_attachments() across every draw in a
+render pass (bailing out to None on draw without pipeline, unresolved
+pipeline, Unbounded/UnboundedDraw ops, store-action changes, or truncated
+streams), and forward it via RenderPassDescriptor::set_used_color_attachments()
+so metal2vulkan-runtime can drop unused trailing Memoryless scratch color
+attachments.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/core/platform/descriptor.rs           |   4 +
+ .../src/core/platform/resource.rs             |   5 +
+ .../src/rt_platform/descriptor.rs             |   8 ++
+ .../src/rt_platform/render_pipeline.rs        |   4 +
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 105 +++++++++++++++---
+ 5 files changed, 112 insertions(+), 14 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
+index 13929aedef807f8bbbf4c073e9306acca7e03136..9044d8b0204d82b67f2048d553ff58e748acd033 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
+@@ -74,4 +74,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
+     /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
+     /// directly in its own-inputs form without a mid-pass upgrade.
+     fn set_prefer_own_inputs(&self, _prefer: bool) {}
++    /// Vulkan hint: bitmask of Metal colour attachment indices (`0..8`) that any draw in this
++    /// pass may write or read, allowing the backend to drop trailing unused `Memoryless`
++    /// attachments whose store action is `DontCare`.
++    fn set_used_color_attachments(&self, _mask: u8) {}
+ }
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
+index 2fce86f170c3553ac7be70d7a42f70a2088c6ceb..ecf5653d2bba0c68c3736e0f3d6cdbb3a83fe4a6 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
+@@ -747,6 +747,11 @@ pub trait RenderPipeline: Handle {
+     fn uses_own_inputs(&self) -> bool {
+         false
+     }
++    /// No Metal counterpart: bitmask of Metal colour attachment indices (`0..8`) that draws with
++    /// this pipeline may write or read in place. Defaults to `u8::MAX` (conservative).
++    fn used_color_attachments(&self) -> u8 {
++        u8::MAX
++    }
+     /// No Metal counterpart: the second step of the state's make, as
+     /// [`ComputePipeline::finish`] is a compute state's, run once on the thread that made it
+     /// before the state is stored for the guest's draws, or kept for the display's
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+index 07adf40bb67d51a840f6269fe1a1103cade17912..516372cd916da3be6d6b1ac4c6e66416a2a86c13 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+@@ -371,6 +371,8 @@ struct Pass {
+     render_area_hint: Option<[u32; 4]>,
+     /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
+     prefer_own_inputs: bool,
++    /// Optional Vulkan hint naming which colour attachment indices (`0..8`) any draw touches.
++    used_color_attachments: Option<u8>,
+ }
+ 
+ impl Default for Pass {
+@@ -400,6 +402,7 @@ impl Default for Pass {
+             visibility_result_type: VISIBILITY_RESET,
+             render_area_hint: None,
+             prefer_own_inputs: false,
++            used_color_attachments: None,
+         }
+     }
+ }
+@@ -496,6 +499,7 @@ impl PassFields {
+         };
+         out.render_area_hint = pass.render_area_hint;
+         out.prefer_own_inputs = pass.prefer_own_inputs;
++        out.used_color_attachments = pass.used_color_attachments;
+         Ok(out)
+     }
+ 
+@@ -760,6 +764,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
+     fn set_prefer_own_inputs(&self, prefer: bool) {
+         self.lock().prefer_own_inputs = prefer;
+     }
++
++    fn set_used_color_attachments(&self, mask: u8) {
++        self.lock().used_color_attachments = Some(mask);
++    }
+ }
+ 
+ /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index caab381f7f80fd11476d9771b85cb6b9a99ed71c..918ee89f45085c0b250087c2591893d0239c3271 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -864,6 +864,10 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
+         self.rt.uses_own_inputs()
+     }
+ 
++    fn used_color_attachments(&self) -> u8 {
++        self.rt.used_color_attachments()
++    }
++
+     /// The driver's creates of the state's main pipelines (its content's triangle or patch
+     /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
+     /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d89e10a3a4 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -4958,10 +4958,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 };
+                 let hints = render_pass_hints(rest, |id| {
+                     use reims_vgpu_vulkan::core::platform::resource::RenderPipeline as _;
+-                    self.get_render_pipeline(id)
+-                        .ok()
+-                        .flatten()
+-                        .is_some_and(|p| p.uses_own_inputs())
++                    match self.get_render_pipeline(id).ok().flatten() {
++                        Some(p) => (p.uses_own_inputs(), Some(p.used_color_attachments())),
++                        None => (false, None),
++                    }
+                 });
+                 if let Some(hint) = hints.render_area {
+                     pass.set_render_area_hint(hint);
+@@ -4969,6 +4969,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 if hints.prefer_own_inputs {
+                     pass.set_prefer_own_inputs(true);
+                 }
++                if let Some(used) = hints.used_colors {
++                    pass.set_used_color_attachments(used);
++                }
+                 // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
+                 *encoder = Some(match cb.render_encoder(ON, &pass)? {
+                     Some(enc) => {
+@@ -5383,6 +5386,7 @@ fn unknown_op(tag: u16) -> Raise {
+ struct RenderPassHints {
+     render_area: Option<[u32; 4]>,
+     prefer_own_inputs: bool,
++    used_colors: Option<u8>,
+ }
+ 
+ /// Pre-scans the render ops of one pass (`ops`, immediately after `ENCODER_BEGIN_RENDER`) up to
+@@ -5391,22 +5395,29 @@ struct RenderPassHints {
+ ///   rect(s), or `None` if any draw uses the default (unset) scissor, if the pass has no draws
+ ///   with a non-empty scissor, if any tile dispatch, ICB, deferred resolve/store-action change,
+ ///   unexpected non-render op, or malformed/unterminated stream is encountered.
+-/// - `prefer_own_inputs`: whether any draw runs with a pipeline whose `pipeline_uses_own_inputs`
+-///   reports static colour-attachment in-place reads (`[[color(n)]]`).
++/// - `prefer_own_inputs`: whether any draw runs with a pipeline whose `uses_own_inputs` reports
++///   static colour-attachment in-place reads (`[[color(n)]]`).
++/// - `used_colors`: `Some(mask)` giving the union of every drawn pipeline's used colour
++///   attachments when every draw's pipeline resolved and no unbounded/tile/ICB/store-action/
++///   non-render/malformed op intervened, or `None` when conservative retention is required.
+ fn render_pass_hints(
+     mut ops: &[u8],
+-    mut pipeline_uses_own_inputs: impl FnMut(u64) -> bool,
++    mut pipeline_info: impl FnMut(u64) -> (bool, Option<u8>),
+ ) -> RenderPassHints {
+     let mut scissor_valid = true;
++    let mut colors_valid = true;
+     let mut current_scissor: Option<Option<[u32; 4]>> = None;
+     let mut bounds: Option<[u32; 4]> = None;
+     let mut pipeline_fetches = false;
++    let mut pipeline_colors: Option<u8> = None;
+     let mut prefer_own_inputs = false;
++    let mut used_colors = 0u8;
+     while !ops.is_empty() {
+         let Some((tag, body, len)) = next_op(ops) else {
+             return RenderPassHints {
+                 render_area: None,
+                 prefer_own_inputs,
++                used_colors: None,
+             };
+         };
+         if tag == RGFX_OP_ENCODER_END {
+@@ -5420,6 +5431,7 @@ fn render_pass_hints(
+             return RenderPassHints {
+                 render_area,
+                 prefer_own_inputs,
++                used_colors: colors_valid.then_some(used_colors),
+             };
+         }
+         if matches!(
+@@ -5438,15 +5450,26 @@ fn render_pass_hints(
+             return RenderPassHints {
+                 render_area: None,
+                 prefer_own_inputs,
++                used_colors: None,
+             };
+         }
+         match render::classify_pass_op(tag, body) {
+             render::PassOp::SetScissor(rect) => current_scissor = Some(rect),
+-            render::PassOp::SetPipeline(id) => pipeline_fetches = pipeline_uses_own_inputs(id),
++            render::PassOp::SetPipeline(id) => {
++                let (fetches, colors) = pipeline_info(id);
++                pipeline_fetches = fetches;
++                pipeline_colors = colors;
++            }
+             render::PassOp::Draw => {
+                 if pipeline_fetches {
+                     prefer_own_inputs = true;
+                 }
++                if colors_valid {
++                    match pipeline_colors {
++                        Some(mask) => used_colors |= mask,
++                        None => colors_valid = false,
++                    }
++                }
+                 if scissor_valid {
+                     match current_scissor {
+                         None => scissor_valid = false,
+@@ -5466,15 +5489,20 @@ fn render_pass_hints(
+                 if pipeline_fetches {
+                     prefer_own_inputs = true;
+                 }
++                colors_valid = false;
++                scissor_valid = false;
++            }
++            render::PassOp::Unbounded => {
++                colors_valid = false;
+                 scissor_valid = false;
+             }
+-            render::PassOp::Unbounded => scissor_valid = false,
+             render::PassOp::Other => {}
+         }
+-        if !scissor_valid && prefer_own_inputs {
++        if !scissor_valid && prefer_own_inputs && !colors_valid {
+             return RenderPassHints {
+                 render_area: None,
+                 prefer_own_inputs: true,
++                used_colors: None,
+             };
+         }
+         ops = &ops[len..];
+@@ -5482,12 +5510,13 @@ fn render_pass_hints(
+     RenderPassHints {
+         render_area: None,
+         prefer_own_inputs,
++        used_colors: None,
+     }
+ }
+ 
+ #[cfg(test)]
+ fn render_scissor_bounds(ops: &[u8]) -> Option<[u32; 4]> {
+-    render_pass_hints(ops, |_| false).render_area
++    render_pass_hints(ops, |_| (false, None)).render_area
+ }
+ 
+ /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
+@@ -18558,26 +18587,74 @@ mod tests {
+         ]
+         .concat();
+         assert_eq!(
+-            render_pass_hints(&mixed_scissored, |id| id == 2),
++            render_pass_hints(&mixed_scissored, |id| (id == 2, Some(if id == 2 { 0b11 } else { 0b01 }))),
+             RenderPassHints {
+                 render_area: Some([10, 20, 60, 70]),
+                 prefer_own_inputs: true,
++                used_colors: Some(0b11),
+             }
+         );
+         let mixed_unbounded = [set_pipe(1), draw(), set_pipe(2), draw(), end.clone()].concat();
+         assert_eq!(
+-            render_pass_hints(&mixed_unbounded, |id| id == 2),
++            render_pass_hints(&mixed_unbounded, |id| (id == 2, Some(0b01))),
+             RenderPassHints {
+                 render_area: None,
+                 prefer_own_inputs: true,
++                used_colors: Some(0b01),
+             }
+         );
+         let bound_without_draw = [set_pipe(1), draw(), set_pipe(2), end.clone()].concat();
+         assert_eq!(
+-            render_pass_hints(&bound_without_draw, |id| id == 2),
++            render_pass_hints(&bound_without_draw, |id| (id == 2, Some(if id == 2 { 0b110 } else { 0b01 }))),
++            RenderPassHints {
++                render_area: None,
++                prefer_own_inputs: false,
++                used_colors: Some(0b01),
++            }
++        );
++        // Draw with an unresolved pipeline, or with no pipeline bound yet, stays conservative.
++        let unresolved_pipe = [set_pipe(1), draw(), set_pipe(99), draw(), end.clone()].concat();
++        assert_eq!(
++            render_pass_hints(&unresolved_pipe, |id| if id == 1 { (false, Some(0b01)) } else { (false, None) }),
++            RenderPassHints {
++                render_area: None,
++                prefer_own_inputs: false,
++                used_colors: None,
++            }
++        );
++        let draw_without_pipe = [draw(), end.clone()].concat();
++        assert_eq!(
++            render_pass_hints(&draw_without_pipe, |_| (false, Some(0b01))),
++            RenderPassHints {
++                render_area: None,
++                prefer_own_inputs: false,
++                used_colors: None,
++            }
++        );
++        // Drawless pass uses no colour attachments.
++        assert_eq!(
++            render_pass_hints(&end, |_| (false, Some(0b01))),
++            RenderPassHints {
++                render_area: None,
++                prefer_own_inputs: false,
++                used_colors: Some(0),
++            }
++        );
++        // Store-action change / ICB / tile dispatch invalidates used_colors as well as scissor.
++        let late_store = [
++            set_pipe(1),
++            scissor(10, 10, 20, 20),
++            draw(),
++            op(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION, &[0; 24]),
++            end.clone(),
++        ]
++        .concat();
++        assert_eq!(
++            render_pass_hints(&late_store, |_| (false, Some(0b01))),
+             RenderPassHints {
+                 render_area: None,
+                 prefer_own_inputs: false,
++                used_colors: None,
+             }
+         );
+     }

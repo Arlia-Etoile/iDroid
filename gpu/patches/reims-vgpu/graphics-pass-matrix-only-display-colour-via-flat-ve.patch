@@ -1,0 +1,360 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 20:22:37 +0800
+Subject: [PATCH] graphics: pass matrix-only display colour via flat vertex
+ outputs
+
+When presenting a surface through a matrix-only DisplayColor (including
+the hardware sRGB view shortcut for True Tone / Night Shift), use a
+dedicated displayPipeMatrixVertex / displayPipeMatrixOnlyFragment pair
+that reads DisplayPipeColor once per vertex (4 vertices) and passes the
+three matrix rows to the fragment stage via [[flat]] stage_in attributes.
+
+This eliminates both the unused gamma-LUT branches/SSBO bindings and all
+per-fragment PhysicalStorageBuffer (BDA) loads from the present shader.
+On Adreno 840 (Xiaomi 17, 2x scale), removing the fragment BDA loads cuts
+the full-screen Present_sRGB pass from 0.502 ms to 0.120 ms in WARM2
+(806 us to 169 us at 160 MHz, 4.2x-4.8x faster, matching the 0.111 ms
+plain present ceiling within 3 us) with bit-exact RGB output.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../metallibs/metallibs.toml                  |   2 +-
+ .../metallibs/shaders.metallib                | Bin 61102 -> 69422 bytes
+ .../reims-vgpu-vulkan/src/gpu/shaders.metal   |  32 +++++
+ crates/reims-vgpu/src/graphics/color.rs       |   6 +-
+ crates/reims-vgpu/src/graphics/sink.rs        | 119 ++++++++++++++----
+ 5 files changed, 133 insertions(+), 26 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/metallibs/metallibs.toml b/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
+index 602623530ba3698bb54a21d030acfa504be5061e..e7b3c4f9e984c1016b9871f3ba1d9aa170d57cc3 100644
+--- a/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
++++ b/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
+@@ -1,6 +1,6 @@
+ # The metallibs beside this file and the sha256 of the commands and sources each was
+ # built from (cargo xtask metallibs; reims-vgpu-vulkan/build.rs).
+-"shaders.metallib" = "7b53061bcb3587e06ff1d382d33b8d7aca25477de3c8f18ba74910d30cad43de"
++"shaders.metallib" = "a3b3827eb808e6bf6348d5d1204db46d2f5762bad9aadea35fbce18fbf29fd4b"
+ "no_draw.metallib" = "4aa72002de04f787ddfa645fe398fa5620126f6a7655e91474a0703ff7df2635"
+ "icb_encode.metallib" = "354ca4fee482115b1cb9bbd867b10bb36c37828e7ef8ff404ebfcf9c78bf6e9d"
+ "barycentric.metallib" = "7decabb9010e04bfa6edf67aa618ee8603f9df4c6aa9299f84ba70585e3077f9"
+diff --git a/crates/reims-vgpu-vulkan/metallibs/shaders.metallib b/crates/reims-vgpu-vulkan/metallibs/shaders.metallib
+index eb10884a730dda603b76e53645393f94bb338b0b..bfc0f75fdeb16ae1619c1f7522808521c4d1b6e2 100644
+GIT binary patch
+delta 2999
+zcmbW3dsGuw9>?!YCNo0_A%viV2{Iw5s1b(*@lh;^BoYMIP*9=LW1<AX2Zn(7s7fAy
+z=z@)oRaUJ=MUU<AXe_S9wc94(gTq0Mc6HI!E_$qD>)FC?_pJLkb?*dlwe4Sf&rE*z
+z`~BVd-8++;Pv-Ok-swYF(foqkIfw%VVE{N~00qgB2;f>_=o5hJ#84-h9E!GK|Ikmg
+z2o~TPjSpQfI$QJ>Z*enpex;jlpg>7^m2I_Uqp93xoo}hOmv2~PwO3m=fPx~E0bXI$
+z<r`_RV!^*o+8b?4j*Ka{$M>MOOsBv9yXa^l&Q5&M^|9=4SLf^V-z7m`B>OEdjs1=<
+zVNdW(k{O|S0T_we_gNoCu{5@oRq@3ry&cNU665fwk?8v<G-^E_V;ow~f{N7}=h`hR
+z)>td5hgXFRt;*Xl5GY$WulwdSs&n=8`sOd6x>V=gs~$|%Tv4Z3o^=nc${fk+a5?Jx
+zEL3+9f0bn95spOh)llj?{xXSqcr_zY`)GJI<&v`D)JQb_5K0M%OYB&JZo5vbS%pNh
+z_lX4b9FJw>ALQ;wsJXPmf+6h&v7$~_r=|2_ERL+g%#MAjhCR$b;}T|vJC1i{+O9v+
+zf6P2RsA+VNC#cre%$2m3e_f6wHE~nsQ2=ac%PI9C=yEOV{B*LE7N9gAWJ4c?`RE;5
+zsu68-=xdOv8zUNjP=UP(krp(+u6SzH{7chX(PTbwz;Rl50?>yhrjgR$#sScUB5d9x
+zsdARVgw~rx-{d<`ejYt81vNPktI1ry$X1_KfjRCKc8qW9D?f@NIc)7$%4CWt3oeC)
+zetoO37he;UOJ!MjZV6-5$7UJ|^oAsf#IX2i`W~Gs?3mV|X%k<}Kv<%}lC#2EVYOST
+zttCmR_O<I7eNF1p(urK}%|yzpM9P~9^{a%MT|4eQ_HxB&_V&|ww)t2pd*=5swU%;w
+za!qLKE-f#qDKCLbY&gW-F#wFqhAGMBRF{oZl2@S;E6J=BmyLo71{x~0%a)`h!(mRP
+zBngenmZ~JT!H^DBY9~zu<ULH#X(BYj8m22CbjOL;Go5DQa$FD7>#T%!ZH=vu^XZM8
+zzkO_vI7uV4`-sg9@9ZCt_<?{B(PRdD#4|L~NNM(0LVTfaZ}l~^iIQgD72?NryUsx&
+zmu5c@URDL?OzG{I(gOya{}@E#96GAYN%aS)engsG!tnIO*I7h0z%4Yf%tI{q5T0=#
+z286Y-@%@2#eHjp}^AqJ>{D_Iz?7>&jA?e4Dh2$EBH;y<I`yw!5xWEcu__97?xtH+B
+zjB6S9AYlW?ol-(0zTgf2JQ%JKZgGTvVXFW(`PIr-$3a=U^M6NSwU^jyy%2@O1-WB#
+zSAB7B*d`yE#GaW?sbcx>B=PfS@C%Img@yG6y}i%x72oRWzTZDLtWdGfmpXIwMfHUX
+z=ca#_=UT)L%o?ro$JhlqY*p<0tK2!uC;xks`&iEVRR?6&4gA8!`ht#IkBgsoKkn}y
+zm>aekVf{%RYHlw^V>*=>M(*eEc%GLm>j7Yp0bmx?30Ym9yfMaH*abIOe6JN@iz{b_
+zy}})PpfZJBFo~*#`DkpyyNZME8K<b=L-`fUWsm5oRx}x3H)ET<S6tWGfXMFz<Y~g^
+ze$f-3Lc1-(HLJC=K^vDw_IpG!S9LG#b#qgK?Dl@078T5SHphqyuxE{?gWX5yJv&MK
+zcT#9J+FDmbc^4m#l*-V=mNlfva$b?aG~8|Q(rIKPq^=MaSt3%Hw;h8Ut=BF_-jaXs
+z@OSR*Bzqq=68f>{<wn0KE1mwU?;8_ZGvg7mi(qvn(ebx&ZhEd+VTpJcCA>WYoaVuE
+zH2c9A8N1akj7oq?&e^by=1%s2J$@$F;~E!V!UhsU61)d%MZ+$vwUu*z_Lsp9*r&H8
+zS8Yy5jY9;q^LCRfkwkVCnTQ-<2da{Cp3tr0Iie$$It$Zj+HpsY*s)v8?h}oY@h|s*
+zCq<3@hp&(hU0qg-l6*q?&6Lj5^hl(typoc5(+OfcouoSze!CnCZEcIIS0J^NA1#m_
+ze8{bn@Jm4k_z`%3px+%K9^^b;5ciJ(C%_AYMq+}5tSJGE^4>F3s1Mx6pS<9PAZ0vr
+z1PD9nc)Qm@b4CV`Xpt@O2066yVT`WRwupt%_)%uOFw2rla(gVg-DV^<`r5YZS0Zff
+zdQt6pnfO@|P#MN{U?<26!P3ANBtsqjO^wknRo&FWD`3N-nb!TYu-7<jMjHxjL6sJe
+zFwN~-Sea@4*4>PvX4vOu0-yzKk3j36!7uewEdV0usK>TQW216CO=07+u3(wF4W@*j
+zz#BiVwWt&y8YoOR@N%}}FC4zVE^kGV2^_xpEqIA(G5hCDvEe3#-cWEUVPatv(iVBK
+z6=4r=Hs-&{++j*{Xf0h0Uk?61THlzbV970MwE(Z=Zi?eE9i=1}r@H7ECAmArMaL;g
+ziP}Yvg9?TzP-$HBG$ol0N6u7|x1a(V;Y#tTfRHC6*D#%ZxO+?w(~b<{8exU$a|m7;
+zwU)C9$mw=O0)brNft+@#JH2?776L6tRtx#mBW5(%HK9|JIS7^ZrVyFb;|V%b^GpRr
+ze-wtv%y(OLOD<n?oJ8(yG!<;o&@~RHlQ1l#dK~AF@%UKj!sU$HPL!DNYCm2IKGN0W
+z8tN0D;8aj>dO)BNuJZ_djN5~6u$8~g%%^xoAI^5Kjb!~h`C%<CRTrAkhsK2n8E~fu
+z-Lw1LZx6ULz?+1e^CltDJdTi4%+g;bBwhawQ(wXnvgdKf^?M=4n%Og3N1=s)BW3L*
+z_~=JS$pHrIHe+6Fhhtep69~!?I{gm7(B_+tC`Sq^#&rKts>d({f|~)pOdDJTfD(_0
+za+$Twf#_VpZmA({zZkfMx?MtbL4$gkO{ySA{dm@^qni}P(E{W}q}segGh+L6=B9K-
+z+31kJdS~j0@7H;o6xA|l-$>DiO}{Fp?#nY7n+$+TdWczSkvO3a>0+H3aY!M1IAel!
+zIb1r&E{;g>H6|2c0PWnzaKnb<>tndF+^?LY8Uy<g@EnPpPeOk-^x))RHoMd@HB1S6
+dka;fw`{kb$lAphgvbr;ctjH;B`{WFk@n2zVrFQ@T
+
+delta 213
+zcmZ2Ck7eCm=1AWVA1B5JCI(IhhDK=yCWdwI7{DL`LNTmkgE08mA#?&%JP(b34$6P<
+z45EN%W280nWNvn$$;K=JlfN@-O<v1VH@TTbkg;-dJ-fu@P}Y>m+N=Uh7ka_mGPdl=
+zJ3-v#U@kX%(qtbt0VamSKyITD%rP)p;3`;^7RQmze4M%2o1<IuZ8mFNV6g`Pl$kD8
+
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/shaders.metal b/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
+index 3950db017b5d2cb14bfb0f8a2758aa4e9da2cbef..d44142e205d92ea94ee19f1a69ab5a8986f04b19 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
++++ b/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
+@@ -143,6 +143,38 @@ fragment float4 displayPipeColorFragment(PresentVertex in [[stage_in]],
+     return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
+ }
+ 
++struct PresentMatrixVertex {
++    float4 position [[position]];
++    float2 tex;
++    float4 row0 [[flat]];
++    float4 row1 [[flat]];
++    float4 row2 [[flat]];
++};
++
++vertex PresentMatrixVertex displayPipeMatrixVertex(constant float4 *positions [[buffer(0)]],
++                                                   constant float2 *tex_coords [[buffer(1)]],
++                                                   constant DisplayPipeColor &color [[buffer(2)]],
++                                                   uint vid [[vertex_id]]) {
++    PresentMatrixVertex out;
++    out.position = positions[vid];
++    out.tex = tex_coords[vid];
++    out.row0 = color.matrix[0];
++    out.row1 = color.matrix[1];
++    out.row2 = color.matrix[2];
++    return out;
++}
++
++// A presented frame through the display pipe's colour matrix alone, carrying the matrix via flat
++// vertex outputs so the fragment shader has no buffer/BDA loads. Alpha is 1.
++fragment float4 displayPipeMatrixOnlyFragment(PresentMatrixVertex in [[stage_in]],
++                                              texture2d<float> frame [[texture(0)]]) {
++    float3 v = frame.sample(frame_sampler, in.tex).rgb;
++    v = float3(dot(in.row0.xyz, v) + in.row0.w,
++               dot(in.row1.xyz, v) + in.row1.w,
++               dot(in.row2.xyz, v) + in.row2.w);
++    return float4(v, 1.0f);
++}
++
+ // Where the guest's scanout lies (graphics/sink.rs): the drawable pixel its top left is drawn
+ // at, its bytes per row, and where its first pixel is in the buffer, both in 4-byte words.
+ struct DisplayPipeScanout {
+diff --git a/crates/reims-vgpu/src/graphics/color.rs b/crates/reims-vgpu/src/graphics/color.rs
+index 7bc5d3f2e1d325c2fa8e26111434cecc5a39eeb9..270946f2099ae0cf0f70802cbea471810e38b1cf 100644
+--- a/crates/reims-vgpu/src/graphics/color.rs
++++ b/crates/reims-vgpu/src/graphics/color.rs
+@@ -65,12 +65,14 @@ impl DisplayColor {
+         self.stages.iter().all(Option::is_none)
+     }
+ 
+-    /// Whether only the matrix stage is on (no gamma LUT stages).
++    /// Whether only the 3-row matrix stage is on (no gamma LUT stages).
+     pub(crate) fn is_matrix_only(&self) -> bool {
+         self.stages[RGFX_COLOR_PLANE_GAMMA as usize].is_none()
+             && self.stages[RGFX_COLOR_PRE_GAMMA as usize].is_none()
+             && self.stages[RGFX_COLOR_POST_GAMMA as usize].is_none()
+-            && self.stages[RGFX_COLOR_MATRIX as usize].is_some()
++            && self.stages[RGFX_COLOR_MATRIX as usize]
++                .as_deref()
++                .is_some_and(|rows| rows.len() == 3)
+     }
+ 
+     /// Whether this colour is a linear-RGB matrix wrapped in standard sRGB EOTF (`PRE_GAMMA`) and
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index e6e169ee8c9f15b39f0436a5fbd599cd5602f894..d8198f8f382c475eaeaff1011c11db3068706285 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -347,9 +347,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
+     /// The present shaders' pipelines and the strip's two buffers, made at the first draw that
+     /// samples what the display shows.
+     converter: Kept<Converter<P>>,
+-    /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
+-    /// colour.
+-    color_functions: Kept<[P::Function; 4]>,
++    /// The colour's shader functions (`displayPipeMatrixVertex`, then [`COLOR_FRAGMENTS`]), made
++    /// at the first draw through a colour.
++    color_functions: Kept<(P::Function, [P::Function; 5])>,
+     /// The colour's pipelines, by what they draw and the drawable's pixel format.
+     color_pipelines: Mutex<ColorPipelines<P>>,
+     /// The colour's buffers, made for the colour of `(changes, matrix_only)`.
+@@ -508,6 +508,8 @@ enum ColorSource {
+     SurfaceTable,
+     /// `displayPipeLutScanoutFragment`: the scanout through the colour's table.
+     ScanoutTable,
++    /// `displayPipeMatrixOnlyFragment`: a surface through the colour matrix alone.
++    SurfaceMatrix,
+ }
+ 
+ impl ColorSource {
+@@ -518,6 +520,7 @@ impl ColorSource {
+             ColorSource::Scanout => 1,
+             ColorSource::SurfaceTable => 2,
+             ColorSource::ScanoutTable => 3,
++            ColorSource::SurfaceMatrix => 4,
+         }
+     }
+ }
+@@ -642,14 +645,16 @@ impl<P: Platform> Clone for Read<'_, P> {
+ 
+ impl<P: Platform> Copy for Read<'_, P> {}
+ 
+-/// The colour's fragment functions: a surface's and the scanout's, then their twins that look the
+-/// colour up in its table.
+-const COLOR_FRAGMENTS: [&str; 4] = [
++/// The colour's fragment functions: a surface's and the scanout's, their twins that look the
++/// colour up in its table, and a surface's matrix-only fast path.
++const COLOR_FRAGMENTS: [&str; 5] = [
+     "displayPipeColorFragment",
+     "displayPipeColorScanoutFragment",
+     "displayPipeLutFragment",
+     "displayPipeLutScanoutFragment",
++    "displayPipeMatrixOnlyFragment",
+ ];
++const MATRIX_VERTEX: &str = "displayPipeMatrixVertex";
+ /// The drawables' pixel formats a colour's table is drawn in: `MTLPixelFormatRGBA8Unorm` and
+ /// `MTLPixelFormatBGRA8Unorm`, whose bytes a draw reads back as it wrote them.
+ const TABLE_DRAWABLES: [u64; 2] = [70, 80];
+@@ -1839,29 +1844,37 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         source: ColorSource,
+         format: u64,
+     ) -> Option<P::RenderPipeline> {
+-        let functions = self.color_functions.get_or_make(
++        let (matrix_vertex, fragments) = &*self.color_functions.get_or_make(
+             || self.now(),
+             || {
+                 let library = self.device.new_shader_library().ok().flatten()?;
+                 let function = |name| no_catch(library.new_function(OnFault::Die, name));
+-                Some([
+-                    function(COLOR_FRAGMENTS[0])?,
+-                    function(COLOR_FRAGMENTS[1])?,
+-                    function(COLOR_FRAGMENTS[2])?,
+-                    function(COLOR_FRAGMENTS[3])?,
+-                ])
++                Some((
++                    function(MATRIX_VERTEX)?,
++                    [
++                        function(COLOR_FRAGMENTS[0])?,
++                        function(COLOR_FRAGMENTS[1])?,
++                        function(COLOR_FRAGMENTS[2])?,
++                        function(COLOR_FRAGMENTS[3])?,
++                        function(COLOR_FRAGMENTS[4])?,
++                    ],
++                ))
+             },
+         )?;
+         let mut pipelines = self.color_pipelines.lock();
+         if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (source, format)) {
+             return Some(pipeline.clone_ref());
+         }
+-        let fragment = &functions[source.function()];
++        let vertex = match source {
++            ColorSource::SurfaceMatrix => matrix_vertex,
++            _ => &converter.pipelines.vertex_function,
++        };
++        let fragment = &fragments[source.function()];
+         let made = self
+             .device
+             .new_render_pipeline_state(&RenderPipelineDesc {
+                 label: Some(COLOR_LABEL),
+-                vertex: &converter.pipelines.vertex_function,
++                vertex,
+                 fragment,
+                 color0_pixel_format: format,
+                 resource_index: None,
+@@ -2210,6 +2223,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         let at = place.image();
+         let converter = self.converter()?;
+         let source = match (read, table) {
++            (Read::Surface(_), None) if color.is_matrix_only() => ColorSource::SurfaceMatrix,
+             (Read::Surface(_), None) => ColorSource::Surface,
+             (Read::Scanout(_), None) => ColorSource::Scanout,
+             (Read::Surface(_), Some(_)) => ColorSource::SurfaceTable,
+@@ -2277,17 +2291,25 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 },
+             ];
+             if let Some(buffers) = &buffers {
+-                cmds.push(RenderCmd::SetFragmentBuffer {
+-                    buffer: Some(&buffers.properties),
+-                    offset: 0,
+-                    index: 0,
+-                });
+-                for (index, table) in (1..).zip(&buffers.tables) {
++                if source == ColorSource::SurfaceMatrix {
++                    cmds.push(RenderCmd::SetVertexBuffer {
++                        buffer: Some(&buffers.properties),
++                        offset: 0,
++                        index: 2,
++                    });
++                } else {
+                     cmds.push(RenderCmd::SetFragmentBuffer {
+-                        buffer: Some(table),
++                        buffer: Some(&buffers.properties),
+                         offset: 0,
+-                        index,
++                        index: 0,
+                     });
++                    for (index, table) in (1..).zip(&buffers.tables) {
++                        cmds.push(RenderCmd::SetFragmentBuffer {
++                            buffer: Some(table),
++                            offset: 0,
++                            index,
++                        });
++                    }
+                 }
+             }
+             if let Some(table) = table {
+@@ -5968,4 +5990,55 @@ mod tests {
+         });
+         assert!(!texel_aligned_1to1(frame, (1170, 2544), clamped));
+     }
++
++    /// A matrix-only colour on a presented surface binds the properties buffer at vertex buffer 2
++    /// (`displayPipeMatrixVertex`) and leaves the fragment stage with no buffer bindings, using
++    /// `displayPipeMatrixOnlyFragment` so fragment shaders execute with zero BDA buffer loads.
++    #[test]
++    fn matrix_only_surface_color_uses_vertex_flat_matrix_and_no_fragment_buffers() {
++        let (platform, draw, presented, drawable) = rig();
++        draw.without_tables();
++        let log = platform.call_log();
++        let surface = texture(&draw, 80);
++        *presented.texture.lock() = Some(ShownTexture {
++            texture: surface.clone_ref(),
++            view: Arc::default(),
++            hold: Arc::new(DisplayHold {
++                span: None,
++                answers: Mutex::default(),
++                queued: false,
++                stamps: Default::default(),
++                handed: Default::default(),
++            }),
++        });
++        let rows: Table = Arc::from(vec![
++            [0.9, 0.05, 0.05, 0.0],
++            [0.0, 0.85, 0.0, 0.0],
++            [0.0, 0.0, 0.7, 0.0],
++        ]);
++        set_color(&presented, 1, [None, None, Some(rows), None]);
++
++        let mark = log.mark();
++        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
++        assert!(
++            fragment_buffers(&platform, mark).is_empty(),
++            "matrix-only surface draw should bind no fragment buffers"
++        );
++        let calls = log.since(mark);
++        let vertex_bufs: Vec<u64> = calls
++            .iter()
++            .filter(|c| c.sel == "setVertexBuffer:offset:atIndex:")
++            .map(|c| c.args[2].as_u64().unwrap())
++            .collect();
++        assert_eq!(vertex_bufs, [0, 1, 2]);
++        let named: Vec<_> = calls
++            .iter()
++            .filter(|c| c.sel == NAMED)
++            .map(|c| c.args[0].clone())
++            .collect();
++        assert!(
++            named.ends_with(&COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned()))),
++            "{named:?}"
++        );
++    }
+ }

@@ -107,7 +107,10 @@ Seg* lookup_active(int id) {
 
 bool permitted(const Info& i, const proc::Cred& c, int mask) {
   if (!c.euid) return true;
-  int shift = c.euid == i.uid || c.euid == i.creator ? 6 : c.egid == i.gid || c.egid == i.group ? 3 : 0;
+  const bool is_owner = c.euid == i.uid || c.euid == i.creator;
+  const bool is_group =
+      !is_owner && (proc::in_group(c, i.gid, c.egid) || proc::in_group(c, i.group, c.egid));
+  int shift = is_owner ? 6 : is_group ? 3 : 0;
   return ((i.mode >> shift) & mask) == mask;
 }
 
@@ -191,7 +194,7 @@ void release(int32_t pid) {
 }
 
 Sys get(int32_t key, uint64_t size, int flags) {
-  const auto cred = proc::cred();
+  const proc::Cred& cred = proc::cred();
   const int32_t pid = proc::self_pid();
   shm::Hold h(table->lock);
   if (proc::ending()) return Sys::fail(d::EINTR_);
@@ -258,7 +261,7 @@ Sys get(int32_t key, uint64_t size, int flags) {
 }
 
 Sys attach(int id, uint64_t shmaddr, int flags) {
-  const auto cred = proc::cred();
+  const proc::Cred& cred = proc::cred();
   const int32_t pid = proc::self_pid();
   const bool rdonly = (flags & kShmRdonly) != 0;
   const bool rnd = (flags & kShmRnd) != 0;
@@ -370,7 +373,7 @@ Sys detach(uint64_t addr) {
 }
 
 Sys control(int id, int command, uint64_t arg) {
-  const auto cred = proc::cred();
+  const proc::Cred& cred = proc::cred();
   shm::Hold h(table->lock);
   if (proc::ending()) return Sys::fail(d::EINTR_);
   Seg* s = lookup_active(id);

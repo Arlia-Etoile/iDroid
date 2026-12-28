@@ -4,6 +4,9 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.VibrationAttributes;
 import android.util.Log;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
@@ -21,11 +24,15 @@ import java.util.concurrent.ExecutorService;
  */
 final class RichTapHaptics extends Haptics {
     private static final int HE_1_MIN_MAJOR = 0x16;
+    /** From a tap's start to its stop: long after the motor is done, which takes 20 ms at most. */
+    private static final int TAP_MS = 200;
 
     private final Method create, start, stop;
     private final Constructor<?> player;
-    private final ExecutorService worker; // where MiHaptic's start() and stop() queue their calls, if found
-    private final RichTapWorker guard;
+    private final RichTapWorker guard; // of where MiHaptic's start() and stop() queue their calls, if found
+    private final Field attributes; // of MiHaptic's player, if found
+    private final Handler handler = new Handler(Looper.myLooper());  // the thread that plays
+    private final Runnable tapEnd = this::endTap;
     private Object tapPlayer;
     private boolean failed;
 
@@ -54,8 +61,8 @@ final class RichTapHaptics extends Haptics {
         player = p.getConstructor(effect);
         start = p.getMethod("start", int.class, int.class, int.class);
         stop = p.getMethod("stop");
-        worker = workerOf(p);
-        guard = new RichTapWorker(worker, e -> Log.w(TAG, "RichTap worker call", e));
+        attributes = attributesOf(p);
+        guard = new RichTapWorker(workerOf(p), e -> Log.w(TAG, "RichTap worker call", e));
     }
 
     /** MiHaptic's HapticPlayer sends start and stop from one static executor of its own. */
@@ -70,6 +77,21 @@ final class RichTapHaptics extends Haptics {
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
             Log.w(TAG, "RichTap worker", e);
+        }
+        return null;
+    }
+
+    /** MiHaptic's HapticPlayer has no setter for what its effects are played as: media. */
+    private static Field attributesOf(Class<?> player) {
+        if (Build.VERSION.SDK_INT < 30) return null;
+        try {
+            for (Field f : HiddenApiBypass.getInstanceFields(player)) {
+                if (f.getType() != VibrationAttributes.class) continue;
+                f.setAccessible(true);
+                return f;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "RichTap attributes", e);
         }
         return null;
     }
@@ -100,8 +122,13 @@ final class RichTapHaptics extends Haptics {
     public boolean separateAttacks() { return true; }
 
     private Object newPlayer(String event) throws ReflectiveOperationException {
-        return player.newInstance(create.invoke(null,
+        Object p = player.newInstance(create.invoke(null,
                 "{\"Metadata\":{\"Version\":1},\"Pattern\":[{\"Event\":" + event + "}]}"));
+        // For a media effect HyperOS starts the camera's stabilizer, which is heard, but not
+        // for hardware feedback. That one also plays with Android's touch feedback off.
+        if (attributes != null) attributes.set(p, new VibrationAttributes.Builder()
+                .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK).build());
+        return p;
     }
 
     @Override
@@ -110,12 +137,17 @@ final class RichTapHaptics extends Haptics {
             super.tap(strength, hz);
             return;
         }
+        handler.removeCallbacks(tapEnd);  // the last tap's: this one takes its place
         try {
             tapPlayer = newPlayer(String.format(Locale.ROOT, "{\"Type\":\"transient\",\"RelativeTime\":0,"
                     + "\"Parameters\":{\"Intensity\":%d,\"Frequency\":%d}}",
                     Math.max(1, Math.round(100 * (float) Math.sqrt(strength))), frequency(hz)));
             guard.arm();
             start.invoke(tapPlayer, 1, 0, 255);
+            // Where HyperOS did start the stabilizer (see newPlayer), it is not told when an
+            // effect of this player ends. Without a stop it stays on, and buzzes, until the
+            // next vibration (measured on a Xiaomi 17 Ultra: up to 101 s).
+            handler.postDelayed(tapEnd, TAP_MS);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             Log.w(TAG, "RichTap tap", e);
             failed = true;
@@ -127,21 +159,35 @@ final class RichTapHaptics extends Haptics {
     @Override
     public void sustain(float strength, float hz) {
         // The detector can emit a tap at the onset of a sustained waveform.
-        // stop() only queues the tap's cancel. HyperOS drops a vibration that reaches the
-        // service before it, in favour of the tap's effect (logcat: "Ignoring incoming
-        // vibration in favor of current Dynamic Effect").
-        if (stopTap() && worker != null) {
-            try {
-                worker.submit(() -> { }).get();
-            } catch (InterruptedException | ExecutionException e) {
-                Log.w(TAG, "RichTap stop wait", e);
-            }
-        }
+        endTap();
         super.sustain(strength, hz);
     }
 
+    /**
+     * Stops a tap's player, if there is one, and waits until the service knows. stop() only
+     * queues the tap's cancel. HyperOS drops a vibration that reaches the service before it,
+     * in favour of the tap's effect (logcat: "Ignoring incoming vibration in favor of current
+     * Dynamic Effect"). A delayed stop waits too: the next vibration finds no player to stop.
+     */
+    private void endTap() {
+        if (!stopTap()) return;
+        try {
+            guard.drain();
+        } catch (InterruptedException | ExecutionException e) {
+            Log.w(TAG, "RichTap stop wait", e);
+        }
+    }
+
+    /** Also as the link closes, on another thread, when no delayed stop runs any more. */
+    @Override
+    public void sustainEnd() {
+        stopTap();
+        super.sustainEnd();
+    }
+
     /** Whether a tap's player was there to stop. */
-    private boolean stopTap() {
+    private synchronized boolean stopTap() {
+        handler.removeCallbacks(tapEnd);
         if (tapPlayer == null) return false;
         try {
             guard.arm();

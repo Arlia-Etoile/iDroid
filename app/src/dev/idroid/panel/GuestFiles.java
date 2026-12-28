@@ -52,6 +52,7 @@ final class GuestFiles {
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
+            appCryptex(c, root, device);
             daemonJobs(c, root, false, null, null);
             timeZone(root, device);
             registry(c, root);
@@ -158,12 +159,16 @@ final class GuestFiles {
     private static void appCryptex(Context c, File root, Device device) {
         String member = device.appCryptex();
         if (member == null) return;
-        File appRoot = new File(root, "private/preboot/Cryptexes/App");
+        boolean mac = device == Device.MAC;
+        String sentinel = mac
+                ? "System/Applications/Safari.app/Contents/Info.plist"
+                : "usr/libexec/AuthenticationServicesAgent";
+        File appRoot = new File(root, mac ? "System/Volumes/Preboot/Cryptexes/App" : "private/preboot/Cryptexes/App");
         File cryptexesDir = appRoot.getParentFile();
         File backfillDir = new File(cryptexesDir, ".app-backfill");
         File staging = new File(cryptexesDir, "App.new");
         File old = new File(cryptexesDir, "App.old");
-        if (new File(appRoot, "usr/libexec/AuthenticationServicesAgent").isFile()) {
+        if (new File(appRoot, sentinel).isFile()) {
             cancelAppCryptexBackfill(root);
             FirmwareInstall.deleteTree(backfillDir);
             FirmwareInstall.deleteTree(staging);
@@ -222,7 +227,7 @@ final class GuestFiles {
                 Log.w(TAG, "App cryptex extraction timed out");
                 return;
             }
-            if (p.exitValue() != 0 || !new File(staging, "usr/libexec/AuthenticationServicesAgent").isFile()) {
+            if (p.exitValue() != 0 || !new File(staging, sentinel).isFile()) {
                 Log.w(TAG, "App cryptex extraction failed (files/fwprep-cryptex.log)");
                 if (fromBackfill && !isLowSpaceExtractionFailure(c, home, extractLog)) stagedDmg.delete();
                 return;

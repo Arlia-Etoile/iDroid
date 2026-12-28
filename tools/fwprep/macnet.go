@@ -59,11 +59,8 @@ func readMacIPv4(home string, ipv4Source func() net.IP) (*macIPv4, error) {
 	if len(raw)%16 != 0 {
 		return nil, fmt.Errorf("network-v4 has %d trailing bytes", len(raw)%16)
 	}
-	var candidates []macIPv4
+	var candidates, partial []macIPv4
 	for ; len(raw) >= 16; raw = raw[16:] {
-		if binary.BigEndian.Uint32(raw[12:16])&1 == 0 {
-			continue // an address with no default route reaches no Internet
-		}
 		addr := net.IP(append([]byte(nil), raw[0:4]...))
 		if addr.Equal(net.IPv4zero.To4()) {
 			continue
@@ -75,7 +72,23 @@ func readMacIPv4(home string, ipv4Source func() net.IP) (*macIPv4, error) {
 		if gw := net.IP(append([]byte(nil), raw[8:12]...)); !gw.Equal(net.IPv4zero.To4()) {
 			cand.router = gw
 		}
+		if binary.BigEndian.Uint32(raw[12:16])&1 == 0 {
+			partial = append(partial, cand)
+			continue
+		}
 		candidates = append(candidates, cand)
+	}
+	// An address with no default route reaches no Internet, unless it is a VPN that leaves
+	// only private or reserved addresses out: Android then sends Internet traffic from it.
+	if len(candidates) == 0 && len(partial) > 0 && ipv4Source != nil {
+		if src := ipv4Source(); src != nil {
+			for _, cand := range partial {
+				if cand.addr.Equal(src) {
+					candidates = append(candidates, cand)
+					break
+				}
+			}
+		}
 	}
 	if len(candidates) == 0 {
 		return nil, nil

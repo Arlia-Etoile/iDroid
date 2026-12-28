@@ -313,6 +313,7 @@ public final class AirDropProviderTest {
         o1.onEvent(FileObserver.MOVED_TO, "send-nowin");
         check("no window writes .failed and deletes cache",
                 new File(airDir, "send-nowin.failed").isFile()
+                        && !new File(airDir, "send-nowin").exists()
                         && !new File(store, "send-nowin").exists());
 
         // 2b) Window not in foreground (onScreen() == false) -> .failed, nothing opened, cache cleaned.
@@ -456,6 +457,72 @@ public final class AirDropProviderTest {
         GuestAirDrop.start(ctx);
         check("start after MOVE_SELF creates new observer",
                 FileObserver.CREATED.size() == 4 && FileObserver.CREATED.get(3).watching);
+
+        // 13) Failed take removes staged source so rewatch does not replay it,
+        // and preserves any existing destination directory when renameTo fails.
+        FileObserver o4 = FileObserver.CREATED.get(3);
+        MainActivity.current = null;
+        File sReplay = makeShare(airDir, "send-nowin-replay");
+        Files.write(new File(sReplay, "a.jpg").toPath(), new byte[] {1});
+        o4.onEvent(FileObserver.MOVED_TO, "send-nowin-replay");
+        check("failed no-window take deletes staged source and writes .failed",
+                new File(airDir, "send-nowin-replay.failed").isFile()
+                        && !sReplay.exists()
+                        && !new File(store, "send-nowin-replay").exists());
+        o4.onEvent(FileObserver.DELETE_SELF, null);
+        MainActivity replayPanel = new MainActivity();
+        MainActivity.current = replayPanel;
+        GuestAirDrop.start(ctx);
+        FileObserver o5 = FileObserver.CREATED.get(4);
+        check("rewatch does not replay previously failed share",
+                o5.watching && replayPanel.started.isEmpty()
+                        && !new File(airDir, "send-nowin-replay.opened").exists());
+
+        File existing = makeShare(store, "send-collide");
+        File keep = new File(existing, "keep.jpg");
+        Files.write(keep.toPath(), "keep".getBytes(StandardCharsets.UTF_8));
+        File sCollide = makeShare(airDir, "send-collide");
+        Files.write(new File(sCollide, "new.jpg").toPath(), "new".getBytes(StandardCharsets.UTF_8));
+        MainActivity collidePanel = new MainActivity();
+        MainActivity.current = collidePanel;
+        o5.onEvent(FileObserver.MOVED_TO, "send-collide");
+        check("renameTo failure removes source, writes .failed, and preserves existing destination",
+                new File(airDir, "send-collide.failed").isFile()
+                        && !sCollide.exists()
+                        && collidePanel.started.isEmpty()
+                        && keep.isFile()
+                        && "keep".equals(new String(Files.readAllBytes(keep.toPath()), StandardCharsets.UTF_8)));
+
+        File outsideDir = tmp.resolve("failed-outside-dir").toFile();
+        if (!outsideDir.mkdirs()) throw new IOException("mkdir outsideDir");
+        File outsideFile = new File(outsideDir, "safe.txt");
+        Files.write(outsideFile.toPath(), "safe".getBytes(StandardCharsets.UTF_8));
+        File symShare = new File(airDir, "send-sym-nowin");
+        Files.createSymbolicLink(symShare.toPath(), outsideDir.toPath());
+        MainActivity.current = null;
+        o5.onEvent(FileObserver.MOVED_TO, "send-sym-nowin");
+        check("failed symlink take removes only the symlink and keeps target intact",
+                new File(airDir, "send-sym-nowin.failed").isFile()
+                        && !Files.isSymbolicLink(symShare.toPath())
+                        && !symShare.exists()
+                        && outsideFile.isFile()
+                        && "safe".equals(new String(Files.readAllBytes(outsideFile.toPath()), StandardCharsets.UTF_8)));
+
+        deleteRec(store.toPath());
+        Files.write(store.toPath(), "blocker".getBytes(StandardCharsets.UTF_8));
+        try {
+            File sStoreFile = makeShare(airDir, "send-storefile");
+            Files.write(new File(sStoreFile, "x.jpg").toPath(), new byte[] {2});
+            MainActivity.current = collidePanel;
+            o5.onEvent(FileObserver.MOVED_TO, "send-storefile");
+            check("mkdirs failure removes staged source, writes .failed, and keeps blocking file",
+                    new File(airDir, "send-storefile.failed").isFile()
+                            && !sStoreFile.exists()
+                            && store.isFile()
+                            && collidePanel.started.isEmpty());
+        } finally {
+            Files.deleteIfExists(store.toPath());
+        }
     }
 
     public static void main(String[] args) throws Exception {

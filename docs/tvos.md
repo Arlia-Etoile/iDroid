@@ -53,6 +53,11 @@ so tvOS drives native 3D parallax, smooth focus movement, and inertial scrolling
 | Control Center | Keep holding two fingers (~1 s, second buzz) or hold three/four fingers | Hold Home |
 | Play/Pause | | Space or media Play/Pause |
 
+**Typing in Search.** Drag one finger until the letter you want is highlighted,
+lift your finger, then tap anywhere to enter it. Repeat for each letter. To
+enter a number, highlight **123** and tap to switch keyboards. Tapping a letter
+directly sends Select (Enter) to whatever is already highlighted.
+
 For small text, spread two fingers to magnify the entire TV picture up to 4×.
 Drag with both fingers to pan the enlarged picture. Pinch inward to fit and
 recenter it. The picture moves only along edges that extend beyond the phone.

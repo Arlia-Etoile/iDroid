@@ -26,6 +26,9 @@ def presentations(lines):
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
+        # Some OnePlus builds append this standalone footer to each --latency snapshot.
+        if period is not None and line.strip() == "OPlusFrameTracker":
+            continue
         try:
             fields = list(map(int, line.split()))
         except ValueError:

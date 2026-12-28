@@ -4,6 +4,7 @@
 // another program with execv; the parent reaps both and checks what it prints.
 #include <errno.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,6 +55,19 @@ static int uniqid_consistent(pid_t parent) {
   uint8_t bsd_uniq[192] = {}, uniq[56] = {};
   if (__proc_info(2, getpid(), 18, 0, bsd_uniq, sizeof bsd_uniq) != (int)sizeof bsd_uniq) return 0;
   if (__proc_info(2, getpid(), 17, 0, uniq, sizeof uniq) != (int)sizeof uniq) return 0;
+  // A fork inherits the main executable, including its LC_UUID.
+  const struct mach_header_64* mh = (const struct mach_header_64*)_dyld_get_image_header(0);
+  const struct load_command* cmd = (const struct load_command*)(mh + 1);
+  const uint8_t* uuid = NULL;
+  for (uint32_t i = 0; i < mh->ncmds; ++i) {
+    if (cmd->cmd == LC_UUID) uuid = ((const struct uuid_command*)cmd)->uuid;
+    cmd = (const struct load_command*)((const char*)cmd + cmd->cmdsize);
+  }
+  integer_t ext[16];
+  mach_msg_type_number_t count = 16;
+  if (!uuid || memcmp(uniq, uuid, 16) || memcmp(bsd_uniq + 136, uuid, 16) ||
+      task_info(mach_task_self(), 19, ext, &count) != KERN_SUCCESS || count != 16 ||
+      memcmp(ext, uuid, 16)) return 0;
   uint64_t u1 = 0, p1 = 0, u2 = 0, p2 = 0;
   int32_t v1 = 0, v2 = 0;
   memcpy(&u1, bsd_uniq + 136 + 16, 8);

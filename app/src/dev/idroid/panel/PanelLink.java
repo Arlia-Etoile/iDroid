@@ -100,8 +100,8 @@ final class PanelLink {
     private volatile HostSocket socket;
     private OutputStream output;
     private boolean firstTouch;
-    private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
-    private volatile boolean ringerSet;      // true once ringer() has recorded the phone's mode
+    private boolean ringer = true;  // guarded by this, like the outgoing queue
+    private boolean ringerSet;      // true once ringer() has recorded the phone's mode
     final Keyboard keyboard = new Keyboard(this);
     private Thread reader, writer;
 
@@ -325,15 +325,17 @@ final class PanelLink {
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
-    void ringer(boolean ring) {
+    synchronized void ringer(boolean ring) {
         if (ringerSet && ringer == ring) return;
         ringer = ring;
         ringerSet = true;
         sendRinger();
     }
 
-    private void sendRinger() {  // the telephony page's Ringer key, down at ring
-        hidKey(0x0B, 0x2E, ringer);
+    // Read the switch under the same lock as the enqueue. Otherwise a reconnect
+    // can read silent, wait for a change to ring to be queued, then undo it.
+    private synchronized void sendRinger() {
+        hidKey(0x0B, 0x2E, ringer);  // the telephony page's Ringer key, down at ring
     }
 
     synchronized void keyboardKey(long nanos, int slot, int page, int usage, boolean down) {

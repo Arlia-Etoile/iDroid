@@ -1458,6 +1458,58 @@ static void necp_monitor() {
     check("NECP COPY_AGENT returns ENOENT while offline",
           copy_agent(first, dns_uuid, 2048, nullptr, nullptr).err == darwin::ENOENT_);
   }
+  {
+    // Loopback and listeners do not need Android's network (XNU's necp_is_loopback and
+    // necp_update_client_result). Parameters: TLVs of a type and a 32-bit length; an address
+    // is a prefix length and a Darwin sockaddr_in or sockaddr_in6, in 28 bytes either way.
+    auto address = [](uint8_t type, std::vector<uint8_t> ip) {
+      const bool six = ip.size() == 16;
+      std::vector<uint8_t> v(6 + 28);
+      v[0] = type, v[1] = uint8_t(v.size() - 5), v[6] = six ? 28 : 16, v[7] = six ? 30 : 2;
+      memcpy(&v[six ? 14 : 10], ip.data(), ip.size());
+      return v;
+    };
+    // The result's flags, and its interface index (0: none).
+    auto path = [](int fd, const std::vector<uint8_t>& params, uint32_t* index) {
+      memcpy(gmem + kData, params.data(), params.size());
+      *index = 0;
+      if (call(B_necp_client_action, {uint64_t(fd), 1, G(kAddr), 16, G(kData), params.size()}).err) return ~0u;
+      auto r = call(B_necp_client_action, {uint64_t(fd), 4, G(kAddr), 16, G(2048), 256});
+      uint32_t flags = ~0u, length;
+      for (size_t at = 0; !r.err && at + 5 <= r.v0; at += 5 + length) {
+        memcpy(&length, gmem + 2048 + at + 1, 4);
+        if (gmem[2048 + at] == 7) memcpy(&flags, gmem + 2048 + at + 5, 4);
+        if (gmem[2048 + at] == 5) memcpy(index, gmem + 2048 + at + 5, 4);
+      }
+      if (call(B_necp_client_action, {uint64_t(fd), 2, G(kAddr), 16, 0, 0}).err) return ~0u;
+      return flags;
+    };
+    std::vector<uint8_t> v6(16), mapped(16);
+    v6[15] = 1;
+    mapped[10] = mapped[11] = 0xff, mapped[12] = 127, mapped[15] = 1;
+    uint32_t index;
+    for (bool up : {false, true}) {
+      if (up && !publish_route(true)) check("NECP route for the loopback clients", false);
+      for (auto& ip : {std::vector<uint8_t>{127, 0, 0, 1}, v6, mapped})
+        check("NECP a loopback destination routes through lo0",
+              path(second, address(13, ip), &index) == 0x23 && index == 1);
+      check("NECP a loopback source routes through lo0",
+            path(second, address(12, {127, 0, 0, 1}), &index) == 0x23 && index == 1);
+      check("NECP lo0 by name", path(second, {9, 4, 0, 0, 0, 'l', 'o', '0', 0}, &index) == 0x23 && index == 1);
+      for (auto& ip : {std::vector<uint8_t>{10, 0, 0, 9}, {0, 0, 0, 0}})
+        check("NECP another destination follows the network",
+              path(second, address(13, ip), &index) == (up ? 0x100024u : 0u) && index == (up ? 4u : 0u));
+      check("NECP a listener needs no network", path(second, {250, 4, 0, 0, 0, 8, 0, 0, 0}, &index) ==
+            (up ? 0x100024u : 0x20u) && index == (up ? 4u : 0u));
+    }
+    route_addr = 0;
+    mock_time += 60 * commpage::kFrequency;
+    check("NECP offline again", publish_route(false));
+    trap::necp_route_tick();
+    while (readable(first)) consume(first, false);
+    while (readable(second)) consume(second, false);
+    memcpy(gmem + kData, params, sizeof params);
+  }
   check("NECP idle monitors wake on reconnect", publish_route(true) && readable(first) && readable(second));
   check("NECP legacy record has a route but no transport", details(first, 0, 0x1400));
   uint8_t dns_uuid[16] = {};

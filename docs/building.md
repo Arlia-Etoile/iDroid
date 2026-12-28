@@ -60,6 +60,11 @@ scripts/build-apk.sh        # the Android app           -> build/apk/idroid.apk
 has been built of the other components; if a piece is missing, it prints what the APK will
 lack.
 
+The APK carries `ikernel` without its debug information. The symbols left in it name the
+functions of the host frames in a log (`host frame 0 0x…`); for their source lines, run
+`llvm-addr2line -Cfe` on the full file of the same build: `build/android/ikernel`, or for an
+APK built by CI the `ikernel-…` artifact of its workflow run.
+
 To build the APK **with GPU hardware rendering**, fetch and build the GPU stack before
 `scripts/build-apk.sh` (details in [gpu/README.md](../gpu/README.md)):
 

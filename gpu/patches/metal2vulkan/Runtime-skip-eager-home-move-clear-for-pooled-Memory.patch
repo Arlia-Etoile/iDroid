@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 11:59:22 +0800
+Subject: [PATCH] Runtime: skip eager home-move clear for pooled Memoryless
+ textures
+
+Core Animation creates MTLStorageModeMemoryless scratch colour targets
+with MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget (0x5) for
+compositing and blur passes. Because usage 0x5 includes SHADER_READ,
+these textures stay on the pooled Bind::Pooled fallback rather than
+Bind::Transient; previously only is_transient textures skipped the eager
+homing Zero pass, so every pooled Memoryless texture ran a full-surface
+vkCmdClearColorImage and post-clear pipeline barrier before its first
+render pass (~31-54 GB / 10s of redundant clears on 3x @ 120 Hz).
+
+Metal defines StorageMode::Memoryless as pass-scoped scratch that cannot
+be CPU-accessed, blitted, viewed, sampled/stored by shaders, resolved
+into, or exported via contents_info; its only valid use is as a render
+pass attachment where LoadAction::Clear uses LOAD_OP_CLEAR and
+LoadAction::DontCare colour attachments are already rewritten to on-chip
+LOAD_OP_CLEAR (zero) in pass::target, while a later encoder's Load of a
+Memoryless attachment is undefined.
+
+Skip constructing Zero during homing for all StorageMode::Memoryless
+images (both primary and second-plane) while keeping Bind::Pooled
+allocation and layout transition untouched. Measured on Adreno 840
+(3x @ 120 Hz, strict A/B), texture_clear_bytes drops 97.4%-99.98%
+(27.1 GB -> 5 MB on drag, 54.2 GB -> 1.42 GB on app launch interrupt),
+Home drag take->draw_end p90 drops from 22.2 to 11.7 ms (-47%) with GPU
+6-9 C cooler, and heavy drag improves +3.6 fps with zero visual
+regressions.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/tests/memoryless_transient.rs         | 12 +++++++++-
+ crates/metal2vulkan-runtime/src/texture.rs    | 24 ++++++++++++++-----
+ 2 files changed, 29 insertions(+), 7 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs b/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
+index c47ee4cb587576f0447a059220a9bacec32063d3..9fccbbec58ed26a87fe9ba87dbab42b1e2e91263 100644
+--- a/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
++++ b/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
+@@ -3,7 +3,7 @@
+ use super::listed_tests::profile;
+ use super::{
+     checked, choose_lazily_allocated_memory_type, form, lazily_allocated_memory_types,
+-    transient_usage_candidates,
++    owes_home_zero, transient_usage_candidates,
+ };
+ use crate::{
+     PixelFormat as PF, StorageMode as S, TextureDescriptor, TextureSwizzle, TextureType as TT,
+@@ -171,3 +171,13 @@ fn transient_oom_retries_ordinary_and_preserves_other_errors() {
+         assert_eq!(got, want);
+     }
+ }
++
++#[test]
++fn memoryless_textures_skip_home_zero_even_when_pooled() {
++    for mode in [S::Shared, S::Managed, S::Private] {
++        assert!(owes_home_zero(true, mode));
++        assert!(!owes_home_zero(false, mode));
++    }
++    assert!(!owes_home_zero(true, S::Memoryless));
++    assert!(!owes_home_zero(false, S::Memoryless));
++}
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index bee930ee11b4e94eeede600127158392f7a6f355..f73c610b0956de559ee5a770564e97584f8267fd 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -1189,8 +1189,8 @@ pub(crate) struct Image {
+     /// exported surface's plane in place is moved by its making's command buffer instead, on the
+     /// submit thread ([`making_move`](Self::making_move)).
+     homed: AtomicBool,
+-    /// How the move home zeroes it, for an image the runtime places for a texture of its own
+-    /// (`Source::Plain`); `None` for every other image.
++    /// How the move home zeroes it, for an image the runtime places for a non-`Memoryless` texture
++    /// of its own (`Source::Plain`); `None` for every other image.
+     zero: Option<Zero>,
+     /// The mark of the last release of a texture over it, its own or a view's ([`TextureInner`]'s
+     /// drop): what the work that could reach it through their views and set 1 had committed by
+@@ -3186,7 +3186,7 @@ impl Device {
+                     }
+                     _ => Bind::Pooled,
+                 };
+-                let zeroed = matches!(source, Source::Plain);
++                let zeroed = owes_home_zero(matches!(source, Source::Plain), d.storage_mode);
+                 Some(second_plane(core, &d, &shape, &second, bind, zeroed)?)
+             }
+             None => None,
+@@ -3400,9 +3400,12 @@ impl Device {
+             },
+         });
+         core.counters.rise(Gauge::Textures);
+-        // A clear zeroes it in its move home; transient `Memoryless` attachments take no
+-        // `TRANSFER_DST` usage and owe no home clear.
+-        let zero = (placed && !is_transient).then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
++        // A clear zeroes it in its move home; `Memoryless` attachments (both transient and pooled
++        // fallbacks) are pass-scoped scratch that load via their pass's load action (with
++        // `DontCare` colours cleared on-chip in `pass::target`) and owe no eager GPU clear.
++        debug_assert!(!is_transient || d.storage_mode == StorageMode::Memoryless);
++        let zero = owes_home_zero(placed && !is_transient, d.storage_mode)
++            .then(|| Zero::of(&plan, d.mipmap_level_count, &shape));
+         // An image in place over a buffer is the buffer's linear image, which keeps its home,
+         // general, as any other keeps its own, shader-read-only or general: a pass moves it from
+         // there to the feedback layout and back where it took the feedback usage
+@@ -6442,6 +6445,15 @@ fn plane_read(d: &TextureDescriptor, plan: &Plan) -> Result<(), Error> {
+     Ok(())
+ }
+ 
++/// Whether a newly created image owes a home-move GPU zero ([`Zero`]): only standalone
++/// (`Source::Plain`) persistent textures (`Shared`, `Managed`, `Private`). `Memoryless`
++/// attachments are pass-scoped scratch whose contents are defined only within a render pass by its
++/// load action (`DontCare` colours are cleared on-chip in [`crate::pass`]), so neither transient
++/// nor pooled `Memoryless` images owe an eager GPU clear.
++fn owes_home_zero(placed: bool, storage_mode: StorageMode) -> bool {
++    placed && storage_mode != StorageMode::Memoryless
++}
++
+ /// Makes the second plane of a texture of `d` and `shape`, of `plan` ([`Plan::second_plane`],
+ /// [`Image`]'s `plane`): an optimal image bound as `bind` says, in memory of the runtime's own or,
+ /// for a heap's texture, in the texture's heap range past its own image ([`plane_offset`]),

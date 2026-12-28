@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
@@ -446,6 +447,24 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
 #endif
   for (uint32_t y = 0; y < p.height; ++y) {
     const uint8_t* s = p.pixels + y * p.bytes_per_row;
+    if (p.bgr10xr) {
+      // Extended range: 384 is 0 and 894 is 1 (Metal's BGR10_XR), in the sRGB curve already.
+      static const auto kXr = [] {
+        std::array<uint8_t, 1024> t{};
+        for (int v = 0; v < 1024; ++v) t[v] = v <= 384 ? 0 : v >= 894 ? 255 : static_cast<uint8_t>(((v - 384) * 255 + 255) / 510);
+        return t;
+      }();
+      for (uint32_t x = 0; x < p.width; ++x, s += 4, d += 4) {
+        uint32_t px;
+        memcpy(&px, s, 4);
+        d[0] = kXr[(px >> 20) & 0x3ff];
+        d[1] = kXr[(px >> 10) & 0x3ff];
+        d[2] = kXr[px & 0x3ff];
+        d[3] = 0xff;
+        h0 = (h0 ^ px) * kPrime;
+      }
+      continue;
+    }
     if (p.rgba16f) {
       for (uint32_t x = 0; x < p.width; ++x, s += 8, d += 4) {
         __fp16 ch[4];

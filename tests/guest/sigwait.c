@@ -6,9 +6,8 @@
 // set is left alone and, if the thread has it open, is held until the wait is over. A
 // signal the process ignores is never taken. __sigwait_nocancel is the same call.
 //
-// Every signal that is sent here to the own process has a handler: ikernel does not send a
-// kill() to the own process without one. The handlers only count, and must not run for a
-// signal that sigwait takes.
+// Every signal that is sent here to the own process has a handler. The handlers only count,
+// and must not run for a signal that sigwait takes.
 //
 // No wait can hang the test: each one also waits for SIGALRM with an alarm set, and says so
 // if that is what ended it; and a child ends the whole test if it is still there after a

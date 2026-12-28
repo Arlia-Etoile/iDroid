@@ -5,6 +5,7 @@
 
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -135,7 +136,7 @@ inline int cached_tid() {
 }
 
 [[noreturn]] void park_forever() {
-  while (true) pause();
+  while (true) wait_for_signal();
 }
 
 void wake_quiescer_if_low(uint32_t prev) {
@@ -302,6 +303,13 @@ QuiesceGuard::~QuiesceGuard() {
       park_forever();
     }
   }
+}
+
+void wait_for_signal() {
+  sigset_t mask;
+  sigemptyset(&mask);
+  pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+  sigsuspend(&mask);
 }
 
 void quiesce_others() {

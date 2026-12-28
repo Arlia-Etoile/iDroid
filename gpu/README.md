@@ -60,7 +60,7 @@ Besides the device and build requirements ([README.md](../README.md),
   `v1.r56p0`, Android 17). A watch's system draws with less: where no driver's device is
   over the floor, the app starts its host once more under the small floor
   (`M2V_SMALL_FLOOR`; floor.rs, `small`: `shaderOutputLayer` not required, compute
-  workgroups of 512), and the GPU then draws for the apps alone, the window server
+  workgroups of 384), and the GPU then draws for the apps alone, the window server
   compositing on the CPU (`--gpu-not backboardd`, with fwprep's `idroid-restore-apps`).
   On ARM Mali-G78 (Google Pixel 6 / Tensor, driver `v1.r54p3`, Vulkan 1.4.305),
   apps and wallpaper extensions can use Metal under the small floor while
@@ -187,7 +187,7 @@ same standard-gamut PNG snapshots in adapted mode as in services-only mode.
 On Vulkan 1.1 and 1.2, the adapter implements the Vulkan 1.3 operations used by
 metal2vulkan through extensions or equivalent older commands. Device creation
 still checks features such as buffer device addresses, timeline semaphores
-and descriptor indexing, and the small floor still needs 512 invocations per
+and descriptor indexing, and the small floor still needs 384 invocations per
 compute workgroup. A version number alone cannot establish compatibility.
 
 ## The development boot
@@ -607,9 +607,11 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
 ## Things to know
 
 - The frames go to the app's layer only while the app is in front; while the app is
-  connected in the background, presents are paced to about 10 per second and the panel
-  link gets those copied pictures (with no app connected they fall back to the panel link
-  at full rate). `adb install` ends the app and moves the
+  connected in the background, `ikernel` paces `SwapEnd` to about 2 per second while
+  keeping the latest picture available on the panel link for reconnecting and independent
+  panel clients (CPU-composed YCbCr swaps continue through the panel link; older kernels
+  without hidden `SwapEnd` pacing fall back to about 10 per second; with no app connected
+  frames fall back to the panel link at full rate). `adb install` ends the app and moves the
   package, and with it the relay; the host starts the relay anew from where the package
   is then, so opening the app again is enough.
 - With frames on the display link, a panel link client's `shot` gets a picture only once

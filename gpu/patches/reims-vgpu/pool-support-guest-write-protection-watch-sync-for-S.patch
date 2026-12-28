@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Sun, 27 Dec 2026 23:10:58 +0800
+Subject: [PATCH] pool: support guest write-protection watch sync for Shared
+ dma-buf blocks
+
+When a Vulkan driver cannot bind linear VkImages in place over exported
+DMA_BUF Shared pool allocations (VUID-vkBindImageMemory-memory-02728 or
+incompatible memoryTypeBits), textures over Shared pool buffers fall back
+to metal2vulkan-runtime's copied_over path and re-copy their entire bytes
+on every command buffer submission.
+
+Add an optional RvgGraphicsPoolWatchSyncFn callback beside pool_add_fd:
+- KnownBlocks opts watched Shared pool blocks into
+  rt::Block::announce_host_writes() when their guest physical address is
+  assigned (note_pool_gpa), tracks refcounted 4 KiB page bitmasks for live
+  textures (and their views) created over those blocks, and calls the host
+  callback right before command buffer commit to announce only dirty or
+  unprotected page runs via rt::Block::host_writes_done().
+- Hosts that do not set pool_watch_sync keep the existing Shared rules.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h      |  14 +
+ crates/reims-vgpu-c/src/ffi/tests.rs          |   1 +
+ crates/reims-vgpu-c/src/graphics.rs           |  46 ++-
+ crates/reims-vgpu-c/src/graphics/tests.rs     |   1 +
+ crates/reims-vgpu-c/tests/c/harness.c         |   1 +
+ crates/reims-vgpu-vulkan/src/rt_platform.rs   |   3 +-
+ .../src/rt_platform/buffer.rs                 | 284 +++++++++++++++++-
+ .../src/rt_platform/command.rs                |   1 +
+ .../src/rt_platform/texture.rs                |  14 +
+ crates/reims-vgpu/src/graphics.rs             |  10 +
+ crates/reims-vgpu/src/lib.rs                  |   3 +-
+ crates/reims-vgpu/src/pool.rs                 |  19 ++
+ crates/reims-vgpu/src/pool/rt_blocks.rs       |  26 +-
+ 13 files changed, 418 insertions(+), 5 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index b6d7cb254e0b1e278dda164bcd8502b6de1051ec..6f71f89341ba94dcb8e83cba80efd99d9381f413 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -535,6 +535,17 @@ typedef void (*RvgGraphicsPoolAddFdFn)(void *ctx,
+                                        int32_t dmabuf_fd,
+                                        uint64_t fd_offset);
+ 
++// `pool_watch_sync(ctx, physical_address, page_mask, word_count, out_dirty_runs, max_runs)`:
++// checks guest write-protection bitmaps for watched 4 KiB pages of the Shared pool block at
++// `physical_address` and writes coalesced `[start_byte, end_byte)` pairs into `out_dirty_runs`
++// (2 `uint64_t`s per run, up to `max_runs` runs). Returns the number of runs written.
++typedef uint32_t (*RvgGraphicsPoolWatchSyncFn)(void *ctx,
++                                               uint64_t physical_address,
++                                               const uint64_t *page_mask,
++                                               uint32_t word_count,
++                                               uint64_t *out_dirty_runs,
++                                               uint32_t max_runs);
++
+ // `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
+ // `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
+ // `physical_address` once it is out of the guest's address space and no thread of the host's
+@@ -638,6 +649,9 @@ typedef struct {
+   // processes via `SCM_RIGHTS`. A host built before it, whose `struct_size` ends before it, gives
+   // none.
+   RvgGraphicsPoolAddFdFn pool_add_fd;
++  // Guest write-protection sync callback for Shared `DMA_BUF` pool blocks. A host built before it,
++  // whose `struct_size` ends before it, gives none.
++  RvgGraphicsPoolWatchSyncFn pool_watch_sync;
+ } RvgGraphicsCallbacks;
+ 
+ // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
+diff --git a/crates/reims-vgpu-c/src/ffi/tests.rs b/crates/reims-vgpu-c/src/ffi/tests.rs
+index f276cf03a92413dac4d9cacb46789432e3af4a73..d36077ca3e8ef102086e161bd831fa0206ffb5d9 100644
+--- a/crates/reims-vgpu-c/src/ffi/tests.rs
++++ b/crates/reims-vgpu-c/src/ffi/tests.rs
+@@ -115,6 +115,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
+             pool_remove: None,
+             scanout_written: None,
+             pool_add_fd: None,
++            pool_watch_sync: None,
+         };
+         let config = crate::graphics::RvgGraphicsDeviceConfig {
+             struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsDeviceConfig>(),
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index ed2c4bbdd41388dd1a0828409fe8162321f876ca..ea54bc25f77093307be3e8c40a1477220e806e25 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -12,7 +12,8 @@ use std::sync::Arc;
+ 
+ use reims_vgpu::{
+     DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch,
+-    PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
++    PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, PoolWatchSyncFn, RawDoorbell, Refused,
++    ScanoutWrittenFn,
+ };
+ #[cfg(not(windows))]
+ use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
+@@ -278,6 +279,20 @@ pub type RvgGraphicsPoolAddFdFn = Option<
+     ),
+ >;
+ 
++/// `pool_watch_sync(ctx, physical_address, page_mask, word_count, out_dirty_runs, max_runs)`:
++/// checks guest write-protection bitmaps for the watched 4 KiB pages of the Shared pool block at
++/// `physical_address` and writes coalesced `[start_byte, end_byte)` pairs into `out_dirty_runs`.
++pub type RvgGraphicsPoolWatchSyncFn = Option<
++    unsafe extern "C-unwind" fn(
++        ctx: *mut c_void,
++        physical_address: u64,
++        page_mask: *const u64,
++        word_count: u32,
++        out_dirty_runs: *mut u64,
++        max_runs: u32,
++    ) -> u32,
++>;
++
+ /// `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
+ /// `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
+ /// `physical_address` once it is out of the guest's address space and no thread of the host's
+@@ -391,6 +406,9 @@ pub struct RvgGraphicsCallbacks {
+     /// Maps a piece of the guest's Shared pool using an exported dma-buf descriptor instead of a
+     /// host pointer. A host built before it, whose `struct_size` ends before it, gives none.
+     pub pool_add_fd: RvgGraphicsPoolAddFdFn,
++    /// Guest write-protection sync callback for Shared dma-buf pool blocks. A host built before it,
++    /// whose `struct_size` ends before it, gives none.
++    pub pool_watch_sync: RvgGraphicsPoolWatchSyncFn,
+ }
+ 
+ // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
+@@ -792,6 +810,7 @@ unsafe fn create(
+             route_doorbell_page,
+             pool_add: pool_add(&table, callbacks.pool_add),
+             pool_add_fd: pool_add_fd(&table, callbacks.pool_add_fd),
++            pool_watch_sync: pool_watch_sync(&table, callbacks.pool_watch_sync),
+             pool_remove: pool_remove(&table, callbacks.pool_remove),
+             scanout_written: scanout_written(&table, callbacks.scanout_written),
+         },
+@@ -857,6 +876,31 @@ fn pool_add_fd(table: &Arc<Table>, f: RvgGraphicsPoolAddFdFn) -> Option<PoolAddF
+     Some(add)
+ }
+ 
++/// The host's pool_watch_sync, called with the table's ctx.
++fn pool_watch_sync(table: &Arc<Table>, f: RvgGraphicsPoolWatchSyncFn) -> Option<PoolWatchSyncFn> {
++    let f = f?;
++    let t = table.clone();
++    let sync: PoolWatchSyncFn = Arc::new(move |physical_address, page_mask, runs| {
++        const MAX_RUNS: usize = 64;
++        let mut raw = [0u64; MAX_RUNS * 2];
++        let count = ffi::host_call("pool_watch_sync", || unsafe {
++            f(
++                t.ctx(),
++                physical_address,
++                page_mask.as_ptr(),
++                u32::try_from(page_mask.len()).unwrap_or(u32::MAX),
++                raw.as_mut_ptr(),
++                MAX_RUNS as u32,
++            )
++        });
++        let n = (count as usize).min(MAX_RUNS);
++        for i in 0..n {
++            runs.push((raw[i * 2], raw[i * 2 + 1]));
++        }
++    });
++    Some(sync)
++}
++
+ /// The host's pool_remove, called with the table's ctx.
+ fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRemoveFn> {
+     let f = f?;
+diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
+index 51b5e06a71408466c0d4596e96859f15997b0380..292a48d3d0edef4816c5b99e3de56299e09402e4 100644
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -29,6 +29,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
+         pool_remove: None,
+         scanout_written: None,
+         pool_add_fd: None,
++        pool_watch_sync: None,
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
+index 10b5b59a1e17d387b6ce9794b5e14f0d62cf3e85..aabc23937570a2e246d2ccba2540fa942b53a6b3 100644
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -139,6 +139,7 @@ static void check_graphics(void) {
+                                NULL,
+                                NULL,
+                                NULL,
++                               NULL,
+                                NULL};
+     RvgGraphicsDeviceConfig c = {
+         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+index 6302dd74de47db1556ac6ce37f2dc7ed5040bf55..6e17bb2e52d172c16e7c73ea82d33e3b96737168 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
+@@ -103,7 +103,8 @@ pub use blit::RtBlitEncoder;
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ pub use buffer::import_host_block;
+ pub use buffer::{
+-    KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch, import_known, pages_memory_kind,
++    KnownBlocks, PoolWatchSyncFn, RestoreFence, RtBuffer, holds_at_its_pitch, import_known,
++    pages_memory_kind,
+ };
+ pub use command::RtCommandBuffer;
+ pub use compute::RtComputeEncoder;
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf782847586814 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -922,6 +922,102 @@ impl Drop for RtBuffer {
+ /// block that is one holds (`super::copied`, "Released"). A handle of the device's set: its clones
+ /// are the same set (`RtDevice::known_blocks`). With them, the host's mappings of the device's
+ /// dma-buf imports and the pages of its copies ([`HostMappings`]), known or not.
++/// Host callback that checks guest write-protection bitmaps for a Shared pool block at
++/// `physical_address`, given the block's watched 4 KiB page bitmask `page_mask`, and appends
++/// coalesced dirty or unprotected `[start_byte, end_byte)` runs within the block into `runs`.
++pub type PoolWatchSyncFn = Arc<dyn Fn(u64, &[u64], &mut Vec<(u64, u64)>) + Send + Sync>;
++
++/// Per-block page watch tracking for textures over a Shared DMA-BUF pool block whose host writes
++/// are announced (`rt::Block::announce_host_writes`).
++struct WatchedPoolBlock {
++    gpa: u64,
++    block: rt::Block,
++    page_refs: Vec<u16>,
++    watched_mask: Vec<u64>,
++    active_textures: usize,
++}
++
++/// Shared pool write-protection watch table owned by [`KnownBlocks`].
++#[derive(Default)]
++struct PoolWatch {
++    active: std::sync::atomic::AtomicUsize,
++    /// Serializes dirty-bit consumption (`sync`) together with the corresponding
++    /// `rt::Block::host_writes_done` announcements so concurrent commits across contexts
++    /// cannot observe a cleared dirty bit before the write has been announced to rt.
++    sync_lock: Mutex<()>,
++    sync: Mutex<Option<PoolWatchSyncFn>>,
++    blocks: Mutex<BTreeMap<rt::BlockId, WatchedPoolBlock>>,
++}
++
++impl PoolWatch {
++    fn sync_with<F>(&self, mut announce: F)
++    where
++        F: FnMut(&rt::Block, u64, u64),
++    {
++        if self.active.load(Ordering::Acquire) == 0 {
++            return;
++        }
++        let _guard = self.sync_lock.lock();
++        if self.active.load(Ordering::Acquire) == 0 {
++            return;
++        }
++        let sync = self.sync.lock().clone();
++        let Some(sync) = sync else {
++            return;
++        };
++        let snapshots: Vec<(u64, rt::Block, Vec<u64>)> = {
++            let blocks = self.blocks.lock();
++            blocks
++                .values()
++                .filter(|entry| entry.active_textures > 0)
++                .map(|entry| (entry.gpa, entry.block.clone(), entry.watched_mask.clone()))
++                .collect()
++        };
++        let mut runs = Vec::new();
++        for (gpa, block, mask) in snapshots {
++            runs.clear();
++            sync(gpa, &mask, &mut runs);
++            for &(start, end) in &runs {
++                if start < end {
++                    announce(&block, start, end);
++                }
++            }
++        }
++    }
++}
++
++/// Drop guard keeping a texture's watched 4 KiB page range registered in [`PoolWatch`].
++pub(super) struct PoolWatchHold {
++    watch: Arc<PoolWatch>,
++    block: rt::BlockId,
++    first_page: usize,
++    end_page: usize,
++}
++
++impl Drop for PoolWatchHold {
++    fn drop(&mut self) {
++        let mut blocks = self.watch.blocks.lock();
++        if let Some(entry) = blocks.get_mut(&self.block) {
++            let limit = self.end_page.min(entry.page_refs.len());
++            for page in self.first_page..limit {
++                let refs = &mut entry.page_refs[page];
++                if *refs > 0 {
++                    *refs -= 1;
++                    if *refs == 0 {
++                        entry.watched_mask[page >> 6] &= !(1u64 << (page & 63));
++                    }
++                }
++            }
++            if entry.active_textures > 0 {
++                entry.active_textures -= 1;
++                self.watch.active.fetch_sub(1, Ordering::AcqRel);
++            }
++        }
++    }
++}
++
++/// The blocks the device knows, by their GPU addresses, along with their copies, imports,
++/// host mappings, and optional Shared pool write-protection watch state.
+ #[derive(Default, Clone)]
+ pub struct KnownBlocks {
+     /// The blocks known, by their GPU address.
+@@ -935,6 +1031,8 @@ pub struct KnownBlocks {
+     /// The pages each live copy's import holds a copy of (the module's docs, "A copy at the
+     /// refusal point"), the block's `contents` in place of rt's mapping of the copy.
+     homes: HostMappings,
++    /// Guest write-protection watch state for Shared DMA-BUF pool blocks.
++    pool_watch: Arc<PoolWatch>,
+ }
+ 
+ /// Interim, until rt takes the mapping of a dma-buf it imports, which it answers no `contents`
+@@ -1004,10 +1102,99 @@ impl KnownBlocks {
+         drop(known);
+         let copy = self.copies.lock().remove(&id);
+         let import = self.imports.lock().remove(&id);
++        let watched = self.pool_watch.blocks.lock().remove(&id);
++        if let Some(entry) = watched
++            && entry.active_textures > 0
++        {
++            self.pool_watch
++                .active
++                .fetch_sub(entry.active_textures, Ordering::AcqRel);
++        }
+         drop((copy, import));
+         block
+     }
+ 
++    /// Installs the host callback that syncs guest write-protection bitmaps for Shared pool
++    /// blocks before command buffer commits.
++    pub fn set_pool_watch_sync(&self, f: PoolWatchSyncFn) {
++        *self.pool_watch.sync.lock() = Some(f);
++    }
++
++    /// Registers the guest physical address `gpa` for a Shared pool block `id` and opts it into
++    /// `rt::Block::announce_host_writes` when a pool watch callback is installed.
++    pub fn note_pool_gpa(&self, id: rt::BlockId, gpa: u64) {
++        if self.pool_watch.sync.lock().is_none() {
++            return;
++        }
++        let block = {
++            let known = self.known.lock();
++            known
++                .values()
++                .find(|b| b.id == id && b.class == rt::MemoryClass::Shared)
++                .cloned()
++        };
++        let Some(block) = block else {
++            return;
++        };
++        if block.announce_host_writes().is_err() {
++            return;
++        }
++        let pages = usize::try_from((block.len.saturating_add(4095)) >> 12).unwrap_or(0);
++        if pages == 0 {
++            return;
++        }
++        let words = pages.div_ceil(64);
++        let entry = WatchedPoolBlock {
++            gpa,
++            block,
++            page_refs: vec![0u16; pages],
++            watched_mask: vec![0u64; words],
++            active_textures: 0,
++        };
++        self.pool_watch.blocks.lock().insert(id, entry);
++    }
++
++    /// Watches `[start, end)` within pool block `id` while a texture over that buffer lives.
++    pub(super) fn watch_pool_range(
++        &self,
++        id: rt::BlockId,
++        start: u64,
++        end: u64,
++    ) -> Option<Arc<PoolWatchHold>> {
++        if start >= end {
++            return None;
++        }
++        let mut blocks = self.pool_watch.blocks.lock();
++        let entry = blocks.get_mut(&id)?;
++        let first_page = usize::try_from(start >> 12).ok()?;
++        let end_page = usize::try_from((end.saturating_add(4095)) >> 12)
++            .unwrap_or(entry.page_refs.len())
++            .min(entry.page_refs.len());
++        if first_page >= end_page {
++            return None;
++        }
++        for page in first_page..end_page {
++            let refs = &mut entry.page_refs[page];
++            *refs = refs.saturating_add(1);
++            entry.watched_mask[page >> 6] |= 1u64 << (page & 63);
++        }
++        entry.active_textures += 1;
++        self.pool_watch.active.fetch_add(1, Ordering::AcqRel);
++        Some(Arc::new(PoolWatchHold {
++            watch: Arc::clone(&self.pool_watch),
++            block: id,
++            first_page,
++            end_page,
++        }))
++    }
++
++    /// Announces dirty or unprotected watched Shared pool texture pages to rt before commit.
++    pub(super) fn sync_pool_watches(&self) {
++        self.pool_watch.sync_with(|block, start, end| {
++            let _ = block.host_writes_done(start, end);
++        });
++    }
++
+     /// The known block that holds the `length` bytes at GPU address `address`, and their offset
+     /// in it.
+     pub fn at(&self, address: u64, length: u64) -> Option<(rt::Block, u64)> {
+@@ -3442,7 +3629,16 @@ impl RtObj<RtBuffer> {
+     ) {
+         if let Some(texture) = texture {
+             let bytes = texel_bytes(desc, offset, bytes_per_row, self.byte_length());
+-            texture.set_over(RtObj::downgrade(self), bytes);
++            texture.set_over(RtObj::downgrade(self), bytes.clone());
++            if let Some(made) = self.rt.get() {
++                let start = made.offset().saturating_add(bytes.start);
++                let end = made.offset().saturating_add(bytes.end);
++                if let Some(hold) =
++                    self.device.known_blocks().watch_pool_range(made.block(), start, end)
++                {
++                    texture.set_pool_watch(hold);
++                }
++            }
+         }
+     }
+ }
+@@ -9872,4 +10068,90 @@ mod tests {
+         // SAFETY: deallocator ran; matches `alloc_zeroed`.
+         unsafe { std::alloc::dealloc(memory, layout) };
+     }
++
++    #[test]
++    fn on_vulkan_sync_pool_watches_serializes_dirty_consumption_and_announce() {
++        use std::sync::atomic::{AtomicBool, Ordering};
++        use std::sync::mpsc;
++
++        let platform = RtPlatform::new();
++        let device = platform
++            .system_default_device()
++            .expect("an rt device on the GPU");
++        let block = device
++            .rt()
++            .take_block(rt::MemoryClass::Shared, 65536)
++            .expect("a Shared block");
++        let block_id = block.id;
++        let known = device.known_blocks().clone();
++        assert!(known.know(block).is_some());
++
++        let dirty = Arc::new(AtomicBool::new(true));
++        let dirty_cb = Arc::clone(&dirty);
++        known.set_pool_watch_sync(Arc::new(move |_gpa, mask, runs| {
++            if mask.first().copied().unwrap_or(0) & 1 != 0
++                && dirty_cb.swap(false, Ordering::AcqRel)
++            {
++                runs.push((0, 4096));
++            }
++        }));
++        known.note_pool_gpa(block_id, 0x10_0000_0000);
++        let hold = known
++            .watch_pool_range(block_id, 0, 4096)
++            .expect("watched pool range");
++
++        let (entered_tx, entered_rx) = mpsc::channel();
++        let (release_tx, release_rx) = mpsc::channel();
++        let announced = Arc::new(AtomicBool::new(false));
++        let announced_t1 = Arc::clone(&announced);
++        let announced_t2 = Arc::clone(&announced);
++        let known_t1 = known.clone();
++        let known_t2 = known.clone();
++
++        // Thread 1 (context A): consumes the dirty bit in sync(), then pauses BEFORE
++        // host_writes_done() completes.
++        let t1 = std::thread::spawn(move || {
++            known_t1.pool_watch.sync_with(|blk, start, end| {
++                let _ = entered_tx.send(());
++                let _ = release_rx.recv();
++                let _ = blk.host_writes_done(start, end);
++                announced_t1.store(true, Ordering::Release);
++            });
++        });
++
++        entered_rx
++            .recv_timeout(Duration::from_secs(5))
++            .expect("context A consumed dirty bit and paused before host_writes_done");
++        assert!(
++            !dirty.load(Ordering::Acquire),
++            "dirty bit already cleared by context A"
++        );
++
++        // Thread 2 (context B): starts a concurrent commit sync while context A is paused.
++        // It must block until context A finishes host_writes_done().
++        let t2_done = Arc::new(AtomicBool::new(false));
++        let t2_done_bg = Arc::clone(&t2_done);
++        let t2 = std::thread::spawn(move || {
++            known_t2.sync_pool_watches();
++            assert!(
++                announced_t2.load(Ordering::Acquire),
++                "context B returned before context A announced host_writes_done"
++            );
++            t2_done_bg.store(true, Ordering::Release);
++        });
++
++        std::thread::sleep(Duration::from_millis(50));
++        assert!(
++            !t2_done.load(Ordering::Acquire),
++            "context B must stay blocked while context A has not finished host_writes_done"
++        );
++
++        let _ = release_tx.send(());
++        t1.join().expect("context A thread");
++        t2.join().expect("context B thread");
++        assert!(t2_done.load(Ordering::Acquire));
++
++        drop(hold);
++        let _ = known.forget(block_id);
++    }
+ }
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+index 0176e2b112f1760f4adc7086120a150f004e5ea8..c3a592b7a2b662275218b3331bde715b4f46e27a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
+@@ -1631,6 +1631,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                     &self.part_synced,
+                     self.cut.load(Ordering::Relaxed),
+                 );
++                self.device.known_blocks().sync_pool_watches();
+                 if let Err(error) = self.kept.takes().take(&self.device) {
+                     self.kept.refused(&error);
+                 }
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+index d1a4bc7a980f074f1451d762fb02e2baa52e66e9..cb111c0413740c3270a30b0d093922f97b34d12b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
+@@ -332,6 +332,9 @@ pub struct RtTexture {
+     /// made, which a retarget of the image makes views of another (the module's docs,
+     /// "Retargets"); unset for any other texture.
+     views: OnceLock<Arc<Views>>,
++    /// Guard keeping this texture's byte range registered in [`super::KnownBlocks`] when it lies
++    /// over a write-watched Shared pool block.
++    pool_watch: OnceLock<Arc<super::buffer::PoolWatchHold>>,
+ }
+ 
+ /// rt's texture of an [`RtTexture`]: the one it was made with, and the one a retarget made of
+@@ -499,6 +502,11 @@ impl RtTexture {
+         let _ = self.over.set((buffer, bytes));
+     }
+ 
++    /// Attaches a Shared pool page-watch guard kept alive with this texture and its views.
++    pub(super) fn set_pool_watch(&self, hold: Arc<super::buffer::PoolWatchHold>) {
++        let _ = self.pool_watch.set(hold);
++    }
++
+     /// Notes that it is rt's texture over both planes of the surface a buffer stands for
+     /// (`RtBuffer::ycbcr_texture`): once, as the buffers' piece makes it.
+     pub(super) fn set_two_plane(&self) {
+@@ -662,6 +670,10 @@ impl RtObj<RtTexture> {
+                 Some(buffer) => OnceLock::from(buffer.clone_ref()),
+                 None => OnceLock::new(),
+             },
++            pool_watch: match self.pool_watch.get() {
++                Some(hold) => OnceLock::from(Arc::clone(hold)),
++                None => OnceLock::new(),
++            },
+         });
+         if let (Some(state), Some(view)) = (&mut state, &view) {
+             state.made.retain(|made| made.strong_count() > 0);
+@@ -1024,6 +1036,7 @@ fn answered(
+         over: OnceLock::new(),
+         two_plane: OnceLock::new(),
+         held: OnceLock::new(),
++        pool_watch: OnceLock::new(),
+     })
+ }
+ 
+@@ -1091,6 +1104,7 @@ pub(super) fn drawable(
+         over: OnceLock::new(),
+         two_plane: OnceLock::new(),
+         held: OnceLock::new(),
++        pool_watch: OnceLock::new(),
+     });
+     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);
+     drawable
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index eca426f61d6d63918e0b0c186075dd43b389d4cd..ea921387bdf3d93e604da756f00f6f773000f782 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -196,6 +196,7 @@ use crate::memory::{GuestMemoryLease, MemoryMap};
+ use crate::platform::{ApiPlatform, api_state};
+ use crate::pool::{
+     Give, HostBlocks, Pool, PoolAddFdFn, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
++    PoolWatchSyncFn,
+     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
+ };
+ use crate::refused::Refused;
+@@ -401,6 +402,10 @@ pub struct GraphicsCallbacks {
+     /// `DMA_BUF`-aware variant of `pool_add` ([`PoolAddFdFn`]); when set beside `pool_remove`,
+     /// enables the Shared pool only when the GPU exports Shared blocks as mappable `DMA_BUF` fds.
+     pub pool_add_fd: Option<PoolAddFdFn>,
++    /// Optional guest write-protection sync callback for Shared `DMA_BUF` pool blocks
++    /// ([`PoolWatchSyncFn`]); when set beside `pool_add_fd`, opts Shared pool blocks into
++    /// `announce_host_writes` and syncs dirty/unprotected texture pages before commit.
++    pub pool_watch_sync: Option<PoolWatchSyncFn>,
+     /// Unmaps a piece of the pool ([`PoolRemoveFn`]); needed with [`GraphicsConfig::pool`].
+     pub pool_remove: Option<PoolRemoveFn>,
+     /// Answers whether the guest wrote a display's scanout since its last ask
+@@ -1094,6 +1099,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+                                 .as_ref()
+                                 .is_some_and(|s| s.enable_shared_dmabuf());
+                             debug_assert!(enabled, "exports_shared_dmabuf() was true above");
++                            if let (Some(source), Some(watch)) =
++                                (block_source.as_ref(), config.callbacks.pool_watch_sync.as_ref())
++                            {
++                                source.set_pool_watch_sync(Arc::clone(watch));
++                            }
+                         }
+                         let clock = Arc::clone(&platform);
+                         let now = Box::new(move || clock.clock().now_mono());
+diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
+index b66e0e9b36d115525aec66c54a235405056df978..a0547cf9f953852b3c98cd61db43af483e168897 100644
+--- a/crates/reims-vgpu/src/lib.rs
++++ b/crates/reims-vgpu/src/lib.rs
+@@ -56,7 +56,8 @@ pub use graphics::{
+ pub use memory::{HostFile, MemoryFile, MemoryMap};
+ pub use platform::ApiPlatform;
+ pub use pool::{
+-    BLOCK_LEN, PIECE_ALIGN, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY,
++    BLOCK_LEN, PIECE_ALIGN, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, PoolWatchSyncFn,
++    RELEASE_DELAY,
+ };
+ pub use refused::Refused;
+ pub use reims_vgpu_graphics::RawDoorbell;
+diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
+index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebed43143eb 100644
+--- a/crates/reims-vgpu/src/pool.rs
++++ b/crates/reims-vgpu/src/pool.rs
+@@ -496,6 +496,14 @@ pub trait BlockSource: Send + Sync {
+         None
+     }
+ 
++    /// Installs the host callback that checks guest write-protection bitmaps for Shared pool
++    /// blocks before command buffer commits.
++    fn set_pool_watch_sync(&self, _f: PoolWatchSyncFn) {}
++
++    /// Records the guest physical address assigned to a live Shared pool block so host writes
++    /// can be announced via the installed pool watch callback.
++    fn note_pool_gpa(&self, _block: BlockId, _gpa: u64) {}
++
+     /// Gives `to` the bytes of a block of either class from its first to its last, a piece at a time, each
+     /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy
+     /// of each. Refused where a copy is, or as `to` refuses.
+@@ -593,6 +601,11 @@ pub type PoolAddFn = Arc<dyn Fn(u64, *mut u8, u64) + Send + Sync>;
+ /// can forward the fd via `SCM_RIGHTS` for zero-copy `mmap` in guest processes.
+ pub type PoolAddFdFn = Arc<dyn Fn(u64, *mut u8, u64, i32, u64) + Send + Sync>;
+ 
++/// `(physical_address, page_mask, runs)`: checks guest write-protection bitmaps for the watched
++/// 4 KiB pages of the Shared pool block at `physical_address`, appending coalesced dirty or
++/// unprotected `[start_byte, end_byte)` runs into `runs`.
++pub type PoolWatchSyncFn = Arc<dyn Fn(u64, &[u64], &mut Vec<(u64, u64)>) + Send + Sync>;
++
+ /// `(physical_address, length)`: unmap the piece at `physical_address`, then say so once no
+ /// thread of the host's touches it ([`Pool::removed`]). Called on the pool's thread before it
+ /// gives the piece's block back, with no lock of the device's held; it must not wait for a lock
+@@ -1559,6 +1572,9 @@ impl Pool {
+             takes::import_carves(&mut st.carves, &snap.carves);
+         }
+         for (gpa, blk) in &restored_pieces {
++            if let Some(source) = self.source.as_ref() {
++                source.note_pool_gpa(blk.id, *gpa);
++            }
+             if let Some(ptr) = blk.contents {
+                 if let Some(add_fd) = &self.shared.host.add_fd {
+                     #[cfg(unix)]
+@@ -1911,6 +1927,9 @@ impl Shared {
+                 takes::spawn_zeroer(self);
+             }
+             // The take waiting on it, where it still does, looks where the piece went.
++            if let Ok((at, _)) = placed {
++                source.note_pool_gpa(block.id, at);
++            }
+             self.wake();
+             if let Ok((at, contents)) = placed {
+                 if let Some(add_fd) = &self.host.add_fd {
+diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
+index 24a4fa0270bc76db6b9b2b4140ccfa70db736dc0..d5e9bdcaa853e34f2596d68af182f4718fe11a2f 100644
+--- a/crates/reims-vgpu/src/pool/rt_blocks.rs
++++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
+@@ -45,7 +45,8 @@ use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
+ 
+ use super::replay_identity::no_replay;
+ use super::{
+-    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
++    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, PoolWatchSyncFn,
++    ReplayIdentity,
+ };
+ use crate::Error;
+ use crate::refused::Refused;
+@@ -105,6 +106,10 @@ pub(crate) trait Knowing: Send + Sync {
+     fn know(&self, block: rt::Block);
+     /// Forgets the block `id`, about to go back to rt, dropping the handle it held.
+     fn forget(&self, id: rt::BlockId);
++    /// Installs the host callback for Shared pool write-protection sync.
++    fn set_pool_watch_sync(&self, _f: PoolWatchSyncFn) {}
++    /// Records the guest physical address assigned to a Shared pool block.
++    fn note_pool_gpa(&self, _id: rt::BlockId, _gpa: u64) {}
+ }
+ 
+ impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
+@@ -118,6 +123,14 @@ impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
+             self, id,
+         ));
+     }
++
++    fn set_pool_watch_sync(&self, f: PoolWatchSyncFn) {
++        reims_vgpu_vulkan::rt_platform::KnownBlocks::set_pool_watch_sync(self, f);
++    }
++
++    fn note_pool_gpa(&self, id: rt::BlockId, gpa: u64) {
++        reims_vgpu_vulkan::rt_platform::KnownBlocks::note_pool_gpa(self, id, gpa);
++    }
+ }
+ 
+ /// What rt's refusal to take a block again was for.
+@@ -240,6 +253,17 @@ impl BlockSource for RtBlocks {
+         self.held.lock().get(&block)?.dmabuf()
+     }
+ 
++    fn set_pool_watch_sync(&self, f: PoolWatchSyncFn) {
++        self.known.set_pool_watch_sync(f);
++    }
++
++    fn note_pool_gpa(&self, block: BlockId, gpa: u64) {
++        let id = self.held.lock().get(&block).map(|b| b.id);
++        if let Some(id) = id {
++            self.known.note_pool_gpa(id, gpa);
++        }
++    }
++
+     /// rt's block at `cap`'s GPU address (`Device::take_block_replayed`), known from now. Err:
+     /// [`BlockError::Replay`] for an identity that is not [`Self::replay_identity`]'s, and for rt's
+     /// refusal, counted under rt's refusals, that error or, where memory ran out,

@@ -56,6 +56,7 @@
 #import "install_registration.h"
 #import "jb_sync.h"
 #import "network_check.h"
+#include "pkg_spawn.h"
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
@@ -143,16 +144,11 @@ static int orientationLockHelper(const char *what) {
   return [server isOrientationLocked] ? 1 : 0;
 }
 
-// tvOS SDK marks posix_spawn unavailable even though libSystem exports it.
-extern int idroid_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *,
-                              const posix_spawnattr_t *, char *const[], char *const[])
-    __asm__("_posix_spawn");
-
 // Runs the helper: 1 locked, 0 unlocked, -1 no answer (killed after 5 s).
 static int runOrientationHelper(const char *what) {
   char *argv[] = {(char *)kSelf, (char *)kOrientationHelper, (char *)what, NULL};
   pid_t pid;
-  int err = idroid_posix_spawn(&pid, kSelf, NULL, NULL, argv, *_NSGetEnviron());
+  int err = pkgSpawn(&pid, kSelf, NULL, 0, argv, *_NSGetEnviron());
   if (err != 0) {
     NSLog(@"orientation-lock helper: %s", strerror(err));
     return -1;
@@ -966,7 +962,7 @@ static void prepareBootstrap(void) {
             NULL,
         };
         pid_t pid = -1;
-        int rc = idroid_posix_spawn(&pid, argv[0], NULL, NULL, argv, envp);
+        int rc = pkgSpawn(&pid, argv[0], NULL, 0, argv, envp);
         if (rc == 0) {
           int status = 0;
           while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}

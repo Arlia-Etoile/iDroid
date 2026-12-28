@@ -45,7 +45,7 @@ struct ThreadHost {
   uint64_t tmp_x16;     // +72: fast-svc scratch for guest x16 (entry.S / trampoline)
   uint32_t pending_sigs;   // +80: per-thread pending Darwin signals (checked in entry.S)
   uint32_t guest_sigmask;  // +84: per-thread blocked Darwin signals (checked in entry.S)
-  int32_t suspend_count;   // +88: Mach thread_suspend outstanding count (checked in entry.S)
+  int32_t suspend_count;   // +88: the guest's thread_suspends and ikernel's holds (checked in entry.S)
   uint32_t traps;          // +92: how many it has made (trap.cpp: when to look at the quiescent counter)
   alignas(16) uint64_t fast_q[64];  // +96: saved guest q0..q31 (512 bytes)
   alignas(16) ucontext_t fast_uc;   // +608: guest register frame for userspace fast svc
@@ -99,6 +99,9 @@ struct ThreadHost {
   // Per-thread POSIX cancellation flags (XNU bsd/sys/user.h uthread.uu_flag:
   // UT_NOTCANCELPT, UT_CANCEL, UT_CANCELED, UT_CANCELDISABLE). Atomic accesses.
   uint32_t cancel_flags;
+  // How many of suspend_count are ikernel's own holds (thread_get_state, thread_terminate, exec);
+  // the others are the guest's thread_suspends. Under RetiredHold.
+  int32_t suspend_holds;
 };
 static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
 static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
@@ -240,6 +243,13 @@ int guest_cancelable_poll(ThreadHost* th, pollfd* fds, nfds_t count, int timeout
 int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr);
 bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out);
 bool guest_signal_is_caught(int dsig);
+// Whether a signal the process sends itself goes to the host, which holds it while it is blocked
+// and otherwise runs its handler or takes its default action, as Darwin does. Not one the process
+// ignores, which XNU forgets even where it is blocked (Linux would keep it, and ends a process on
+// SIGIO), nor the signals of a fault, SIGEMT and SIGINFO, which ikernel keeps or Linux has not. And
+// not one whose default is to stop: the host would stop the other threads wherever they are, also
+// with a lock of the shared arena held, for which every other process then waits.
+bool guest_signal_for_host(int dsig);
 bool guest_signal_has_pending(ThreadHost* th);
 // The signals pending for the thread and blocked (sigpending), as a Darwin 32-bit mask.
 uint32_t guest_sigpending(ThreadHost* th);

@@ -21,10 +21,18 @@
 //              frame is on the glass ('IDPT'), of an app that says it tells.
 //              Bit 3 requests timeline feedback. Bit 4 requests a readiness
 //              measurement even without a timeline. Both are optional.
+//              Bit 5 says the GPU host applies the guest's display colour matrix in its
+//              display pass (when the app advertised kDisplayDefersColor in 'IDSH').
 //              Buffer id 0 (no buffer has it), sequence 0, flags 0: the GPU's layer hides, so
 //              the panel link's pictures under it show, until the next frame. The frame on the
 //              layer stays there and is released as before. (An app before this finds no
 //              buffer 0 and answers a release of sequence 0, which no frame has.)
+//   its colour:'IDFC', nine little-endian IEEE 754 floats (row-major 3x3 linear-RGB matrix,
+//              40 bytes total). Sent ahead of frames carrying kDisplayColorApplied whenever
+//              the matrix baked into subsequent GPU frames changes (and before the first such
+//              frame on a connection or surface), only to an app that advertised
+//              kDisplayDefersColor in 'IDSH'. Lets the app apply a relative SurfaceFlinger
+//              colour transform if iOS updates the display matrix while the screen is static.
 //   its time:  'IDTM', sequence, time low, time high, 0. Ahead of the frame of that sequence,
 //              to an app that says it keeps frames to their times: the screen is not to show
 //              the frame before its refresh at that time (CLOCK_MONOTONIC nanoseconds), which
@@ -43,7 +51,9 @@
 //              flags: kDisplayShowingHidden is set when the app intentionally has no Android
 //              surface (distinct from a foreground layer-creation fallback);
 //              kDisplayTellsGlassTimes, when the app tells when frames are on the glass
-//              ('IDPT'); kDisplayPacesFrames, when it keeps frames to their times ('IDTM').
+//              ('IDPT'); kDisplayPacesFrames, when it keeps frames to their times ('IDTM');
+//              kDisplayDefersColor, when the app suppresses SurfaceFlinger colour transforms
+//              on the panel view while the GPU layer shows frames tagged kDisplayColorApplied.
 //   refresh:   'IDRR', period_ns low, period_ns high. The physical display's live presented refresh
 //              period in nanoseconds, bounded by its active mode. Sent at connection and when the
 //              effective rate changes so host ADPF targets follow thermal or power caps without
@@ -81,6 +91,7 @@ enum {
   kDisplaySlack = 0x4c534449,       // 'IDSL'
   kDisplayOnGlass = 0x54504449,   // 'IDPT'
   kDisplayFrameTime = 0x4d544449,  // 'IDTM'
+  kDisplayFrameColor = 0x43464449,  // 'IDFC'
 };
 
 enum {
@@ -89,10 +100,12 @@ enum {
   kDisplayGlassTime = 1u << 2,
   kDisplayTimeline = 1u << 3,  // ask for Android deadline feedback with IDPT
   kDisplayMeasure = 1u << 4,   // ask for buffer readiness even without a timeline
+  kDisplayColorApplied = 1u << 5,  // GPU display pass handles the guest's colour matrix
   kDisplayReleaseFence = 1u << 0,
-  kDisplayShowingHidden = 1u << 0,    // of 'IDSH''s last word, as the two after it
+  kDisplayShowingHidden = 1u << 0,    // of 'IDSH''s last word, as the three after it
   kDisplayTellsGlassTimes = 1u << 1,
   kDisplayPacesFrames = 1u << 2,
+  kDisplayDefersColor = 1u << 3,
 };
 
 enum { kDisplayVersion = 1 };
@@ -110,6 +123,11 @@ enum {
 struct DisplayPacket {
   uint32_t magic;
   uint32_t a, b, c, d;  // as the message's kind says, in its order
+};
+
+struct DisplayColorPacket {
+  uint32_t magic;  // kDisplayFrameColor
+  float m[9];      // row-major 3x3 linear-RGB matrix baked into subsequent GPU frames
 };
 
 // Converts a display refresh rate in Hz (30..480) to its period in nanoseconds, or 0 if invalid.

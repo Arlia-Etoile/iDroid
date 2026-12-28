@@ -1,0 +1,463 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 13:09:03 +0800
+Subject: [PATCH] graphics: use hardware sRGB views for linear-RGB display
+ colour matrices
+
+When DisplayColor is a 3x3 linear-RGB matrix wrapped in standard sRGB
+EOTF (PRE_GAMMA) and OETF (POST_GAMMA) with no plane gamma, and the
+draw is texel-aligned 1:1 (preserving displayPipeColorFragment's
+pre-gamma linear filtering order on scaled draws), sample an 8-bit
+presented surface through a cached sRGB ShownView and render into the
+drawable's cached sRGB view using displayPipeColorFragment with only
+the matrix stage enabled.
+
+Hardware texture sampling and ROP output handle sRGB <-> linear conversion
+without the 12 per-pixel SSBO LUT loads of display_pipe_gamma (cutting the
+display pass from 2.21 ms to 0.56 ms at 3x on Adreno 840) while preserving
+automatic fallback to the LUT path for scaled draws, non-8-bit surfaces,
+custom gamma tables, or non-mutable drawables.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu/src/graphics.rs       |  41 ++++++-
+ crates/reims-vgpu/src/graphics/color.rs | 125 ++++++++++++++++++++-
+ crates/reims-vgpu/src/graphics/sink.rs  | 140 +++++++++++++++++++++---
+ 3 files changed, 285 insertions(+), 21 deletions(-)
+
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06eeb6606c4 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -3457,11 +3457,17 @@ pub(crate) type ShownRefs<P> = (
+ /// `Entry::shown_view`) and while the display does (each [`ShownTexture`] of it), so a later
+ /// present of the texture makes nothing; let go of with the last of them, its index given back
+ /// by the platform's rule for its own indices.
+-pub(crate) struct ShownView<P: Platform>(OnceLock<P::Texture>);
++pub(crate) struct ShownView<P: Platform> {
++    raw: OnceLock<P::Texture>,
++    srgb: OnceLock<Option<P::Texture>>,
++}
+ 
+ impl<P: Platform> Default for ShownView<P> {
+     fn default() -> Self {
+-        ShownView(OnceLock::new())
++        ShownView {
++            raw: OnceLock::new(),
++            srgb: OnceLock::new(),
++        }
+     }
+ }
+ 
+@@ -3469,25 +3475,48 @@ impl<P: Platform> ShownView<P> {
+     /// The view of `texture`, the texture this view is of, made at the first ask; `None`, with
+     /// nothing kept, where the platform refuses it, so the next draw asks again.
+     pub(crate) fn of(&self, texture: &P::Texture) -> Option<&P::Texture> {
+-        if let Some(view) = self.0.get() {
++        if let Some(view) = self.raw.get() {
+             return Some(view);
+         }
+         let view = no_catch(texture.new_texture_view(raw_view_format(texture.pixel_format())))?;
+         // A lost device's lines name it so (`fault_walk::name_role`).
+         fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
+         // A draw on another thread that made one first keeps its own: this one goes.
+-        Some(self.0.get_or_init(|| view))
++        Some(self.raw.get_or_init(|| view))
++    }
++
++    /// The sRGB view of an 8-bit unorm/sRGB `texture` (`BGRA8Unorm_sRGB` 81 or
++    /// `RGBA8Unorm_sRGB` 71), made at the first ask so hardware sRGB sampling decodes to linear
++    /// RGB without shader LUT lookups; `None` for other formats or if the platform refuses it.
++    pub(crate) fn srgb_of(&self, texture: &P::Texture) -> Option<&P::Texture> {
++        let format = srgb_view_format(texture.pixel_format())?;
++        self.srgb
++            .get_or_init(|| {
++                let view = no_catch(texture.new_texture_view(format))?;
++                fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
++                Some(view)
++            })
++            .as_ref()
+     }
+ 
+     /// The view made, if any (for the tests).
+     #[cfg(test)]
+     pub(crate) fn made(&self) -> Option<&P::Texture> {
+-        self.0.get()
++        self.raw.get()
+     }
+ 
+     /// Whether the view was made (the host's summary, `summary::kept`).
+     pub(crate) fn is_made(&self) -> bool {
+-        self.0.get().is_some()
++        self.raw.get().is_some()
++    }
++}
++
++/// The sRGB sibling format of an 8-bit unorm or sRGB texture, for hardware sRGB-to-linear sampling.
++pub(crate) fn srgb_view_format(format: u64) -> Option<u64> {
++    match format {
++        80 | 81 => Some(81),
++        70 | 71 => Some(71),
++        _ => None,
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu/src/graphics/color.rs b/crates/reims-vgpu/src/graphics/color.rs
+index 7399c5e087a20caa45b899c44893200a8351af98..7bc5d3f2e1d325c2fa8e26111434cecc5a39eeb9 100644
+--- a/crates/reims-vgpu/src/graphics/color.rs
++++ b/crates/reims-vgpu/src/graphics/color.rs
+@@ -41,8 +41,8 @@
+ use std::sync::Arc;
+ 
+ use reims_vgpu_graphics::wire::{
+-    RGFX_COLOR_MATRIX, RGFX_COLOR_MAX_ENTRIES, RGFX_COLOR_POST_GAMMA, RgfxColorEntry,
+-    RgfxDisplayColor,
++    RGFX_COLOR_MATRIX, RGFX_COLOR_MAX_ENTRIES, RGFX_COLOR_PLANE_GAMMA, RGFX_COLOR_POST_GAMMA,
++    RGFX_COLOR_PRE_GAMMA, RgfxColorEntry, RgfxDisplayColor,
+ };
+ 
+ /// The stages, by their `RGFX_COLOR_*` number.
+@@ -65,6 +65,35 @@ impl DisplayColor {
+         self.stages.iter().all(Option::is_none)
+     }
+ 
++    /// Whether only the matrix stage is on (no gamma LUT stages).
++    pub(crate) fn is_matrix_only(&self) -> bool {
++        self.stages[RGFX_COLOR_PLANE_GAMMA as usize].is_none()
++            && self.stages[RGFX_COLOR_PRE_GAMMA as usize].is_none()
++            && self.stages[RGFX_COLOR_POST_GAMMA as usize].is_none()
++            && self.stages[RGFX_COLOR_MATRIX as usize].is_some()
++    }
++
++    /// Whether this colour is a linear-RGB matrix wrapped in standard sRGB EOTF (`PRE_GAMMA`) and
++    /// OETF (`POST_GAMMA`) with no plane gamma, which can run in hardware sRGB views with only the
++    /// matrix stage active.
++    pub(crate) fn is_linear_srgb_matrix(&self) -> bool {
++        self.stages[RGFX_COLOR_PLANE_GAMMA as usize].is_none()
++            && self.stages[RGFX_COLOR_MATRIX as usize].is_some()
++            && self.stages[RGFX_COLOR_PRE_GAMMA as usize]
++                .as_deref()
++                .is_some_and(is_srgb_to_linear_lut)
++            && self.stages[RGFX_COLOR_POST_GAMMA as usize]
++                .as_deref()
++                .is_some_and(is_linear_to_srgb_lut)
++    }
++
++    /// A copy with only the matrix stage retained (all gamma stages off), for hardware sRGB draws.
++    pub(crate) fn matrix_only(&self) -> DisplayColor {
++        let mut stages: [Option<Table>; STAGES] = Default::default();
++        stages[RGFX_COLOR_MATRIX as usize] = self.stages[RGFX_COLOR_MATRIX as usize].clone();
++        DisplayColor { stages }
++    }
++
+     /// The stages `change` sets take their new tables; the others keep theirs.
+     pub(crate) fn apply(&mut self, change: ColorChange) {
+         for (stage, set) in self.stages.iter_mut().zip(change.stages) {
+@@ -116,6 +145,46 @@ fn is_linear_ramp(entries: &[[f32; 4]]) -> bool {
+         })
+ }
+ 
++/// Whether `entries` matches the standard sRGB-to-linear EOTF curve across all three channels.
++fn is_srgb_to_linear_lut(entries: &[[f32; 4]]) -> bool {
++    let steps = entries.len().saturating_sub(1);
++    if steps < 63 {
++        return false;
++    }
++    #[expect(clippy::as_conversions, reason = "table index fits in f64")]
++    entries.iter().enumerate().all(|(k, [r, g, b, _])| {
++        let s = k as f64 / steps as f64;
++        let lin = if s <= 0.04045 {
++            s / 12.92
++        } else {
++            ((s + 0.055) / 1.055).powf(2.4)
++        };
++        [*r, *g, *b]
++            .iter()
++            .all(|v| (f64::from(*v) - lin).abs() <= 2e-4)
++    })
++}
++
++/// Whether `entries` matches the standard linear-to-sRGB OETF curve across all three channels.
++fn is_linear_to_srgb_lut(entries: &[[f32; 4]]) -> bool {
++    let steps = entries.len().saturating_sub(1);
++    if steps < 255 {
++        return false;
++    }
++    #[expect(clippy::as_conversions, reason = "table index fits in f64")]
++    entries.iter().enumerate().all(|(k, [r, g, b, _])| {
++        let x = k as f64 / steps as f64;
++        let s = if x <= 0.0031308 {
++            12.92 * x
++        } else {
++            1.055 * x.powf(1.0 / 2.4) - 0.055
++        };
++        [*r, *g, *b]
++            .iter()
++            .all(|v| (f64::from(*v) - s).abs() <= 5e-4)
++    })
++}
++
+ /// Whether stage `stage`'s `table` shows what the display shows without it (the module doc).
+ fn shows_nothing(stage: u32, table: &[[f32; 4]]) -> bool {
+     match stage {
+@@ -481,4 +550,56 @@ mod tests {
+         color.apply(change);
+         assert!(color.is_identity());
+     }
++
++    /// Standard sRGB EOTF + 3x3 matrix + standard sRGB OETF is recognised for hardware sRGB views,
++    /// whereas a custom gamma curve or a plane gamma is not.
++    #[test]
++    fn linear_srgb_matrix_recognises_standard_srgb_luts_only() {
++        let pre: Table = Arc::from(
++            (0..256)
++                .map(|k| {
++                    let s = k as f64 / 255.0;
++                    let lin = if s <= 0.04045 {
++                        s / 12.92
++                    } else {
++                        ((s + 0.055) / 1.055).powf(2.4)
++                    } as f32;
++                    [lin, lin, lin, 0.0]
++                })
++                .collect::<Vec<_>>(),
++        );
++        let post: Table = Arc::from(
++            (0..1024)
++                .map(|k| {
++                    let x = k as f64 / 1023.0;
++                    let s = if x <= 0.0031308 {
++                        12.92 * x
++                    } else {
++                        1.055 * x.powf(1.0 / 2.4) - 0.055
++                    } as f32;
++                    [s, s, s, 0.0]
++                })
++                .collect::<Vec<_>>(),
++        );
++        let mat: Table = Arc::from(vec![
++            [0.9, 0.05, 0.05, 0.0],
++            [0.0, 0.85, 0.0, 0.0],
++            [0.0, 0.0, 0.7, 0.0],
++        ]);
++        let mut color = DisplayColor::default();
++        color.stages[RGFX_COLOR_PRE_GAMMA as usize] = Some(Arc::clone(&pre));
++        color.stages[RGFX_COLOR_MATRIX as usize] = Some(Arc::clone(&mat));
++        color.stages[RGFX_COLOR_POST_GAMMA as usize] = Some(Arc::clone(&post));
++        assert!(color.is_linear_srgb_matrix());
++        let only = color.matrix_only();
++        assert!(only.is_matrix_only());
++        assert!(!only.is_linear_srgb_matrix());
++        assert_eq!(only.stages[RGFX_COLOR_MATRIX as usize], Some(mat));
++
++        // Perturbing an entry rejects the sRGB shortcut.
++        let mut custom = post.to_vec();
++        custom[512][0] += 0.05;
++        color.stages[RGFX_COLOR_POST_GAMMA as usize] = Some(Arc::from(custom));
++        assert!(!color.is_linear_srgb_matrix());
++    }
+ }
+diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
+index 3df57dc3c3b28438bc63a4d58fb058624dc1c36c..e6e169ee8c9f15b39f0436a5fbd599cd5602f894 100644
+--- a/crates/reims-vgpu/src/graphics/sink.rs
++++ b/crates/reims-vgpu/src/graphics/sink.rs
+@@ -272,6 +272,25 @@ const LOAD_ACTION_CLEAR: u64 = 2;
+ /// `MTLStoreActionStore`.
+ const STORE_ACTION_STORE: u64 = 1;
+ 
++/// Whether drawing a presented surface of `frame` texels into a `drawable`-sized target at
++/// `place` maps each fragment 1:1 to a single source texel center without scaling. Hardware sRGB
++/// texture views decode before filtering, which matches `displayPipeColorFragment`'s pre-gamma
++/// linear filter only on unscaled, texel-aligned draws.
++fn texel_aligned_1to1(frame: (u64, u64), drawable: (u64, u64), place: ImagePlace) -> bool {
++    let region = place.region;
++    let clamped_w = region
++        .width
++        .min(drawable.0.saturating_sub(region.x.min(drawable.0)));
++    let clamped_h = region
++        .height
++        .min(drawable.1.saturating_sub(region.y.min(drawable.1)));
++    frame
++        == (
++            clamped_w.saturating_add(place.cut.0),
++            clamped_h.saturating_add(place.cut.1),
++        )
++}
++
+ /// The load action of a render pass that draws over `at` of `texture`, clipped to it: none where
+ /// `at` covers every pixel of it, which the draw then writes (no fragment function of the
+ /// display's discards, and none blends), else a clear to black first (the module doc, "Clears").
+@@ -333,8 +352,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
+     color_functions: Kept<[P::Function; 4]>,
+     /// The colour's pipelines, by what they draw and the drawable's pixel format.
+     color_pipelines: Mutex<ColorPipelines<P>>,
+-    /// The colour's buffers, made for the colour of that count of changes.
+-    color_buffers: Mutex<Option<(u64, ColorBuffers<P>)>>,
++    /// The colour's buffers, made for the colour of `(changes, matrix_only)`.
++    color_buffers: Mutex<Option<((u64, bool), ColorBuffers<P>)>>,
++    /// Cached result of [`DisplayColor::is_linear_srgb_matrix`] for `changes`.
++    color_linear_srgb: Mutex<Option<(u64, bool)>>,
+     /// The colour's table last drawn (the module doc).
+     color_table: Mutex<Option<ColorTable<P>>>,
+     /// The ramps the tables of surfaces are drawn from, by pixel format, made at their first use.
+@@ -932,6 +953,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             color_functions: Kept::new(),
+             color_pipelines: Mutex::default(),
+             color_buffers: Mutex::default(),
++            color_linear_srgb: Mutex::default(),
+             color_table: Mutex::new(None),
+             ramps: Mutex::default(),
+             scanout_ramp: Kept::new(),
+@@ -971,6 +993,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         self.color_functions.forget();
+         self.color_pipelines.lock().clear();
+         *self.color_buffers.lock() = None;
++        *self.color_linear_srgb.lock() = None;
+         *self.color_table.lock() = None;
+         self.ramps.lock().clear();
+         self.scanout_ramp.forget();
+@@ -1621,15 +1644,33 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 return None;
+             };
+             let drawn = match &color {
+-                Some((changes, color)) => self.encode_colored(
+-                    *changes,
+-                    color,
+-                    read,
+-                    texture,
+-                    place,
+-                    recorded,
+-                    before_encode,
+-                ),
++                Some((changes, color)) => {
++                    if texel_aligned_1to1(frame, (texture.width(), texture.height()), place)
++                        && self.is_linear_srgb_matrix(*changes, color)
++                        && let (Some(srgb_read), Some(srgb_target)) =
++                            (view.srgb_of(&surface), texture.srgb_drawable_view())
++                    {
++                        self.encode_colored(
++                            *changes,
++                            &color.matrix_only(),
++                            srgb_read,
++                            &srgb_target,
++                            place,
++                            recorded,
++                            before_encode,
++                        )
++                    } else {
++                        self.encode_colored(
++                            *changes,
++                            color,
++                            read,
++                            texture,
++                            place,
++                            recorded,
++                            before_encode,
++                        )
++                    }
++                }
+                 None => self.encode_converted(read, texture, place, recorded, before_encode),
+             };
+             if let Some(drawn) = drawn {
+@@ -1831,12 +1872,26 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         Some(made)
+     }
+ 
++    /// Cached check of [`DisplayColor::is_linear_srgb_matrix`] for `changes`.
++    fn is_linear_srgb_matrix(&self, changes: u64, color: &DisplayColor) -> bool {
++        let mut kept = self.color_linear_srgb.lock();
++        if let Some((at, answer)) = *kept
++            && at == changes
++        {
++            return answer;
++        }
++        let answer = color.is_linear_srgb_matrix();
++        *kept = Some((changes, answer));
++        answer
++    }
++
+     /// The colour's buffers for `color`, the colour of `changes` changes, made again where the
+     /// colour changed since the last made; `None` where the platform refuses one.
+     fn color_buffers(&self, changes: u64, color: &DisplayColor) -> Option<ColorBuffers<P>> {
++        let key = (changes, color.is_matrix_only());
+         let mut kept = self.color_buffers.lock();
+         if let Some((made_for, buffers)) = kept.as_ref()
+-            && *made_for == changes
++            && *made_for == key
+         {
+             return Some(buffers.clone_refs());
+         }
+@@ -1876,7 +1931,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 table(RGFX_COLOR_POST_GAMMA)?,
+             ],
+         };
+-        *kept = Some((changes, made.clone_refs()));
++        *kept = Some((key, made.clone_refs()));
+         Some(made)
+     }
+ 
+@@ -5854,4 +5909,63 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn hardware_srgb_shortcut_requires_texel_aligned_1to1_draw() {
++        let frame = (1170, 2544);
++        // Full-screen 1:1 draw.
++        let full = ImagePlace::from(PixelRect {
++            x: 0,
++            y: 0,
++            width: 1170,
++            height: 2544,
++        });
++        assert!(texel_aligned_1to1(frame, (1170, 2544), full));
++
++        // Integer-offset unscaled draw inside a larger drawable (letterboxed).
++        let offset = ImagePlace::from(PixelRect {
++            x: 40,
++            y: 20,
++            width: 1170,
++            height: 2544,
++        });
++        assert!(texel_aligned_1to1(frame, (1250, 2600), offset));
++
++        // Cropped by drawable edge (`cut`), still 1:1 texel spacing.
++        let cropped = ImagePlace {
++            region: PixelRect {
++                x: 0,
++                y: 0,
++                width: 1170,
++                height: 2532,
++            },
++            cut: (0, 12),
++        };
++        assert!(texel_aligned_1to1(frame, (1170, 2532), cropped));
++
++        // Scaled down or up: must fall back to the LUT path to preserve filter order.
++        let scaled_down = ImagePlace::from(PixelRect {
++            x: 0,
++            y: 0,
++            width: 585,
++            height: 1272,
++        });
++        assert!(!texel_aligned_1to1(frame, (585, 1272), scaled_down));
++        let scaled_up = ImagePlace::from(PixelRect {
++            x: 0,
++            y: 0,
++            width: 1200,
++            height: 2600,
++        });
++        assert!(!texel_aligned_1to1(frame, (1200, 2600), scaled_up));
++
++        // Region extending past drawable bounds gets clamped in `encode_colored` and scales.
++        let clamped = ImagePlace::from(PixelRect {
++            x: 100,
++            y: 0,
++            width: 1170,
++            height: 2544,
++        });
++        assert!(!texel_aligned_1to1(frame, (1170, 2544), clamped));
++    }
+ }

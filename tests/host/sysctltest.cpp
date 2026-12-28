@@ -24,6 +24,10 @@
 
 // Isolate the process lookup while retaining the real reply and copyin/copyout.
 namespace idroid::proc {
+// kern.idroid.packages and kern.idroid.tweaks read these (bsd_sysctl.cpp).
+bool g_packages_enabled = false;
+bool g_tweaks_enabled = false;
+bool safe_mode_active() { return false; }
 static Cred caller{};
 static Info target{};
 static char executable[path::kMax];
@@ -52,7 +56,53 @@ bool exec_of(int32_t pid, char* path, size_t path_cap, uint32_t* argc, char* out
   return true;
 }
 bool start_time_of(int32_t, int64_t*, int32_t*) { return false; }
+int32_t self_pid() { return 42; }
+int32_t task_of_pid(int32_t) { return -1; }
+int procs_matching(int, uint32_t, Info*, int) { return 0; }
+MemoryPressure memory_pressure() { return {}; }
+bool g_sileo_enabled = false;
 }  // namespace idroid::proc
+
+namespace idroid::identity {
+static Identity g_test_identity{};
+const Identity& get() { return g_test_identity; }
+bool phone() { return true; }
+bool ios() { return true; }
+bool watch() { return false; }
+bool tv() { return false; }
+bool homeview() { return false; }
+bool mac() { return false; }
+}  // namespace idroid::identity
+
+namespace idroid {
+uint32_t g_log_mask = 0;
+char g_exe_path[1024] = "/usr/bin/test";
+void logf(const char*, ...) {}
+namespace loader {
+uint32_t g_platform = 2;
+}
+namespace iokit {
+const char* boot_volume_uuid() { return ""; }
+}
+namespace cellular {
+bool wait(uint32_t, int, Report*, uint32_t*) { return false; }
+}
+namespace sensors {
+bool location(Fix*, uint32_t*, int64_t*) { return false; }
+bool wait_location(uint32_t, int, Fix*, uint32_t*, int64_t*, ThreadHost*) { return false; }
+}
+namespace hostlink {
+bool sensor_interval_of(Sensor, uint32_t*) { return false; }
+void sensor_interval(Sensor, uint32_t) {}
+}
+namespace trap {
+Sys resolve4(const uint64_t*) { return Sys::fail(darwin::ENOSYS_); }
+Sys dns4(const uint64_t*) { return Sys::fail(darwin::ENOSYS_); }
+Sys net_mib(const int*, unsigned, uint64_t, uint64_t) { return Sys::fail(darwin::ENOENT_); }
+Sys vfs_mib(const int*, unsigned, uint64_t, uint64_t, uint64_t) { return Sys::fail(darwin::ENOENT_); }
+bool entitlement(const char*, const char*, char*, size_t) { return false; }
+}  // namespace trap
+}  // namespace idroid
 
 // copy_in and copy_out copy in place on a guest's thread only.
 namespace idroid {
@@ -371,6 +421,130 @@ static void test_hw_optional_features() {
   idroid::vm::g_guest_hi = old_hi;
 }
 
+static void test_grade_cputype() {
+  using namespace idroid;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  const auto page = static_cast<size_t>(getpagesize());
+  auto* mem = static_cast<uint8_t*>(
+      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  mprotect(mem + page, page, PROT_READ);
+  mprotect(mem + 2 * page, page, PROT_NONE);
+  const auto ro_addr = reinterpret_cast<uint64_t>(mem + page);
+  const auto none_addr = reinterpret_cast<uint64_t>(mem + 2 * page);
+
+  const uint32_t old_subtype = identity::g_test_identity.cpu_subtype;
+  identity::g_test_identity.cpu_subtype = 12;  // arm64e_x1
+
+  trap::Ctx ctx{};
+  int oid = trap::kGradeCpuType;
+  char kName[] = "kern.grade_cputype";  // on the stack, above vm::kGuestLo
+  auto call = [&](bool by_name, uint64_t oldp, uint64_t oldlenp, uint64_t newp, uint64_t newlen) {
+    if (by_name) {
+      uint64_t a[6] = {reinterpret_cast<uint64_t>(kName), sizeof(kName) - 1, oldp, oldlenp, newp, newlen};
+      return trap::sysctlbyname(ctx, a);
+    }
+    uint64_t a[6] = {reinterpret_cast<uint64_t>(&oid), 1, oldp, oldlenp, newp, newlen};
+    return trap::sysctl(ctx, a);
+  };
+
+  for (bool by_name : {false, true}) {
+    const char* path = by_name ? "sysctlbyname" : "sysctl";
+    auto tag = [&](const char* msg) {
+      static char buf[128];
+      snprintf(buf, sizeof buf, "grade_cputype (%s): %s", path, msg);
+      return buf;
+    };
+
+    // Valid slice grades (arm64/arm64v8 -> 1, arm64e -> 2, arm64e_x1 -> 3, unknown -> 0).
+    struct Case {
+      int32_t type;
+      int32_t subtype;
+      int32_t want;
+    };
+    const Case cases[] = {
+        {0x0100000C, 0, 1},
+        {0x0100000C, static_cast<int32_t>(0x80000001u), 1},
+        {0x0100000C, static_cast<int32_t>(0x80000002u), 2},
+        {0x0100000C, static_cast<int32_t>(0x8000000cu), 3},
+        {0x0100000C, 99, 0},
+        {0x01000007, 3, 0},
+    };
+    for (const auto& tc : cases) {
+      int32_t pair[2] = {tc.type, tc.subtype};
+      int32_t grade = -1;
+      uint64_t len = sizeof grade;
+      auto r = call(by_name, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len),
+                    reinterpret_cast<uint64_t>(pair), sizeof pair);
+      check(!r.err && len == sizeof grade && grade == tc.want, tag("expected grade"));
+    }
+
+    int32_t pair[2] = {0x0100000C, 12};
+    int32_t grade = -1;
+    uint64_t len = sizeof grade;
+    // Size probe (oldp == 0).
+    len = 99;
+    auto r = call(by_name, 0, reinterpret_cast<uint64_t>(&len), reinterpret_cast<uint64_t>(pair),
+                  sizeof pair);
+    check(!r.err && len == sizeof grade, tag("size probe writes sizeof grade"));
+    // Both oldp and oldlenp NULL -> ok.
+    check(!call(by_name, 0, 0, reinterpret_cast<uint64_t>(pair), sizeof pair).err,
+          tag("null oldp and oldlenp ok"));
+    // oldp != 0 with oldlenp == 0 -> EFAULT.
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), 0, reinterpret_cast<uint64_t>(pair),
+               sizeof pair).err == d::EFAULT_,
+          tag("non-null oldp with null oldlenp returns EFAULT"));
+    // Short newlen / null newp -> EINVAL.
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len), 0,
+               sizeof pair).err == d::EINVAL_,
+          tag("null newp returns EINVAL"));
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len),
+               reinterpret_cast<uint64_t>(pair), 4).err == d::EINVAL_,
+          tag("short newlen returns EINVAL"));
+    // Undersized output buffer -> ENOMEM.
+    len = 2;
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len),
+               reinterpret_cast<uint64_t>(pair), sizeof pair).err == d::ENOMEM_,
+          tag("short oldp buffer returns ENOMEM"));
+    // Inaccessible newp -> EFAULT.
+    len = sizeof grade;
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len),
+               none_addr, sizeof pair).err == d::EFAULT_,
+          tag("inaccessible newp returns EFAULT"));
+    // Inaccessible oldlenp read -> EFAULT.
+    check(call(by_name, reinterpret_cast<uint64_t>(&grade), none_addr,
+               reinterpret_cast<uint64_t>(pair), sizeof pair).err == d::EFAULT_,
+          tag("unreadable oldlenp returns EFAULT"));
+    // Read-only oldlenp write -> EFAULT.
+    check(call(by_name, 0, ro_addr, reinterpret_cast<uint64_t>(pair), sizeof pair).err == d::EFAULT_,
+          tag("read-only oldlenp returns EFAULT"));
+    // Read-only / inaccessible oldp write -> EFAULT.
+    len = sizeof grade;
+    check(call(by_name, ro_addr, reinterpret_cast<uint64_t>(&len), reinterpret_cast<uint64_t>(pair),
+               sizeof pair).err == d::EFAULT_,
+          tag("read-only oldp returns EFAULT"));
+    len = sizeof grade;
+    check(call(by_name, none_addr, reinterpret_cast<uint64_t>(&len),
+               reinterpret_cast<uint64_t>(pair), sizeof pair).err == d::EFAULT_,
+          tag("inaccessible oldp returns EFAULT"));
+  }
+
+  // Non-arm64e_x1 firmware does not answer kern.grade_cputype via OID.
+  identity::g_test_identity.cpu_subtype = 2;
+  {
+    int32_t pair[2] = {0x0100000C, 2};
+    int32_t grade = -1;
+    uint64_t len = sizeof grade;
+    check(call(false, reinterpret_cast<uint64_t>(&grade), reinterpret_cast<uint64_t>(&len),
+               reinterpret_cast<uint64_t>(pair), sizeof pair).err == d::ENOENT_,
+          "grade_cputype (sysctl): arm64e identity returns ENOENT");
+  }
+
+  identity::g_test_identity.cpu_subtype = old_subtype;
+  munmap(mem, 3 * page);
+  vm::g_guest_hi = old_hi;
+}
+
 int main() {
   struct sigaction sa{};
   sa.sa_sigaction = fault_handler;
@@ -473,6 +647,7 @@ int main() {
   check_guest_copy();
   check_procargs();
   check_name_and_format();
+  test_grade_cputype();
   if (failures) return 1;
   printf("all sysctltest checks passed\n");
   return 0;

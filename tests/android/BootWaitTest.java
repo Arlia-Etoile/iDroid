@@ -68,6 +68,10 @@ public class BootWaitTest {
 
     public static void main(String[] args) throws InterruptedException, IOException {
         panelLoss();
+        BootWait.DisplayRecovery display = new BootWait.DisplayRecovery();
+        if (!display.restart(0) || display.restart(1) || display.restart(179_999)
+                || !display.restart(180_000) || display.restart(180_001))
+            throw new AssertionError("unbounded GPU host restarts");
         reconnectWithoutMarker();
         Child helper = new Child();
         helper.exitAt = 6;

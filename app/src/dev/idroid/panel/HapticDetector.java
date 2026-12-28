@@ -81,6 +81,12 @@ final class HapticDetector {
     /** No more samples come, and none said that the event is over. */
     void end() {
         if (started < 0) return;
+        // Close an unfinished first half-wave so an idle cutoff still emits a tap
+        // with a pitch estimate instead of 0 Hz (or dropping it when !separateAttacks()).
+        if (lobeSign != 0 && tapPeak == 0 && (pendingAttack ? attackHz == 0 : previousPeak == 0)) {
+            endLobe(now);
+            lobeSign = 0;
+        }
         // A faint first cycle may still be waiting for a stronger one when records stop.
         if (pendingAttack) finishAttack();
         else if (tapPeak == 0 && previousPeak > FAINT / 2) tap(previousPeak, pitch);

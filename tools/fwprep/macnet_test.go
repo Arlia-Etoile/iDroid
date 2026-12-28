@@ -433,3 +433,31 @@ func TestReadMacIPv4SkipsMetadataOnlyBeforeDefault(t *testing.T) {
 		t.Fatalf("metadata-only candidate displaced the published default: %#v", got)
 	}
 }
+
+// A VPN that bypasses private addresses has routes to the rest, but no default route.
+func TestSyncMacEthernetVPNWithoutDefaultRoute(t *testing.T) {
+	record := []byte{172, 19, 0, 1, 255, 255, 255, 252, 0, 0, 0, 0, 0, 0, 0x08, 0x24}
+	for _, tc := range []struct {
+		name   string
+		source net.IP
+		method string
+	}{
+		{"carries Internet traffic", net.IPv4(172, 19, 0, 1), "Manual"},
+		{"carries only its own networks", net.IPv4(192, 168, 1, 105), "DHCP"},
+		{"no route", nil, "DHCP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, path := macNetFixture(t, map[string]any{"ConfigMethod": "DHCP"}, record)
+			if err := syncMacEthernetWithSource(root, func() net.IP { return tc.source }); err != nil {
+				t.Fatal(err)
+			}
+			ipv4 := readServices(t, path)["S1"].(map[string]any)["IPv4"].(map[string]any)
+			if ipv4["ConfigMethod"] != tc.method {
+				t.Fatalf("en0 = %v, want %s", ipv4, tc.method)
+			}
+			if tc.method == "Manual" && !reflect.DeepEqual(ipv4["Addresses"], []any{"172.19.0.1"}) {
+				t.Fatalf("en0 = %v", ipv4)
+			}
+		})
+	}
+}

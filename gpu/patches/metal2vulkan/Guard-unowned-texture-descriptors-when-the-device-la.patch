@@ -1047,7 +1047,7 @@ index 8a7a69ee348628ef8e2d7c6c5248536526514984..99bc05c56af1a9cd1f72097865ab4e93
              Err(error) => {
                  // SAFETY: the completion objects are unused.
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 682242cc6d74032f63ef63a6a19bd75ca2b4c263..0a52f226b6443ce5321506ce20eddc2d1191515c 100644
+index 5415f651c933e9659ba3f66047c3c332484ff058..1c7db86a63db375490ee4dec8aa28446a75a7619 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -25,12 +25,10 @@ pub const INSTANCE_EXTENSIONS: &[&CStr] = &[ash::khr::surface::NAME];
@@ -1641,7 +1641,7 @@ index 7c9f8eb62c20a032ed79e9c5939e643e6e5bea1a..900c5f1f1bee078c422eed3c5b73d9e5
      /// (0, 0) on its one path, and returns the texel plus (0, 1, 0, 0).
      pub(crate) const ABSENT_READ: &str = r#"target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index 2b6f18426a4c3192561d5221ca5d5662b76cf06e..6488994a572874e3dfd19017052140ff9074f56d 100644
+index 42f7ae5228aec1de35f336f4c297286f96a8c9ea..a5d1e33511c840b4233607d0093339ea8f0168a5 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -121,7 +121,6 @@ pub(super) fn at_the_floor() -> Queried {

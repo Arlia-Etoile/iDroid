@@ -287,6 +287,7 @@ STUBS = {
             void handoff(String ssid, String passphrase, String host, int port);
             default boolean joining() { return false; }
             default boolean requested() { return false; }
+            default boolean requestSpent() { return false; }
             default void cancel() {}
         }
         BluetoothHandoff(Target t) {}

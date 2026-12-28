@@ -1,0 +1,14 @@
+kern.proc: 1.14
+kern.proc.all: 1.14.0
+kern.proc.pid: 1.14.1
+kern.proc.pgrp: 1.14.2
+kern.proc.tty: 1.14.4
+kern.proc.uid: 1.14.5
+kern.proc.ruid: 1.14.6
+kern.proc.lcid: 1.14.7
+kern.procargs2: 1.49
+kern.proc.pid of the caller: 0 errno 0
+it is the caller: 1
+it has a start time: 1
+kern.procargs2 of the caller: 0 errno 0
+end: reached

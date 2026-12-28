@@ -229,6 +229,34 @@ static Id round_trip(int controller, Id provider, Id previous, int pid) {
   int status = 0;
   assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
   drop(fd);
+  // Closing the server channel without destroying the nexus must release pipe->receiver so
+  // a client gets ENOENT (never a dead peer) and the server can reopen on the same instance.
+  assert(connect(client, 0, instance, keys[0]) == -d::ENOENT_);
+  fd = connect(server, 1, instance, keys[1]);
+  assert(fd >= 0);
+  mem = rings(server, fd);
+  task = ipc::task_create_for_spawn(pid + 10, ipc::current_task());
+  assert(task >= 0);
+  fileport::before_fork();
+  child = fork();
+  if (!child) audio::reset_after_fork();
+  fileport::after_fork(child == 0);
+  assert(child >= 0);
+  if (!child) {
+    drop(fd);
+    drop(controller);
+    ipc::become_task(task);
+    fd = connect(client, 0, instance, keys[0]);
+    assert(fd >= 0);
+    mem = rings(client, fd);
+    transfer(client, fd, mem, true, 99);
+    drop(fd);
+    _exit(0);
+  }
+  transfer(server, fd, mem, false, 99);
+  status = 0;
+  assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  drop(fd);
   assert(invoke(server, B___nexus_destroy, controller, ptr(&instance), 16) == 0);
   assert(connect(server, 1, instance, keys[1]) == -d::EACCES_);
   return instance;

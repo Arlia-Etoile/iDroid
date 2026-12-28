@@ -71,8 +71,13 @@
     <string name="phantom_adb_note">앱은 ADB가 설정한 제한을 읽을 수 없습니다. 기기를 재시작하면 풀린 상태가 취소될 수 있으니, 재시작 후 iOS가 멈추면 명령어를 다시 실행하세요.</string>
     <string name="battery_item">배터리 최적화</string>
     <string name="battery_off">iDroid에는 적용 안 함</string>
-    <string name="battery_on">켜짐: Android가 백그라운드에서 내려받기나 iOS를 중지할 수 있습니다</string>
+    <string name="battery_on">켜짐: 끊김이나 느린 복귀가 생기거나 백그라운드에서 iOS가 재시작될 수 있습니다</string>
     <string name="battery_allow">백그라운드 실행 허용</string>
+    <string name="battery_warn_title">배터리 최적화로 인해 느려질 수 있습니다</string>
+    <string name="battery_warn_body">iDroid에 배터리 최적화가 아직 켜져 있습니다. Android가 성능을 제한하거나, 앱으로 돌아올 때 심한 끊김을 일으키거나, iOS를 멈추거나 재시작하거나(열려 있던 앱이 닫힘), 펌웨어 내려받기를 중단할 수 있습니다.</string>
+    <string name="battery_skip_confirm">그래도 계속</string>
+    <string name="battery_dont_ask">다시 알리지 않기</string>
+    <string name="battery_settings_banner_detail">탭하여 배터리 최적화를 끄면 끊김, 느린 복귀, 예기치 않은 iOS 재시작을 막는 데 도움이 됩니다.</string>
     <string name="vendor_hint">일부 휴대전화(Xiaomi, Huawei, OPPO, vivo 등)에서는 시스템의 앱 설정에서 iDroid의 자동 시작과 백그라운드 실행도 허용하세요.</string>
 
     <string name="firmware_title">iOS 펌웨어</string>
@@ -218,7 +223,7 @@
     <string name="ipa_no_picker">사용할 수 있는 파일 선택기가 없습니다.</string>
     <string name="ipa_invalid_selection">선택한 항목을 읽을 수 없습니다. 로컬 IPA 파일을 선택하세요.</string>
     <string name="ipa_storage_full">IPA의 압축을 푸는 중에 저장공간이 가득 찼습니다. 공간을 확보한 뒤 다시 시도하세요.</string>
-    <string name="ipa_phone_only">앱은 iPhone 또는 iPad에 설치합니다. 먼저 설정에서 둘 중 하나로 전환하세요.</string>
+    <string name="ipa_phone_only">앱은 iPhone, iPad 또는 Apple TV에 설치합니다. 먼저 설정에서 그중 하나로 전환하세요.</string>
     <string name="pad_zoom_guest">iPadOS에서 두 손가락 제스처 사용</string>
     <string name="pad_zoom_panel">두 손가락으로 iPad 화면 확대/축소</string>
     <string name="settings_pad_zoom">패널 확대</string>
@@ -331,7 +336,7 @@
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_mac_keyboard_button">떠 있는 키보드 버튼</string>
-    <string name="settings_mac_keyboard_button_detail">오른쪽 아래 모서리에 ⌨ 버튼을 표시합니다. 상단 막대에서도 키보드를 계속 열 수 있습니다.</string>
+    <string name="settings_mac_keyboard_button_detail">오른쪽 아래 모서리에 ⌨ 버튼을 표시합니다. 상단 막대의 손잡이가 켜져 있으면 상단 막대에서도 키보드를 열 수 있습니다. 둘 다 숨기면 설정에서 하나를 다시 켜야 합니다.</string>
     <string name="settings_shutdown_all">모든 인스턴스 끄기</string>
     <string name="settings_shutdown_all_action">끄기</string>
     <string name="settings_shutdown_all_confirm">모든 인스턴스를 끌까요?</string>
@@ -396,6 +401,10 @@
     <string name="settings_serial_restart_now">다시 시작</string>
     <string name="settings_mac_top_handle">상단 바로가기 당김 손잡이</string>
     <string name="settings_mac_top_handle_detail">메뉴 막대 상단 가운데에 바로가기 막대의 당김 손잡이를 표시합니다. 이 손잡이와 떠 있는 키보드 버튼을 둘 다 숨기면, 화면 키보드를 열려면 설정에서 하나를 다시 켜야 합니다.</string>
+    <string name="settings_mac_capture_keys">모든 키를 macOS로 보내기</string>
+    <string name="settings_mac_capture_keys_on">iDroid가 앞에 있는 동안 물리 키보드는 macOS 전용입니다. Win/Command, Ctrl, Alt와 관련 단축키(Command-Tab, Control-Space 등)가 Android 대신 Mac으로 전달됩니다.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">아래의 권한 브리지(Shizuku 또는 Root)가 필요합니다. 그전까지는 Win/Command, Alt-Tab, Ctrl-Space 및 기타 시스템 단축키를 Android가 처리합니다.</string>
+    <string name="settings_mac_capture_keys_off">꺼짐: Android가 키보드 입력을 먼저 받고 시스템 단축키를 직접 처리합니다. 켜면 아래의 권한 브리지를 통해 Win/Command, Alt-Tab, Ctrl-Space 등을 macOS로 보냅니다.</string>
     <string name="settings_performance">성능 오버레이</string>
     <string name="settings_performance_detail">전달된 프레임 속도, 화면 주사율, 게스트 목표값</string>
     <string name="boot_preparing">iOS 준비 중 · %1$d초</string>
@@ -409,7 +418,7 @@
     <string name="boot_confirm">처음 시작에는 몇 분이 걸릴 수 있습니다. 강제로 다시 시작하면 저장되지 않은 작업을 잃을 수 있습니다. 이번 부팅 요약은 부팅 및 디스플레이 진단에 로컬로 저장됩니다.</string>
     <string name="boot_previous">마지막 다시 시작 이전</string>
     <string name="settings_privilege">권한 브리지(Shizuku / Root)</string>
-    <string name="settings_privilege_help">Shizuku 또는 Direct Root를 통해 제한 없는 Wi-Fi 검색과 권한이 필요한 Wi-Fi 상태 조회를 사용하는 선택 기능입니다. 끄거나 사용할 수 없으면 표준 Android SDK API가 계속 사용됩니다.</string>
+    <string name="settings_privilege_help">Shizuku 또는 Direct Root를 통해 제한 없는 Wi-Fi 검색과 권한이 필요한 Wi-Fi 상태 조회를 사용하는 선택 기능입니다. 끄거나 사용할 수 없으면 표준 Android SDK API가 계속 사용됩니다. Mac에서는 iDroid가 앞에 있는 동안 물리 키보드 전체를 macOS에 넘길 수 있게 합니다.</string>
     <string name="settings_priv_mode_off">끄기(표준 Android SDK)</string>
     <string name="settings_priv_mode_auto">자동(Shizuku 또는 Direct Root)</string>
     <string name="settings_priv_mode_shizuku">Shizuku만</string>

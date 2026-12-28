@@ -135,7 +135,7 @@ index fd12a08f6ab7a888b611b47fa7f77376b5053237..aa642fcbd8d5333c3d19d84837fd103d
  }
  
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 53d3a9798b67b2b81e15f9633c94f0b644a0e304..18cba0ea3fecbab67a7d793a3bc8b01304d010a5 100644
+index 2219afeb03b2ccda7d1747bb3d7bb277ab6dfd7a..9b7f81a6bf9609e2216e8db5ee7aa565d0b121cb 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1054,7 +1054,11 @@ pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => Alph

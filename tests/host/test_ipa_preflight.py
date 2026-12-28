@@ -545,5 +545,87 @@ class Preflight(unittest.TestCase):
         self.check(fat((ARM64, thin()))[:-1], 1)
 
 
+class DeviceSelection(unittest.TestCase):
+    def run_for_device(self, script_path, device, init_dirs=("root", "pad/root", "tv/root")):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = root / "files"
+            files.mkdir()
+            for rel in init_dirs:
+                (files / rel).mkdir(parents=True)
+            if device is not None:
+                (files / "device").write_bytes(device)
+            # Fake adb runs the decoded run-as script inside the temp directory
+            # instead of touching a device, mapping `files` to the temp copy.
+            adb = root / "adb"
+            adb.write_text("""#!/bin/sh
+case "$4" in
+  "su -c true") exit 1 ;;
+  "run-as dev.idroid.panel true") exit 0 ;;
+  "run-as dev.idroid.panel sh -c "*)
+    cmd="${4#run-as dev.idroid.panel sh -c }"
+    cmd="${cmd#\\'}"
+    cmd="${cmd%\\'}"
+    (cd "$FAKE_HOME" && sh -c "$cmd")
+    ;;
+  *) exit 99 ;;
+esac
+""")
+            adb.chmod(0o755)
+            ipa = root / "Demo.ipa"
+            with zipfile.ZipFile(ipa, "w") as archive:
+                info = dict(CFBundleIdentifier="dev.demo", CFBundleVersion="1", CFBundleExecutable="Demo")
+                archive.writestr("Payload/Demo.app/Info.plist", plistlib.dumps(info))
+                archive.writestr("Payload/Demo.app/Demo", thin())
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                       ANDROID_SERIAL="test", FAKE_HOME=str(root))
+            result = subprocess.run(["bash", script_path, ipa], env=env, capture_output=True, text=True)
+            entries = {
+                rel: sorted(p.name for p in (files / rel / "private/var/mobile/Media/iDroidInbox").iterdir())
+                if (files / rel / "private/var/mobile/Media/iDroidInbox").is_dir() else []
+                for rel in ("root", "pad/root", "tv/root")
+            }
+            return result, entries
+
+    def test_supported_devices_route_to_matching_inbox(self):
+        for model, target in [
+            (None, "root"),
+            (b"iPhone14,7\n", "root"),
+            (b"  \tiPad14,1\r\n", "pad/root"),
+            (b"AppleTV14,1\r\n", "tv/root"),
+            (b" \r\n\t ", "root"),
+        ]:
+            with self.subTest(model=model):
+                res, entries = self.run_for_device(INSTALL, model)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                for rel, items in entries.items():
+                    self.assertEqual(len(items), 1 if rel == target else 0, (rel, items))
+
+    def test_apple_tv_does_not_fall_back_to_phone_root(self):
+        res, entries = self.run_for_device(INSTALL, b"AppleTV14,1\n", init_dirs=("root",))
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("iDroid root is not initialized yet", res.stderr)
+        self.assertEqual(entries["root"], [])
+
+    def test_unsupported_and_unknown_devices_are_rejected(self):
+        for model in (b"MacBookAir10,1\n", b"Watch7,1\n", b"HomeAccessory17,1\n"):
+            with self.subTest(model=model):
+                res, entries = self.run_for_device(INSTALL, model)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn("does not support IPA installs", res.stderr)
+                self.assertEqual(entries, {"root": [], "pad/root": [], "tv/root": []})
+        for model, expected in [
+            (b"Unknown99,1\n", "unknown selected device: Unknown99,1"),
+            (b"iPad 14,1\n", "unknown selected device: iPad 14,1"),
+            (b"iPhone\t14,7\n", "unknown selected device: iPhone 14,7"),
+            (b"AppleTV\n14,1\n", "unknown selected device: AppleTV 14,1"),
+        ]:
+            with self.subTest(model=model):
+                res, entries = self.run_for_device(INSTALL, model)
+                self.assertEqual(res.returncode, 1, res.stderr)
+                self.assertIn(expected, res.stderr)
+                self.assertEqual(entries, {"root": [], "pad/root": [], "tv/root": []})
+
+
 if __name__ == "__main__":
     unittest.main()

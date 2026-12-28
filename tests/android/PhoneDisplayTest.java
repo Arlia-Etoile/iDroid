@@ -297,5 +297,28 @@ public final class PhoneDisplayTest {
                 || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1600, 2400, 764, 30, 836, 102) != null
                 || PhoneDisplay.cameraHole(1170, 2532, 3, 0, 0, 1812, 2176, 870, 30, 942, 102) != null)
             throw new AssertionError("no camera hole to line up with");
+        // Exact-fit 86x86 px hole at y=12..98 on 1080x2400@3: centre (18.3333 -> 18.33) and
+        // height (28.6667 -> 28.67) round in opposite directions under %.2f, so verify PhoneDisplay
+        // accepts it within the guest's 0.02 pt rounding slack while 1 px higher (y=11..97) fails.
+        String tightFit = PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 497, 12, 583, 98);
+        if (!"18.33,28.67,28.67".equals(tightFit))
+            throw new AssertionError("exact-fit hole rejected: " + tightFit);
+        String[] parts = tightFit.split(",");
+        double guestLine = Double.parseDouble(parts[0]);
+        double guestHeight = Double.parseDouble(parts[2]);
+        if (Math.max(28.0, guestHeight + 4.0) > 2.0 * (guestLine - 2.0) + 0.02)
+            throw new AssertionError("serialized exact-fit hole exceeds guest rounding slack");
+        if (PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 497, 11, 583, 97) != null)
+            throw new AssertionError("hole 1 px above exact fit must be rejected");
+        // Cutouts touching the top edge wider than they are deep, whose padded island
+        // (max(28 pt, holeHeight + 4 pt)) exceeds 2 * (centre - 2 pt) (including a 108x108 px hole
+        // starting 6 px below the top or a small hole whose 28 pt minimum hits the edge), or
+        // taller than a stock Dynamic Island (36.67 pt) must stay stock (#5128).
+        if (PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 470, 0, 610, 126) != null
+                || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 486, 6, 594, 114) != null
+                || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 522, 24, 558, 60) != null
+                || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 495, 12, 585, 126) != null
+                || PhoneDisplay.cameraHole(1080, 2400, 3, 0, 1, 2400, 1080, 0, 470, 126, 610) != null)
+            throw new AssertionError("oversized or top-pinned cutout must not override island");
     }
 }

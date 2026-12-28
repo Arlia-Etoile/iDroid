@@ -80,6 +80,7 @@
 #include "sysv_shm.h"
 #include "threads.h"
 #include "ipc.h"
+#include "kcdata.h"
 #include "isa_compat.h"
 #include "kevent.h"
 #include "proc.h"
@@ -2548,25 +2549,52 @@ Sys psynch_cvsignal(const uint64_t* a) {
 // mutex's handoffs are counted (a drop that comes before its waiter is not lost): a
 // waiter takes one and returns, and libpthread then takes the lock or, if another
 // thread got it first (firstfit), waits again.
+//
+// A mutex is here while it has a waiter or a handoff nobody took, as XNU keeps its queue: a
+// process can wait on any number of mutexes in its life (objects with a lock of their own),
+// and an error is no answer for libpthread, which aborts on one from mutexdrop and asks again
+// for ever on one from mutexwait. An entry nobody uses goes to its bucket's spare ones and is
+// never freed, so a late wake of its futex finds memory and at worst makes a waiter of another
+// mutex look again.
 struct MutexGrant {
-  std::atomic<uint64_t> addr{0};
+  MutexGrant* next = nullptr;
+  uint64_t addr = 0;
+  uint32_t waiters = 0;
   std::atomic<uint32_t> grants{0};
 };
-constexpr int kMutexSlots = 4096;
-MutexGrant g_mutex_grants[kMutexSlots];
+struct MutexBucket {
+  Lock lock;
+  MutexGrant* used = nullptr;
+  MutexGrant* spare = nullptr;
+};
+constexpr int kMutexBuckets = 256;
+MutexBucket g_mutex_grants[kMutexBuckets];
 
-MutexGrant* mutex_slot(uint64_t m) {
-  uint32_t h = static_cast<uint32_t>((m >> 3) * 2654435761u) % kMutexSlots;
-  for (int i = 0; i < kMutexSlots; ++i) {
-    MutexGrant& g = g_mutex_grants[(h + i) % kMutexSlots];
-    uint64_t cur = g.addr.load();
-    if (cur == m) return &g;
-    if (cur == 0) {
-      uint64_t zero = 0;
-      if (g.addr.compare_exchange_strong(zero, m) || zero == m) return &g;
-    }
-  }
-  return nullptr;
+MutexBucket& mutex_bucket(uint64_t m) {
+  return g_mutex_grants[static_cast<uint32_t>((m >> 3) * 2654435761u) >> 24];  // the top bits, of 256: all of m counts
+}
+
+// The mutex's entry, made if it has none. The caller holds the bucket's lock. Null: no memory.
+MutexGrant* mutex_grant(MutexBucket& b, uint64_t m) {
+  for (MutexGrant* g = b.used; g; g = g->next)
+    if (g->addr == m) return g;
+  MutexGrant* g = b.spare;
+  if (g) b.spare = g->next;
+  else if (!(g = new (std::nothrow) MutexGrant)) return nullptr;
+  g->addr = m;
+  g->next = b.used;
+  b.used = g;
+  return g;
+}
+
+// Puts an entry nobody waits at and with no handoff kept among the spare ones.
+void mutex_release(MutexBucket& b, MutexGrant* g) {
+  if (g->waiters || g->grants.load()) return;
+  MutexGrant** at = &b.used;
+  while (*at != g) at = &(*at)->next;
+  *at = g->next;
+  g->next = b.spare;
+  b.spare = g;
 }
 
 // psynch read-write locks. libpthread keeps the lock's L/S/U sequence words and comes here
@@ -3070,9 +3098,39 @@ bool synthetic_device(const char* host_path) {
 
 bool is_anonymous_pipe(int fd) { return anonymous_pipe(fd); }
 
+namespace {
+
+bool parse_uuid_36(const std::string& s, uint8_t out[16]) {
+  if (s.size() != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-') return false;
+  auto hex = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  size_t si = 0;
+  for (size_t i = 0; i < 16; ++i) {
+    if (s[si] == '-') ++si;
+    int hi = hex(s[si++]), lo = hex(s[si++]);
+    if (hi < 0 || lo < 0) return false;
+    out[i] = static_cast<uint8_t>((hi << 4) | lo);
+  }
+  return true;
+}
+
+bool resolve_apfs_volume_uuid(const char* bsd, uint8_t out[16]) {
+  if (!bsd || !bsd[0]) return false;
+  std::string uuid_str;
+  if (!iokit::apfs_volume(bsd, nullptr, &uuid_str)) return false;
+  return parse_uuid_36(uuid_str, out);
+}
+
+}  // namespace
+
 void init_status_lock() {
   g_status_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
   g_open_mode_lock = new (shm::alloc(sizeof(shm::Lock))) shm::Lock();
+  set_volume_uuid_resolver(resolve_apfs_volume_uuid);
 }
 
 Sys set_fd_nosigpipe(int fd, bool on) {
@@ -3088,10 +3146,11 @@ Sys set_fd_nosigpipe(int fd, bool on) {
   return update();
 }
 
-void reset_sync_after_fork() {
+void reset_sync_after_fork(bool exec) {
   bsd_aio::reset();
   memobj::reset_lock_after_fork();
   vm::reset_reclaim_lock_after_fork();
+  reset_volume_uuid_cache_after_fork();
   for (auto& s : g_ulock_stripes) {
     new (&s.lock) Lock();
     s.total.store(0, std::memory_order_relaxed);
@@ -3100,9 +3159,16 @@ void reset_sync_after_fork() {
   new (&g_ulock_overflow_lock) Lock();
   g_ulock_overflow_total.store(0, std::memory_order_relaxed);
   for (auto& w : g_ulock_overflow) w = {0, 0};
-  for (auto& g : g_mutex_grants) {
-    g.addr.store(0);
-    g.grants.store(0);
+  // A fork's child has none of the threads that waited. One may have been changing a list, so
+  // the child leaves the entries alone. An exec has seen every other thread out of its call:
+  // the lists are whole, no lock is held, and the entries serve the new image.
+  for (auto& b : g_mutex_grants) {
+    if (!exec) new (&b) MutexBucket();
+    while (MutexGrant* g = b.used) {
+      g->waiters = 0;
+      g->grants = 0;
+      mutex_release(b, g);
+    }
   }
   for (auto& q : g_rw_queues) q = RwQueue{};
   new (&g_rw_lock) Lock();
@@ -3295,25 +3361,52 @@ void close_exec_pipes() {
 namespace {
 
 Sys psynch_mutexwait(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  while (true) {
-    if (thread_ending()) return Sys::fail(d::EINTR_);
-    uint32_t v = g->grants.load();
-    if (v > 0) {
-      if (g->grants.compare_exchange_weak(v, v - 1)) return Sys::ok(0);
-      continue;
+  MutexBucket& b = mutex_bucket(m);
+  MutexGrant* g;
+  Sys r = Sys::ok(0);
+  bool pass_on = false;
+  {
+    Hold hold(b.lock);
+    g = mutex_grant(b, m);
+    if (!g) return Sys::fail(d::ENOMEM_);
+    ++g->waiters;
+    while (true) {
+      if (thread_ending()) {  // takes nothing; the wake it may have had is another waiter's
+        r = Sys::fail(d::EINTR_);
+        pass_on = g->grants.load() && g->waiters > 1;
+        break;
+      }
+      if (g->grants.load()) {
+        g->grants.fetch_sub(1);
+        break;
+      }
+      b.lock.unlock();
+      {
+        threads::BlockingGuard bg;
+        syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+      }
+      b.lock.lock();
     }
-    threads::BlockingGuard bg;
-    syscall(SYS_futex, &g->grants, FUTEX_WAIT_PRIVATE, 0, nullptr, nullptr, 0);
+    --g->waiters;
+    mutex_release(b, g);
   }
+  if (pass_on) syscall(SYS_futex, &g->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  return r;
 }
 
 Sys psynch_mutexdrop(uint64_t m) {
-  MutexGrant* g = mutex_slot(m);
-  if (!g) return Sys::fail(d::ENOMEM_);
-  g->grants.fetch_add(1);
-  syscall(SYS_futex, &g->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+  MutexBucket& b = mutex_bucket(m);
+  MutexGrant* g;
+  bool wake;
+  {
+    Hold hold(b.lock);
+    g = mutex_grant(b, m);
+    if (!g) return Sys::fail(d::ENOMEM_);
+    g->grants.fetch_add(1);
+    wake = g->waiters != 0;
+  }
+  // Not under the lock, which the woken waiter takes first. The entry is never freed.
+  if (wake) syscall(SYS_futex, &g->grants, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
   return Sys::ok(0);
 }
 
@@ -3772,6 +3865,7 @@ static bool takes_fd(int n) {
     case B_bind: case B_listen: case B_connect: case B_connect_nocancel:
     case B_accept: case B_accept_nocancel: case B_flock:
     case B_fstat: case B_fstat64: case B_fstat_extended: case B_fstat64_extended:
+    case B_freadlink:
     case B_close: case B_close_nocancel: case B_guarded_close_np:
     case B_guarded_write_np: case B_guarded_writev_np:
       return true;
@@ -4394,6 +4488,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::EFAULT_);
       return Sys::ok();
     }
+    case B_freadlink:
+      return freadlink(static_cast<int>(a[0]), a[1], static_cast<size_t>(a[2]));
     case B_readlink: case B_readlinkat: {
       char hp[path::kMax];
       int e;
@@ -5039,6 +5135,25 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
             }
           }
         }
+        if (args[2]) {
+          // sandbox_query_approval_policy_for_path passes SYSCALL_CHECK_POLICY (call 2) with
+          // bit 28 set in args[5], an output buffer in args[8], and an in/out length pointer in
+          // args[9]. Report no approval category (*len = 0) so libsystem_sandbox yields NULL
+          // instead of strdup("") (which makes QuickLookSupport deny Finder thumbnails/previews).
+          uint64_t ext[5] = {};  // args[5..9]: {flags, ..., approval_buf, &approval_len}
+          if (copy_in(ext, a[2] + 5 * sizeof(uint64_t), sizeof ext) &&
+              (ext[0] & sandbox::kSandboxCheckApprovalPolicyFlag) != 0 && ext[3] && ext[4]) {
+            uint64_t cap = 0;
+            if (copy_in(&cap, ext[4], sizeof cap) &&
+                sandbox::is_approval_policy_query(ext[0], ext[3], ext[4], cap) &&
+                vm::range_in_guest(ext[3], cap)) {
+              uint8_t nul = 0;
+              uint64_t zero = 0;
+              if (!copy_out(ext[3], &nul, sizeof nul) || !copy_out(ext[4], &zero, sizeof zero))
+                return Sys::fail(d::EFAULT_);
+            }
+          }
+        }
         if (!copy_out(args[0], &result, sizeof result)) return Sys::fail(d::EFAULT_);
         return Sys::ok();
       }
@@ -5111,17 +5226,36 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (call == 87) return Sys::ok();  // qtn_proc_apply_to_self
         if (call == 180) {
           // responsibility_get_pid_responsible_for_pid (libquarantine): {pid, u64* responsible
-          // pid, u64* its unique id, 0, 0}. xpcproxy's setter (181) keeps nothing here, so
-          // every process answers for itself, as an app LaunchServices started does; its
-          // unique id is its pid, as proc_info's. Chromium PCHECKs the answer
-          // (base/process/process_info_mac.mm): with ENOATTR, Electron apps end at launch.
+          // pid, u64* its unique id, 0, 0}. A child answers to its parent's (proc::responsible_of),
+          // and any process to the one call 181, 183 or 184 named. The unique id is the pid, as
+          // proc_info's.
+          // Chromium PCHECKs the answer (base/process/process_info_mac.mm): with ENOATTR,
+          // Electron apps end at launch.
           uint64_t args[3] = {};
           if (!copy_in(args, a[2], sizeof args)) return Sys::fail(d::EFAULT_);
           if (args[0] == 0 || args[0] > INT32_MAX) return Sys::fail(d::ESRCH_);
-          proc::Cred cr{};
-          if (!proc::cred_of_pid(static_cast<int32_t>(args[0]), &cr)) return Sys::fail(d::ESRCH_);
-          if (args[1] && !copy_out(args[1], &args[0], 8)) return Sys::fail(d::EFAULT_);
-          if (args[2] && !copy_out(args[2], &args[0], 8)) return Sys::fail(d::EFAULT_);
+          const uint64_t responsible = proc::responsible_of(static_cast<int32_t>(args[0]));
+          if (!responsible) return Sys::fail(d::ESRCH_);
+          if (args[1] && !copy_out(args[1], &responsible, 8)) return Sys::fail(d::EFAULT_);
+          if (args[2] && !copy_out(args[2], &responsible, 8)) return Sys::fail(d::EFAULT_);
+          return Sys::ok();
+        }
+        if (call == 181) {
+          // responsibility_set_pid_responsible_for_pid / responsibility_init (libquarantine):
+          // {int64_t target_pid, int64_t responsible_pid}. Record when valid, keep returning ok
+          // so callers like xpcproxy are never blocked.
+          uint64_t args[2] = {};
+          if (a[2] && copy_in(args, a[2], sizeof args)) {
+            int64_t raw_target = static_cast<int64_t>(args[0]);
+            int64_t raw_resp = static_cast<int64_t>(args[1]);
+            int32_t tpid = raw_target == 0 ? proc::self_pid() :
+                           (raw_target > 0 && raw_target <= INT32_MAX
+                                ? static_cast<int32_t>(raw_target)
+                                : 0);
+            int32_t rpid = raw_resp <= 0 ? 0 :
+                           (raw_resp <= INT32_MAX ? static_cast<int32_t>(raw_resp) : -1);
+            if (tpid && rpid >= 0) proc::set_responsible(tpid, rpid);
+          }
           return Sys::ok();
         }
         if (call == 182) {
@@ -5129,52 +5263,152 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           // macOS tccd calls this on every request to resolve the responsible audit token
           // and executable path when building attribution chains (e.g. Dock's
           // kTCCServiceScreenCapture check for minimized window thumbnails). Without it,
-          // ENOATTR fails every attribution lookup.
-          // Arg layout (10 x uint64_t):
-          //   [0] pid, [1] pidversion, [2] audit_token_t* (optional),
-          //   [3] size_t* path_len_inout (optional), [4] char* path_buf (optional),
-          //   [5] uint64_t* flags/id (optional),
-          //   [6..7] and [8..9] optional secondary (size_t* len, char* buf) outputs.
+          // ENOATTR fails every attribution lookup. An app's permission covers the tools it
+          // runs (/usr/sbin/screencapture) because they answer to the app.
+          // Supports both:
+          //   - Legacy 10-slot query (responsibility_get_responsible_audit_token_for_audit_token,
+          //     and prebuilt tests/guest/bootfixes.c): [0] pid, [1] pidversion,
+          //     [2] audit_token_t*, [3..4] path len/buf, [5] unique_id, [6..9] secondary bufs.
+          //   - Full 25-slot attribution query (responsibility_get_attribution_for_audittoken):
+          //     [2] is null and [10..24] are all non-null pointers:
+          //       [10] 16-byte buffer (DO NOT write 32-byte audit_token_t here),
+          //       [11] uint64_t* flags (bit 0 = platform binary),
+          //       [12..13] size_t* ents_len / void* ents_buf (raw XML plist, ERANGE retries),
+          //       [14..15] hosted_path len/buf, [16] 32-byte responsible audit_token_t*,
+          //       [17] uint32_t* platform, [18] uint32_t* sdk, [19] uint64_t* csflags,
+          //       [20] uint32_t* fsid, [21] uint64_t* fileid, [22..23] hosted_team len/buf,
+          //       [24] uint8_t* has_fileid.
           uint64_t args[10] = {};
           if (!copy_in(args, a[2], sizeof args)) return Sys::fail(d::EFAULT_);
           if (args[0] == 0 || args[0] > INT32_MAX) return Sys::fail(d::ESRCH_);
-          int32_t pid = static_cast<int32_t>(args[0]);
-          proc::Cred cr{};
-          if (!proc::cred_of_pid(pid, &cr)) return Sys::fail(d::ESRCH_);
+          proc::ResponsibleProcess owner;
+          int32_t auid;
+          if (!trap::responsible_identity(static_cast<int32_t>(args[0]), &owner, &auid))
+            return Sys::fail(d::ESRCH_);
+          const proc::Cred& cr = owner.cred;
+          int32_t tok[8] = {auid, static_cast<int32_t>(cr.euid),
+                            static_cast<int32_t>(cr.egid), static_cast<int32_t>(cr.ruid),
+                            static_cast<int32_t>(cr.rgid), owner.pid, owner.asid, 1};
+
+          uint64_t ext[15] = {};  // args[10..24]
+          uint64_t ent_cap = 0, hp_cap = 0, ht_cap = 0;
+          bool full_attr = false;
+          if (args[2] == 0 && copy_in(ext, a[2] + sizeof args, sizeof ext)) {
+            bool all_nonnull = true;
+            for (uint64_t p : ext) {
+              if (!p) { all_nonnull = false; break; }
+            }
+            if (all_nonnull &&
+                copy_in(&ent_cap, ext[2], sizeof ent_cap) &&
+                copy_in(&hp_cap, ext[4], sizeof hp_cap) &&
+                copy_in(&ht_cap, ext[12], sizeof ht_cap)) {
+              full_attr = true;
+            }
+          }
+
           if (args[2]) {
-            auto audit = trap::audit_identity_of_pid(pid);
-            int32_t tok[8] = {audit.auid, static_cast<int32_t>(cr.euid),
-                              static_cast<int32_t>(cr.egid), static_cast<int32_t>(cr.ruid),
-                              static_cast<int32_t>(cr.rgid), pid, audit.asid, 1};
             if (!copy_out(args[2], tok, sizeof tok)) return Sys::fail(d::EFAULT_);
           }
           if (args[3] && args[4]) {
             uint64_t cap = 0;
             if (!copy_in(&cap, args[3], sizeof cap)) return Sys::fail(d::EFAULT_);
-            char path[path::kMax] = {};
-            if (proc::path_of(pid, path, sizeof path)) {
-              size_t len = strlen(path) + 1;
-              if (cap < len) return Sys::fail(d::ERANGE_);
-              if (!copy_out(args[4], path, len)) return Sys::fail(d::EFAULT_);
-              uint64_t out_len = len;
-              if (!copy_out(args[3], &out_len, sizeof out_len)) return Sys::fail(d::EFAULT_);
-            } else {
-              uint64_t zero = 0;
-              if (!copy_out(args[3], &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
-            }
+            const uint64_t len = strlen(owner.path) + 1;
+            if (cap < len) return Sys::fail(d::ERANGE_);
+            if (!copy_out(args[4], owner.path, len)) return Sys::fail(d::EFAULT_);
+            if (!copy_out(args[3], &len, sizeof len)) return Sys::fail(d::EFAULT_);
           }
-          // Secondary attribute buffers are not populated; report 0 length so callers do
-          // not interpret the input capacity as written bytes.
-          uint64_t zero = 0;
-          if (args[6] && args[7] && !copy_out(args[6], &zero, sizeof zero))
-            return Sys::fail(d::EFAULT_);
-          if (args[8] && args[9] && !copy_out(args[8], &zero, sizeof zero))
+          if (!full_attr) {
+            uint64_t zero = 0;
+            if (args[6] && args[7] && !copy_out(args[6], &zero, sizeof zero))
+              return Sys::fail(d::EFAULT_);
+            if (args[8] && args[9] && !copy_out(args[8], &zero, sizeof zero))
+              return Sys::fail(d::EFAULT_);
+            return Sys::ok();
+          }
+
+          trap::ResponsibilityCodeInfo info{};
+          (void)trap::responsibility_code_info(owner.pid, &info);
+          auto write_str = [](uint64_t len_ptr, uint64_t buf_ptr, const char* s) -> int {
+            uint64_t cap = 0;
+            if (!copy_in(&cap, len_ptr, sizeof cap)) return d::EFAULT_;
+            if (!s || !s[0]) {
+              uint64_t zero = 0;
+              return copy_out(len_ptr, &zero, sizeof zero) ? 0 : d::EFAULT_;
+            }
+            uint64_t len = strlen(s) + 1;
+            if (cap < len) {
+              if (!copy_out(len_ptr, &len, sizeof len)) return d::EFAULT_;
+              return d::ERANGE_;
+            }
+            if (!copy_out(buf_ptr, s, len)) return d::EFAULT_;
+            return copy_out(len_ptr, &len, sizeof len) ? 0 : d::EFAULT_;
+          };
+
+          if (args[5]) {
+            uint64_t uid = static_cast<uint64_t>(owner.pid);
+            if (!copy_out(args[5], &uid, sizeof uid)) return Sys::fail(d::EFAULT_);
+          }
+          if (args[6] && args[7]) {
+            if (int e = write_str(args[6], args[7], info.ident)) return Sys::fail(e);
+          }
+          if (args[8] && args[9]) {
+            if (int e = write_str(args[8], args[9], info.team)) return Sys::fail(e);
+          }
+          uint64_t fl = info.is_platform ? 1ull : 0ull;
+          if (!copy_out(ext[1], &fl, sizeof fl)) return Sys::fail(d::EFAULT_);
+
+          if (info.entitlements_xml.empty()) {
+            uint64_t zero = 0;
+            if (!copy_out(ext[2], &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
+          } else {
+            uint64_t need = info.entitlements_xml.size();
+            if (ent_cap < need) {
+              if (!copy_out(ext[2], &need, sizeof need)) return Sys::fail(d::EFAULT_);
+              return Sys::fail(d::ERANGE_);
+            }
+            if (!copy_out(ext[3], info.entitlements_xml.data(), need) ||
+                !copy_out(ext[2], &need, sizeof need))
+              return Sys::fail(d::EFAULT_);
+          }
+
+          uint64_t z64 = 0;
+          uint32_t z32 = 0;
+          uint8_t z8 = 0;
+          uint64_t cf = info.csflags;
+          if (!copy_out(ext[4], &z64, sizeof z64) ||
+              !copy_out(ext[6], tok, sizeof tok) ||
+              !copy_out(ext[7], &info.platform, sizeof info.platform) ||
+              !copy_out(ext[8], &info.sdk, sizeof info.sdk) ||
+              !copy_out(ext[9], &cf, sizeof cf) ||
+              !copy_out(ext[10], &z32, sizeof z32) ||
+              !copy_out(ext[11], &z64, sizeof z64) ||
+              !copy_out(ext[12], &z64, sizeof z64) ||
+              !copy_out(ext[14], &z8, sizeof z8))
             return Sys::fail(d::EFAULT_);
           return Sys::ok();
         }
-        // macOS xpcproxy sets up process responsibility here. Like call 87 this
-        // is a setter, not a query for an existing quarantine attribute.
-        if (call == 181) return Sys::ok();
+        if (call == 183 || call == 184) {
+          // responsibility_set_audittoken_responsible_for_self (183) / _for_caller (184):
+          // {uint64_t pid, uint64_t pidversion}. Xcode SwiftUI Previews calls 184 for
+          // PreviewShellMac and fails with code -1 on ENOATTR.
+          uint64_t args[2] = {};
+          if (!copy_in(args, a[2], sizeof args)) return Sys::fail(d::EFAULT_);
+          if (args[0] == 0) {
+            proc::set_responsible(proc::self_pid(), 0);
+            return Sys::ok();
+          }
+          if (args[0] > INT32_MAX ||
+              !proc::set_responsible(proc::self_pid(), static_cast<int32_t>(args[0])))
+            return Sys::fail(d::ESRCH_);
+          return Sys::ok();
+        }
+        if (call == 185) return Sys::ok();  // responsibility_set_caller_responsible_for_self
+        if (call == 186 || call == 187) {
+          // responsibility_set_hosted_path (186) / _hosted_team_id (187): {const char*}.
+          uint64_t ptr = 0;
+          if (!copy_in(&ptr, a[2], sizeof ptr)) return Sys::fail(d::EFAULT_);
+          return Sys::ok();
+        }
         return Sys::fail(d::ENOATTR_);     // no quarantine attribute on proc/file
       }
       ILOG(kMissing, "__mac_syscall %s %u", policy, call);
@@ -5275,6 +5509,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           if (voucher_err) return Sys::fail(voucher_err);
           return Sys::ok();
         }
+        case 0x4000: {  // WORKQ_ALLOW_SIGMASK: (signals)
+          const int err = threads::allow_worker_signals(static_cast<uint32_t>(a[1]));
+          return err ? Sys::fail(err) : Sys::ok();
+        }
         default:
           return Sys::ok();
       }
@@ -5371,6 +5609,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            (unsigned long long)a[n == B_abort_with_payload ? 1 : 2], reason);
       log_guest_frames(c.x()[29]);
       log_crash_messages();
+      {
+        kcdata::CrashInfo ci{};
+        ci.darwin_sig = 6;  // SIGABRT
+        ci.exc_type = 10;   // EXC_CRASH
+        for (int i = 0; i < 29; ++i) ci.x[i] = c.x()[i];
+        ci.fp = c.x()[29];
+        ci.lr = c.x()[30];
+        ci.sp = c.uc->uc_mcontext.sp;
+        ci.pc = c.uc->uc_mcontext.pc;
+        ci.cpsr = static_cast<uint32_t>(c.uc->uc_mcontext.pstate);
+        if (c.th) {
+          ci.thread_id = c.th->guest_tid;
+        }
+        kcdata::report_crash(ci);
+      }
       proc::on_exit(6);
       _exit(134);
     }
@@ -5413,7 +5666,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       auto try_open = [&](const char* guest, int* err_out, bool* stale_out) -> int {
         *stale_out = false;
         char host[path::kMax];
-        if (int e = path::resolve(guest, true, host)) {
+        if (int e = path::resolve(guest, !(lflags & O_NOFOLLOW), host)) {
           *err_out = e;
           *stale_out = (e == d::ENOENT_ || e == d::ENOTDIR_);
           return -1;
@@ -5443,7 +5696,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           *stale_out = false;
           return -1;
         }
-        int fd = checked_write_open(host, lflags & ~(O_CREAT | O_TRUNC), 0, created);
+        // O_SYMLINK needs the resolved path: only a link (or a special
+        // file) needs O_PATH. A regular file or directory must be readable.
+        const int flags = d::open_flags_to_linux(dflags, host);
+        int fd = checked_write_open(host, flags & ~(O_CREAT | O_TRUNC), 0, created);
         if (fd < 0) {
           const int e = errno;
           *err_out = d::err(e);
@@ -5575,16 +5831,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           copy_in,
           vm::range_in_guest,
           memobj::prepare_write,
-          [](int dsig) {
-            int lsig = proc::darwin_signal_to_linux(dsig);
-            if (lsig <= 0) return;
-            proc::post_signal(proc::self_pid(), dsig);
-            if (!guest_signal_is_caught(dsig)) {
-              ILOG(kMissing, "aio signal %d: guest signal has no handler", dsig);
-              return;
-            }
-            ::kill(getpid(), lsig);
-          },
+          proc::signal_self,
           kLogFd,
       };
       if (bsd_aio::call(n, a, &r, kAioOps, c.th)) return r;

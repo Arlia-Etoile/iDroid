@@ -756,3 +756,165 @@ public class BindShutdownReplay {
             subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
                             *folder.glob("*.java"), *sources], check=True)
             subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.BindShutdownReplay"], check=True, timeout=15)
+
+    def test_failed_new_join_preserves_existing_session(self):
+        stubs = dict(STUBS)
+        stubs["android.net.wifi.WifiNetworkSpecifier"] = """
+            public static String lastSsid;
+            public static boolean lastHidden;
+            public static boolean lastWpa3;
+            public static int[] lastChannels;
+            public static WifiNetworkSpecifier lastBuilt;
+            public final String ssid;
+            public final boolean hidden;
+            public final boolean wpa3;
+            public WifiNetworkSpecifier(String ssid, boolean hidden, boolean wpa3) {
+                this.ssid = ssid;
+                this.hidden = hidden;
+                this.wpa3 = wpa3;
+            }
+            public static class Builder {
+                private String ssid;
+                private boolean hidden;
+                private boolean wpa3;
+                private int[] channels;
+                private static void checkAscii(String s) {
+                    for (int i = 0; i < s.length(); i++) {
+                        if (s.charAt(i) > 0x7f) {
+                            throw new IllegalArgumentException("passphrase is not ASCII");
+                        }
+                    }
+                }
+                public Builder setPreferredChannelsFrequenciesMhz(int[] mhz) { channels = mhz; return this; }
+                public Builder setSsid(String s) { ssid = s; return this; }
+                public Builder setWpa2Passphrase(String s) { checkAscii(s); wpa3 = false; return this; }
+                public Builder setWpa3Passphrase(String s) { checkAscii(s); wpa3 = true; return this; }
+                public Builder setIsHiddenSsid(boolean h) { hidden = h; return this; }
+                public static int retryBuildCount;
+                public WifiNetworkSpecifier build() {
+                    if ("THROW-BUILD".equals(ssid)) {
+                        throw new IllegalArgumentException("bad specifier");
+                    }
+                    if ("THROW-ON-RETRY".equals(ssid) && ++retryBuildCount > 1) {
+                        throw new IllegalArgumentException("retry specifier failed");
+                    }
+                    lastSsid = ssid;
+                    lastHidden = hidden;
+                    lastWpa3 = wpa3;
+                    lastChannels = channels;
+                    lastBuilt = new WifiNetworkSpecifier(ssid, hidden, wpa3);
+                    return lastBuilt;
+                }
+            }
+        """
+        stubs["dev.idroid.panel.WifiLink"] = """
+            static int announced;
+            static boolean failNextRefresh;
+            static void refresh() {
+                if (failNextRefresh) {
+                    failNextRefresh = false;
+                    throw new RuntimeException("refresh failed");
+                }
+                announced = CarPlay.requestSession();
+            }
+            static java.io.File socketPath(android.content.Context c) { return new java.io.File("unused"); }
+        """
+        driver = """package dev.idroid.panel;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.os.Handler;
+import java.nio.charset.StandardCharsets;
+
+public class FailedJoinReplay {
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        Context app = new Context();
+        CarPlay.configure(app, true);
+        BluetoothHandoff.Target active = CarPlay.handoffTarget();
+        active.handoff("ACTIVE-CAR", "pass1234", "192.0.2.1", 7000);
+        int activeSession = CarPlay.requestSession();
+        check(activeSession != 0, "active session was not created");
+        CarPlay.approve(activeSession);
+        ConnectivityManager.NetworkCallback activeCb = app.cm.callback;
+        check(activeCb != null && app.cm.registered.contains(activeCb), "active request was not registered");
+        android.net.Network wifi = new android.net.Network();
+        activeCb.onAvailable(wifi);
+        activeCb.onCapabilitiesChanged(wifi, new android.net.NetworkCapabilities());
+        activeCb.onLinkPropertiesChanged(wifi, new android.net.LinkProperties());
+        CarPlay.Link activeRoute = CarPlay.route();
+        android.net.wifi.WifiManager wm = app.getSystemService(android.net.wifi.WifiManager.class);
+        check(activeRoute != null && activeRoute.session == activeSession, "active route was not published");
+        check(wm.lastMulticastLock != null && wm.lastMulticastLock.isHeld(), "multicast lock was not acquired");
+        check(!active.requestSpent(), "active handoff must not be spent");
+
+        // 8 non-ASCII UTF-8 characters (16 bytes): accepted by BluetoothHandoff.text() and
+        // CarPlay.join() length check, then rejected by WifiNetworkSpecifier.Builder.
+        String nonAscii = "\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9";
+        check(nonAscii.length() == 8 && nonAscii.getBytes(StandardCharsets.UTF_8).length == 16,
+                "bad non-ASCII passphrase fixture");
+        BluetoothHandoff.Target incoming = CarPlay.handoffTarget();
+        incoming.handoff("BAD-CAR", nonAscii, "192.0.2.2", 7000);
+        check(CarPlay.requestSession() == activeSession, "failed retryStep=0 join cleared active session");
+        check(CarPlay.route() == activeRoute, "failed retryStep=0 join cleared active route");
+        check(wm.lastMulticastLock.isHeld(), "failed retryStep=0 join released multicast lock");
+        check(app.cm.registered.contains(activeCb), "failed retryStep=0 join released active callback");
+        check(active.joining() && !active.requestSpent(), "failed retryStep=0 join detached active handoff");
+        check(!incoming.joining() && incoming.requested() && incoming.requestSpent(),
+                "failed retryStep=0 handoff must be marked spent");
+
+        // Build failure on a new SSID with retryStep=0 must also preserve active.
+        BluetoothHandoff.Target buildFail = CarPlay.handoffTarget();
+        buildFail.handoff("THROW-BUILD", "pass1234", "192.0.2.3", 7000);
+        check(CarPlay.requestSession() == activeSession, "build failure on new SSID cleared active session");
+        check(CarPlay.route() == activeRoute, "build failure on new SSID cleared active route");
+        check(wm.lastMulticastLock.isHeld(), "build failure on new SSID released multicast lock");
+        check(app.cm.registered.contains(activeCb), "build failure on new SSID released active callback");
+        check(buildFail.requested() && buildFail.requestSpent(), "build failure handoff must be marked spent");
+
+        // After replacing request with next, a failure in WifiLink.refresh() must release next.
+        WifiLink.failNextRefresh = true;
+        BluetoothHandoff.Target next = CarPlay.handoffTarget();
+        next.handoff("NEXT-CAR", "pass5678", "192.0.2.4", 7000);
+        check(CarPlay.requestSession() == 0, "post-install refresh failure left broken request active");
+        check(!next.joining() && next.requestSpent(), "post-install refresh failure left next handoff joined");
+        check(active.requestSpent(), "replaced handoff must be marked spent");
+
+        // retryStep > 0 failure on the active handoff itself must release it (matching join() guard).
+        Handler.delayed.clear();
+        Handler.delays.clear();
+        BluetoothHandoff.Target retry = CarPlay.handoffTarget();
+        retry.handoff("THROW-ON-RETRY", "pass1234", null, 0, 2, true);
+        int retrySession = CarPlay.requestSession();
+        check(retrySession != 0, "retry fixture session was not created");
+        CarPlay.approve(retrySession);
+        ConnectivityManager.NetworkCallback retryCb = app.cm.callback;
+        check(retryCb != null && app.cm.registered.contains(retryCb), "retry callback was not registered");
+        android.net.wifi.WifiNetworkSpecifier badSpec = android.net.wifi.WifiNetworkSpecifier.lastBuilt;
+        app.wm.fireFailure(badSpec, android.net.wifi.WifiManager.STATUS_LOCAL_ONLY_CONNECTION_FAILURE_NOT_FOUND);
+        retryCb.onUnavailable();
+        check(Handler.delays.get(Handler.delays.size() - 1) == 1500L, "factory retry was not scheduled");
+        Handler.runLastDelayed();
+        check(android.net.wifi.WifiNetworkSpecifier.Builder.retryBuildCount == 2,
+                "retryStep>0 build was not attempted");
+        check(CarPlay.requestSession() == 0, "retryStep>0 failure on active handoff kept stale session");
+        check(!app.cm.registered.contains(retryCb), "retryStep>0 failure did not unregister active callback");
+        check(!retry.joining() && retry.requestSpent(), "retryStep>0 failure left retry handoff joining");
+
+        CarPlay.stop();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base = {"ErrnoException": " extends Exception", "LocalSocket": " implements java.io.Closeable"}
+            for qualified, body in stubs.items():
+                package, name = qualified.rsplit(".", 1)
+                decl = f"package {package}; public class {name}{base.get(name, '')} {{{body}}}\n"
+                (folder / (name + ".java")).write_text(decl)
+            (folder / "FailedJoinReplay.java").write_text(driver)
+            sources = [PANEL / (name + ".java") for name in
+                       ("CarPlay", "CarPlayRoute", "BluetoothHandoff", "LocalSocketInput")]
+            subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
+                            *folder.glob("*.java"), *sources], check=True)
+            subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.FailedJoinReplay"], check=True, timeout=15)

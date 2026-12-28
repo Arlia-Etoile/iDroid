@@ -54,6 +54,7 @@ struct Image {
   uint64_t all_image_info_size = 0;
   uint64_t dev = 0, ino = 0;
   uint32_t platform = 2;  // LC_BUILD_VERSION platform (default PLATFORM_IOS)
+  uint8_t uuid[16] = {};
   uint8_t cdhash[20] = {};
   bool has_cdhash = false;
 };

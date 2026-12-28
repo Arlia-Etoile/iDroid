@@ -58,6 +58,8 @@ public class LogTailTest {
         File dir = Files.createTempDirectory("boot").toFile();
         File log = new File(dir, "ikernel.log");
         File previous = new File(dir, "ikernel.previous.log");
+        File gpu = new File(dir, "gpu-host.log");
+        File lost = new File(dir, LogShare.LOST_GPU);
         try {
             byte[] large = new byte[65540];
             large[3] = '\n';
@@ -73,11 +75,18 @@ public class LogTailTest {
             LogShare.beforeBoot(dir);
             if (previous.length() != 1 || Files.readAllBytes(previous.toPath())[0] != 'a')
                 throw new AssertionError("partial line");
+            Files.write(gpu.toPath(), large);
+            LogShare.saveTail(dir, gpu.getName(), LogShare.LOST_GPU);
+            Files.delete(gpu.toPath());
             Files.delete(log.toPath());
             LogShare.beforeBoot(dir);
+            if (lost.length() != 1 || Files.readAllBytes(lost.toPath())[0] != 'a')
+                throw new AssertionError("GPU failure tail lost on restart");
             if (previous.exists()) throw new AssertionError("stale boot");
         } finally {
             log.delete();
+            gpu.delete();
+            lost.delete();
             previous.delete();
             dir.delete();
         }

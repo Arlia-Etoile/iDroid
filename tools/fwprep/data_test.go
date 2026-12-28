@@ -1603,3 +1603,146 @@ func TestLegacyAppRequiresMatchingInstalledBundle(t *testing.T) {
 		t.Errorf("installed app after retry: %q, %v", got, err)
 	}
 }
+
+func TestPrepareDataPreservesCoreAnimationPrefs(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "root")
+	disks := filepath.Join(base, "disks")
+	if err := os.MkdirAll(disks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(disks, "disk0s1"), testDiskHeader(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sysVer := filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")
+	if err := os.MkdirAll(filepath.Dir(sysVer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(sysVer, map[string]any{"ProductBuildVersion": "24B156"}); err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(root, "private/var/Managed Preferences/mobile/com.apple.coreanimation.plist")
+	if err := os.MkdirAll(filepath.Dir(caPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(caPath, map[string]any{
+		"ExistingPreference": "keep-me",
+		"CAEnableMedina":     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(caPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantXattrs := map[string][]byte{
+		"user.idroid.mode":  binary.LittleEndian.AppendUint16(nil, 0o444),
+		"user.idroid.owner": binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, 501), 501),
+	}
+	hasXattrs := true
+	for key, value := range wantXattrs {
+		if err := unix.Setxattr(caPath, key, value, 0); err != nil {
+			if err == unix.ENOTSUP || err == unix.EOPNOTSUPP || err == unix.ENOSYS {
+				hasXattrs = false
+				break
+			}
+			t.Fatal(err)
+		}
+	}
+
+	if err := prepareData(root, "", false, "no"); err != nil {
+		t.Fatalf("prepareData: %v", err)
+	}
+
+	raw, err := os.ReadFile(caPath)
+	if err != nil {
+		t.Fatalf("read com.apple.coreanimation.plist: %v", err)
+	}
+	var got map[string]any
+	if _, err := plist.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal com.apple.coreanimation.plist: %v", err)
+	}
+	if got["CAEnableMedina"] != false {
+		t.Fatalf("CAEnableMedina = %#v, want false", got["CAEnableMedina"])
+	}
+	if got["ExistingPreference"] != "keep-me" {
+		t.Fatalf("ExistingPreference = %#v, want %q", got["ExistingPreference"], "keep-me")
+	}
+	f, err := os.Open(caPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("host mode changed: %v, %v", st, err)
+	}
+	if hasXattrs {
+		gotXattrs := readGuestMetaXattrs(int(f.Fd()))
+		for key, value := range wantXattrs {
+			if !bytes.Equal(gotXattrs[key], value) {
+				t.Errorf("%s: got %x want %x", key, gotXattrs[key], value)
+			}
+		}
+	}
+
+	setupRoot := func(t *testing.T) (string, string) {
+		t.Helper()
+		b := t.TempDir()
+		r := filepath.Join(b, "root")
+		d := filepath.Join(b, "disks")
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "disk0s1"), testDiskHeader(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sv := filepath.Join(r, "System/Library/CoreServices/SystemVersion.plist")
+		if err := os.MkdirAll(filepath.Dir(sv), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(sv, map[string]any{"ProductBuildVersion": "24B156"}); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(r, "private/var/Managed Preferences/mobile/com.apple.coreanimation.plist")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return r, p
+	}
+
+	// Malformed or non-dictionary Core Animation preferences must be preserved and must not
+	// block prepareData from completing migration and launchd setup.
+	for _, bad := range [][]byte{
+		[]byte("not a plist"),
+		[]byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array/></plist>`),
+	} {
+		badRoot, badPath := setupRoot(t)
+		if err := os.WriteFile(badPath, bad, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepareData(badRoot, "", false, "no"); err != nil {
+			t.Fatalf("prepareData failed on malformed Core Animation prefs %q: %v", bad, err)
+		}
+		if gotRaw, err := os.ReadFile(badPath); err != nil || string(gotRaw) != string(bad) {
+			t.Fatalf("malformed Core Animation prefs %q were modified: %q (%v)", bad, gotRaw, err)
+		}
+		for _, want := range []string{
+			"private/var/mobile/Library/Preferences/com.apple.migration.plist",
+			"private/var/db/com.apple.xpc.launchd/disabled.plist",
+		} {
+			if _, err := os.Stat(filepath.Join(badRoot, want)); err != nil {
+				t.Fatalf("prepareData did not finish (%s missing): %v", want, err)
+			}
+		}
+	}
+
+	// Genuine filesystem errors on the preferences path must still fail prepareData.
+	ioRoot, ioPath := setupRoot(t)
+	if err := os.Mkdir(ioPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareData(ioRoot, "", false, "no"); err == nil {
+		t.Fatal("prepareData succeeded when com.apple.coreanimation.plist is a directory")
+	} else if errors.Is(err, errMalformedManagedCoreAnimationPrefs) {
+		t.Fatalf("I/O error was misclassified as malformed: %v", err)
+	}
+}

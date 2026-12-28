@@ -2,6 +2,7 @@
 
 package dev.idroid.panel;
 
+import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -33,6 +34,8 @@ final class VideoEncoderLink {
     static final int MODE_CARPLAY_AVC = 11;
     private static final String TAG = "iDroidEncoder";
     private static final int NV12 = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+    private static final int FLEXIBLE = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
+    private final boolean flexible;
     private static final int CARPLAY_FPS = 30;
     private final MediaCodec codec;
     private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -93,11 +96,15 @@ final class VideoEncoderLink {
         boolean chosenCbr = false;
         // Prefer encoders that support the originally requested bitrate in their existing order,
         // then retry candidates that require clamping into their advertised bitrate range.
-        for (boolean allowClamp : new boolean[] {false, true}) {
+        // Keep all existing NV12 choices ahead of the flexible Camera AVC fallback.
+        boolean usePlanes = false;
+        for (int pass = 0; pass < (screen || carplay ? 2 : 4); pass++) {
+            boolean allowClamp = (pass & 1) != 0;
+            int color = pass < 2 ? NV12 : FLEXIBLE;
             if (codec != null) break;
             for (MediaCodecInfo entry : infos) {
                 try {
-                    if (!isHardware(entry, mime)) continue;
+                    if (!isHardware(entry, mime, color)) continue;
                     MediaCodecInfo.CodecCapabilities caps = entry.getCapabilitiesForType(mime);
                     MediaCodecInfo.VideoCapabilities video = caps.getVideoCapabilities();
                     MediaCodecInfo.EncoderCapabilities enc = caps.getEncoderCapabilities();
@@ -111,6 +118,7 @@ final class VideoEncoderLink {
                     if (!allowClamp && candidateBits != bits) continue;
                     if (allowClamp && candidateBits == bits) continue;
                     MediaFormat format = makeFormat(mime, w, h, rate, candidateBits, screen, carplay);
+                    format.setInteger(MediaFormat.KEY_COLOR_FORMAT, color);
                     if (!caps.isFormatSupported(format)) continue;
                     // Real-time screen streams (AirPlay HEVC and CarPlay AVC) use CBR when supported
                     // so rapid map pans or UI animations do not burst past the wireless link budget.
@@ -126,6 +134,7 @@ final class VideoEncoderLink {
                     maxBits = cMax;
                     chosenBits = candidateBits;
                     chosenCbr = useCbr;
+                    usePlanes = color == FLEXIBLE;
                     break;
                 } catch (IOException | RuntimeException e) {
                     Log.w(TAG, "Hardware " + entry.getName() + " unavailable", e);
@@ -138,7 +147,7 @@ final class VideoEncoderLink {
         }
         if (codec == null) return;
         try {
-            new VideoEncoderLink(codec, w, h, rate, chosenBits, screen, carplay, chosenCbr, minBits, maxBits)
+            new VideoEncoderLink(codec, w, h, rate, chosenBits, screen, carplay, chosenCbr, minBits, maxBits, usePlanes)
                     .record(socket, in, out);
         } catch (RuntimeException e) {
             Log.w(TAG, "Hardware " + mime + " failed", e);
@@ -150,7 +159,6 @@ final class VideoEncoderLink {
     private static MediaFormat makeFormat(String mime, int w, int h, int rate, int bits,
                                           boolean screen, boolean carplay) {
         MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, NV12);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, rate);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bits);
         // Screen mirroring requests keyframes explicitly; CarPlay uses a 5 s fallback cadence
@@ -166,21 +174,21 @@ final class VideoEncoderLink {
         return format;
     }
 
-    // A hardware encoder of mime that takes NV12; the size and the rates are checked on the
+    // A hardware encoder of mime that takes the requested input format; the size and the rates are checked on the
     // first frame, which brings them.
-    private static boolean isHardware(MediaCodecInfo entry, String mime) {
+    private static boolean isHardware(MediaCodecInfo entry, String mime, int color) {
         if (!entry.isEncoder() || entry.isAlias() || !entry.isHardwareAccelerated() || entry.isSoftwareOnly()
                 || !Arrays.asList(entry.getSupportedTypes()).contains(mime))
             return false;
         int[] formats = entry.getCapabilitiesForType(mime).colorFormats;
-        return Arrays.stream(formats).anyMatch(c -> c == NV12);
+        return Arrays.stream(formats).anyMatch(c -> c == color);
     }
 
     private static boolean hasHardware(String mime) {
         try {
             for (MediaCodecInfo entry : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
                 try {
-                    if (isHardware(entry, mime)) return true;
+                    if (isHardware(entry, mime, NV12)) return true;
                 } catch (RuntimeException e) {
                     Log.w(TAG, "Hardware " + entry.getName() + " unavailable", e);
                 }
@@ -192,7 +200,8 @@ final class VideoEncoderLink {
     }
 
     private VideoEncoderLink(MediaCodec codec, int w, int h, int rate, int targetBits,
-                             boolean screen, boolean carplay, boolean cbr, int minBits, int maxBits) throws IOException {
+                             boolean screen, boolean carplay, boolean cbr, int minBits, int maxBits, boolean flexible) throws IOException {
+        this.flexible = flexible;
         this.codec = codec;
         this.rate = rate;
         this.targetBits = targetBits;
@@ -207,7 +216,7 @@ final class VideoEncoderLink {
         stride = layout.getInteger(MediaFormat.KEY_STRIDE, width);
         int rows = layout.getInteger(MediaFormat.KEY_SLICE_HEIGHT, height);
         slice = rows == 0 ? height : rows;
-        if (stride < width || slice < height) throw new IOException("Invalid NV12 layout");
+        if (!flexible && (stride < width || slice < height)) throw new IOException("Invalid NV12 layout");
         pixels = new byte[w * h * 3 / 2];
     }
 
@@ -319,6 +328,24 @@ final class VideoEncoderLink {
     private void submit(long pts) throws IOException {
         int index = codec.dequeueInputBuffer(500000);
         if (index < 0) throw new IOException("Input stalled");
+        if (flexible) {
+            // getInputImage invalidates this buffer view. Save the full writable range
+            // first, including any padding between the luma and chroma planes.
+            ByteBuffer input = codec.getInputBuffer(index);
+            int size = AvcProtocol.flexibleInputSize(input, pixels.length);
+            int offset = input.position();
+            Image image = codec.getInputImage(index);
+            if (image == null) throw new IOException("Missing flexible YUV input image");
+            Image.Plane[] planes = image.getPlanes();
+            if (planes.length != 3) throw new IOException("Expected Y, U and V input planes");
+            for (int i = 0; i < planes.length; i++) {
+                Image.Plane plane = planes[i];
+                AvcProtocol.copyPlane(pixels, width, height, i, plane.getBuffer(),
+                        plane.getRowStride(), plane.getPixelStride());
+            }
+            codec.queueInputBuffer(index, offset, size, pts, 0);
+            return;
+        }
         ByteBuffer buffer = codec.getInputBuffer(index);
         if (stride == width && slice == height) {
             buffer.put(pixels);

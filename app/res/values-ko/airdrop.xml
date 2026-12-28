@@ -1,0 +1,7 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="airdrop_looking">주변 기기를 찾는 중…</string>
+    <string name="airdrop_not_opened">Quick Share를 열 수 없습니다.</string>
+    <string name="airdrop_cannot_send">이 콘텐츠는 보낼 수 없습니다.</string>
+    <string name="airdrop_partial">일부 항목을 보낼 수 없어 아무것도 보내지 않았습니다.</string>
+</resources>

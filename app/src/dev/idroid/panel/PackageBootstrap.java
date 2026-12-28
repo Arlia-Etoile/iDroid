@@ -368,6 +368,15 @@ final class PackageBootstrap {
     }
 
     static void extractTar(InputStream in, File destRoot, ModeSetter modes) throws IOException {
+        extractTar(in, destRoot, modes, Files::createLink);
+    }
+
+    interface HardLinker {
+        void link(Path link, Path existing) throws IOException;
+    }
+
+    static void extractTar(InputStream in, File destRoot, ModeSetter modes, HardLinker linker)
+            throws IOException {
         String rootCanon = RealPath.canonical(destRoot);
         byte[] hdr = new byte[512];
         byte[] buf = new byte[65536];
@@ -470,10 +479,10 @@ final class PackageBootstrap {
                 mkdirs0755(dst.getParentFile(), destRoot, modes);
                 Files.deleteIfExists(dst.toPath());
                 try {
-                    Files.createLink(dst.toPath(), target.toPath());
+                    linker.link(dst.toPath(), target.toPath());
                 } catch (IOException | UnsupportedOperationException e) {
                     if (target.isFile()) {
-                        copyFile(target, dst, buf, mode > 0 ? mode : 0755, modes);
+                        copyFile(target, dst, buf, posixMode(target, mode > 0 ? mode : 0644), modes);
                     }
                 }
                 skipTarPayload(in, size);
@@ -538,6 +547,25 @@ final class PackageBootstrap {
         if ((host & 0002) != 0) perms.add(PosixFilePermission.OTHERS_WRITE);
         if ((host & 0001) != 0) perms.add(PosixFilePermission.OTHERS_EXECUTE);
         Files.setPosixFilePermissions(f.toPath(), perms);
+    }
+
+    private static int posixMode(File f, int fallback) {
+        try {
+            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(f.toPath());
+            int mode = 0;
+            if (perms.contains(PosixFilePermission.OWNER_READ)) mode |= 0400;
+            if (perms.contains(PosixFilePermission.OWNER_WRITE)) mode |= 0200;
+            if (perms.contains(PosixFilePermission.OWNER_EXECUTE)) mode |= 0100;
+            if (perms.contains(PosixFilePermission.GROUP_READ)) mode |= 0040;
+            if (perms.contains(PosixFilePermission.GROUP_WRITE)) mode |= 0020;
+            if (perms.contains(PosixFilePermission.GROUP_EXECUTE)) mode |= 0010;
+            if (perms.contains(PosixFilePermission.OTHERS_READ)) mode |= 0004;
+            if (perms.contains(PosixFilePermission.OTHERS_WRITE)) mode |= 0002;
+            if (perms.contains(PosixFilePermission.OTHERS_EXECUTE)) mode |= 0001;
+            return mode;
+        } catch (IOException | UnsupportedOperationException e) {
+            return fallback;
+        }
     }
 
     private static boolean readFully(InputStream in, byte[] dst) throws IOException {

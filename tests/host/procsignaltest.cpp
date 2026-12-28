@@ -10,11 +10,17 @@
 #include <sys/wait.h>
 
 #include <new>
+#include <tuple>
 
 static bool g_grant_memstat_entitlement = false;
+static bool g_mac = false;
 
 namespace idroid {
 bool guest_signal_is_caught(int) { return false; }
+bool guest_signal_for_host(int dsig) { return dsig != 11; }
+namespace identity {
+bool mac() { return g_mac; }
+}  // namespace identity
 }  // namespace idroid
 
 namespace idroid::trap {
@@ -42,6 +48,22 @@ extern "C" int __wrap_kill(pid_t pid, int sig) {
   target = pid;
   signo = sig;
   return 0;
+}
+
+// The clock and the memory of the host that shed_under_pressure() sees, while fake_now is set.
+static int64_t fake_now;
+static char fake_meminfo[160];
+extern "C" int __real_clock_gettime(clockid_t id, timespec* t);
+extern "C" int __wrap_clock_gettime(clockid_t id, timespec* t) {
+  if (!fake_now) return __real_clock_gettime(id, t);
+  *t = {static_cast<time_t>(fake_now / 1000000000), static_cast<long>(fake_now % 1000000000)};
+  return 0;
+}
+extern "C" FILE* __real_fopen(const char* path, const char* mode);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
+  if (fake_now && !strcmp(path, "/proc/meminfo"))
+    return fmemopen(fake_meminfo, strlen(fake_meminfo), "r");
+  return __real_fopen(path, mode);
 }
 
 int main() {
@@ -117,6 +139,59 @@ int main() {
     return 1;
   }
   puts("ok reserved and published child signals");
+
+  // A signal nobody catches, sent to the calling process or to its group, is the host's to hold
+  // or to act on (a shell's `kill $$` or `kill 0`); pid 1 ignores it.
+  {
+    p::Proc& me = p::self();
+    const auto was = std::tuple(me.used, me.pid, me.host_pid, me.pgid);
+    me.used = true;
+    me.host_pid = 4321;
+    me.pgid = 40;
+    auto sent = [&](int32_t to, int sig) {
+      calls = 0;
+      uint64_t args[] = {static_cast<uint64_t>(static_cast<int64_t>(to)), static_cast<uint64_t>(sig), 1};
+      const int err = p::kill(ctx, args).err;
+      return err ? -err : calls;
+    };
+    bool good = true;
+    for (int32_t pid : {40, 1}) {
+      me.pid = pid;
+      for (int32_t to : {pid, 0}) {
+        if (to == 0 && pid == 1) continue;  // a group signal never reaches pid 1
+        const int want = pid != 1;
+        good &= sent(to, 15) == want && (!want || (target == 4321 && signo == SIGTERM));
+        good &= sent(to, 30) == want && (!want || (target == 4321 && signo == SIGUSR1));
+        good &= sent(to, 11) == 0;  // not one for the host
+        good &= sent(to, 0) == 0;
+      }
+    }
+    // A finished aio request's signal, by the same rule.
+    for (int32_t pid : {40, 1}) {
+      me.pid = pid;
+      for (int sig : {15, 30, 11}) {
+        calls = 0;
+        p::signal_self(sig);
+        good &= calls == (pid != 1 && sig != 11);
+      }
+    }
+    // The rest of the group first: the caller is gone once it has its own.
+    me.pid = 40;
+    p::Proc& member = table.procs[9];
+    member.used = true;
+    member.pid = 41;
+    member.host_pid = 4322;
+    member.pgid = 40;
+    good &= sent(0, 15) == 2 && target == 4321;
+    member.used = false;
+    std::tie(me.used, me.pid, me.host_pid, me.pgid) = was;
+    calls = 0;
+    if (!good) {
+      fprintf(stderr, "an uncaught signal to the own process\n");
+      return 1;
+    }
+    puts("ok an uncaught signal to the own process reaches the host");
+  }
 
   // proc_info(PROC_INFO_CALL_DIRTYCONTROL): who may say what of whom. The state itself is
   // locktest's.
@@ -381,6 +456,103 @@ int main() {
     puts("ok jetsam leaves a daemon that went to work after it was picked");
   }
 
+  // With much swap in use, an idle daemon is shed once. One that launchd starts again at once is
+  // left alone after that, until memory itself is low.
+  {
+    using D = p::DirtyState;
+    constexpr int64_t kSec = 1000000000LL;
+    const auto dirty_before = child.dirty;
+    const auto memstat_before = child.memstat;
+    const int64_t start = 1000000 * kSec;
+    auto host_memory = [&](long avail_pct, long swap_free_kb = 4677402) {  // 8 GB, 50% of it in swap
+      snprintf(fake_meminfo, sizeof fake_meminfo,
+               "MemTotal: 7422412 kB\nMemAvailable: %ld kB\nSwapTotal: 8388608 kB\nSwapFree: %ld kB\n",
+               7422412 * avail_pct / 100 + 1, swap_free_kb);
+    };
+    // The daemon starts at `at`, works for `busy` s and is idle from then on.
+    auto started = [&](int64_t at, int busy = 0) {
+      child.killed_by = 0;
+      child.dirty = {};
+      child.dirty.track(D::kTracked | D::kIdleExit, at);
+      if (busy) {
+        child.dirty.set(true, true, at);
+        child.dirty.set(true, false, at + busy * kSec);
+      }
+    };
+    // Seconds [from, to): the daemon comes back `back` s after each kill. Returns the kills.
+    auto run = [&](int from, int to, int back, int busy = 0) {
+      calls = 0;
+      for (int s = from; s < to; ++s) {
+        fake_now = start + s * kSec;
+        const int before = calls;
+        p::shed_under_pressure();
+        if (calls != before) started(fake_now + back * kSec, busy);
+      }
+      return calls;
+    };
+    child.memstat = {};
+    snprintf(child.path, sizeof child.path, "/usr/libexec/remindd");
+    started(start);
+    host_memory(18);
+    const int grace = run(0, 60, 5), high_swap = run(60, 1260, 5);
+    host_memory(10);  // low, not yet severe (under 9% with this much memory)
+    const int low = run(1260, 1261, 5);
+    g_mac = true;
+    const int low_mac = run(1290, 1291, 5);
+    g_mac = false;
+    host_memory(5);
+    const int severe = run(1320, 1321, 5);
+    // One that is asked for again only much later is not held to be in use.
+    host_memory(18);
+    snprintf(child.path, sizeof child.path, "/usr/libexec/dmd");
+    started(start + 1330 * kSec);
+    const int later = run(1350, 1750, 310);
+    // One that comes straight back is in use even if its first work takes more than five minutes.
+    snprintf(child.path, sizeof child.path, "/usr/libexec/searchpartyd");
+    started(start + 1750 * kSec);
+    const int busy = run(1770, 2770, 5, 305);
+    // Idle-exit and the shedding for swap use share what they know. With more than 80 processes
+    // idle-exit runs too: what it ended and what came straight back is not shed for swap use,
+    for (int i = 100; i < 190; ++i) {
+      table.procs[i].used = true;
+      table.procs[i].pid = table.procs[i].host_pid = 100000 + i;
+    }
+    host_memory(40, 8388608);
+    snprintf(child.path, sizeof child.path, "/usr/libexec/routined");
+    started(start + 2770 * kSec);
+    const int idle_exit = run(2771, 2900, 5);
+    host_memory(18);
+    const int then_swap = run(2900, 3300, 5);
+    // and the other way round.
+    snprintf(child.path, sizeof child.path, "/usr/libexec/duetexpertd");
+    started(start + 3300 * kSec);
+    const int swap = run(3301, 3315, 5);
+    host_memory(40, 8388608);
+    const int then_idle_exit = run(3315, 3900, 5);
+    for (int i = 100; i < 190; ++i) {
+      table.procs[i].used = false;
+      table.procs[i].pid = table.procs[i].host_pid = 0;
+    }
+    fake_now = 0;
+    child.dirty = dirty_before;
+    child.memstat = memstat_before;
+    child.killed_by = 0;
+    child.path[0] = 0;
+    calls = 0;
+    if (grace || high_swap != 1 || low != 1 || low_mac != 1 || severe != 1 || later != 2 || table.lock.s_.load()) {
+      fprintf(stderr, "high swap: %d kills in the boot grace, %d of a daemon in use, %d with low memory, %d on a Mac, %d at severe, %d of a rare one\n",
+              grace, high_swap, low, low_mac, severe, later);
+      return 1;
+    }
+    puts("ok jetsam sheds a daemon that comes straight back only once for high swap use");
+    if (busy != 1 || idle_exit != 1 || then_swap || swap != 1 || then_idle_exit) {
+      fprintf(stderr, "in use: %d kills of one that is busy at first, %d by idle-exit and %d for swap use after it, %d for swap use and %d by idle-exit after it\n",
+              busy, idle_exit, then_swap, swap, then_idle_exit);
+      return 1;
+    }
+    puts("ok jetsam knows such a daemon by its start, and idle-exit and swap use spare the same ones");
+  }
+
   // pid_suspend holds a running process once (XNU refuses a second), and pid_resume ends the
   // hold; a child held by POSIX_SPAWN_START_SUSPENDED is still let go by pid_resume.
   {
@@ -637,10 +809,10 @@ int main() {
           target == peer.host_pid && peer.killed && !other.killed && !other.sig_posted[9]);
   peer.killed = false;
   expect("mixed group, POSIX", -60, 9, 1, 0, 1);
-  // The sender alone is allowed, and has no handler: still success.
+  // The sender alone is allowed: the signal is its own to take.
   sender.pgid = 60;
   peer.used = false;
-  expect("own group with only itself allowed", 0, 15, 1, 0, 0);
+  expect("own group with only itself allowed", 0, 15, 1, 0, 1);
   sender.pgid = 50;
 
   // Pid 1 is signalled by itself only, and a group signal leaves it out.

@@ -19,7 +19,7 @@ Add a row to the page it belongs to, beside its peers.
 | Apps and files (`apps`) | Install an IPA, install history, iDroid Assistant, clipboard, shared Android folder, extract Mac apps, Mac Downloads | iPhone, iPad, Mac and Apple TV. Clipboard only on iPhone. Mac only shows DMG extraction and Downloads. Apple TV only shows Install an IPA and install history |
 | Hardware and permissions (`hardware`) | Camera, microphone, system sound effects, background playback, location permission, mobile signal, local network, battery optimization | All devices (battery optimization on all devices; camera, microphone, sound effects and mobile signal only on iPhone; background playback and location on iPhone and iPad; local network on Android 17+) |
 | Language (`language`) | App language, guest system language | All devices. Guest language only on iPhone and iPad |
-| Feedback and diagnostics (`support`) | Feedback, share logs, network check, developer diagnostics | All devices. Network check and app crash reports only on iPhone and iPad |
+| Feedback and diagnostics (`support`) | Feedback, share logs, network check, rebuild app icons, repair permissions, developer diagnostics | All devices. Network check, rebuild app icons, repair permissions and app crash reports only on iPhone and iPad |
 | About and updates (`about`) | Version, updates, beta builds, project links, licenses | All devices |
 
 **Desktop on a computer** (Mac) and **Shut down all instances** stay on the first page.

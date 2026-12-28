@@ -2075,6 +2075,136 @@ bool test_suspended_pthread_get_state_before_resume() {
   return true;
 }
 
+// A thread created suspended is so from the moment it can be found. Another thread's suspend and
+// resume around the rest of its start do not count as the resume that starts it.
+bool test_suspended_pthread_found_during_startup() {
+  using namespace idroid;
+  thread_prepare();
+  threads::g_reg = {reinterpret_cast<uint64_t>(startup_suspend_upcall), 0, 16384, 0, 16, 8};
+  uint64_t mem = 0x170000000ull;
+  if (vm::map_anon(&mem, vm::kPage * 2, 0, 1 /* ANYWHERE */, 3) != 0) return false;
+  memset(reinterpret_cast<void*>(mem), 0, vm::kPage * 2);
+  static uint32_t port;
+  port = ipc::kobject_port(mig::Kobj::kThread, 0);
+  if (!port) return false;
+
+  // The thread logs a line as soon as its port is published: a full pipe holds it there.
+  int log[2];
+  const int was = dup(kLogFd);
+  if (pipe2(log, O_NONBLOCK) != 0) return false;
+  char fill[4096] = {};
+  while (write(log[1], fill, sizeof fill) > 0) {}
+  while (write(log[1], fill, 1) > 0) {}
+  fcntl(log[1], F_SETFL, 0);
+  const uint32_t mask = g_log_mask;
+  dup2(log[1], kLogFd);
+  g_log_mask = static_cast<uint32_t>(Log::kTrap);
+
+  static std::atomic<int> spawned{-1}, resumed{-1};
+  std::thread creator([mem] {
+    threads::GuestRegs r{};
+    r.pc = reinterpret_cast<uint64_t>(startup_suspend_upcall);
+    r.sp = mem + vm::kPage;
+    r.x[0] = 0x1234ull;
+    r.x18 = mem + vm::kPage + 16;
+    spawned = threads::spawn(r, port, /*suspended=*/true);
+  });
+  ThreadHost* th = nullptr;
+  for (int i = 0; i < 5000 && !th; ++i) {
+    usleep(1000);
+    thread_with_port(port, [](ThreadHost* found, void* p) { *static_cast<ThreadHost**>(p) = found; }, &th);
+  }
+  uint32_t info[10] = {}, n = 10;
+  const bool early = th && spawned.load() == -1 && thread_info_port(port, 3 /* THREAD_BASIC_INFO */, info, &n) == 0;
+  const bool suspended = th && thread_suspend_port(port) == 0;
+  // The resume finds what is there now; if it means to start the thread, it waits for this lock.
+  if (th) __atomic_store_n(&th->startup_lock, 1, __ATOMIC_SEQ_CST);
+  std::thread peer([] { resumed = thread_resume_port(port); });
+  usleep(200000);
+  was < 0 ? close(kLogFd) : dup2(was, kLogFd);
+  g_log_mask = mask;
+  while (read(log[0], fill, sizeof fill) > 0) {}
+  creator.join();
+  if (th) __atomic_store_n(&th->startup_lock, 0, __ATOMIC_SEQ_CST);
+  peer.join();
+  close(log[0]);
+  close(log[1]);
+  if (was >= 0) close(was);
+  const int unstarted = th ? __atomic_load_n(&th->unstarted, __ATOMIC_SEQ_CST) : -1;
+  pollfd p{events[0], POLLIN, 0};
+  const bool held = poll(&p, 1, 50) == 0;
+  if (!early || info[8] != 1 || !suspended || spawned.load() != 0 || resumed.load() != 0 || unstarted != 1 || !held) {
+    fprintf(stderr,
+            "suspended pthread found during its start: early=%d count=%u suspended=%d spawn=%d resume=%d "
+            "unstarted=%d held=%d\n",
+            early, info[8], suspended, spawned.load(), resumed.load(), unstarted, held);
+    return false;
+  }
+  uint64_t got = 0;
+  if (thread_resume_port(port) != 0 || __atomic_load_n(&th->unstarted, __ATOMIC_SEQ_CST) != 0 ||
+      thread_resume_port(port) != 5 || poll(&p, 1, 2000) != 1 || read(events[0], &got, sizeof got) != sizeof got ||
+      got != 0x1234ull) {
+    fprintf(stderr, "suspended pthread found during its start: the creator's resume does not start it\n");
+    return false;
+  }
+  return true;
+}
+
+// thread_suspend and thread_terminate send their signal again every 2 ms. A thread that cannot
+// take one meanwhile (here: it blocks them) finds them all at once, and they must fit its stack.
+template <int (*kStop)(uint32_t)>
+bool test_stop_signal_burst() {
+  using namespace idroid;
+  thread_prepare();
+  install_signal_handlers();
+  static std::atomic<uint32_t> port;
+  static std::atomic<int> step;
+  std::thread t([] {
+    ThreadHost* th = thread_prepare();
+    sigset_t held;
+    sigemptyset(&held);
+    sigaddset(&held, kSuspendSignal);
+    sigaddset(&held, kTerminateSignal);
+    pthread_sigmask(SIG_BLOCK, &held, nullptr);
+    const uint32_t name = ipc::kobject_port(mig::Kobj::kThread, 0);
+    __atomic_store_n(&th->thread_port_key, ipc::kobject_key(name, mig::Kobj::kThread), __ATOMIC_RELEASE);
+    __atomic_store_n(&th->thread_port, name, __ATOMIC_RELEASE);
+    port = name;
+    while (step.load() == 0) usleep(1000);
+    pthread_sigmask(SIG_UNBLOCK, &held, nullptr);
+    step = 2;
+    // As in a system call: here thread_suspend finds it standing.
+    th->in_call = &th->fast_uc;
+    __atomic_store_n(&th->call_state, 1, __ATOMIC_SEQ_CST);
+    for (;;) pause();
+  });
+  t.detach();
+  while (!port.load()) usleep(1000);
+  // thread_suspend waits for as long as it takes, thread_terminate gives up after a second.
+  constexpr bool kSuspend = kStop == thread_suspend_port;
+  static std::atomic<bool> answered;
+  std::thread late;
+  if (kSuspend)
+    late = std::thread([] {
+      usleep(1200000);
+      step = 1;
+      for (int i = 0; i < 1000 && !answered.load(); ++i) usleep(10000);
+      if (answered.load()) return;
+      fprintf(stderr, "stop signal burst: thread_suspend does not return, step=%d\n", step.load());
+      _exit(1);
+    });
+  const int rc = kStop(port.load());
+  answered = true;
+  if (kSuspend) late.join();
+  else step = 1;
+  for (int i = 0; i < 500 && step.load() != 2; ++i) usleep(10000);
+  if (rc != (kSuspend ? 0 : 5) || step.load() != 2) {
+    fprintf(stderr, "stop signal burst: rc=%d step=%d\n", rc, step.load());
+    return false;
+  }
+  return true;
+}
+
 bool test_task_hold_startup_suspend_and_get_state() {
   using namespace idroid;
   thread_prepare();
@@ -2409,8 +2539,11 @@ int main() {
   if (!run_in_fork(test_bsdthread_terminate_dropped_name_voucher)) return 1;
   if (!run_in_fork(test_unentered_worker_suspend_and_get_state)) return 1;
   if (!run_in_fork(test_suspended_pthread_get_state_before_resume)) return 1;
+  if (!run_in_fork(test_suspended_pthread_found_during_startup)) return 1;
   if (!run_in_fork(test_task_hold_startup_suspend_and_get_state)) return 1;
   if (!run_in_fork(test_ulock_unfair_fast_paths)) return 1;
+  if (!run_in_fork(test_stop_signal_burst<idroid::thread_suspend_port>)) return 1;
+  if (!run_in_fork(test_stop_signal_burst<idroid::thread_terminate_port>)) return 1;
   threads::g_reg = {0, reinterpret_cast<uint64_t>(manager), 16384, 0, 16, 8};
   if (!delivered(1)) return 1;
   auto child = proc::fork();

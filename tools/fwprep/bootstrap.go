@@ -269,6 +269,10 @@ func pinStatus(status []byte, manager string) []byte {
 	lines := strings.Split(string(status), "\n")
 	pkg := ""
 	for i, line := range lines {
+		if line == "" {
+			pkg = ""
+			continue
+		}
 		if name, ok := strings.CutPrefix(line, "Package: "); ok {
 			pkg = name
 		}

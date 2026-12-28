@@ -69,16 +69,28 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <iterator>
 #include <map>
 
+// Display colour state staged in the renderer for a presented frame.
+struct DisplayColorState {
+  bool applied = false;
+  float matrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+
+  bool same_as(const DisplayColorState& o) const {
+    return applied == o.applied && memcmp(matrix, o.matrix, sizeof matrix) == 0;
+  }
+};
+
 class SwapImages {
  public:
   // A present of swap `swap` is posted at `now_ns`. `not_before_ns`: the time the screen is not
-  // to show its frame before (0: none).
-  void posted(uint32_t swap, int64_t now_ns, uint64_t not_before_ns) {
-    presents_.push_back({swap, now_ns, not_before_ns, 0});
+  // to show its frame before (0: none). `color`: the display colour state staged for this frame.
+  void posted(uint32_t swap, int64_t now_ns, uint64_t not_before_ns,
+              const DisplayColorState& color = {}) {
+    presents_.push_back({swap, now_ns, not_before_ns, 0, color});
     if (presents_.size() > kKept) {
       // It may make its image yet, so it is counted: until that many images have come, or one
       // that is not theirs (image).
@@ -108,9 +120,14 @@ class SwapImages {
   // present's for certain. Where it is, `*not_before_ns` is the time the present gave for its
   // frame (0: none), and the screen's time of the frame is the swap's. Where it is not, the
   // swap is the earliest the image may be of: one to tell of as shown, with no time.
-  uint32_t image(int64_t queued_ns, int64_t now_ns, uint64_t* not_before_ns, bool* sure) {
+  // `*out_color` (optional): the colour state of that image where every candidate present agrees
+  // on it; otherwise default `{applied = false, identity}` so an ambiguous image never falsely
+  // claims a newer matrix was baked into it.
+  uint32_t image(int64_t queued_ns, int64_t now_ns, uint64_t* not_before_ns, bool* sure,
+                 DisplayColorState* out_color = nullptr) {
     *not_before_ns = 0;
     *sure = false;
+    if (out_color) *out_color = {};
     // Whether the image's time is one to go by: of the presents' clock, and not after now.
     const bool timed = presents_.empty() ||
                        (queued_ns >= presents_.front().posted_ns - 1000000000LL && queued_ns <= now_ns);
@@ -134,6 +151,17 @@ class SwapImages {
       return 0;
     }
     if (may == 0) return 0;  // of no present noted
+    if (out_color) {
+      const DisplayColorState first_color = presents_.front().color;
+      bool color_unanimous = true;
+      for (size_t i = 1; i < may; ++i) {
+        if (!presents_[i].color.same_as(first_color)) {
+          color_unanimous = false;
+          break;
+        }
+      }
+      if (color_unanimous) *out_color = first_color;
+    }
     const uint32_t swap = presents_.front().swap;
     const uint64_t time = presents_.front().not_before_ns;
     // The earliest is done with: it made this image, or makes none.
@@ -154,6 +182,7 @@ class SwapImages {
     int64_t posted_ns;
     uint64_t not_before_ns;
     int64_t drawn_ns;  // when its picture was seen drawn (0: not, or not yet)
+    DisplayColorState color;
   };
   static constexpr size_t kKept = 16;
   std::deque<Present> presents_;  // those an image may be of yet, oldest first

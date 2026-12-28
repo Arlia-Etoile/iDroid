@@ -129,5 +129,94 @@ class Terms(unittest.TestCase):
             "permission to share this synthetic fixture is granted."))
 
 
+class ExtraTermsTest(unittest.TestCase):
+    def test_spdx_header_skips_notice(self):
+        notice = "// Copyright 2020 Example\n// Permission is hereby granted.\n"
+        self.assertIsNotNone(source_terms.terms(notice))
+        self.assertIsNone(source_terms.terms("// SPDX-License-Identifier: MIT\n" + notice))
+
+    def test_same_terms_share_one_key(self):
+        a = "// Copyright 2020 A\n// Permission is hereby granted, free of charge.\n"
+        b = "/* Copyright 2021 B\n * Permission is hereby granted, free of charge.\n */\n"
+        self.assertEqual(source_terms.terms(a)[1], source_terms.terms(b)[1])
+
+    def test_different_terms_do_not_share_key(self):
+        a = "// Copyright 2020 A\n// Permission is hereby granted.\n"
+        b = "// Copyright 2020 A\n// Redistribution is permitted.\n"
+        self.assertNotEqual(source_terms.terms(a)[1], source_terms.terms(b)[1])
+
+    def test_hash_and_semicolon_comments(self):
+        a = "# Copyright 2022 Script\n# Permission is granted to use this.\n"
+        self.assertIn("Permission is granted", source_terms.terms(a)[0])
+        b = "; Copyright 2022 Lisp\n; Permission is granted to use this.\n"
+        self.assertIsNotNone(source_terms.terms(b))
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def write(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_groups_identical_terms_and_strips_root(self):
+        body = "// Copyright 2020 X\n// Permission is hereby granted.\n"
+        a = self.write("src/a.c", body)
+        b = self.write("src/b.c", body)
+        c = self.write(
+            "src/c.c",
+            "// SPDX-License-Identifier: MIT\n// Copyright 2020 Z\n// Permission is hereby granted.\n",
+        )
+        proc = subprocess.run(
+            [sys.executable, source_terms.__file__, str(self.root)],
+            input=f"{a}\n{b}\n{c}\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.count("--- "), 1)
+        self.assertIn("--- src/a.c and 1 more", proc.stdout)
+        self.assertIn("Permission is hereby granted.", proc.stdout)
+        self.assertNotIn("c.c", proc.stdout)
+
+    def test_relative_path_without_root_uses_mesa_prefix(self):
+        body = "// Copyright 2020 X\n// Permission is granted.\n"
+        a = self.write("mesa/src/a.c", body)
+        proc = subprocess.run(
+            [sys.executable, source_terms.__file__],
+            input=f"{a}\n",
+            capture_output=True,
+            text=True,
+            cwd=self.root,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--- src/a.c", proc.stdout)
+
+    def test_missing_file_is_skipped(self):
+        proc = subprocess.run(
+            [sys.executable, source_terms.__file__],
+            input=f"{self.root / 'nope.c'}\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+
+    def test_blank_input_produces_nothing(self):
+        proc = subprocess.run(
+            [sys.executable, source_terms.__file__],
+            input="\n\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+
+
 if __name__ == "__main__":
     unittest.main()

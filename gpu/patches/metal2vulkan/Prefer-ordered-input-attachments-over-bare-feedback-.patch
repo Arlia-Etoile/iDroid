@@ -32,7 +32,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 139 insertions(+), 12 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 18cba0ea3fecbab67a7d793a3bc8b01304d010a5..d207aa8c8172a2000adc23e1369d3b9194158b9d 100644
+index 9b7f81a6bf9609e2216e8db5ee7aa565d0b121cb..d6ba0ccad831848878184143c14096321940d06a 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1633,9 +1633,12 @@ pub struct Capabilities {
@@ -105,7 +105,7 @@ index 18cba0ea3fecbab67a7d793a3bc8b01304d010a5..d207aa8c8172a2000adc23e1369d3b91
          && (BORDER_SWIZZLE.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
      if border_swizzle {
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index e012c21a5dd5c262d27551d55157e5dc3a69b3a3..f487bea491fbf4120d6dceb16d474682362c1c25 100644
+index f4a5d9cc885327219bab2c090af0502ffee50935..7d2af92ec8a5c12de9d0b759247c6c681239d6ec 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -3204,7 +3204,21 @@ fn raster_order_requires_colour_access_and_the_render_pass_path() {

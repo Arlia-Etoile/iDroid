@@ -5,6 +5,7 @@
 #pragma once
 #include <fcntl.h>
 #include <cstdint>
+#include <initializer_list>
 #include <ucontext.h>
 
 #include "qos_nice.h"
@@ -52,6 +53,19 @@ void reset_after_fork();
 void kill_others();
 // The replacement image has provided its worker entry points.
 void registered();
+
+// The Darwin signals a workqueue thread starts with blocked, and blocks again whenever it returns
+// to the kernel (XNU's ~workq_threadmask): all but those of a fault (SIGILL, SIGTRAP, SIGEMT,
+// SIGFPE, SIGBUS, SIGSEGV, SIGSYS), SIGPIPE, SIGPROF, SIGKILL and SIGSTOP. A program that blocks
+// a signal to take it with sigwait does so before its threads are made, and cannot for these.
+constexpr uint32_t kWorkerSigmask = [] {
+  uint32_t open = 0;
+  for (int dsig : {4, 5, 7, 8, 9, 10, 11, 12, 13, 17, 27}) open |= 1u << (dsig - 1);
+  return ~open & 0x7fffffffu;
+}();
+// Signals that returning to the kernel no longer blocks (BSDTHREAD_CTL_WORKQ_ALLOW_SIGMASK).
+// A Darwin errno: EINVAL for one that is never blocked.
+int allow_worker_signals(uint32_t mask);
 
 // iOS QoS, fixed/precedence, and real-time policy mapped to host niceness (--no-qos-nice: off):
 // RT -6, high priority (48..63) -5, user-interactive -4, user-initiated -2, default 0,

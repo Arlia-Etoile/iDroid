@@ -974,6 +974,115 @@ int main() {
           "begin_with activates again once P cluster live frequency exceeds other CPUs");
     launch_boost::end();
 
+    // Home uses the same effective/stored distinction. A successful write
+    // may also drop an unavailable CPU from the task's *stored* affinity.
+    {
+      home_cores::Placement home;
+      home.watcher = -1;  // separate, unplaced thread
+      home_cores::Affinity sys{
+          [](pid_t tid, size_t, cpu_set_t* m) {
+            *m = tid == -1 ? fake.online : fake.effective();
+            return 0;
+          },
+          launch_boost::seams().setaffinity,
+          [](cpu_set_t* m) {
+            *m = fake.mask;
+            return true;
+          }};
+      const auto full = het44.all_mask;
+      const auto reduced = set_mask({0, 1, 2, 3, 4, 5, 6});
+      fake.mask = fake.online = full;
+      home.start(het44, sys);
+      fake.set_online(reduced);
+      home.restore(sys);
+      check(!home.placed && !home.partial && CPU_EQUAL(&fake.mask, &full),
+            "Home restores the original mask when hotplug only hides a CPU");
+
+      auto clip = [](FakeAff& f) { f.mask = f.effective(); };
+      home.start(het44, sys);  // CPU 7 was already inactive before the touch.
+      fake.on_after_set = clip;
+      home.restore(sys);
+      check(!home.placed && home.partial && CPU_EQUAL(&fake.mask, &reduced),
+            "Home releases the fast cluster immediately on a clipped restore");
+      int n = fake.set_calls;
+      home.restore(sys);
+      check(home.partial && fake.set_calls == n, "Home does not rewrite a still-clipped mask");
+      home.start(het44, sys);
+      fake.on_after_set = clip;
+      home.restore(sys);
+      fake.set_online(full);
+      home.restore(sys);
+      check(!home.partial && CPU_EQUAL(&fake.mask, &full),
+            "Home preserves the full target across another touch until the CPU returns");
+
+      home.start(het44, sys);
+      fake.mask = set_mask({4, 5, 6});
+      fake.set_online(reduced);
+      home.restore(sys);
+      check(!home.placed && !home.partial && has_exact_cpus(fake.mask, {4, 5, 6}),
+            "Home leaves an externally narrowed mask alone even during hotplug");
+
+      // CPU 7 is hidden, so the new stored mask has the same visible bits.
+      fake.mask = full;
+      home.start(het44, sys);
+      fake.mask = het44.p_mask;
+      home.restore(sys);
+      check(!home.placed && CPU_EQUAL(&fake.mask, &het44.p_mask),
+            "Home respects a change hidden from getaffinity");
+
+      fake.mask = fake.online = full;
+      fake.on_set = [](FakeAff& f) {
+        CPU_CLR(7, &f.online);
+        CPU_CLR(6, &f.online);
+        CPU_CLR(5, &f.online);
+      };
+      fake.on_after_set = clip;
+      home.start(het44, sys);
+      check(!home.placed && CPU_EQUAL(&fake.mask, &full),
+            "Home releases a placement clipped to one fast CPU during set");
+
+      fake.mask = fake.online = full;
+      home.start(het44, sys);
+      fake.set_online(reduced);
+      fake.on_after_set = clip;
+      home.restore(sys);
+      fake.mask = set_mask({0, 2, 4});
+      fake.set_online(full);
+      home.restore(sys);
+      check(!home.partial && has_exact_cpus(fake.mask, {0, 2, 4}),
+            "Home abandons a pending restore on an external change");
+
+      fake.mask = fake.online = full;
+      home.start(het44, sys);
+      fake.set_online(reduced);
+      fake.on_after_set = clip;
+      home.restore(sys);
+      fake.set_online(full);
+      auto unreadable = sys;
+      unreadable.stored = [](cpu_set_t*) { return false; };
+      n = fake.set_calls;
+      home.restore(unreadable);
+      check(home.partial && fake.set_calls == n && CPU_EQUAL(&fake.mask, &reduced),
+            "Home keeps a pending restore without writing when reading the stored mask fails");
+      home.restore(sys);
+      check(!home.partial && CPU_EQUAL(&fake.mask, &full),
+            "Home completes the pending restore once the stored mask is readable again");
+
+      // A CPU disappears during placement. The kernel first stores a
+      // smaller mask, then brings back the exact fast request before end.
+      fake.mask = set_mask({0, 1, 2, 3, 4, 6, 7});
+      fake.online = full;
+      fake.on_set = [](FakeAff& f) { CPU_CLR(6, &f.online); };
+      fake.on_after_set = clip;
+      home.start(het44, sys);
+      check(home.placed && has_exact_cpus(fake.mask, {4, 7}),
+            "Home observes a clipped fast request");
+      fake.set_online(full);
+      fake.mask = set_mask({4, 6, 7});
+      home.restore(sys);
+      check(!home.placed && !home.partial && has_exact_cpus(fake.mask, {0, 1, 2, 3, 4, 6, 7}),
+            "Home releases the exact fast request when the kernel reinstates it");
+    }
     launch_boost::seams() = saved_seams;
 
     // Live kernel affinity test on heterogeneous hosts (e.g. pudding SM8850).

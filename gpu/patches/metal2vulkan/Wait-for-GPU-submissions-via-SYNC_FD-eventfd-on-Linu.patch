@@ -542,7 +542,7 @@ index 2f400a531ad44a076947cbe108ab53a034a4ef8d..04374ca0d1ac4df010150c68aaf7a731
      // AMDVLK): on a Radeon RX 6750 XT (1002:73df) at AMD proprietary driver 26.11.2
      // (`feedback_loop: false`, render-pass-object colour attachment reads), fast-linked graphics
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index cbb07d6430e9ce94fd370d3ccfeedd89a781bb81..187be7f43bb785f4537d2555a43208282d661ebc 100644
+index baa85e8026260564aa85c9ef49057d1690114a3b..066a8d49c9d7bd64f0f7b4afe4abf9e21367f151 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -89,6 +89,7 @@ pub const OPTIONAL_EXTENSIONS: &[&CStr] = &[

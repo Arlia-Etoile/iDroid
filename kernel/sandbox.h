@@ -651,6 +651,18 @@ inline bool should_deny_macos_sip_write(bool macos_ssv, const char* guest_path, 
   return macos_ssv && need_write && is_macos_sip_protected_path(guest_path);
 }
 
+// Bit 28 of the extended flags word (args[5]) in __mac_syscall("Sandbox", 2) requests the
+// path's user-approval/TCC category in args[8] (char* buf) with in/out length at args[9]
+// (size_t* len), as used by libsystem_sandbox's sandbox_query_approval_policy_for_path().
+inline constexpr uint64_t kSandboxCheckApprovalPolicyFlag = 0x10000000ull;
+inline constexpr uint64_t kMaxApprovalBufCap = 4096;
+
+inline bool is_approval_policy_query(uint64_t ext_flags, uint64_t buf_ptr, uint64_t len_ptr,
+                                     uint64_t buf_cap) {
+  return (ext_flags & kSandboxCheckApprovalPolicyFlag) != 0 && buf_ptr != 0 && len_ptr != 0 &&
+         buf_cap > 0 && buf_cap <= kMaxApprovalBufCap;
+}
+
 CheckResult check_path_for_pid(int32_t target_pid, const char* guest_path, bool need_write,
                                bool test_existence = false);
 bool caller_may_manage_containers();

@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="repair_perms">Repair permissions</string>
+    <string name="repair_perms_detail">Restore missing ownership for Keychain and trustd databases if sign-in hangs or apps fail to save credentials.</string>
+    <string name="repair_perms_confirm_message">This restores missing guest ownership metadata on verified Keychain and trustd database files and checks standard system directory modes. Existing ownership overrides, apps and user data are kept. iOS will stop while repairing; you can restart it afterward.</string>
+    <string name="repair_perms_action">Repair</string>
+    <string name="repair_perms_running">Repairing permissions…</string>
+    <string name="repair_perms_done_updated">Permissions repaired (%1$d items updated).</string>
+    <string name="repair_perms_done_updated_skipped">Permissions repaired (%1$d updated, %2$d existing or custom items kept).</string>
+    <string name="repair_perms_done_skipped">No eligible changes were made (%1$d existing or custom items kept).</string>
+    <string name="repair_perms_done_clean">No eligible permission changes were needed.</string>
+    <string name="repair_perms_failed">Could not repair permissions: %1$s</string>
+    <string name="repair_perms_restart">Restart now</string>
+    <string name="repair_perms_later">Later</string>
+</resources>

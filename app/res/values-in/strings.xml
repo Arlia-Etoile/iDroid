@@ -6,7 +6,7 @@
     <string name="status_first_boot_detail">Butuh sekitar satu menit. Selanjutnya akan lebih cepat.</string>
     <string name="status_failed">iOS gagal dimulai</string>
     <string name="status_stopped">iOS berhenti</string>
-    <string name="status_failed_detail">Lognya berada di files/ikernel.log</string>
+    <string name="status_failed_detail">Log tersimpan di files/ikernel.log</string>
     <string name="status_failed_phantom">Kemungkinan dihentikan oleh batas 32 proses turunan Android. Cabut batas ini di Opsi pengembang atau lewat ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
@@ -58,19 +58,19 @@
     <string name="gpu_apps_device">GPU dapat merender aplikasi; komposisi layar dilakukan oleh prosesor.</string>
     <string name="gpu_no_host">Build aplikasi ini tidak menyertakan dukungan GPU: iOS akan merender di prosesor.</string>
     <string name="gpu_old_android">Rendering perangkat keras memerlukan Android 11 atau lebih baru. iOS akan merender di CPU.</string>
-    <string name="gpu_refused">GPU tidak dapat merender untuk iOS: iOS akan merender di prosesor (lebih lambat).</string>
+    <string name="gpu_refused">GPU tidak dapat merender untuk iOS, sehingga rendering dijalankan lewat prosesor (lebih lambat).</string>
     <string name="gpu_detail_missing">Detail pemeriksaan GPU tidak tercatat.</string>
     <string name="gpu_copy">Salin</string>
 
     <string name="background_title">Berjalan di latar belakang</string>
-    <string name="background_body">iOS terdiri dari ratusan proses. Android menghentikan proses tambahan suatu aplikasi di atas 32 (batas “phantom process”) kecuali batas itu dicabut. Jika itu terjadi, iOS ikut berhenti.</string>
+    <string name="background_body">iOS menjalankan ratusan proses. Secara bawaan, Android menghentikan proses tambahan di atas 32 per aplikasi (batas “phantom process”) jika batasnya tidak dicabut, sehingga iOS ikut berhenti.</string>
     <string name="phantom_item">Batas proses turunan</string>
     <string name="phantom_off">Dicabut</string>
     <string name="phantom_adb_confirmed">Dicabut lewat ADB (sesuai konfirmasi Anda)</string>
     <string name="phantom_on">Batas belum terverifikasi</string>
     <string name="phantom_adb_verify">Sudah menggunakan ADB? Periksa batasnya dengan perintah di bawah. Jika muncul max_phantom_processes=2147483647, ketuk “%1$s” meskipun peringatan masih tampil.</string>
     <string name="phantom_not_needed">Versi Android ini tidak memiliki batas tersebut.</string>
-    <string name="phantom_steps">Dua langkah di Pengaturan Android mencabut batas ini, tanpa komputer. Langkah pertama saja tidak cukup.</string>
+    <string name="phantom_steps">Batas ini bisa dicabut dalam dua langkah di Pengaturan Android tanpa komputer. Langkah pertama saja tidak cukup.</string>
     <string name="phantom_step1">Langkah 1 dari 2: tampilkan Opsi pengembang</string>
     <string name="phantom_step2">Langkah 2 dari 2: aktifkan tombolnya</string>
     <string name="phantom_step_next">Lakukan sekarang</string>
@@ -86,12 +86,17 @@
     <string name="phantom_copy">Salin perintah</string>
     <string name="phantom_copied">Disalin</string>
     <string name="phantom_did_adb">Sudah saya lakukan lewat ADB</string>
-    <string name="phantom_adb_xiaomi">Pada ponsel Xiaomi, Redmi, dan POCO, aktifkan dulu <b>Debugging USB (Setelan keamanan)</b> di Opsi pengembang: tanpanya perintah terakhir akan ditolak.</string>
+    <string name="phantom_adb_xiaomi">Pada ponsel Xiaomi, Redmi, dan POCO, aktifkan dulu <b>Debugging USB (Setelan keamanan)</b> di Opsi pengembang; jika tidak, perintah terakhir akan ditolak.</string>
     <string name="phantom_adb_note">Aplikasi tidak dapat membaca batas yang diatur lewat ADB. Mulai ulang perangkat dapat meresetnya; jika iOS berhenti setelah ponsel dimulai ulang, jalankan perintahnya lagi.</string>
     <string name="battery_item">Pengoptimalan baterai</string>
     <string name="battery_off">Nonaktif untuk iDroid</string>
-    <string name="battery_on">Aktif: Android dapat menghentikan unduhan atau iOS di latar belakang</string>
+    <string name="battery_on">Aktif: iOS bisa patah-patah, lambat saat dibuka lagi, atau mulai ulang di latar belakang</string>
     <string name="battery_allow">Izinkan berjalan di latar belakang</string>
+    <string name="battery_warn_title">Pengoptimalan baterai dapat menyebabkan lag</string>
+    <string name="battery_warn_body">Pengoptimalan baterai masih aktif untuk iDroid. Android bisa membatasi performa, membuat tampilan patah-patah parah saat Anda kembali ke aplikasi, membekukan atau memulai ulang iOS (menutup aplikasi yang sedang terbuka), serta memutus unduhan firmware.</string>
+    <string name="battery_skip_confirm">Tetap lanjutkan</string>
+    <string name="battery_dont_ask">Jangan ingatkan lagi</string>
+    <string name="battery_settings_banner_detail">Ketuk untuk menonaktifkan pengoptimalan baterai agar iOS tidak patah-patah, lambat saat dibuka lagi, atau mulai ulang mendadak.</string>
     <string name="vendor_hint">Pada beberapa ponsel (Xiaomi, Huawei, OPPO, vivo…), izinkan juga iDroid untuk mulai otomatis dan berjalan di latar belakang di pengaturan aplikasi sistem.</string>
 
     <string name="firmware_title">Firmware iOS</string>
@@ -138,8 +143,8 @@
 
 
     <string name="first_boot_title">Memulai pertama kali</string>
-    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena penyiapan bisa terhenti.\n• Lebih baik sambil mengisi daya karena prosesor bekerja keras.\n• Gestur kembali Android dari tepi kiri berfungsi sebagai gestur kembali di iOS. Tombol volume berfungsi sebagai tombol volume iPhone.</string>
-    <string name="first_boot_body_mac">Saat pertama dimulai, macOS melakukan boot ke LoginWindow dan membangun sesi desktop. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Masuk di LoginWindow dengan akun <b>darwin</b> dan kata sandi awal <b>darwin</b>.\n• Sentuhan bekerja langsung di layar secara bawaan. Tarik ke bawah (atau ketuk) tab kecil di bagian tengah atas untuk membuka bilah Mac dan beralih seketika antara mode sentuh langsung dan mode <b>Trackpad</b> (satu jari menggerakkan kursor, ketuk untuk klik, tahan setengah detik lalu geser untuk menyeret, dua jari untuk klik kanan atau menggulir).\n• Buka keyboard Android dan tombol pengubah Mac dari bilah atas atau tombol mengambang <b>⌨</b> di pojok kanan bawah (dapat disembunyikan di Pengaturan).\n• Biarkan iDroid tetap terbuka dan layar menyala. Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
+    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena penyiapan bisa terhenti.\n• Lebih baik sambil mengisi daya karena prosesor bekerja keras.\n• Gestur kembali Android dari tepi kiri berlaku di iOS, dan tombol volume berfungsi seperti di iPhone.</string>
+    <string name="first_boot_body_mac">Saat pertama dimulai, macOS melakukan boot ke LoginWindow dan membangun sesi desktop. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Masuk di LoginWindow dengan akun <b>darwin</b> dan kata sandi awal <b>darwin</b>.\n• Sentuhan bekerja langsung di layar secara bawaan. Tarik ke bawah (atau ketuk) tab kecil di bagian tengah atas untuk membuka bilah Mac dan beralih seketika antara mode sentuh langsung dan mode <b>Trackpad</b> (satu jari menggerakkan kursor, ketuk untuk klik, tahan setengah detik lalu geser untuk menyeret, dua jari untuk klik kanan atau menggulir).\n• Buka keyboard Android dan tombol modifier Mac dari bilah atas atau tombol mengambang <b>⌨</b> di pojok kanan bawah (dapat disembunyikan di Pengaturan).\n• Biarkan iDroid tetap terbuka dan layar menyala. Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
     <string name="first_boot_start">Mulai iOS</string>
     <string name="first_boot_no_firmware">Firmware belum terinstal.</string>
 
@@ -182,7 +187,7 @@
     <string name="ipa_no_ios">Siapkan iOS di iDroid terlebih dahulu.</string>
     <string name="ipa_storage_full">Penyimpanan penuh saat mengekstrak IPA. Kosongkan ruang lalu coba lagi.</string>
     <string name="ipa_no_space">Penyimpanan tidak cukup: diperlukan %1$s, tersedia %2$s.</string>
-    <string name="ipa_phone_only">Aplikasi hanya dapat diinstal di iPhone atau iPad: beralih dulu ke salah satunya di Pengaturan.</string>
+    <string name="ipa_phone_only">Aplikasi hanya dapat diinstal di iPhone, iPad, atau Apple TV. Beralih dulu ke salah satunya di Pengaturan.</string>
     <string name="ipa_read_failed">Tidak dapat membaca %1$s.</string>
     <string name="homeview_zoom_guest">Teruskan gestur dua jari ke HomeView</string>
     <string name="homeview_zoom_panel">Gunakan dua jari untuk memperbesar layar HomeView</string>
@@ -256,7 +261,7 @@
     <string name="location_allowed">Diizinkan. Setiap aplikasi di sistem tamu juga memerlukan izin.</string>
     <string name="location_denied">Nonaktif. Untuk memakai lokasi di Peta, ketuk di sini dan buka Izin → Lokasi, lalu izinkan saat menggunakan iDroid.</string>
     <string name="settings_audio_effects">Efek audio sistem</string>
-    <string name="settings_audio_effects_on">Arahkan audio sistem tamu lewat mixer normal agar perangkat dapat menerapkan efek sistem (misalnya Dolby Atmos / audio spasial, jika didukung perangkat dan headphone Anda), yang dapat meningkatkan kualitas suara. Nonaktifkan jika sinkronisasi haptik terasa tidak pas.</string>
+    <string name="settings_audio_effects_on">Arahkan audio sistem tamu lewat mixer normal agar efek sistem perangkat (seperti Dolby Atmos atau audio spasial, jika didukung perangkat dan headphone Anda) dapat aktif untuk suara yang lebih baik. Nonaktifkan jika sinkronisasi getaran terasa meleset.</string>
     <string name="settings_audio_effects_off">Jalur latensi rendah (bawaan), menjaga nada dering dan getaran tetap sinkron</string>
     <string name="settings_background_audio">Putar di latar belakang</string>
     <string name="settings_background_audio_detail">iOS tetap memutar audio setelah Anda keluar dari iDroid atau mengunci layar, dengan kontrol di notifikasi dan di headset Anda.</string>
@@ -273,7 +278,7 @@
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Tampilkan %1$s dalam jendela kecil saat Anda kembali ke layar utama Android</string>
     <string name="stop_on_remove">Matikan iOS saat digeser keluar</string>
-    <string name="stop_on_remove_detail">Menghapus iPhone dari aplikasi terbaru Android mengakhiri sesi. Data yang belum disimpan bisa hilang. Kembali ke layar utama tetap menjalankan iOS.</string>
+    <string name="stop_on_remove_detail">Menggeser keluar iPhone dari aplikasi terbaru Android akan mengakhiri sesi ini. Data yang belum disimpan bisa hilang. Kembali ke layar utama tetap membiarkannya berjalan.</string>
     <string name="settings_pip_off">Pindahkan %1$s ke latar belakang saat Anda kembali ke layar utama Android</string>
     <string name="settings_watch_charger">Jam di pengisi daya</string>
     <string name="settings_watch_charger_on">Mengisi daya bersama ponsel ini, dan menampilkan Mode Nakas saat dibiarkan</string>
@@ -312,6 +317,10 @@
     <string name="settings_mac_keyboard_button_detail">Tampilkan tombol ⌨ di pojok kanan bawah. Anda tetap dapat membuka keyboard dari bilah atas jika tab tariknya aktif; jika keduanya disembunyikan, aktifkan kembali salah satunya di Pengaturan.</string>
     <string name="settings_mac_top_handle">Tab tarik pintasan atas</string>
     <string name="settings_mac_top_handle_detail">Tampilkan tab tarik bilah pintasan di bagian tengah atas bilah menu. Jika tab ini dan tombol keyboard mengambang sama-sama disembunyikan, aktifkan kembali salah satunya di Pengaturan untuk membuka keyboard di layar.</string>
+    <string name="settings_mac_capture_keys">Teruskan semua tombol ke macOS</string>
+    <string name="settings_mac_capture_keys_on">Saat iDroid aktif di layar, keyboard fisik sepenuhnya dipakai macOS: tombol Win/Command, Ctrl, Alt, beserta pintasannya (Command-Tab, Control-Space…) diteruskan ke Mac, bukan ke Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan bridge akses khusus (Shizuku atau Root) di bawah. Sebelum aktif, pintasan sistem seperti Win/Command, Alt-Tab, dan Ctrl-Space tetap ditangani Android.</string>
+    <string name="settings_mac_capture_keys_off">Nonaktif: Android menangkap input keyboard lebih dulu dan tetap memakai pintasan sistemnya. Aktifkan agar pintasan seperti Win/Command, Alt-Tab, dan Ctrl-Space diteruskan ke macOS lewat bridge akses khusus di bawah.</string>
     <string name="mac_bar_handle_desc">Buka bilah kontrol Mac</string>
     <string name="settings_mac_resolution">Resolusi layar</string>
     <string name="settings_mac_resolution_auto_detail">Otomatis (%1$s)</string>
@@ -382,7 +391,7 @@
     <string name="boot_wait">Tetap menunggu</string>
     <string name="boot_hide">Sembunyikan petunjuk</string>
     <string name="boot_restart">Mulai ulang iOS</string>
-    <string name="boot_confirm">Boot pertama dapat memakan waktu beberapa menit. Memaksa mulai ulang dapat menghilangkan pekerjaan yang belum disimpan. Ringkasan boot ini akan disimpan secara lokal di Diagnostik boot dan layar.</string>
+    <string name="boot_confirm">Boot pertama dapat memakan waktu beberapa menit. Memaksa mulai ulang dapat menghilangkan pekerjaan yang belum disimpan. Ringkasan boot ini dicatat secara lokal di Diagnostik boot dan layar.</string>
     <string name="boot_previous">Sebelum mulai ulang terakhir</string>
     <string name="diag_none">Belum ada boot lokal yang tercatat pada sesi aplikasi ini.</string>
     <string name="diag_ended">Berakhir</string>
@@ -394,7 +403,7 @@
     <string name="crashes_title">Crash aplikasi dan ekstensi</string>
     <string name="crashes_detail">Lihat nama proses, sinyal, dan jumlah di perangkat ini</string>
     <string name="crashes_reading">Membaca laporan terbaru…</string>
-    <string name="crashes_scope">Hingga %1$d grup dari %2$d KiB terakhir log sistem tamu, diurutkan dari yang terbaru. Hanya nama yang dikenali dan cocok dengan bundelnya yang disertakan. Laporan dihitung per nama proses, jenis, dan sinyal. Crash di sini dapat terjadi tanpa membuat sistem berhenti.</string>
+    <string name="crashes_scope">Menampilkan hingga %1$d grup dari %2$d KiB terakhir log sistem tamu, diurutkan dari yang terbaru. Hanya proses yang dikenali dan cocok dengan bundelnya yang masuk daftar, dihitung berdasarkan nama proses, jenis, dan sinyal. Crash di sini tidak selalu membuat sistem berhenti.</string>
     <string name="crashes_empty">Tidak ditemukan laporan crash yang cocok.</string>
     <string name="crashes_failed">Tidak dapat membaca log ini. Coba lagi nanti.</string>
     <string name="crashes_app">Aplikasi · %1$s\n%2$s × %3$d</string>
@@ -413,22 +422,73 @@
     <string name="settings_packages_detail">Unduh dan instal alat CLI Procursus, dpkg/apt, dan Irisin di /var/jb</string>
     <string name="settings_packages_confirm">Aktifkan Irisin?</string>
     <string name="settings_packages_enable">Aktifkan</string>
-    <string name="settings_packages_warning">Hanya untuk keperluan edukasi. Irisin nonaktif secara bawaan. Irisin dan bootstrap Procursus bukan bagian dari iDroid: jika diaktifkan, keduanya akan diunduh (sekitar 26 MB) dari proyek masing-masing (github.com/Lakr233 dan apt.procurs.us) dengan lisensinya sendiri, lalu diinstal saat dimulai lagi. Mengaktifkannya kembali akan memakai lingkungan yang sudah ada tanpa memulihkan paket yang telah dihapus. Hanya instal paket yang Anda percayai. Paket dapat menjalankan skrip dan mengubah file sistem tamu.\n\nInjeksi tweak memerlukan opsi terpisah yang diaktifkan secara manual dan injektor yang terinstal. Paket dan ikon yang sudah terinstal tetap ada saat Irisin dinonaktifkan.</string>
-    <string name="settings_packages_replace">Lingkungan yang diinstal versi iDroid sebelumnya (Sileo) akan dihapus beserta semua paket dan pengaturannya.</string>
+    <string name="settings_packages_warning">Hanya untuk keperluan edukasi. Irisin nonaktif secara bawaan. Irisin dan bootstrap Procursus bukan bagian dari iDroid: jika diaktifkan, keduanya akan diunduh (sekitar 26 MB) dari proyek masing-masing (github.com/Lakr233 dan apt.procurs.us) dengan lisensinya sendiri, lalu diinstal saat boot berikutnya. Jika diaktifkan kembali, lingkungan yang ada tetap dipakai tanpa memulihkan paket yang sudah dihapus. Hanya instal paket tepercaya karena paket bisa menjalankan skrip dan mengubah file sistem tamu.\n\nInjeksi tweak memerlukan pengaturan terpisah dan injektor yang terinstal. Menonaktifkan Irisin tidak menghapus paket maupun ikon yang sudah terinstal.</string>
+    <string name="settings_packages_replace">Lingkungan Sileo yang terinstal di versi iDroid sebelumnya akan dihapus beserta seluruh paket dan pengaturannya.</string>
     <string name="settings_packages_downloading">Mengunduh Irisin dan bootstrap Procursus… %1$d%%</string>
     <string name="settings_packages_download_failed">Tidak dapat mengunduh Irisin dan bootstrap Procursus. Irisin tetap nonaktif.\n\n%1$s</string>
     <string name="settings_tweaks">Aktifkan injeksi tweak</string>
-    <string name="settings_tweaks_detail">Muat tweak yang terinstal ke SpringBoard, aplikasi sistem tamu, dan daemon sistem yang ditentukannya saat dimulai lagi</string>
+    <string name="settings_tweaks_detail">Muat tweak yang terinstal ke SpringBoard, aplikasi, dan daemon sistem tamu yang ditargetkan saat boot berikutnya</string>
     <string name="settings_tweaks_confirm">Aktifkan injeksi tweak?</string>
     <string name="settings_tweaks_enable">Aktifkan injeksi</string>
-    <string name="settings_tweaks_warning">Nonaktif secara bawaan. Pengaturan ini berlaku saat dimulai lagi dan hanya memuat tweak jika injektor dan tweak yang kompatibel telah terinstal. Tweak berjalan di dalam SpringBoard, aplikasi sistem tamu, dan daemon sistem yang ditentukannya. Tweak dapat membaca atau mengubah data sistem tamu, menyebabkan crash, atau mencegah sistem tamu dimulai. Hanya instal tweak yang Anda percayai dan yang mendukung versi iOS ini.\n\nSetelah SpringBoard mengalami crash berulang kali, iDroid akan mencoba memulainya tanpa tweak dan menampilkan pemberitahuan mode aman; hal ini mungkin tidak memulihkan semua kegagalan. Untuk memulihkan, nonaktifkan opsi ini lalu mulai ulang sistem tamu, kemudian hapus tweak bermasalah di Irisin. Paket tidak diuninstal dan perubahannya tidak dibatalkan saat opsi ini dinonaktifkan.</string>
+    <string name="settings_tweaks_warning">Nonaktif secara bawaan. Pengaturan ini berlaku saat boot berikutnya dan hanya memuat tweak jika injektor serta tweak yang kompatibel sudah terinstal. Tweak berjalan di dalam SpringBoard, aplikasi, dan daemon sistem tamu yang ditargetkan, sehingga bisa membaca atau mengubah data, menyebabkan crash, atau membuat sistem gagal mulai. Hanya instal tweak tepercaya yang mendukung versi iOS ini.\n\nJika SpringBoard crash berulang kali, iDroid akan mencoba memulainya tanpa tweak dan menampilkan peringatan mode aman, meski tidak semua kegagalan bisa dipulihkan otomatis. Untuk memulihkan secara manual, nonaktifkan opsi ini, mulai ulang sistem tamu, lalu hapus tweak bermasalah lewat Irisin. Menonaktifkan opsi ini tidak menguninstal paket ataupun membatalkan perubahannya.</string>
+    <string name="settings_bootstrap_section">Lingkungan paket</string>
+    <string name="settings_bootstrap_status">Bootstrap</string>
+    <string name="settings_bootstrap_layout_roothide">RootHide</string>
+    <string name="settings_bootstrap_layout_roothide_recommended">RootHide (Disarankan)</string>
+    <string name="settings_bootstrap_layout_rootless">Rootless</string>
+    <string name="settings_bootstrap_layout_rootless_deprecated">Rootless (Usang)</string>
+    <string name="settings_bootstrap_rootless_warning">Bootstrap Rootless belum sepenuhnya kompatibel dengan versi iOS yang lebih baru dan dapat menimbulkan masalah. Sangat disarankan untuk menginstal RootHide.</string>
+    <string name="settings_bootstrap_install">Instal Bootstrap…</string>
+    <string name="settings_bootstrap_install_detail">Instal Irisin dan pilih lingkungan paket RootHide atau Rootless</string>
+    <string name="settings_bootstrap_install_detail_tv">Instal Irisin dengan lingkungan paket RootHide</string>
+    <string name="settings_bootstrap_install_title">Instal Bootstrap</string>
+    <string name="settings_bootstrap_install_message">Pilih layout bootstrap. Proses ini akan menginstal rilis Irisin terbaru di sistem tamu.</string>
+    <string name="settings_bootstrap_install_message_tv">Proses ini akan menginstal rilis Irisin terbaru untuk tvOS dengan layout RootHide.</string>
+    <string name="settings_bootstrap_also_owngoal">Instal juga OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_install_action">Instal</string>
+    <string name="settings_bootstrap_not_running_title">Sistem belum berjalan</string>
+    <string name="settings_bootstrap_not_running_message">Mulai iOS dulu dan tunggu sampai selesai boot, lalu coba lagi.</string>
+    <string name="settings_bootstrap_phase_preparing">Menyiapkan bootstrap…</string>
+    <string name="settings_bootstrap_phase_downloading">Mengunduh Irisin…</string>
+    <string name="settings_bootstrap_phase_downloading_progress">Mengunduh Irisin: %1$s dari %2$s</string>
+    <string name="settings_bootstrap_phase_extracting">Mengekstrak Irisin…</string>
+    <string name="settings_bootstrap_phase_installing">Mendaftarkan Irisin…</string>
+    <string name="settings_bootstrap_phase_firmware">Mencatat versi firmware…</string>
+    <string name="settings_bootstrap_phase_packages">Menginstal OwnGoal Bootstrap…</string>
+    <string name="settings_bootstrap_installed_title">Bootstrap terinstal</string>
+    <string name="settings_bootstrap_installed_summary">Irisin %1$s terinstal di %2$s.</string>
+    <string name="settings_bootstrap_installed_summary_no_version">Irisin terinstal di %1$s.</string>
+    <string name="settings_bootstrap_service_warning">Beberapa layanan gagal dimulai, tetapi bootstrap tetap siap digunakan.</string>
+    <string name="settings_bootstrap_packages_installed">%1$s terinstal.</string>
+    <string name="settings_bootstrap_packages_skipped">Tidak ada paket awal yang diinstal: %1$s.</string>
+    <string name="settings_bootstrap_packages_failed">Paket awal tidak terinstal.\n\n%1$s\n\nBuka Irisin di sistem tamu lalu jalankan Bootstrap Install untuk menyelesaikannya.</string>
+    <string name="settings_bootstrap_already_installed">Bootstrap sudah terinstal. Uninstal dulu sebelum menginstal ulang.</string>
+    <string name="settings_bootstrap_install_failed_title">Instalasi Bootstrap gagal</string>
+    <string name="settings_bootstrap_install_failed">Tidak dapat menginstal bootstrap.\n\n%1$s</string>
+    <string name="settings_bootstrap_uninstall">Uninstal Bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_detail">Hapus root bootstrap yang terinstal beserta paketnya</string>
+    <string name="settings_bootstrap_uninstall_title">Uninstal Bootstrap</string>
+    <string name="settings_bootstrap_uninstall_confirm">Hapus permanen lingkungan bootstrap berikut?\n\n%1$s</string>
+    <string name="settings_bootstrap_uninstall_restart">Hapus dan mulai ulang</string>
+    <string name="settings_bootstrap_uninstall_only">Hapus saja</string>
+    <string name="settings_bootstrap_uninstalling">Menghapus bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_none">Tidak ada lingkungan bootstrap yang ditemukan.</string>
+    <string name="settings_bootstrap_uninstalled_restarting">Bootstrap dihapus. Sistem tamu sedang dimulai ulang.</string>
+    <string name="settings_bootstrap_uninstalled">Bootstrap dihapus. Sistem tamu tidak dimulai ulang.</string>
+    <string name="settings_bootstrap_uninstall_failed">Tidak dapat menghapus bootstrap.\n\n%1$s</string>
+    <string name="settings_bootstrap_legacy_title">Hapus lingkungan /var/jb lama</string>
+    <string name="settings_bootstrap_legacy_detail">Ditemukan bootstrap iDroid lama di /var/jb. Hapus dulu sebelum menginstal yang baru.</string>
+    <string name="settings_bootstrap_legacy_confirm">Hapus permanen bootstrap /var/jb lama beserta semua paket di dalamnya?</string>
+    <string name="settings_bootstrap_legacy_delete">Hapus</string>
+    <string name="settings_bootstrap_legacy_deleting">Menghapus lingkungan /var/jb lama…</string>
+    <string name="settings_bootstrap_legacy_failed">Tidak dapat menghapus lingkungan /var/jb lama.</string>
     <string name="safemode_channel">Peringatan mode aman</string>
     <string name="safemode_title">Dimulai dalam mode aman</string>
     <string name="safemode_body_culprit">SpringBoard mengalami crash berulang kali saat tweak aktif, sehingga tweak dinonaktifkan sementara.\n\nTweak yang diduga menyebabkan masalah: %1$s\n\nBuka Irisin untuk menghapus tweak ini.</string>
     <string name="safemode_body_loaded">SpringBoard mengalami crash berulang kali saat tweak aktif, sehingga tweak dinonaktifkan sementara.\n\nTweak yang dimuat: %1$s\n\nBuka Irisin untuk menghapus tweak yang tidak kompatibel.</string>
     <string name="safemode_body_unknown">SpringBoard mengalami crash berulang kali saat tweak aktif, sehingga tweak dinonaktifkan sementara.\n\nBuka Irisin untuk menghapus tweak yang baru diinstal.</string>
     <string name="settings_privilege">Bridge akses khusus (Shizuku / Root)</string>
-    <string name="settings_privilege_help">Backend opsional untuk pemindaian Wi-Fi tanpa pembatasan dan kueri status Wi-Fi dengan akses khusus lewat Shizuku atau Direct Root. API SDK Android standar tetap dipakai jika opsi ini nonaktif atau tidak tersedia.</string>
+    <string name="settings_privilege_help">Backend opsional lewat Shizuku atau Direct Root untuk pemindaian Wi-Fi tanpa pembatasan dan cek status Wi-Fi dengan akses khusus. Jika nonaktif atau tidak tersedia, iDroid tetap memakai API Android standar. Di Mac, opsi ini juga memungkinkan iDroid meneruskan seluruh tombol keyboard fisik ke macOS saat iDroid aktif di layar.</string>
     <string name="settings_priv_mode_off">Nonaktif (SDK Android standar)</string>
     <string name="settings_priv_mode_auto">Otomatis (Shizuku atau Direct Root)</string>
     <string name="settings_priv_mode_shizuku">Hanya Shizuku</string>

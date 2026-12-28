@@ -34,6 +34,9 @@ struct Props {
   uint8_t element_width, element_height;
   Plane planes[4];
   uint64_t offset = 0;  // IOSurfaceOffset: byte offset of visible pixel (0, 0) for single-plane surfaces
+  // The matrix its Y'CbCr was made with, as hold() found it: a code of the CICP video standard
+  // (ITU-T H.273, table 4), 0 where the surface does not say.
+  uint8_t matrix = 0;
 };
 
 // Derives missing stride/size fields and checks that explicit strides and sizes hold every row's elements.
@@ -81,7 +84,8 @@ void unhold(uint32_t id);
 // as whole pages. False for a surface that lies in none, or is not that. The surface's CPU
 // locks go to the GPU's host from here on. On success call registration_done
 // when the exchange ends, including on failure.
-bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length);
+bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length,
+                   bool* may_defer = nullptr);
 // Complete the pin taken by pages_for_gpu. If a submitted call lost its
 // reply, the shared range must also outlive that GPU client.
 void registration_done(uint32_t id, uint64_t unconfirmed_client);

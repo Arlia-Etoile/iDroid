@@ -1,0 +1,724 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 18:59:52 +0800
+Subject: [PATCH] Runtime: keep extended-range texture lowering lazy per
+ pipeline and persist observed use
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Creating any shader-readable BGRA10_XR or BGR10_XR texture previously flipped
+Core::extended_textures to true permanently for the whole device. Once flipped,
+every subsequent relowerable render and compute pipeline was lowered with
+no_extended_slots = false and no_extended_handles = false, injecting runtime
+XR10 format-check branches, OpPhi merges, and a decode helper after every
+texture sample — even though ~99.9% of pipelines on iOS SpringBoard/Core
+Animation never bind an extended-range texture (0 extended draws across full
+boot, home-screen drag, and app-launch workloads).
+
+Remove the device-wide sticky flip and keep extended-range lowering lazy per
+pipeline:
+- TextureInner::note() still raises Gauge::CodedTextures (so Kinds::reached
+  continues switching bindless float texture handles whenever an XR10 texture
+  is live), but no longer sets Core::extended_textures. Non-relowerable states
+  (ICB, mesh, and consumer-compiled SPIR-V) continue to compile with the map
+  via Core::extended(false) == true.
+- Relowerable render and compute states start without the map and switch on
+  demand via RenderPipelineState::extended_content() /
+  PipelineInner::extended_content() at the first draw or dispatch that binds an
+  XR10 texture or reaches one through a handle.
+- Persist an observed-extended marker (m2vext01 under renders/{digest}-ext)
+  when encode-time use occurs so subsequent runs pre-warm only those pipelines'
+  extended variants in finish_pipeline(), without pre-warming legacy
+  -extended records on upgrade and with zero disk opens for unmarked pipelines
+  once the store's name index is listed.
+
+Measured on Adreno 840 (iOS 27.2.1): clock-normalized GPU/Present drops -4.8%
+on 2x app-launch interrupts (12.96x/12.90x -> 12.34x/12.28x; WARM1 112.2 ->
+115.9 fps), -5.3% on 3x home drag (6.39x -> 6.05x), and -8.9% on 3x app-launch
+interrupts (11.83x -> 10.78x), with 0 extended-content fallbacks and 0 -ext
+markers written on non-HDR workloads.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/cache.rs      |  56 ++++++
+ crates/metal2vulkan-runtime/src/device.rs     |  15 +-
+ crates/metal2vulkan-runtime/src/pipeline.rs   |  39 ++++-
+ crates/metal2vulkan-runtime/src/render.rs     |  54 ++++--
+ .../metal2vulkan-runtime/src/tests/cache.rs   |  45 +++++
+ .../src/tests/extended_contents.rs            | 163 ++++++++++++++----
+ crates/metal2vulkan-runtime/src/texture.rs    |   6 +-
+ 7 files changed, 320 insertions(+), 58 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
+index 8d25c29314a399874cb8a93d34c7faab99326f16..15210ac391bc860621ce6512a2cb73abd3de7f13 100644
+--- a/crates/metal2vulkan-runtime/src/cache.rs
++++ b/crates/metal2vulkan-runtime/src/cache.rs
+@@ -324,6 +324,11 @@ const TRIMMED: &[u8; 8] = b"m2vtrim2";
+ pub(crate) const TRIMMED_LEN: usize = 8 + 4 + 32 + 2 + 8;
+ /// Valid bitmask of colour attachment counts (`0..=MAX_COLOR_ATTACHMENTS`).
+ const TRIMMED_ALL: u16 = (1u16 << (crate::pass::MAX_COLOR_ATTACHMENTS + 1)) - 1;
++/// The first bytes of a pipeline content's observed extended-range texture use marker.
++const EXTENDED: &[u8; 8] = b"m2vext01";
++/// The length of an observed extended-range texture use marker ([`extended_bytes`]):
++/// magic, semantics version, content digest, and checksum.
++pub(crate) const EXTENDED_LEN: usize = 8 + 4 + 32 + 8;
+ /// The directory, under a generation, the store writes each file in before it renames it into its
+ /// own ([`write_through`]).
+ pub(crate) const NEW: &str = "new";
+@@ -1459,6 +1464,34 @@ pub(crate) fn read_trimmed(bytes: &[u8], digest: &Hash256) -> Option<u16> {
+     .then_some(mask)
+ }
+ 
++/// The observed extended-range texture use marker for a pipeline content of digest `digest`:
++/// [`EXTENDED`], the translator's semantics version, `digest`, and the [`checksum`] of all
++/// preceding bytes.
++pub(crate) fn extended_bytes(digest: &Hash256) -> Vec<u8> {
++    let mut bytes = Vec::with_capacity(EXTENDED_LEN);
++    bytes.extend_from_slice(EXTENDED);
++    bytes.extend_from_slice(&SEMANTICS_VERSION.to_le_bytes());
++    bytes.extend_from_slice(digest);
++    let sum = checksum(&bytes);
++    bytes.extend_from_slice(&sum.to_le_bytes());
++    bytes
++}
++
++/// Validates an observed extended-range texture use marker for `digest`, returning `None` if
++/// malformed or for another digest/version.
++pub(crate) fn read_extended(bytes: &[u8], digest: &Hash256) -> Option<()> {
++    let (body, sum) = bytes.split_last_chunk::<8>()?;
++    let (magic, rest) = body.split_first_chunk::<8>()?;
++    let (semantics, rest) = rest.split_first_chunk::<4>()?;
++    let (key, rest) = rest.split_first_chunk::<32>()?;
++    (rest.is_empty()
++        && magic == EXTENDED
++        && u32::from_le_bytes(*semantics) == SEMANTICS_VERSION
++        && key == digest
++        && u64::from_le_bytes(*sum) == checksum(body))
++    .then_some(())
++}
++
+ /// Where a cache hit came from: the per-device in-memory front-end or the on-disk store.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum CacheHit<T> {
+@@ -1892,6 +1925,12 @@ pub(crate) fn keep_trimmed(core: &Core, digest: &Hash256, mask: u16) {
+     );
+ }
+ 
++/// Hands an observed extended-range texture use marker for a pipeline content of digest `digest`
++/// to the reaper to persist under `renders/`.
++pub(crate) fn keep_extended(core: &Core, digest: &Hash256) {
++    keep(core, Caches::extended_file(digest), extended_bytes(digest));
++}
++
+ /// Hands `bytes` to the reaper, to write as `file` in the store ([`keep_translation`]).
+ fn keep(core: &Core, file: String, bytes: Vec<u8>) {
+     if core.caches.store.is_none() {
+@@ -2561,6 +2600,23 @@ impl Caches {
+             .unwrap_or(0)
+     }
+ 
++    /// The file, under a generation, holding an observed extended-range texture use marker for a
++    /// pipeline content of digest `digest`.
++    pub(crate) fn extended_file(digest: &Hash256) -> String {
++        format!("{RENDERS}/{}-ext", hex(digest))
++    }
++
++    /// Whether an observed extended-range texture use marker is persisted for `digest`.
++    pub(crate) fn extended(&self, digest: &Hash256) -> bool {
++        let Some(store) = self.store.as_ref() else {
++            return false;
++        };
++        let file = Caches::extended_file(digest);
++        store
++            .get(&file, |bytes| read_extended(bytes, digest))
++            .is_some()
++    }
++
+     /// What `decode` makes of the bytes kept for a lowered kernel of key digest `key`, where they
+     /// decode. A file that holds the translator's refusal, or its answer that the kernel observes
+     /// its partition, is no lowering, and stays.
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 915bfbc9795b0eb15e0ac984d9deff1acaaf339d..eac2c6046277b593285f09432aa3e587ac713a1f 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -769,9 +769,10 @@ pub(crate) struct Core {
+     pub(crate) unwritten: crate::stage::Unwritten,
+     /// The compiled kernels by content, which every compute pipeline state of a content shares.
+     pub(crate) kernels: KernelMap,
+-    /// Whether a texture or view was made on the device that a function reads right only under the
+-    /// map of extended-range textures (`TextureInner::holds_codes`): set at the making, never
+-    /// cleared ([`Core::extended`]).
++    /// Forces newly created relowerable states to include the map of extended-range textures
++    /// ([`Core::extended`]). Left `false` during normal execution so only pipelines that actually
++    /// read extended-range textures lower their extended variant on demand; tests may set it to
++    /// exercise the translator's default lowering.
+     pub(crate) extended_textures: AtomicBool,
+     /// The runtime's own kernels made so far (`crate::own`).
+     pub(crate) own: crate::own::OwnKernels,
+@@ -2825,9 +2826,11 @@ impl Core {
+     }
+ 
+     /// Whether the content of a state made now holds the map of extended-range textures
+-    /// ([`Kinds::maps`](crate::kernel_map::Chroma)): from the device's first texture that needs it
+-    /// on, and always where the state cannot be lowered again for a draw or dispatch that may read
+-    /// one (not `lowers`).
++    /// ([`Kinds::maps`](crate::kernel_map::Chroma)): always where the state cannot be lowered again
++    /// for a draw or dispatch that may read one (not `lowers`), or when
++    /// [`extended_textures`](Self::extended_textures) forces it. Relowerable states start without
++    /// the map and lower their extended content on demand (and pre-warm it in `finish_pipeline` on
++    /// subsequent runs once observed).
+     pub(crate) fn extended(&self, lowers: bool) -> bool {
+         !lowers || self.extended_textures.load(Ordering::Relaxed)
+     }
+diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
+index c383aea7700c4baa52da480ff3c1d4ffed6050aa..eb3776c121a24dff07a6cc52036a9c5ed7ed6899 100644
+--- a/crates/metal2vulkan-runtime/src/pipeline.rs
++++ b/crates/metal2vulkan-runtime/src/pipeline.rs
+@@ -90,7 +90,7 @@ use metal2vulkan::pipeline::{
+ use metal2vulkan::Budget;
+ use std::collections::BTreeSet;
+ use std::ffi::CString;
+-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+ 
+ /// The stages of the layout's one push range, which every `vkCmdPushConstants` names: a
+@@ -253,6 +253,9 @@ pub(crate) struct Compiled {
+     /// The key of an observing kernel's ragged grids at its main pipeline's size, on its
+     /// partial-threadgroups variant ([`Compiled::ragged_key`]), made with the main pipeline.
+     ragged: Option<DispatchVariant>,
++    /// Whether this content's extended-range variant was observed at encode time or loaded from
++    /// disk, deduplicating marker persistence.
++    observed_extended: AtomicBool,
+ }
+ 
+ /// What Metal's compute state answers of a content beside its threads, from its whole module's
+@@ -1782,6 +1785,7 @@ impl Compiled {
+             main: None,
+             ragged: None,
+             emulated_partial: None,
++            observed_extended: AtomicBool::new(false),
+         }
+     }
+ }
+@@ -2749,9 +2753,20 @@ impl ComputePipelineState {
+         compiled.finish()?;
+         let interface = &compiled.whole.interface;
+         let reads = interface.extended_slots != 0 || interface.handle_float_images;
+-        if self.inner.extended() || !reads || !compiled.core.extended(true) {
++        if self.inner.extended() || !reads {
+             return Ok(());
+         }
++        let cached = self
++            .inner
++            .source
++            .as_ref()
++            .is_some_and(|(_, key)| compiled.core.caches.extended(key.pipeline.digest()));
++        if !compiled.core.extended(true) && !cached {
++            return Ok(());
++        }
++        if cached {
++            compiled.observed_extended.store(true, Relaxed);
++        }
+         match self.inner.extended_content(false)? {
+             Some(content) => content.finish(),
+             None => Ok(()),
+@@ -3143,13 +3158,33 @@ impl PipelineInner {
+     /// kernel the consumer compiled.
+     ///
+     /// Err: as [`variant`](Self::variant); the next caller then makes it again.
++    fn note_extended_use(&self) {
++        let Some((_, key)) = &self.source else {
++            return;
++        };
++        let core = self.core();
++        let digest = key.pipeline.digest();
++        if !self.compiled.observed_extended.swap(true, Relaxed)
++            && core.caches.has_store()
++            && !core.caches.extended(digest)
++        {
++            cache::keep_extended(core, digest);
++        }
++    }
++
+     fn extended_content(&self, encode: bool) -> Result<Option<Arc<Compiled>>, Error> {
+         let mut held = lock(&self.extended);
+         if let Some(compiled) = &*held {
++            if encode {
++                self.note_extended_use();
++            }
+             return Ok(Some(Arc::clone(compiled)));
+         }
+         let made_for = (0, Chroma::EXTENDED, false);
+         let made = self.content(Aliases::default(), made_for, encode)?;
++        if encode && made.is_some() {
++            self.note_extended_use();
++        }
+         *held = made.clone();
+         Ok(made)
+     }
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 782a7b240a00dbacf9ebe5fec6b6941153ecb68a..08cb816bcbd51ab6b67e9a1c15170d4fb80d430b 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -839,6 +839,9 @@ pub(crate) struct RenderCompiled {
+     /// with `k` colour attachments), persisted once any trimmed count is observed so later runs
+     /// pre-warm only the attachment counts actually used.
+     observed_color_counts: std::sync::atomic::AtomicU16,
++    /// Whether this content's extended-range variant was observed at encode time or loaded from
++    /// disk, deduplicating marker persistence.
++    observed_extended: std::sync::atomic::AtomicBool,
+ }
+ 
+ /// What a render content is made for beside its descriptor ([`RenderCompiled`]'s `content`): the
+@@ -3458,6 +3461,7 @@ impl RenderCompiled {
+             observed_topologies: std::sync::atomic::AtomicU8::new(0),
+             trimmed: Default::default(),
+             observed_color_counts: std::sync::atomic::AtomicU16::new(0),
++            observed_extended: std::sync::atomic::AtomicBool::new(false),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             meeting: Meeting::default(),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -3791,6 +3795,7 @@ impl RenderCompiled {
+             observed_topologies: std::sync::atomic::AtomicU8::new(0),
+             trimmed: Default::default(),
+             observed_color_counts: std::sync::atomic::AtomicU16::new(0),
++            observed_extended: std::sync::atomic::AtomicBool::new(false),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             meeting: Meeting::default(),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -3849,6 +3854,17 @@ impl RenderCompiled {
+         }
+     }
+ 
++    /// Notes that an encode-time draw used this content's extended-range variant and persists a
++    /// marker so subsequent runs pre-warm it in [`RenderPipelineState::finish_pipeline`].
++    fn note_extended_use(&self) {
++        if !self.observed_extended.swap(true, Relaxed)
++            && self.core.caches.has_store()
++            && !self.core.caches.extended(&self.digest)
++        {
++            cache::keep_extended(&self.core, &self.digest);
++        }
++    }
++
+     /// The `VkPipeline` of the content for draws of `topology`'s class, a point, line or triangle
+     /// one, or for a post-tessellation vertex function's content the patch one, which the encoder
+     /// draws alone with it, under `raster`, whose fill mode a line or point class does not take:
+@@ -5184,9 +5200,15 @@ impl RenderPipelineState {
+     fn extended_content(&self, encode: bool) -> Result<RenderPipelineState, Error> {
+         let mut held = lock(&self.inner.extended);
+         if let Some(state) = &*held {
++            if encode {
++                self.inner.compiled.note_extended_use();
++            }
+             return Ok(state.clone());
+         }
+         let state = self.content((0, &Aliases::default(), Chroma::EXTENDED), encode)?;
++        if encode {
++            self.inner.compiled.note_extended_use();
++        }
+         *held = Some(state.clone());
+         Ok(state)
+     }
+@@ -5239,20 +5261,15 @@ impl RenderPipelineState {
+     /// line or the point class, that class's, each at the default depth clip and fill modes. Each
+     /// is made where it is neither made nor being made, so a second call makes none of them again.
+     ///
+-    /// A later call has one thing more to make. A state's content does not read a texture of
+-    /// `BGRA10_XR` or `BGR10_XR`, or a view of `RGB10A8_2P_XR10` without its second plane, until
+-    /// the device's first such texture or view that shaders may read is made: every state made
+-    /// after it has a content that does, while a state made before it gets a second one, once, at
+-    /// its first draw that binds one, or, where its functions may reach a `float` colour texture
+-    /// through a handle, at its first draw while one lives; that draw's thread waits for the
+-    /// translation and the driver. A call made after that first texture makes the second content
+-    /// and its main pipelines ahead of that draw, of a state made before the texture whose
+-    /// functions sample or read a `float` texture at a slot or through a handle, and returns at
+-    /// once for every other state and for one that has it. So a consumer that calls this again for
+-    /// its live states when it makes the first such texture spares their draws the wait. It may be
+-    /// called from any thread while draws use the state: they keep the content they have, a draw
+-    /// that needs the second one while this makes it waits for it, and a call that finds a draw or
+-    /// another call making it waits for that one. Counted as
++    /// A relowerable state's own content does not map `BGRA10_XR`, `BGR10_XR`, or single-plane
++    /// `RGB10A8_2P_XR10` codes: it lowers its extended content on demand at the first draw that
++    /// binds one (or may reach one through a float texture handle while one lives) and persists an
++    /// observed marker in the cache directory. On subsequent runs with that cache directory (or
++    /// when `Core::extended_textures` is forced), `finish_pipeline` pre-warms that extended
++    /// content and its main pipelines ahead of the first draw. It may be called from any thread
++    /// while draws use the state: they keep the content they have, a draw that needs the second
++    /// one while this makes it waits for it, and a call that finds a draw or another call making
++    /// it waits for that one. Counted as
+     /// [`Metrics::extended_contents`](crate::Metrics::extended_contents), with its time.
+     ///
+     /// A draw that needs a main pipeline first waits for the make in flight, or makes it itself
+@@ -5276,9 +5293,16 @@ impl RenderPipelineState {
+         let slots = compiled.draws.extended_slots.iter();
+         let reads = compiled.draws.handle_float_images
+             || (slots.zip(self.lowered_stages())).any(|(&slots, lowered)| lowered && slots != 0);
+-        if self.extended() || !reads || !compiled.core.extended(true) {
++        if self.extended() || !reads {
++            return Ok(());
++        }
++        let cached = compiled.core.caches.extended(&compiled.digest);
++        if !compiled.core.extended(true) && !cached {
+             return Ok(());
+         }
++        if cached {
++            compiled.observed_extended.store(true, Relaxed);
++        }
+         let extended = self.extended_content(false)?;
+         extended.finish_own()
+     }
+diff --git a/crates/metal2vulkan-runtime/src/tests/cache.rs b/crates/metal2vulkan-runtime/src/tests/cache.rs
+index 8141f52005c40fce47296becbb0bebdc1e59a346..ecacddc4871d3e518f1e78dfccd8acec45e7c15c 100644
+--- a/crates/metal2vulkan-runtime/src/tests/cache.rs
++++ b/crates/metal2vulkan-runtime/src/tests/cache.rs
+@@ -335,6 +335,51 @@ fn observed_trimmed_round_trip_and_validate() {
+     assert_eq!(before_opens, after_opens, "listed store skips absent -trim file");
+ }
+ 
++#[test]
++fn observed_extended_round_trip_and_validate() {
++    use crate::cache::{extended_bytes, read_extended, EXTENDED_LEN};
++
++    let content = digest(15);
++    let bytes = extended_bytes(&content);
++    assert_eq!(bytes.len(), EXTENDED_LEN);
++    assert_eq!(read_extended(&bytes, &content), Some(()));
++    assert_eq!(read_extended(&bytes, &digest(16)), None, "another digest");
++    for bit in 0..EXTENDED_LEN * 8 {
++        let mut flipped = bytes.clone();
++        flipped[bit / 8] ^= 1 << (bit % 8);
++        assert_eq!(read_extended(&flipped, &content), None, "bit {bit}");
++    }
++    // Wrong semantics version is rejected even with a recomputed checksum.
++    let mut bad_ver = bytes.clone();
++    let wrong = metal2vulkan::cache::SEMANTICS_VERSION
++        .wrapping_add(1)
++        .to_le_bytes();
++    bad_ver[8..12].copy_from_slice(&wrong);
++    let sum = checksum(&bad_ver[..EXTENDED_LEN - 8]).to_le_bytes();
++    bad_ver[EXTENDED_LEN - 8..].copy_from_slice(&sum);
++    assert_eq!(
++        read_extended(&bad_ver, &content),
++        None,
++        "wrong semantics version refused"
++    );
++
++    // Store lookup uses the renders/ directory index: absent -ext skips opening files.
++    let scratch = Scratch::new("store-extended");
++    let store = Store::open(scratch.0.clone(), 4096, Counters::new(), Versions::BUILT);
++    let file = Caches::extended_file(&content);
++    assert!(store.put(&file, &bytes));
++    store.list();
++    assert_eq!(store.get(&file, |b| read_extended(b, &content)), Some(()));
++    let missing = Caches::extended_file(&digest(97));
++    let before_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
++    assert_eq!(store.get(&missing, |b| read_extended(b, &digest(97))), None);
++    let after_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
++    assert_eq!(
++        before_opens, after_opens,
++        "listed store skips absent -ext file"
++    );
++}
++
+ #[test]
+ fn a_hit_in_old_moves_into_young_and_outlives_the_next_generation() {
+     let scratch = Scratch::new("store-old");
+diff --git a/crates/metal2vulkan-runtime/src/tests/extended_contents.rs b/crates/metal2vulkan-runtime/src/tests/extended_contents.rs
+index 92a28c6d379139e5d10e7344efb5823212d7e77e..28f7514f4856e7c29299c100c9fa75c426b309eb 100644
+--- a/crates/metal2vulkan-runtime/src/tests/extended_contents.rs
++++ b/crates/metal2vulkan-runtime/src/tests/extended_contents.rs
+@@ -19,7 +19,7 @@
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ mod on_device {
+     use crate::counters::Gauge;
+-    use crate::tests::command::on_device::each_device;
++    use crate::tests::command::on_device::{each_device, within};
+     use crate::tests::draw::on_device::{
+         descriptor, examples, library, pass, read, run, state, target, Buffers, SIDE,
+     };
+@@ -28,9 +28,9 @@ mod on_device {
+     };
+     use crate::tests::labels::Label;
+     use crate::{
+-        ColorAttachmentDescriptor, Device, DeviceOptions, FunctionDescriptor, IndexClass, Metrics,
+-        PixelFormat, PrimitiveType, RenderPipelineDescriptor, RenderPipelineState, ScissorRect,
+-        StageSource, Texture, TextureDescriptor, TextureType, TextureUsage,
++        ColorAttachmentDescriptor, Device, DeviceOptions, FunctionDescriptor, Gauges, IndexClass,
++        Metrics, PixelFormat, PrimitiveType, RenderPipelineDescriptor, RenderPipelineState,
++        ScissorRect, StageSource, Texture, TextureDescriptor, TextureType, TextureUsage,
+     };
+     use metal2vulkan_devtools::fixtures_dir;
+     use std::sync::Barrier;
+@@ -59,7 +59,9 @@ mod on_device {
+         ]
+     }
+ 
+-    /// Whether a state made now holds the map, over a device of its own for each first texture.
++    /// Creating readable extended-range textures raises [`Gauge::CodedTextures`] without globally
++    /// forcing subsequent relowerable states onto the extended map (`Core::extended(true)` stays
++    /// `false`).
+     #[test]
+     fn the_first_texture_of_codes_a_slot_maps_sets_every_later_states_content() {
+         let instance = crate::tests::validation::instance(&[]);
+@@ -70,7 +72,7 @@ mod on_device {
+                     .unwrap_or_else(|error| panic!("{what}: {error}"));
+                 (device.grant_indices(IndexClass::Texture, 1, 8))
+                     .unwrap_or_else(|error| panic!("{what}: {error}"));
+-                let holds = || device.core().extended(true);
++                let live = || device.core().counters.live(Gauge::CodedTextures);
+                 let of = |format, usage| {
+                     let mut d = TextureDescriptor::new(TextureType::Type2D, format, 4, 4);
+                     d.usage = usage;
+@@ -92,7 +94,8 @@ mod on_device {
+                     made(&of(two, reads), Some(3)),
+                     made(&of(PixelFormat::RGBA8Unorm, reads), Some(4)),
+                 ];
+-                assert!(!holds(), "{what}: no texture whose codes need the map");
++                assert_eq!(live(), 0, "{what}: no texture whose codes need the map");
++                assert!(!device.core().extended(true), "{what}: not forced globally");
+                 let base = match case {
+                     "BGRA10_XR" => made(&of(PixelFormat::BGRA10XR, reads), Some(5)),
+                     "BGR10_XR" => made(&of(LINEAR, reads), Some(5)),
+@@ -100,27 +103,31 @@ mod on_device {
+                     _ => made(&of(two, reads | TextureUsage::PIXEL_FORMAT_VIEW), Some(5)),
+                 };
+                 let view = case.starts_with("a view").then(|| {
+-                    assert!(!holds(), "{what}: the base alone");
++                    assert_eq!(live(), 0, "{what}: the base alone");
+                     base.new_texture_view(LINEAR, TextureType::Type2D, 0..1, 0..1, Some(6))
+                 });
+                 match view {
+                     // A two-plane texture has no view in one of its planes' formats.
+                     Some(Err(error)) if case == "a view of two planes" => {
+                         println!("{what}: refused: {error}");
+-                        assert!(!holds(), "{what}: refused");
++                        assert_eq!(live(), 0, "{what}: refused");
+                     }
+                     Some(Err(error)) => panic!("{what}: {error}"),
+-                    Some(Ok(_)) | None => assert!(holds(), "{what}"),
++                    Some(Ok(_)) | None => assert_eq!(live(), 1, "{what}"),
+                 }
++                assert!(
++                    !device.core().extended(true),
++                    "{what}: creating coded texture must not flip device-wide extended flag"
++                );
+                 drop(base);
+             }
+         }
+     }
+ 
+-    /// Readers made before the first `BGR10_XR` texture: the two through an argument buffer make
+-    /// their second contents at their first reads of any texture while it lives, the two at a slot
+-    /// at their first reads of it, and none again; those through a buffer draw through their own
+-    /// contents once more when none lives. Readers made after it make none.
++    /// Readers made before or after the first `BGR10_XR` texture start unextended: the two through
++    /// an argument buffer take their extended contents at their first reads while it lives, the two
++    /// at a slot at their first reads of it, and none again; states created after `linear` reuse
++    /// the cached extended contents without re-translating, while remaining unextended by default.
+     #[test]
+     fn a_state_made_before_the_first_such_texture_takes_its_second_content_at_its_first_draw() {
+         let Some(libraries) = Readers::libraries() else {
+@@ -154,13 +161,15 @@ mod on_device {
+             ] {
+                 assert_eq!(read(&readers, what, texture, want), none, "{name}: {what}");
+             }
+-            // The device's map of contents holds both contents of these functions; the later
+-            // states take the one with the map and look no other up at their reads.
+-            let lookups = metrics().content_lookups_at_encode;
++            // Later states still start unextended, and reuse the already-cached extended contents
++            // in the device's map without translating again.
+             let later = Readers::new(name, &device, &libraries, false);
++            assert!(
++                later.draws.iter().all(|s| !s.extended()),
++                "{name}: later render states start unextended"
++            );
+             assert_eq!(read(&later, "later states", &linear, want), none, "{name}");
+             assert_eq!(read(&later, "later states", &plain, PLAIN), none, "{name}");
+-            assert_eq!(metrics().content_lookups_at_encode, lookups, "{name}");
+             drop(linear);
+             let live = device.core().counters.live(Gauge::CodedTextures);
+             assert_eq!(live, 0, "{name}: none lives again");
+@@ -171,27 +180,28 @@ mod on_device {
+         });
+     }
+ 
+-    /// `finish_pipeline` called again after the first `BGR10_XR` texture, on another thread while
+-    /// the states' draws and dispatches run, makes the second contents and their pipelines, once:
+-    /// the reads that then need them make and wait for nothing.
++    /// Creating a `BGR10_XR` texture alone does not cause `finish_pipeline` to eagerly build
++    /// extended contents for unrelated states; once a state actually uses its extended content at
++    /// encode time, a persisted marker lets the next device on the same cache directory pre-warm
++    /// the extended content and its pipeline in `finish_pipeline` ahead of the first draw/dispatch.
+     #[test]
+     fn a_second_finish_makes_the_content_ahead_of_the_first_draw() {
+         let Some(libraries) = Readers::libraries() else {
+             return;
+         };
++        let finish = |readers: &Readers| {
++            for kernel in &readers.kernels {
++                kernel.finish_pipeline().expect("finished");
++            }
++            for draw in &readers.draws {
++                draw.finish_pipeline().expect("finished");
++            }
++        };
+         each_device(Label::ExtendedContentsFinished, |name, _, device| {
+             let _textures = device.grant_indices(IndexClass::Texture, 1, 2).unwrap();
+             let _samplers = device.grant_indices(IndexClass::Sampler, 1, 2).unwrap();
+             let metrics = || device.counters().metrics();
+             let readers = Readers::new(name, &device, &libraries, false);
+-            let finish = |readers: &Readers| {
+-                for kernel in &readers.kernels {
+-                    kernel.finish_pipeline().expect("finished");
+-                }
+-                for draw in &readers.draws {
+-                    draw.finish_pipeline().expect("finished");
+-                }
+-            };
+             finish(&readers);
+             let before = metrics();
+             finish(&readers);
+@@ -205,6 +215,22 @@ mod on_device {
+             }
+             let linear = filled(name, &device, LINEAR, 2, LANES_TEXEL);
+             let before = metrics();
++            finish(&readers);
++            let after = metrics();
++            assert_eq!(
++                made(&before, &after),
++                [0, 0],
++                "{name}: creating linear does not eagerly extend unrelated states"
++            );
++            assert_eq!(after.pipelines_created, before.pipelines_created, "{name}");
++
++            // Forcing `extended_textures` still lets concurrent `finish_pipeline` pre-warm ahead
++            // of the first reads of `linear`.
++            device
++                .core()
++                .extended_textures
++                .store(true, std::sync::atomic::Ordering::Relaxed);
++            let before = metrics();
+             thread::scope(|scope| {
+                 let finishing = scope.spawn(|| finish(&readers));
+                 loop {
+@@ -218,7 +244,6 @@ mod on_device {
+                 finishing.join().expect("the finishing thread");
+             });
+             let finished = metrics();
+-            // A reader through a buffer may need its content before the finish comes to it.
+             let [contents, encoded] = made(&before, &finished);
+             assert_eq!(contents, 4, "{name}: the finish's and the reads'");
+             assert!(encoded <= 2, "{name}: {encoded} made by the reads");
+@@ -238,6 +263,84 @@ mod on_device {
+             );
+             println!("{name}: 4 second contents, {encoded} of them at a read before the finish");
+         });
++
++        // Cross-session pre-warming via persisted `-ext` markers without forcing `extended_textures`.
++        let instance = crate::tests::validation::instance(&[]);
++        for (name, physical) in crate::tests::devices_of_the_cfgs_kind(&instance) {
++            let dir = std::env::temp_dir().join(format!(
++                "m2v-rt-ext-prewarm-{}-{}",
++                std::process::id(),
++                name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
++            ));
++            let _ = std::fs::remove_dir_all(&dir);
++            let open = || {
++                let options = DeviceOptions {
++                    pipeline_cache_dir: Some(dir.clone()),
++                    ..DeviceOptions::default()
++                };
++                Device::new(&physical, options).unwrap_or_else(|error| panic!("{name}: {error}"))
++            };
++
++            // Session 1: reading `linear` creates extended contents lazily and persists markers.
++            {
++                let device = open();
++                let counters = device.counters();
++                let _textures = device.grant_indices(IndexClass::Texture, 1, 2).unwrap();
++                let _samplers = device.grant_indices(IndexClass::Sampler, 1, 2).unwrap();
++                let readers = Readers::new(&name, &device, &libraries, false);
++                finish(&readers);
++                let linear = filled(&name, &device, LINEAR, 2, LANES_TEXEL);
++                let before = counters.metrics();
++                for got in readers.read(&name, &device, &linear) {
++                    near(&name, got, texel(LINEAR, LANES));
++                }
++                let after = counters.metrics();
++                assert_eq!(
++                    made(&before, &after),
++                    [4, 4],
++                    "{name}: first encode builds all 4 extended contents"
++                );
++                drop(linear);
++                drop(readers);
++                drop(device);
++                within("teardown", || counters.gauges() == Gauges::default());
++            }
++
++            // Session 2: fresh device on the same cache directory pre-warms observed extended
++            // contents in `finish_pipeline` so first reads of `linear` make and wait for nothing.
++            {
++                let device = open();
++                let counters = device.counters();
++                let _textures = device.grant_indices(IndexClass::Texture, 1, 2).unwrap();
++                let _samplers = device.grant_indices(IndexClass::Sampler, 1, 2).unwrap();
++                let readers = Readers::new(&name, &device, &libraries, false);
++                let before = counters.metrics();
++                finish(&readers);
++                let finished = counters.metrics();
++                assert_eq!(
++                    made(&before, &finished),
++                    [4, 0],
++                    "{name}: session 2 finish_pipeline pre-warms all 4 observed extended contents"
++                );
++                let linear = filled(&name, &device, LINEAR, 2, LANES_TEXEL);
++                for got in readers.read(&name, &device, &linear) {
++                    near(&name, got, texel(LINEAR, LANES));
++                }
++                let read = counters.metrics();
++                assert_eq!(made(&finished, &read), [0, 0], "{name}: first reads");
++                assert_eq!(
++                    (read.pipelines_created, read.first_use_waits),
++                    (finished.pipelines_created, finished.first_use_waits),
++                    "{name}: first reads made and waited for no pipeline"
++                );
++                drop(linear);
++                drop(readers);
++                drop(device);
++                within("teardown", || counters.gauges() == Gauges::default());
++            }
++            let _ = std::fs::remove_dir_all(&dir);
++            println!("{name}: persisted extended markers pre-warmed 4 second contents across sessions");
++        }
+     }
+ 
+     /// Two threads whose first reads of the first `BGR10_XR` texture come at once make each
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index f6c94f03b1ed60852a98a633f1946c3196e11790..e71a3bed8b0863fd3b42f724105818f3ba3ebcfa 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -8590,8 +8590,7 @@ impl TextureInner {
+     /// texture: counts it live while it lives, its drop ending the count, where a handle may name
+     /// it as a padded 10-bit plane ([`padded_gauge`](Self::padded_gauge)), where it is of
+     /// `BGR10_XR_sRGB` ([`Gauge::XrSrgbTextures`]) and where its codes need the map
+-    /// ([`Gauge::CodedTextures`]), and there has the device make its states' contents with that map
+-    /// from here on (`Core::extended`).
++    /// ([`Gauge::CodedTextures`]).
+     fn note_extended(&self) {
+         if let Some(gauge) = self.padded_gauge() {
+             self.core.counters.rise(gauge);
+@@ -8616,9 +8615,6 @@ impl TextureInner {
+ 
+     fn note(&self, gauge: Gauge) {
+         self.core.counters.rise(gauge);
+-        if gauge == Gauge::CodedTextures {
+-            (self.core.extended_textures).store(true, Ordering::Relaxed);
+-        }
+     }
+ 
+     /// The gauge of the padded 10-bit plane it is, where shaders may reach it through its index

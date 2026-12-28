@@ -135,6 +135,18 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 		}
 		fmt.Fprintf(os.Stderr, "fwprep: keeping damaged managed global preferences: %v\n", err)
 	}
+	// The privacy indicators (the camera's and the microphone's dots) are Core Animation's own
+	// layers. Where the chip has Medina (an iPhone Duo's T8160) they are the exclave's instead:
+	// SILManager looks them up in the ExclaveOS cryptex's assets and draws them through its
+	// display pipe, none of which is here, so SpringBoard's first commit throws "Invalid
+	// indicator name Camera". The firmware's own switch for it, CAEnableMedina in
+	// com.apple.coreanimation, keeps them Core Animation's; a chip without Medina has none to turn off.
+	if err := seedManagedCoreAnimationPrefs(root); err != nil {
+		if !errors.Is(err, errMalformedManagedCoreAnimationPrefs) {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "fwprep: keeping damaged managed Core Animation preferences: %v\n", err)
+	}
 	if err := stageSystemApps(root); err != nil {
 		if !errors.Is(err, errLaunchIndex) {
 			return err
@@ -158,7 +170,31 @@ const (
 	arkitPlaneMLKey    = "com.apple.arkit.planeEstimation.mlOnANEDevices"
 )
 
-var errMalformedManagedGlobalPrefs = errors.New("malformed managed global preferences")
+var (
+	errMalformedManagedGlobalPrefs        = errors.New("malformed managed global preferences")
+	errMalformedManagedCoreAnimationPrefs = errors.New("malformed managed Core Animation preferences")
+)
+
+// seedManagedCoreAnimationPrefs sets CAEnableMedina=false in
+// /private/var/Managed Preferences/mobile/com.apple.coreanimation.plist while keeping any
+// unrelated managed preferences and file metadata. Malformed or non-dictionary files are
+// left untouched and reported as errMalformedManagedCoreAnimationPrefs so scripted boots
+// can continue.
+func seedManagedCoreAnimationPrefs(root string) error {
+	path := filepath.Join(root, "private/var/Managed Preferences/mobile/com.apple.coreanimation.plist")
+	if raw, err := os.ReadFile(path); err == nil {
+		var doc any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("%w: %s: %v", errMalformedManagedCoreAnimationPrefs, path, err)
+		}
+		if _, ok := doc.(map[string]any); !ok {
+			return fmt.Errorf("%w: %s: not a dictionary", errMalformedManagedCoreAnimationPrefs, path)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return mergePlist(path, map[string]any{"CAEnableMedina": false})
+}
 
 // seedManagedGlobalPrefs writes the managed global preferences a root needs, keeping any
 // values already set in /private/var/Managed Preferences/mobile/.GlobalPreferences.plist:

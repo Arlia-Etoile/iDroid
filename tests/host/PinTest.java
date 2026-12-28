@@ -72,6 +72,31 @@ public final class PinTest {
         check(Pin.hasMongooseM5() == Pin.hasMongooseM5(), "the device scan is stable");
     }
 
+    private static void testWrapVarargs() {
+        String[] unpinned = Pin.wrap(false, "/path/libfwprep.so", "watch-timer");
+        check(java.util.Arrays.equals(new String[]{"/path/libfwprep.so", "watch-timer"}, unpinned),
+            "unpinned varargs command stays unchanged");
+        String[] pinned = Pin.wrap(true, "/path/libfwprep.so", "watch-timer");
+        check(java.util.Arrays.equals(
+                new String[]{"/system/bin/taskset", "3f", "/path/libfwprep.so", "watch-timer"}, pinned),
+            "pinned varargs command prepends taskset 3f");
+    }
+
+    private static void testWrapList() {
+        java.util.List<String> unpinned = new java.util.ArrayList<>(
+            java.util.Arrays.asList("/path/libfwprep.so", "watch-timer"));
+        java.util.List<String> same = Pin.wrap(false, unpinned);
+        check(same == unpinned
+                && java.util.Arrays.asList("/path/libfwprep.so", "watch-timer").equals(unpinned),
+            "unpinned list command stays unchanged");
+        java.util.List<String> pinned = new java.util.ArrayList<>(
+            java.util.Arrays.asList("/path/libfwprep.so", "watch-timer"));
+        java.util.List<String> out = Pin.wrap(true, pinned);
+        check(out == pinned
+                && java.util.Arrays.asList("/system/bin/taskset", "3f", "/path/libfwprep.so", "watch-timer").equals(pinned),
+            "pinned list command prepends taskset 3f in place");
+    }
+
     public static void main(String[] args) {
         testExynos990IsPinned();
         testOtherMongooseAreNotPinned();
@@ -79,6 +104,8 @@ public final class PinTest {
         testUnknownTextIsNotPinned();
         testFormattingVariants();
         testDeviceScanIsStable();
+        testWrapVarargs();
+        testWrapList();
         if (failures != 0) {
             System.err.println(failures + " PinTest failure(s)");
             System.exit(1);

@@ -47,12 +47,22 @@ The first records a request. The second requires a usable local IPv4
 address on the receiver's subnet. Connecting the network alone does
 not verify the video stream. Avoid sharing raw traces or network names.
 
-The guest-initiated channel and display were exercised on a Samsung
-Galaxy S25+ running Android 16 with a Xiaomi TV receiver. The reverse
-RFCOMM role was exercised on a Pixel 6 running Android 17 with DiPlay
-0.2.23 as the receiver, including Android's Wi-Fi prompt. The prompt
-can take longer to list the receiver's network than the receiver waits.
-Factory automotive receivers and wireless audio routing have not been
+Android's prompt can take ten seconds or more to list the receiver's
+network, longer than some receivers wait. If the receiver names its
+channel, Android scans that one first. If the prompt stays empty, close
+it and start a fresh request on the receiver.
+
+### Receivers tried
+
+| Receiver | Phone | What worked |
+| --- | --- | --- |
+| Factory head unit of a 2020 BMW X3 | Samsung Galaxy S25+, Android 16 | Credential-only Wi-Fi handoff, picture, wireless audio streaming, touch screen, rotary controller, steering-wheel buttons and navigation, with a drive of 196 seconds without an encoder error |
+| DiPlay 0.2.23 | Pixel 6, Android 17 | Reverse RFCOMM role, Android's Wi-Fi prompt, picture, touch and audio, only while DiPlay offers IPv4 |
+| Xiaomi TV | Samsung Galaxy S25+, Android 16 | Guest-initiated channel and display |
+
+The runs in the car used builds of the separate changes. The version with
+all of them has not been run in a car again. No other factory receiver
+has been tried, and phone calls and Siri through a receiver have not been
 verified.
 
 ## Build and plug-in loading

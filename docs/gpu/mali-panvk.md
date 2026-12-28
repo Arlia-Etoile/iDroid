@@ -15,7 +15,7 @@ the user chooses PanVK over a working vendor driver.
    chooses PanVK explicitly). As with other drivers, the driver and reduced mode that last
    took the device are remembered for the same package, system and driver mode. The driver runs with
    `PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1` and, at the small floor, `M2V_SMALL_FLOOR=1`
-   (512-thread compute workgroups and optional `shaderOutputLayer`;
+   (384-thread compute workgroups, a Mali-G76's, and optional `shaderOutputLayer`;
    `shaderOutputViewportIndex` is already optional in `metal2vulkan`'s floor). When PanVK
    precedes the system driver in the attempt order (explicit PanVK, or a remembered PanVK
    winner), its small-floor attempt runs before the system driver's small-floor and
@@ -52,6 +52,11 @@ the user chooses PanVK over a working vendor driver.
    via `AImage_deleteAsync` without publishing) before handing the buffer to the app,
    avoiding black frames on MediaTek SurfaceFlinger while keeping hardware AFBC enabled on
    internal offscreen render targets.
+   PanVK stays with the image reader where other drivers present the library's own buffers
+   (`DisplayOut::presents_ring`): there the wait would hold the window's render thread, which
+   nearly halved the Home Screen's frame rate on a Mali-G610. To test a newer PanVK with the
+   ring, put `--env` and `IDROID_PRESENT_RING=1` in `files/gpu-host.args`, a line each; `0`
+   gives any other driver the image reader.
 4. **Runtime tuning (`app/src/dev/idroid/panel/Gpu.java`):**
    - Keeps refresh rate at 60 Hz only when running under `M2V_SMALL_FLOOR=1` (e.g. 2-core
      Mali-G57); GPUs that pass the standard floor keep native high refresh rates (e.g. 120 Hz).

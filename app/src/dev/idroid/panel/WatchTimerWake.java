@@ -53,11 +53,19 @@ final class WatchTimerWake {
         worker.shutdownNow();
     }
 
+    static String[] command(File tool) {
+        return Pin.wrap(tool.getPath(), "watch-timer");  // S20: off the M5 cores (#1961)
+    }
+
+    static String[] command(File tool, boolean pin) {
+        return Pin.wrap(pin, tool.getPath(), "watch-timer");
+    }
+
     private void check(File tool, File file) {
         if (!file.isFile() || file.length() > 1024 * 1024) return;
         Process process = null;
         try {
-            process = new ProcessBuilder(tool.getPath(), "watch-timer").redirectInput(file).start();
+            process = new ProcessBuilder(command(tool)).redirectInput(file).start();
             if (!process.waitFor(2, TimeUnit.SECONDS) || process.exitValue() != 0) return;
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
                 String value = reader.readLine();

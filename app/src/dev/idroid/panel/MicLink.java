@@ -46,12 +46,15 @@ final class MicLink {
             return;
         }
         a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on).apply();
+        if (Device.current(a) == Device.PHONE) {
+            prepare(a, a.getFilesDir());
+        }
     }
 
     MicLink(MainActivity panel) { this.panel = panel; }
 
-    // 只有冷启动能增加输入设备。重连时只检查现有通道，不给运行中的系统补建。
-    static void prepare(Context c, File home) {
+    // Create or remove the host FIFOs for both cold boot and live hot-plug/hot-unplug.
+    static synchronized void prepare(Context c, File home) {
         if (!enabled(c)) {
             removePipes(home);
             return;
@@ -70,7 +73,11 @@ final class MicLink {
         if (!prepared(home)) removePipes(home);
     }
 
-    private static void removePipes(File home) {
+    private static synchronized void removePipesIfDisabled(Context c) {
+        if (!enabled(c)) removePipes(c.getFilesDir());
+    }
+
+    private static synchronized void removePipes(File home) {
         for (String name : new String[]{PCM, DEMAND}) {
             String path = new File(home, name).getPath();
             try {
@@ -96,11 +103,14 @@ final class MicLink {
         }
     }
 
-    static boolean available(Context c) {
+    static synchronized boolean available(Context c) {
         if (Device.current(c) != Device.PHONE) return false;
         if (!enabled(c)) {
             removePipes(c.getFilesDir());
             return false;
+        }
+        if (!prepared(c.getFilesDir())) {
+            prepare(c, c.getFilesDir());
         }
         return prepared(c.getFilesDir());
     }
@@ -300,6 +310,7 @@ final class MicLink {
             close(demand);
             if (echo != null) echo.release();
             if (recorder != null) recorder.release();
+            removePipesIfDisabled(panel);
         }
     }
 }

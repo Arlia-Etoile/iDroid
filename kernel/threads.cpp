@@ -146,13 +146,16 @@ struct Start {
   uint64_t port_key = 0;
   uint32_t kevent_flags = 0;  // workqueue start: registers are built on the new thread
   Worker* worker = nullptr;
-  uint32_t sigmask = 0;               // creator's Darwin signal mask (0 for workqueue threads)
+  uint32_t sigmask = 0;               // creator's Darwin signal mask (not for workqueue threads)
   uint32_t initial_policy_state = 0;  // packed qos_nice state (PTHREAD_START_{SETSCHED,QOSCLASS})
   sem_t* ready = nullptr;     // only bsdthread_create waits for a live thread port
   bool suspended = false;     // PTHREAD_START_SUSPENDED: held until thread_resume
   bool whole_state = false;   // thread_create_running: starts at state, not regs
   GuestState state{};
 };
+// Signals workqueue threads may leave open from one request to the next (bsdthread_ctl). Kept by a
+// forked child and across exec, as XNU's p_workq_allow_sigmask.
+std::atomic<uint32_t> g_worker_open_signals{0};
 void park_until_request(Worker* w);
 GuestRegs wq_idle_regs(const Worker* w);
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r);
@@ -200,7 +203,7 @@ void* host_thread_main(void* arg) {
   delete static_cast<Start*>(arg);
   ThreadHost* th = thread_prepare();
   if (s.worker) --g_starting_workers;
-  guest_signals_set_mask(th, s.sigmask);
+  guest_signals_set_mask(th, s.worker ? kWorkerSigmask : s.sigmask);
   th->pthread_made = !s.whole_state;
   // Reset any creator-inherited niceness (-4/-5/-6/+6) before publishing the thread port so a
   // concurrent task_threads + thread_policy_set cannot be overwritten by startup init; a
@@ -223,6 +226,16 @@ void* host_thread_main(void* arg) {
     fill_startup_regs(th, s.regs);
   }
   thread_startup_enter(th);
+  // pthread_create_suspended_np: the creator sets the thread up and thread_resume's it. The
+  // count is up before anyone can find the thread by its port, so whoever does finds it suspended,
+  // and no thread_resume runs beside this. A thread the live table has no room for cannot be found,
+  // so it could never be resumed: it starts at once (as every thread did before), rather than wait
+  // for ever.
+  const bool hold = s.suspended && thread_registered(th);
+  if (hold) {
+    __atomic_store_n(&th->unstarted, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
+  }
   __atomic_store_n(&th->thread_port_key, s.port_key, __ATOMIC_RELEASE);
   __atomic_store_n(&th->thread_port, s.port, __ATOMIC_RELEASE);
   ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);
@@ -248,15 +261,6 @@ void* host_thread_main(void* arg) {
   }
   th->tsd = s.regs.x18;
   store_thread_port(s.regs.x18, th->thread_port);
-  // pthread_create_suspended_np: the creator sets the thread up and thread_resume's it. The
-  // count is up before the creator learns of the thread, so its thread_resume finds it. A thread
-  // the live table has no room for cannot be found, so it could never be resumed: it starts at
-  // once (as every thread did before), rather than wait for ever.
-  const bool hold = s.suspended && thread_registered(th);
-  if (hold) {
-    __atomic_store_n(&th->unstarted, 1, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&th->suspend_count, 1, __ATOMIC_SEQ_CST);
-  }
   if (s.ready) sem_post(s.ready);
   for (int32_t c; hold && (c = __atomic_load_n(&th->suspend_count, __ATOMIC_SEQ_CST)) > 0;) {
     end_if_terminating();
@@ -283,9 +287,11 @@ struct Worker {
   uint32_t port;
   uint64_t port_key = 0;
   std::atomic<uint32_t> wake{0};
+  std::atomic<uint32_t> waking{0};  // in-flight WakeBatch::wake_one callers
   Request req{};
   Worker* next_idle = nullptr;
   uint64_t serving_wl = 0;
+  bool is_manager = false;   // holds g_manager_busy (distinct from any workloop ID)
   bool constrained = false;  // counted in g_constrained while it runs its request
   bool blocked = false;      // temporarily outside g_active_constrained while in BlockingGuard
 };
@@ -299,6 +305,7 @@ struct WakeBatch {
   static void wake_one(Worker* w) {
     w->wake.store(1, std::memory_order_release);
     futex(&w->wake, FUTEX_WAKE_PRIVATE, 1);
+    w->waking.fetch_sub(1, std::memory_order_release);
   }
 
   void push(Worker* w) {
@@ -401,9 +408,9 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
     uint64_t left = 0;
     int n;
     if (manager) {
-      // The event manager is exclusive: the thread that holds it (serving_wl == ~0)
+      // The event manager is exclusive: the thread that holds it (is_manager)
       // keeps it until a collection finds nothing; others deliver nothing.
-      if (w.serving_wl != ~0ull) {
+      if (!w.is_manager) {
         bool expected = false;
         if (!g_manager_busy.compare_exchange_strong(expected, true)) {
           // The busy manager rescans when it finishes; this request is spent (left set,
@@ -412,11 +419,13 @@ bool wq_regs(const Worker& w, uint32_t flags, bool reuse, GuestRegs* out, uint64
           return false;
         }
       }
-      const_cast<Worker&>(w).serving_wl = ~0ull;  // marks the manager thread
+      const_cast<Worker&>(w).serving_wl = ~0ull;  // sentinel so workloop paths never reuse it
+      const_cast<Worker&>(w).is_manager = true;
       g_kevent_requested[1].store(false);
       n = kevent::workq_collect(changes, nchanges, list, data, kKeventDataSize, &left, true);
       if (n <= 0) {
         const_cast<Worker&>(w).serving_wl = 0;
+        const_cast<Worker&>(w).is_manager = false;
         g_manager_busy.store(false);
         if (kevent::workq_pending(true)) kevent_request(true);
         return false;
@@ -497,6 +506,7 @@ void start_worker(const Request& rq, WakeBatch* batch) {
     w->constrained = constrained;
     w->blocked = false;
     w->req = rq;
+    w->waking.fetch_add(1, std::memory_order_relaxed);
     batch->push(w);
     return;
   }
@@ -571,7 +581,7 @@ void sync_worker_port(ThreadHost* th, Worker* w) {
     __atomic_store_n(&th->thread_port, cur, __ATOMIC_RELEASE);
   }
   if (old_port != cur) {
-    if (w->serving_wl && w->serving_wl != ~0ull)
+    if (w->serving_wl && !w->is_manager)
       kevent::workloop_rebind_thread(w->serving_wl, old_port, cur);
     w->port = cur;
   }
@@ -692,6 +702,9 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
   Worker* w = t_worker;
   if (!w || !c.th) return false;
   sync_worker_port(c.th, w);
+  // A signal the last work item opened is closed again, as XNU does on every return.
+  const uint32_t closed = c.th->guest_sigmask | (kWorkerSigmask & ~g_worker_open_signals.load());
+  if (closed != c.th->guest_sigmask) guest_signals_set_mask(c.th, closed);
   // XNU clears the adopted thread voucher on every workqueue return/park so a
   // persona voucher adopted for one work item never leaks onto the next recycled item.
   ipc::thread_set_voucher_by_key(w->port_key, 0);
@@ -703,6 +716,7 @@ bool park_worker(trap::Ctx& c, uint64_t changes, int nchanges, bool kevent_threa
       return true;
     }
     w->serving_wl = 0;
+    w->is_manager = false;
     while (true) {
       park_until_request(w);
       sync_worker_port(c.th, w);
@@ -778,6 +792,12 @@ void reset_after_fork() {
   g_exec_draining = false;
   reset_workers();
   threads_retired_reset();
+}
+
+int allow_worker_signals(uint32_t mask) {
+  if (mask & ~kWorkerSigmask) return darwin::EINVAL_;
+  g_worker_open_signals.fetch_or(mask);
+  return 0;
 }
 
 void registered() {
@@ -909,6 +929,32 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   return trap::Sys::ok(a[3]);
 }
 
+void finish_exiting_worker(Worker* w) {
+  if (!w) return;
+  const bool was_manager = w->is_manager;
+  bool was_constrained = false;
+  {
+    Hold h(g_wq_lock);
+    if (w->constrained) {
+      was_constrained = true;
+      --g_constrained;
+      if (!w->blocked) g_active_constrained.fetch_sub(1, std::memory_order_seq_cst);
+      w->constrained = false;
+      w->blocked = false;
+    }
+    if (g_nworkers > 0) --g_nworkers;
+  }
+  if (was_constrained) t_constrained_worker = false;
+  if (was_manager) {
+    // Release g_wq_lock before calling into kevent (lock order: kevent -> g_wq_lock).
+    g_manager_busy.store(false, std::memory_order_release);
+    if (kevent::workq_pending(true)) kevent_request(true);
+  }
+  if (g_npending_atomic.load(std::memory_order_seq_cst) > 0) wake_pending_after_block();
+  while (w->waking.load(std::memory_order_acquire) != 0) sched_yield();
+  delete w;
+}
+
 // bsdthread_terminate(stackaddr, size, kthport, sem)
 trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
   if (a[0] && a[1]) vm::deallocate(a[0], a[1]);
@@ -927,24 +973,17 @@ trap::Sys bsdthread_terminate(trap::Ctx& c, const uint64_t* a) {
   }
   if (gettid() == getpid()) {
     // The main thread (dispatch_main): a host leader that exits turns the process into
-    // a zombie in /proc while its threads run on. Park it instead.
+    // a zombie in /proc while its threads run on. Park it instead. It is no thread of the
+    // program's any more: it takes none of its signals, for which the host would choose it first.
+    guest_signals_set_mask(c.th, ~0u);
     while (true) {
       end_if_terminating();
-      pause();
+      shm::wait_for_signal();
     }
   }
-  if (t_worker && t_worker->constrained) {
-    {
-      Hold h(g_wq_lock);
-      if (t_worker->constrained) {
-        --g_constrained;
-        if (!t_worker->blocked) g_active_constrained.fetch_sub(1, std::memory_order_seq_cst);
-        t_worker->constrained = false;
-        t_worker->blocked = false;
-      }
-    }
-    t_constrained_worker = false;
-    if (g_npending_atomic.load(std::memory_order_seq_cst) > 0) wake_pending_after_block();
+  if (Worker* w = t_worker) {
+    t_worker = nullptr;
+    finish_exiting_worker(w);
   }
   thread_retire();
   pthread_exit(nullptr);

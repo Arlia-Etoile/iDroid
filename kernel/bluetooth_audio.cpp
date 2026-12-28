@@ -442,12 +442,18 @@ void closed(int fd) {
     if (fd == channel.fd) {
       channel.fd = -1;
       if (channel.address) vm::deallocate(std::exchange(channel.address, 0), kSize);
+      if (channel.port == kServer && channel.instance != Id{} &&
+          channel.instance == pipe->instance && pipe->receiver)
+        release = std::exchange(pipe->receiver, 0);
+      channel.instance = {};
+      channel.port = channel.tx = channel.rx = channel.tail = 0;
     }
     if (auto* entry = descriptor(fd)) *entry = -1;
     if (fd == controller) {
       controller = -1;
       provider = {};
-      release = retire();
+      const uint64_t retired = retire();
+      if (!release) release = retired;
     }
   }
   if (release) fileport::port_gone(release);

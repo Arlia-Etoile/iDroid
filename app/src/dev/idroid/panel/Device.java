@@ -155,6 +155,11 @@ enum Device {
         return this == PHONE || this == PAD;
     }
 
+    /** Whether the device is an iPhone: the phone's own controls (quick actions, picture in picture). */
+    boolean iphone() {
+        return this == PHONE;
+    }
+
     /** Whether the device runs tvOS, as an Apple TV and a HomeView do. */
     boolean tvos() {
         return this == TV || this == HOMEVIEW;
@@ -251,13 +256,26 @@ enum Device {
                 .getDisplay(android.view.Display.DEFAULT_DISPLAY);
         android.view.DisplayCutout cutout = d == null ? null : d.getCutout();
         if (cutout == null) return null;
-        android.graphics.RectF hole = new android.graphics.RectF();
-        // The rectangles go up to the edge; only the path has the hole's own outline.
-        android.graphics.Path outline = android.os.Build.VERSION.SDK_INT >= 31 ? cutout.getCutoutPath() : null;
-        if (outline != null) outline.computeBounds(hole, true);
-        else if (cutout.getBoundingRects().size() == 1) hole.set(cutout.getBoundingRects().get(0));
+        java.util.List<android.graphics.Rect> rects = cutout.getBoundingRects();
+        if (rects.size() != 1) return null;
         android.graphics.Point real = new android.graphics.Point();
         d.getRealSize(real);
+        if (real.x <= 0 || real.y <= 0) return null;
+        android.graphics.RectF hole = new android.graphics.RectF();
+        // The rectangles go up to the edge; only the path has the hole's own outline.
+        // Rasterize through Region so standalone leading move-to anchors (e.g. "M 0,0 M ..."
+        // in OEM cutoutSpec strings) do not pull hole.top down to 0 in Path.computeBounds().
+        android.graphics.Path outline = android.os.Build.VERSION.SDK_INT >= 31 ? cutout.getCutoutPath() : null;
+        if (outline != null) {
+            android.graphics.Region region = new android.graphics.Region();
+            if (region.setPath(outline, new android.graphics.Region(0, 0, real.x, real.y))) {
+                hole.set(region.getBounds());
+            } else {
+                hole.set(rects.get(0));
+            }
+        } else {
+            hole.set(rects.get(0));
+        }
         // Without a --phone-display option iOS has the iPhone 14's screen.
         int width = display == null ? 1170 : display.width, height = display == null ? 2532 : display.height;
         // Pixel-perfect, a smaller picture has a margin all around it.

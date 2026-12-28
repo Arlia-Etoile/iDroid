@@ -5128,11 +5128,45 @@ size_t format_dns_agent_plist(char* out, size_t cap) {
   return pos;
 }
 
+// What a client's parameters say about its route. A loopback address at either end, or lo0
+// asked for by name, goes through lo0; a listener needs no route.
+struct NecpDestination { bool loopback, listener; };
+NecpDestination necp_destination(const uint8_t* params, size_t size) {
+  // NECP_CLIENT_PARAMETER_* (bsd/net/necp.h): a name with its NUL; an address after its prefix length.
+  constexpr uint8_t kBoundInterface = 9, kLocalAddress = 12, kRemoteAddress = 13, kFlags = 250;
+  constexpr uint32_t kFlagListener = 8;
+  NecpDestination to{};
+  uint32_t length;
+  for (size_t at = 0; at + 5 <= size; at += 5 + length) {
+    memcpy(&length, params + at + 1, 4);
+    if (length > size - at - 5) break;
+    const uint8_t type = params[at], *value = params + at + 5;
+    if (type == kFlags && length >= 4) {
+      uint32_t flags;
+      memcpy(&flags, value, 4);
+      to.listener = flags & kFlagListener;
+    } else if (type == kBoundInterface) {
+      to.loopback |= length >= 4 && !memcmp(value, "lo0", 4);
+    } else if ((type == kLocalAddress || type == kRemoteAddress) && length >= 1 + 28) {
+      // Darwin's sockaddr_in or sockaddr_in6, always in room for the larger one: length, family,
+      // port, then sin_addr at 4 or sin6_addr at 8.
+      constexpr uint8_t kLoopback6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+      constexpr uint8_t kMapped[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1};
+      const uint8_t* sa = value + 1;
+      if (sa[1] == 2 /*AF_INET*/) to.loopback |= sa[4] == 127;
+      else if (sa[1] == 30 /*AF_INET6*/)
+        to.loopback |= !memcmp(sa + 8, kLoopback6, 16) || !memcmp(sa + 8, kMapped, 16);
+    }
+  }
+  return to;
+}
+
 // A client's result in XNU's order (necp_update_client_result): its flags, its id, the
 // policy result, then, with a route, the interface it routes through, the effective MTU,
 // en0's DNS config netagent, and that interface again, as its generation and index.
 // TLVs have a one-byte type and a 32-bit length.
-size_t necp_result(const uint8_t* id, bool up, uint32_t generation, uint8_t* out) {
+size_t necp_result(const NecpClient& c, bool up, uint32_t generation, uint8_t* out) {
+  const NecpDestination to = necp_destination(c.params, c.nparams);
   size_t n = 0;
   auto put = [&](uint8_t type, const void* value, uint32_t length) {
     out[n] = type;
@@ -5141,10 +5175,15 @@ size_t necp_result(const uint8_t* id, bool up, uint32_t generation, uint8_t* out
     n += 5 + length;
   };
   auto put32 = [&](uint8_t type, uint32_t value) { put(type, &value, 4); };
-  put32(7, up ? 0x100024u : 0u);  // FLAGS: HAS_IPV4 | SATISFIED | IS_GLOBAL_INTERNET
-  put(1, id, 16);             // CLIENT_ID
+  // FLAGS: IS_LOCAL | IS_DIRECT | SATISFIED; HAS_IPV4 | SATISFIED | IS_GLOBAL_INTERNET; SATISFIED
+  put32(7, to.loopback ? 0x23u : up ? 0x100024u : to.listener ? 0x20u : 0u);
+  put(1, c.id, 16);           // CLIENT_ID
   put32(2, 1);                // POLICY_RESULT: pass
-  if (up) {
+  if (to.loopback) {          // whatever Android's network does
+    put32(5, 1);                        // INTERFACE_INDEX: lo0
+    const uint32_t iface[2] = {1, 1};   // INTERFACE: generation, index
+    put(8, iface, sizeof iface);
+  } else if (up) {
     put32(5, kInterfaceIndex);  // INTERFACE_INDEX
     put32(10, 1500);            // EFFECTIVE_MTU
     struct {
@@ -5393,7 +5432,7 @@ Sys necp_action(const uint64_t* a) {
       if (!c) return Sys::fail(d::ENOENT_);
       if (action != 4 && c->read) return Sys::ok();  // nothing new
       uint8_t out[kNecpResultMax];
-      size_t n = necp_result(c->id, state.route.routed(), state.generation, out);
+      size_t n = necp_result(*c, state.route.routed(), state.generation, out);
       if (size < n) {
         if (action == 26) c->read = true;
         state.sync(fd);

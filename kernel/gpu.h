@@ -66,6 +66,16 @@ void after_fork(bool child);
 // In a fork's child: the parent's client and context are not its own.
 void reset_after_fork();
 
+// Async-signal-safe SIGSEGV hook for write-protected Shared pool texture pages.
+bool handle_pool_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr);
+// Restores writability on any write-protected Shared pool pages overlapping [addr, addr + len).
+bool prepare_write(uint64_t addr, uint64_t len);
+// Whether every byte in [lo, hi) lies in an active, logically writable Shared pool watch block.
+bool is_watched_writable(uint64_t lo, uint64_t hi);
+// Invalidates GPU pool watch tracking when the guest changes protections or unmaps a range.
+void on_protect(uint64_t addr, uint64_t len, int new_prot);
+void on_unmap(uint64_t addr, uint64_t len);
+
 // A user-client method on a connection of `type`. struct_out_max is the size the caller
 // gave for its struct output. Returns an IOReturn; out keeps the count asked for,
 // struct_out is resized to the bytes produced.
@@ -108,9 +118,12 @@ void event_signal(uint64_t name, uint64_t value);
 // its part of the frame against (kernel/gpu_link.h's kPresent). `swap`, where nonzero, is the
 // swap's id, which shown() names it by once it is on the screen. `not_before_ns`
 // (CLOCK_MONOTONIC), where nonzero, is the time the screen is not to show the picture before
-// (kernel/frame_pace.h).
+// (kernel/frame_pace.h). `*hidden` (where asked for): the host declined the picture because
+// the app explicitly has no visible display surface (kPresentHidden). `pace_hidden`: the
+// kernel is already pacing SwapEnd while hidden, so the host may use its steady hidden wait.
 bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0,
-                     uint32_t swap = 0, uint64_t not_before_ns = 0);
+                     uint32_t swap = 0, uint64_t not_before_ns = 0, bool* hidden = nullptr,
+                     bool pace_hidden = false);
 // A swap the screen has shown (kernel/gpu_link.h's kShown): the id its present gave, when its
 // picture was on the glass (CLOCK_MONOTONIC nanoseconds) and how long before that the screen's
 // compositor took it (0: not known).
@@ -127,12 +140,19 @@ int shown(int* link, Shown* out, int max, uint32_t timeout_ms, unsigned feedback
 // true when the host accepted the registration, false where there is no host or the RPC failed.
 bool frame_thread(bool compositor = false, bool launch = false);
 
-// The single-layer case with no outstanding release from the previous swap. `swap` and
-// `not_before_ns` as present_surface's.
+// Sets the display's 3x3 linear-RGB colour matrix (IOMobileFramebufferSetMatrix, nine floats
+// row-major) on the GPU host so its presenter can apply Night Shift and True Tone in the display
+// pass. When `generation` is nonzero, submissions older than a generation already accepted are
+// skipped so GPU delivery stays ordered with hostlink::color_matrix(). Returns false when there
+// is no host or the host does not support kDisplayColor.
+bool color_matrix(const float m[9], uint64_t generation = 0);
+
+// The single-layer case with no outstanding release from the previous swap. `swap`,
+// `not_before_ns`, and `hidden` as present_surface's.
 gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
                                  uint64_t signal_name, uint64_t signal_value, uint32_t swap = 0,
-                                 uint64_t not_before_ns = 0);
+                                 uint64_t not_before_ns = 0, bool* hidden = nullptr);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //

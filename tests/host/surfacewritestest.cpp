@@ -82,11 +82,32 @@ void test_targets() {
     }
   }
 }
+
+// A buffer that failed can finish ahead of its queue's earlier ones.
+void test_finished_alone() {
+  SurfaceWrites::Targets targets;
+  for (uint64_t seq : {4, 6, 7, 5}) targets.add({1, seq});
+  targets.add({2, 9}), targets.add({2, 8});
+  uint64_t through = 4;
+  auto alone = [&](uint64_t queue, uint64_t seq) { return queue == 2 ? seq == 9 : seq > through; };
+  auto runs = [&](uint64_t queue, uint64_t seq) { return queue == 2 ? seq == 8 : seq > through && seq != 7; };
+  assert((targets.pending(runs, alone) == std::pair<uint64_t, uint64_t>{1, 6}));
+  through = 6;
+  assert((targets.pending(runs, alone) == std::pair<uint64_t, uint64_t>{2, 8}));
+  SurfaceWrites index;
+  SurfaceWrites::List list;
+  for (uint64_t seq : {4, 6, 7}) index.add(list, 1, seq);
+  index.retire(1, 4, 7);
+  assert((list == SurfaceWrites::List{{1, 6}}));
+  index.retire(1, 4, 6);
+  assert(list.empty());
+}
 }  // namespace
 
 int main() {
   test_backlog();
   test_targets();
+  test_finished_alone();
   using List = idroid::SurfaceWrites::List;
   idroid::SurfaceWrites index;
   std::map<unsigned, List> actual, expected, snapshots;

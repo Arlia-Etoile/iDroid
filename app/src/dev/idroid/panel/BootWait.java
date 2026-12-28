@@ -30,6 +30,18 @@ final class BootWait {
         return null;
     }
 
+    // One automatic restart per device in three minutes. A second crash must
+    // leave the failure visible even if the replacement boot never showed a frame.
+    static final class DisplayRecovery {
+        private long retryAt;
+
+        boolean restart(long now) {
+            if (now < retryAt) return false;
+            retryAt = now + 180_000;
+            return true;
+        }
+    }
+
     // Without a launchd identity we can only probe the panel. It can disappear
     // several seconds before launchd calls reboot(), or come back on its own.
     static final class PanelLoss {

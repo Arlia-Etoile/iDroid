@@ -283,6 +283,11 @@ link = "display"
 dir = "out"
 what = "the time a frame is for"
 [[magic]]
+tag = "IDFC"
+link = "display"
+dir = "out"
+what = "the colour matrix baked into the frames that follow"
+[[magic]]
 tag = "IDRL"
 link = "display"
 dir = "in"
@@ -332,6 +337,8 @@ kSurfaceClientGone = 19
 kSurfacePublish = 20
 kMethodNoReply = 21
 kAttachShmRpc = 22
+kAttachShmRpcWatch = 23
+kDisplayColor = 24
 
 # Panel sensor numbers (kernel/hostlink.h, enum Sensor).
 [sensor]

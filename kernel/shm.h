@@ -52,6 +52,10 @@ struct Hold {
 // a shm::Lock to finish and park on unlock, so _exit() does not abandon shared locks
 // mid-critical-section.
 void quiesce_others();
+
+// Waits for a signal with the thread's own mask. Not pause(): the NDK's opens every signal while
+// it waits, so one that all of the program's threads block would end the process there.
+void wait_for_signal();
 // Clears process-local quiesce state in a forked child before it takes any shm::Lock.
 void reset_after_fork();
 // Invalidates the calling thread's cached TID (used around CLONE_VM|CLONE_VFORK helpers).

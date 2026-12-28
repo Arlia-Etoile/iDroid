@@ -28,11 +28,16 @@
 namespace idroid::gpulink {
 
 inline constexpr uint32_t kShmRpcMagic = 0x43505247;  // "GRPC" (internal shm layout magic)
-inline constexpr uint32_t kShmRpcVersion = 1;
+inline constexpr uint32_t kShmRpcVersion = 1;         // v1: SPSC ring + reply (kAttachShmRpc)
+inline constexpr uint32_t kShmRpcWatchVersion = 2;    // v2: ShmRpc + pool watch bitmaps (kAttachShmRpcWatch)
 inline constexpr uint32_t kShmRpcRingBytes = 256 * 1024;
 inline constexpr uint32_t kShmRpcRingMask = kShmRpcRingBytes - 1;
 inline constexpr uint32_t kShmRpcClientSpinNs = 30 * 1000;   // 30 us active reply spin
 inline constexpr uint32_t kShmRpcHostSpinNs = 20 * 1000;     // 20 us inter-call burst spin
+// Shared pool write-protection watch bitmaps: 1 bit per 4 KiB page across up to 1 GiB of pool.
+inline constexpr uint64_t kPoolWatchMaxBytes = 1024ull << 20;
+inline constexpr uint32_t kPoolWatchPages = static_cast<uint32_t>(kPoolWatchMaxBytes >> 12);
+inline constexpr uint32_t kPoolWatchWords = kPoolWatchPages / 64;
 
 static_assert((kShmRpcRingBytes & kShmRpcRingMask) == 0, "ring size must be power of two");
 static_assert(kShmRpcRingBytes >= 2 * (sizeof(Request) + kStructMax + 64),
@@ -74,10 +79,24 @@ struct alignas(4096) ShmRpc {
   uint8_t reply_struct[kStructMax];
 };
 
-inline void shm_rpc_init(ShmRpc* rpc) {
+// v2 extension negotiated via kOpenShmRpcWatch / kAttachShmRpcWatch: embeds ShmRpc as its
+// exact prefix and appends per-4KiB-page Shared pool write-protection watch bitmaps:
+//   pool_prot[p] == 0: writable; host assumes CPU may have written page p.
+//   pool_prot[p] == 1: ikernel called mprotect(PROT_READ) and confirmed no concurrent writer
+//                      intervened, then set pool_dirty[p]=1 and pool_prot[p]=1 (seq_cst).
+//   Before mprotect(PROT_READ|PROT_WRITE) on fault/prepare_write/destroy, ikernel clears
+//   pool_prot[p]=0 and sets pool_dirty[p]=1 (seq_cst).
+struct alignas(4096) ShmRpcWatch {
+  ShmRpc base;
+  alignas(64) std::atomic<uint64_t> pool_prot[kPoolWatchWords];
+  alignas(64) std::atomic<uint64_t> pool_dirty[kPoolWatchWords];
+};
+static_assert(offsetof(ShmRpcWatch, base) == 0);
+
+inline void shm_rpc_init(ShmRpc* rpc, uint32_t version = kShmRpcVersion) {
   memset(rpc, 0, offsetof(ShmRpc, req_ring));
   rpc->magic = kShmRpcMagic;
-  rpc->version = kShmRpcVersion;
+  rpc->version = version;
   rpc->ring_bytes = kShmRpcRingBytes;
   rpc->reply_max = sizeof(Reply) + kStructMax;
   rpc->req_prod.store(0, std::memory_order_relaxed);
@@ -89,6 +108,14 @@ inline void shm_rpc_init(ShmRpc* rpc) {
   rpc->host_sleeping.store(0, std::memory_order_relaxed);
   rpc->reply_seq.store(0, std::memory_order_relaxed);
   rpc->client_sleeping.store(0, std::memory_order_relaxed);
+}
+
+inline void shm_rpc_watch_init(ShmRpcWatch* watch) {
+  shm_rpc_init(&watch->base, kShmRpcWatchVersion);
+  for (uint32_t i = 0; i < kPoolWatchWords; ++i) {
+    watch->pool_prot[i].store(0, std::memory_order_relaxed);
+    watch->pool_dirty[i].store(0, std::memory_order_relaxed);
+  }
 }
 
 inline uint64_t shm_rpc_now_ns() {

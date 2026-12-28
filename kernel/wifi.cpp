@@ -69,6 +69,7 @@ constexpr uint32_t kEvtBssidChanged = 3;
 constexpr uint32_t kEvtLinkChanged = 4;
 constexpr uint32_t kEvtAssocDone = 9;
 constexpr uint32_t kEvtScanDone = 10;
+constexpr uint32_t kEvtRssiChanged = 39;
 
 // Apple80211 channel flags.
 constexpr uint32_t kChanFlag20MHz = 0x0002;
@@ -125,6 +126,28 @@ struct LinkChangedData {
 };
 static_assert(sizeof(LinkChangedData) == 32);
 
+// RSSI_CHANGED (event 39). IO80211 drops a shorter payload, and leaves out of the dictionary it
+// makes for wifid each value whose flag is 0 (per-core RSSI, CCA, beacons, QBSS, roaming, MLO).
+struct RssiChangedData {
+  uint8_t has_rssi;
+  uint8_t pad0[3];
+  int32_t rssi;
+  uint8_t has_core_rssi;
+  int8_t core_rssi[2];
+  uint8_t has_snr;
+  int16_t snr;
+  uint8_t has_noise;
+  uint8_t pad1;
+  int16_t noise;
+  uint8_t pad2[0x90 - 0x12];
+  uint32_t tx_rate;
+  uint32_t tx_fallback_rate;
+  uint32_t rx_rate;
+  uint8_t pad3[0x250 - 0x9c];
+};
+static_assert(offsetof(RssiChangedData, snr) == 0x0c && offsetof(RssiChangedData, noise) == 0x10 &&
+              offsetof(RssiChangedData, tx_rate) == 0x90 && sizeof(RssiChangedData) == 0x250);
+
 struct A80211Req {
   char if_name[16];
   int32_t req_type;
@@ -142,8 +165,8 @@ struct A80211Channel {
 static_assert(sizeof(A80211Channel) == 12);
 
 // Shared arena state across all guest processes.
-// Sized to hold 16-byte interface name + 0x21c-byte ASSOC_DONE payload (556 bytes).
-constexpr size_t kMaxEventData = 600;
+// Sized to hold 16-byte interface name + 0x250-byte RSSI_CHANGED payload.
+constexpr size_t kMaxEventData = 608;
 constexpr size_t kEventRingSize = 32;
 constexpr size_t kCmdRingSize = 16;
 constexpr size_t kMaxScanChannels = 64;
@@ -385,6 +408,23 @@ void push_assoc_done_locked(int32_t result) {
   memcpy(b + 0x214, &result, 4);
   memcpy(b + 0x218, &given, 4);
   push_80211_event_locked(kEvtAssocDone, b, sizeof b);
+}
+
+// wifid reads the signal for the status bar's bars on link events and on this one: without it
+// they keep what they were at the join, also none at all where wifid was not ready for it.
+RssiChangedData rssi_changed(const Report& r) {
+  RssiChangedData d{};
+  d.has_rssi = d.has_snr = d.has_noise = 1;
+  d.rssi = std::clamp(r.rssi, -100, -20);
+  d.noise = -95;
+  d.snr = static_cast<int16_t>(std::max(0, d.rssi + 95));
+  d.tx_rate = r.link_speed;  // Android's transmit speed; the receive speed is not known here
+  return d;
+}
+
+void push_rssi_changed_locked(const Report& r) {
+  const RssiChangedData d = rssi_changed(r);
+  push_80211_event_locked(kEvtRssiChanged, &d, sizeof d);
 }
 
 void push_dl_event_locked(uint32_t code) {
@@ -956,6 +996,15 @@ Sys handle_get_a80211(uint64_t arg, A80211Req& req) {
   }
 }
 
+bool link_differs(const Report& prev, const Report& now) {
+  const bool prev_assoc = prev.powered && prev.associated;
+  const bool now_assoc = now.powered && now.associated;
+  return prev_assoc != now_assoc ||
+         (now_assoc && (prev.ssid_len != now.ssid_len ||
+                        memcmp(prev.ssid, now.ssid, std::min<uint32_t>(now.ssid_len, 32)) != 0 ||
+                        memcmp(prev.bssid, now.bssid, 6) != 0 || prev.security != now.security));
+}
+
 // Pushes the events of the guest's view of Wi-Fi going from `prev` to `now`, and of en0's
 // default-route and CarPlay IPv4 addresses. Says whether there were any.
 bool push_transition_locked(const Report& prev, const Report& now,
@@ -970,12 +1019,7 @@ bool push_transition_locked(const Report& prev, const Report& now,
     push_80211_event_locked(kEvtPowerChanged);
     pushed = true;
   }
-  bool link_changed = (prev_assoc != now_assoc) ||
-                      (now_assoc &&
-                       ((prev.ssid_len != now.ssid_len) ||
-                        (memcmp(prev.ssid, now.ssid, std::min<uint32_t>(now.ssid_len, 32)) != 0) ||
-                        (memcmp(prev.bssid, now.bssid, 6) != 0) ||
-                        (prev.security != now.security)));
+  const bool link_changed = link_differs(prev, now);
   if (link_changed) {
     LinkChangedData lc{};
     lc.down = now_assoc ? 0 : 1;
@@ -986,6 +1030,7 @@ bool push_transition_locked(const Report& prev, const Report& now,
     push_80211_event_locked(kEvtBssidChanged);
     if (now_assoc) push_assoc_done_locked(1);
     push_80211_event_locked(kEvtLinkChanged, &lc, sizeof lc);
+    if (now_assoc) push_rssi_changed_locked(now);
     pushed = true;
   }
   const bool prev_dl_up = prev_assoc || prev_def != 0;
@@ -1425,6 +1470,7 @@ void report(const Report& r) {
   bool reply = false;
   bool first = false;
   bool notify_events = false;
+  bool notify_signal = false;
   {
     shm::Hold hold(g_shared->lock);
     first = !g_shared->has_report;
@@ -1473,10 +1519,17 @@ void report(const Report& r) {
       notify_events = push_transition_locked(prev, now_eff, prev_eff_addr, prev_eff_mask,
                                              eff_addr, eff_mask, prev_cp_addr, prev_cp_mask,
                                              cp_addr, cp_mask);
+      // On its own a new signal strength is no transition: it comes every few seconds. A
+      // changed link has been told of it above.
+      if (now_eff.powered && now_eff.associated && prev.rssi != now_eff.rssi &&
+          !link_differs(prev, now_eff)) {
+        push_rssi_changed_locked(now_eff);
+        notify_signal = true;
+      }
     }
   }
   shm::futex_wake_all(&g_shared->generation);
-  if (notify_events) shm::futex_wake_all(&g_shared->event_seq);
+  if (notify_events || notify_signal) shm::futex_wake_all(&g_shared->event_seq);
 
   if (reply) shm::futex_wake_all(&g_shared->cmd_wake_gen);
   if (first || notify_events) {

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 13:09:03 +0800
+Subject: [PATCH] Runtime: allow view format list on external drawable textures
+
+Add Device::new_external_drawable_texture_with_views so an external-memory
+drawable created with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT and a format list
+(e.g. R8G8B8A8_UNORM + R8G8B8A8_SRGB on Android AHardwareBuffer) records
+its compatible view formats on Image and permits sRGB sibling views via
+new_texture_view.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/texture.rs | 36 +++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c3196e11790 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2872,6 +2872,7 @@ impl Device {
+                 swapchain.image_array_layers,
+                 swapchain.image_format,
+                 swapchain.image_usage,
++                &[],
+                 vk::ImageLayout::PRESENT_SRC_KHR,
+             )
+         }
+@@ -2897,6 +2898,37 @@ impl Device {
+         image: vk::Image,
+         format: vk::Format,
+         image_usage: vk::ImageUsageFlags,
++    ) -> Result<Texture, Error> {
++        // SAFETY: caller upholds the external-image drawable contract.
++        unsafe {
++            self.new_external_drawable_texture_with_views(
++                descriptor,
++                index,
++                image,
++                format,
++                image_usage,
++                &[],
++            )
++        }
++    }
++
++    /// Like [`Self::new_external_drawable_texture`], also declaring the compatible Vulkan view
++    /// formats (`VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` + `VkImageFormatListCreateInfo`) the caller
++    /// created `image` with, so `new_texture_view` can create e.g. an sRGB sibling view.
++    ///
++    /// # Safety
++    ///
++    /// Same contract as [`Self::new_external_drawable_texture`], and when `view_formats` is
++    /// non-empty, `image` must have been created with `VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT` and a
++    /// format list containing every format in `view_formats`.
++    pub unsafe fn new_external_drawable_texture_with_views(
++        &self,
++        descriptor: &TextureDescriptor,
++        index: Option<u32>,
++        image: vk::Image,
++        format: vk::Format,
++        image_usage: vk::ImageUsageFlags,
++        view_formats: &[vk::Format],
+     ) -> Result<Texture, Error> {
+         // SAFETY: caller upholds the external-image drawable contract.
+         unsafe {
+@@ -2911,6 +2943,7 @@ impl Device {
+                 1,
+                 format,
+                 image_usage,
++                view_formats,
+                 vk::ImageLayout::GENERAL,
+             )
+         }
+@@ -2926,6 +2959,7 @@ impl Device {
+         array_layers: u32,
+         image_format: vk::Format,
+         image_usage: vk::ImageUsageFlags,
++        view_formats: &[vk::Format],
+         present_layout: vk::ImageLayout,
+     ) -> Result<Texture, Error> {
+         let d = *descriptor;
+@@ -2997,7 +3031,7 @@ impl Device {
+             aspects: plan.aspects,
+             format: plan.format,
+             usage: image_usage,
+-            view_formats: Vec::new(),
++            view_formats: view_formats.to_vec(),
+             cube: false,
+             stand_ins: None,
+             first: vk::ImageLayout::UNDEFINED,

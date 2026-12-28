@@ -58,17 +58,23 @@ final class HapticLink implements Closeable {
         File path = new File(home, "haptic.sock");  // beside the root: where ikernel looks
         path.delete();  // only here: as this link closes, the next one's may be there
         bound = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
+        LocalServerSocket server = null;
+        DelayedSink delayed = null;
         try {
             bound.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-            listener = new LocalServerSocket(bound.getFileDescriptor());
-        } catch (IOException e) {
-            bound.close();
+            server = new LocalServerSocket(bound.getFileDescriptor());
+            listener = server;
+            delayed = new DelayedSink(() -> Haptics.of(app), audioLatencyMs);
+            sink = delayed;
+            Thread t = new Thread(this::serve, "haptic-link");
+            t.setPriority(Thread.MAX_PRIORITY);
+            t.start();
+        } catch (IOException | RuntimeException e) {
+            if (delayed != null) delayed.close();
+            if (server != null) try { server.close(); } catch (IOException ignored) { }
+            try { bound.close(); } catch (IOException ignored) { }
             throw e;
         }
-        sink = new DelayedSink(() -> Haptics.of(app), audioLatencyMs);
-        Thread t = new Thread(this::serve, "haptic-link");
-        t.setPriority(Thread.MAX_PRIORITY);
-        t.start();
     }
 
     @Override

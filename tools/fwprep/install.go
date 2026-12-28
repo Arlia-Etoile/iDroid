@@ -336,15 +336,8 @@ func install(args []string) error {
 				return fmt.Errorf("App cryptex: %w", err)
 			}
 			if *device == macDevice {
-				linkDir := filepath.Join(*root, "System/Cryptexes")
-				if err := mkdirInRoot(*root, linkDir); err != nil {
+				if err := ensureMacApplicationsLinks(*root); err != nil {
 					return err
-				}
-				link := filepath.Join(linkDir, "App")
-				if _, lerr := os.Lstat(link); os.IsNotExist(lerr) {
-					if err := os.Symlink("../Volumes/Preboot/Cryptexes/App", link); err != nil {
-						return err
-					}
 				}
 			}
 		}
@@ -379,6 +372,12 @@ func install(args []string) error {
 		if err := os.WriteFile(filepath.Join(*root, f), nil, 0o644); err != nil {
 			return err
 		}
+	}
+	// From here on the app takes the root as it is, and the images go, below or by the app: a
+	// phone that restarts on its own soon after must not have a root of empty files and
+	// nothing to make it from again.
+	if err := syncRoot(*root); err != nil {
+		return err
 	}
 	if !*keep && !*local {
 		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.ota} {

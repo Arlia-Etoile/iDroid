@@ -38,6 +38,43 @@ static int compare_flags(int fd, struct cas_flags* flags) {
     }                                                                        \
   } while (0)
 
+// An APFS volume role query and a private output request observed in the
+// guest. A failed lookup must leave the entire caller buffer unchanged.
+static void control_targets(const char* dir) {
+  char missing[1024];
+  snprintf(missing, sizeof missing, "%s/absent", dir);
+  uint64_t value = UINT64_MAX;
+  const unsigned role = 0x40024a6cu, query = 0x40084a4au;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  CHECK(syscall(SYS_ffsctl, -1, query, &value, 0) == -1 && errno == EBADF);
+  CHECK(syscall(SYS_ffsctl, -1, role, &value, 0) == -1 && errno == EBADF);
+  CHECK(syscall(SYS_fsctl, missing, query, &value, 0) == -1 && errno == ENOENT);
+  CHECK(syscall(SYS_fsctl, missing, role, &value, 0) == -1 && errno == ENOENT);
+  snprintf(missing, sizeof missing, "%s/roots/", dir);
+  CHECK(syscall(SYS_fsctl, missing, role, &value, 0) == -1 && errno == ENOTDIR);
+  CHECK(syscall(SYS_fsctl, missing, query, &value, 0) == -1 && errno == ENOTDIR);
+  CHECK(value == UINT64_MAX);
+  uint16_t by_path = 0, by_fd = 0;
+  CHECK(!syscall(SYS_fsctl, dir, role, &by_path, 0));
+  CHECK(!syscall(SYS_ffsctl, g_dir, role, &by_fd, 0));
+  CHECK(by_path && by_path == by_fd);
+
+  // The compatibility reply needs no spare fd. Exhaust only the child's
+  // table, as in csreplace, and retain the original directory descriptor.
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (!child) {
+    while (dup(g_dir) >= 0) {}
+    if (errno != EMFILE) _exit(1);
+    if (syscall(SYS_ffsctl, g_dir, query, &value, 0) || value) _exit(2);
+    _exit(0);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+#pragma clang diagnostic pop
+}
+
 // setattrlistat of `common` on `name` in the test's directory: 0 or the errno.
 static int set_at(const char* name, attrgroup_t common, void* buf, size_t size, uint32_t options) {
   struct attrlist al = {0};
@@ -266,6 +303,7 @@ int main(void) {
   word = SF_ARCHIVED | UF_HIDDEN;
   CHECK(set_at("roots", ATTR_CMN_FLAGS, &word, 4, 0) == 0);
   CHECK(fstat(fd, &st) == 0 && st.st_flags == (SF_ARCHIVED | UF_HIDDEN));
+  control_targets(dir);
   // A stale comparison returns the current flags, leaving the file alone.
   struct cas_flags cas = {0, UF_HIDDEN, 0};
   CHECK(compare_flags(fd, &cas) == 0 && cas.actual == word);

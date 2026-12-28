@@ -135,6 +135,7 @@ static int published_demand = -1;
 static int status_token = -1;
 static int statusbar_token = -1;
 static dispatch_queue_t demand_queue;
+static struct HostDemandGate demand_gate;
 
 static void publish_demand(uint32_t demand) {
   if (published_demand == (int)demand) return;
@@ -227,9 +228,11 @@ static void apply_demand_on_main(uint32_t level) {
     idle_timer = [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:NO block:^(NSTimer* timer) {
       if (timer != idle_timer) return;
       idle_timer = nil;
+      uint64_t gen = host_demand_current(&demand_gate);
       dispatch_async(demand_queue, ^{
         uint32_t still = query_location_demand_level();
         dispatch_async(dispatch_get_main_queue(), ^{
+          if (!host_demand_is_current(&demand_gate, gen)) return;
           uint32_t want = needs_bootstrap()
                               ? (still > kDemandBalanced ? still : kDemandBalanced)
                               : (receiver ? kDemandOff : still);
@@ -241,9 +244,13 @@ static void apply_demand_on_main(uint32_t level) {
 }
 
 static void schedule_demand_check(void) {
+  uint64_t gen = host_demand_next(&demand_gate);
   dispatch_async(demand_queue, ^{
     uint32_t level = query_location_demand_level();
-    dispatch_async(dispatch_get_main_queue(), ^{ apply_demand_on_main(level); });
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (!host_demand_is_current(&demand_gate, gen)) return;
+      apply_demand_on_main(level);
+    });
   });
 }
 

@@ -78,6 +78,7 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
     const uint64_t bad_vector = !(options & 1) ? MACH_RCV_INVALID_ARGUMENTS
                                 : n            ? ipc::MACH_SEND_INVALID_DATA
                                                : ipc::MACH_SEND_MSG_TOO_SMALL;
+    if (n == 0) return bad_vector;
     uint64_t v0[3];
     if (!copy_in(v0, a[0], 24)) return bad_vector;
     m.buf = v0[0];
@@ -86,8 +87,10 @@ uint64_t mach_msg2(Ctx& c, const uint64_t* a) {
     if (n > 1) {
       uint64_t v1[3];
       if (!copy_in(v1, a[0] + 24, 24)) return bad_vector;
-      aux_rcv = v1[1] ? v1[1] : v1[0];
-      if (static_cast<uint32_t>(v1[2] >> 32) < 8) aux_rcv = 0;
+      if ((options & 2) && nrcv > 1) {
+        aux_rcv = v1[1] ? v1[1] : v1[0];
+        if (static_cast<uint32_t>(v1[2] >> 32) < 8) aux_rcv = 0;
+      }
     }
     if (v0[1]) {
       // A separate receive address: send from data, receive there.

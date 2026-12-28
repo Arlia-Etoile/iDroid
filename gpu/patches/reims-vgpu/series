@@ -56,3 +56,9 @@ guest-reclaim-idle-queue-buffers-on-region-exhaustio.patch
 Android-present-directly-via-AHardwareBuffer-and-SYN.patch
 pool-support-mapping-Shared-pool-pieces-via-exported.patch
 cmdbuf-deal-buffers-with-leading-waits-and-trailing-.patch
+pool-support-guest-write-protection-watch-sync-for-S.patch
+Android-query-driver-AHB-usage-flags-and-allow-mutab.patch
+graphics-use-hardware-sRGB-views-for-linear-RGB-disp.patch
+cmdbuf-forward-used-color-attachment-mask-to-runtime.patch
+graphics-pass-matrix-only-display-colour-via-flat-ve.patch
+rt_platform-report-copy-refusal-reason-instead-of-pr.patch

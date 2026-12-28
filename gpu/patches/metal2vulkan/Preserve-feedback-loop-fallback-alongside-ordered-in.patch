@@ -106,7 +106,7 @@ index aa642fcbd8d5333c3d19d84837fd103d06fb96f9..89d572660115b06017367256fba4c319
              tile_image_color_read: capabilities.tile_image_color_read,
              unified_layouts: capabilities.unified_layouts,
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index d207aa8c8172a2000adc23e1369d3b9194158b9d..d2b68ecbdb7cb699361815241caee1cfd7c85f2c 100644
+index d6ba0ccad831848878184143c14096321940d06a..939a1051a60cf5783012f991b305f2391ef0d4f1 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
 @@ -1628,17 +1628,18 @@ pub struct Capabilities {
@@ -984,7 +984,7 @@ index 5a036fac5097dd8d8de4f7062697abc05b88091a..14e55f313444ed14a7e424c1eca201bb
  
      /// A pass over `color`, cleared to `clear`, of `draws` draws of the triangle over the whole
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index f487bea491fbf4120d6dceb16d474682362c1c25..934cfdd32acb7750b8db902ae86a100bbdcb8cb9 100644
+index 7d2af92ec8a5c12de9d0b759247c6c681239d6ec..75bf5cdd70412b887870a272ca3d429af79ecde8 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
 @@ -3478,11 +3478,19 @@ fn a_mali_g715_shaped_device_is_above_the_floor() {

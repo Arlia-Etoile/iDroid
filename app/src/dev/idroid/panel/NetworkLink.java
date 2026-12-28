@@ -48,13 +48,14 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
     private Network defaultNetwork;
     private LinkProperties defaultProperties;
     private final LinkedHashSet<Network> vpnNetworks = new LinkedHashSet<>();
+    private final HashMap<Network, LinkProperties> vpnProperties = new HashMap<>();
     private final HashMap<Network, NetworkCapabilities> capabilities = new HashMap<>();
 
     private final ConnectivityManager.NetworkCallback vpnCallback = new ConnectivityManager.NetworkCallback() {
         @Override public void onAvailable(Network network) {
             synchronized (NetworkLink.class) {
                 if (current != NetworkLink.this) return;
-                vpnNetworks.add(network);
+                if (vpnNetworks.add(network)) vpnProperties.remove(network);
                 refreshAll();
             }
         }
@@ -63,6 +64,9 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             synchronized (NetworkLink.class) {
                 if (current != NetworkLink.this) return;
                 vpnNetworks.add(network);
+                // The delivered callback is authoritative; a synchronous query inside or right
+                // after it can still return the preceding routes/DNS or null.
+                vpnProperties.put(network, properties);
                 refreshAll();
             }
         }
@@ -79,6 +83,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             synchronized (NetworkLink.class) {
                 if (current != NetworkLink.this) return;
                 vpnNetworks.remove(network);
+                vpnProperties.remove(network);
                 capabilities.remove(network);
                 refreshAll();
             }
@@ -207,10 +212,13 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             if (!isUsableRoute(r)) continue;
             if (!(r.getDestination().getAddress() instanceof Inet4Address)) continue;
             int prefix = r.getDestination().getPrefixLength();
+            if (prefix < 0 || prefix > 32) continue;
             if (prefix == 0) return true;
             byte[] bytes = r.getDestination().getAddress().getAddress();
             long start = 0;
             for (byte b : bytes) start = (start << 8) | (b & 0xff);
+            long mask = (-1L << (32 - prefix)) & 0xffffffffL;
+            start &= mask;
             ranges.add(new long[] {start, start + (1L << (32 - prefix))});
         }
         ranges.sort((left, right) -> Long.compare(left[0], right[0]));
@@ -234,7 +242,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             if (vpn == null || seen.contains(vpn)) continue;
             try {
                 LinkProperties lp = vpn.equals(defaultNetwork)
-                        ? defaultProperties : cm.getLinkProperties(vpn);
+                        ? defaultProperties
+                        : (vpnProperties.containsKey(vpn) ? vpnProperties.get(vpn) : cm.getLinkProperties(vpn));
                 if (hasFullV4Default(lp)) {
                     seen.add(vpn);
                     out.add(snapshot(vpn, lp));

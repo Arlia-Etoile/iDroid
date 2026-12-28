@@ -391,13 +391,22 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   as XYZ, and `ikernel` reports them as ambient light events in colour space 1. True Tone
   follows them; without a colour sensor the light is taken for daylight and True Tone leaves
   the screen as it is.
-- **Display colour (`ColorTransform.java`).** The matrix CoreBrightness gives the display
-  for Night Shift and True Tone (`IOMobileFramebufferSetMatrix`, the framebuffer client's
-  selector 55) goes to clients of the panel link that ask for it ('IDCO', then 'IDCX'), and the
-  app sets it as SurfaceFlinger's colour transform on the panel's SurfaceView, which the GPU's
-  layer inherits. Some hardware composers take a layer's colour transform without applying
-  it, so while the matrix is not neutral the layer has a 1 px rounded corner, which has
-  SurfaceFlinger compose it itself.
+- **Display colour (`ColorTransform.java`, `gpu-host`).** The matrix CoreBrightness gives
+  the display for Night Shift and True Tone (`IOMobileFramebufferSetMatrix`, the framebuffer
+  client's selector 55) goes both to the GPU host (`kDisplayColor`) and to clients of the
+  panel link that ask for it ('IDCO', then 'IDCX'). When hardware rendering is active and the
+  app advertises `kDisplayDefersColor`, `gpu-host` stages the matrix on linear RGB inside
+  `reims-vgpu`'s display present pass (`RGFX_CMD_DISPLAY_COLOR`) for the next guest frame,
+  reports the baked matrix over the display link (`IDFC`), and tags frames with
+  `kDisplayColorApplied`. While the on-screen GPU frame matches the latest `IDCX` target,
+  `ColorTransform.java` stays neutral with zero corner radius so SurfaceFlinger keeps the GPU
+  layer on HWC hardware overlay; if `IDCX` changes while the screen is static (no new GPU
+  frame within 50 ms), `ColorTransform.java` applies the relative correction
+  ($M_{\text{target}} \cdot M_{\text{baked}}^{-1}$) on SurfaceFlinger until the next GPU frame
+  catches up. On CPU fallback (or older GPU hosts), `ColorTransform.java` sets SurfaceFlinger's
+  colour transform directly on the panel's SurfaceView with a 1 px rounded corner so hardware
+  composers that ignore layer colour transforms still show the tint via SurfaceFlinger
+  composition.
 - **Mac files (`IosFiles.java`).** Android's Files app and system file picker list **Mac Downloads**
   for an installed Mac. Open or save files there to work with the same files as Finder's
   **Downloads** folder, even when the Mac is off. Refresh or reopen a folder after changes
@@ -768,7 +777,8 @@ The panel maps the advertised services to a small ATT table on LE handle
 2, separate from the temporary Classic pairing handle. The socket carries
 one ATT packet per message. The bearer uses MTU 23 and supports reads,
 writes with response and notifications (up to 20 bytes per write or
-notification). Characteristic values come from Android GATT callbacks.
+notification). A value of 22 bytes or more is read in parts (Read Blob), all
+from one read of the peripheral. Characteristic values come from Android GATT callbacks.
 After a reconnect, cached accesses to reassigned handles and repeated
 service/characteristic UUID pairs require fresh discovery.
 The panel drops the client on loss of focus, disconnect, reset, a stalled

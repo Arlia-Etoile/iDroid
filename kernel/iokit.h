@@ -62,6 +62,9 @@ void init();
 
 // In a fork's child: the display's swaps are shown by a thread of the parent's.
 void reset_after_fork();
+// Drops a Mac's credential contexts: they are of the program that made them. For a fork's child
+// (reset_after_fork calls it) and a new image, which has no other thread.
+void forget_credentials();
 
 // Allocate the built-in display state once, before the first guest fork.
 void init_panel_power();
