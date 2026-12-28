@@ -91,6 +91,25 @@ static uint32_t document_id(int fd) {
   return info.document;
 }
 
+// A write-only host inode can still appear in a directory listing. Asking
+// for its document ID must not stop the listing when no flags are stored.
+static void write_only_document(void) {
+  mode_t mask = umask(0444);
+  int fd = openat(g_dir, "write-only", O_CREAT | O_EXCL | O_WRONLY, 0600);
+  umask(mask);
+  CHECK(fd >= 0);
+  int dir = openat(g_dir, ".", O_DIRECTORY | O_RDONLY);
+  CHECK(dir >= 0);
+  struct attrlist al = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+                        .commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DOCUMENT_ID};
+  struct { uint32_t len; attribute_set_t returned; attrreference_t name; uint32_t doc; char extra[256]; } item;
+  CHECK(getattrlistbulk(dir, &al, &item, sizeof item, 0) == 1);
+  CHECK((item.returned.commonattr & ATTR_CMN_DOCUMENT_ID) && !item.doc);
+  CHECK(getattrlistbulk(dir, &al, &item, sizeof item, 0) == 0);
+  CHECK(!document_id(fd));
+  CHECK(!close(dir) && !close(fd) && !unlinkat(g_dir, "write-only", 0));
+}
+
 static void track_document(void) {
   int fd = openat(g_dir, "tracked", O_CREAT | O_EXCL | O_RDWR, 0600);
   CHECK(fd >= 0 && !document_id(fd));
@@ -246,6 +265,7 @@ int main(void) {
     CHECK(!(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID));
   }
   if (access("/System/Volumes/Data", F_OK) == 0 || ios) {
+    write_only_document();
     track_document();
     safe_save();
     lookup_race(dir);
