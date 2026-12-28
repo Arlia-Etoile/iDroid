@@ -21,11 +21,17 @@ extension GuestIrisinInstaller {
     /// system domain once the root is repaired, under each plist's own path,
     /// so a package script's `launchctl bootout` of that path finds the job.
     /// No launchctl is needed: RootHide plists are rewritten here, and a job
-    /// that is already loaded answers EEXIST, which IcliKit accepts.
+    /// that is already loaded answers EEXIST, which IcliKit accepts. SSH waits
+    /// for a start whose account databases have the last password change.
     static func loadBootstrapDaemons(layout: String, root: String) {
         let directory = root + "/Library/LaunchDaemons"
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return }
-        for name in names.sorted() where name.hasSuffix(".plist") {
+        let plists = names.sorted().filter { $0.hasSuffix(".plist") }
+        let startable = GuestBootstrapAccounts(root: root).startable(plists)
+        if startable != plists {
+            NSLog("vphoned: a password change is not in the account databases; SSH is not started")
+        }
+        for name in startable {
             let plist = directory + "/" + name
             do {
                 if layout == "roothide" {

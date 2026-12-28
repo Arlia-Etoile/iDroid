@@ -20,6 +20,7 @@ enum CoreMethod: String, GuestMethod {
     case bootstrapInspect = "bootstrap.inspect"
     case bootstrapUninstall = "bootstrap.uninstall"
     case bootstrapFirmware = "bootstrap.firmware"
+    case bootstrapAccounts = "bootstrap.accounts"
     case inputTouch = "input.touch"
     case inputTouch2 = "input.touch2"
     case inputPointer = "input.pointer"
@@ -196,6 +197,8 @@ enum CoreMethod: String, GuestMethod {
                 .required("firmware_version", .string),
                 .required("jbroot", .string),
                 .required("layout", .string)])
+        case .bootstrapAccounts: MethodSpec(summary: "Rebuild the bootstrap's account databases after its master.passwd changed.", result: [
+                .required("current", .boolean)])
         case .inputTouch:
             MethodSpec(.required("phase", .string, "Touch phase", values: ["down", "move", "up"]),
                        .optional("x", .number, "Horizontal position; 0..1 when normalized, else screen points"),

@@ -526,6 +526,17 @@ final class GuestFiles {
         }
     }
 
+    /** Gives a file the owner, mode and flags iOS sees on another (kernel/darwin.cpp), where recorded. */
+    static void copyGuestAttributes(File from, File to) throws IOException {
+        for (String name : new String[] {"user.idroid.owner", "user.idroid.mode", "user.idroid.flags"}) {
+            try {
+                android.system.Os.setxattr(to.getPath(), name, android.system.Os.getxattr(from.getPath(), name), 0);
+            } catch (android.system.ErrnoException e) {
+                if (e.errno != android.system.OsConstants.ENODATA) throw new IOException(name + " of " + to, e);
+            }
+        }
+    }
+
     /** Applies exact POSIX permissions (e.g. 0755 or 0644), propagating errors as IOException. */
     static void chmod(File f, int mode) throws IOException {
         try {

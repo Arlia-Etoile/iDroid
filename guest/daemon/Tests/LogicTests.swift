@@ -63,6 +63,7 @@ enum LogicTests {
         spool()
         bootstrapPlatform()
         do { try bootstrapRecord() } catch { expect(false, "bootstrap record threw \(error)") }
+        do { try bootstrapAccounts() } catch { expect(false, "bootstrap accounts threw \(error)") }
         loginShellRule()
         setupAssistantState()
         homeViewDistancePolicy()
@@ -79,6 +80,64 @@ enum LogicTests {
         accessibilityRequests()
         print("\(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
+    }
+
+    /// Whether the account databases have the last password change, and what waits for that.
+    static func bootstrapAccounts() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("vphone-bootstrap-accounts-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let etc = root.appendingPathComponent("etc")
+        try files.createDirectory(at: etc, withIntermediateDirectories: true)
+        func write(_ name: String, at seconds: Double) throws {
+            let file = etc.appendingPathComponent(name)
+            try Data().write(to: file)
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: seconds)], ofItemAtPath: file.path)
+        }
+        let accounts = GuestBootstrapAccounts(root: root.path)
+        let jobs = ["com.example.cron.plist", "com.openssh.sshd.plist"]
+
+        try write("spwd.db", at: 100)
+        expectEqual(try accounts.state(), .absent, "no master.passwd")
+        try files.removeItem(at: etc.appendingPathComponent("spwd.db"))
+        try write("master.passwd", at: 200)
+        expectEqual(try accounts.state(), .incomplete, "no databases")
+        expectEqual(accounts.startable(jobs), jobs, "no old password to sign in with")
+        try write("pwd.db", at: 200)
+        try write("spwd.db", at: 201)
+        expectEqual(try accounts.state(), .current, "databases as new as master.passwd")
+        expectEqual(accounts.startable(jobs), jobs, "current databases")
+
+        // The app changed a password, and pwd_mkdb failed: the old databases are still there.
+        try write("master.passwd", at: 300)
+        expectEqual(try accounts.state(), .outdated, "a change after the databases")
+        expectEqual(accounts.startable(jobs), ["com.example.cron.plist"], "SSH waits")
+        try files.removeItem(at: etc.appendingPathComponent("pwd.db"))
+        expectEqual(try accounts.state(), .outdated, "an old database beside a missing one")
+
+        // The app changes the password again while pwd_mkdb works on the last change.
+        try accounts.rebuild {
+            try write("master.passwd", at: 400)
+            try write("pwd.db", at: 500)
+            try write("spwd.db", at: 500)
+        }
+        expectEqual(try accounts.state(), .outdated, "databases of the change before, though made after this one")
+        expectEqual(accounts.startable(jobs), ["com.example.cron.plist"], "SSH still waits")
+
+        // pwd_mkdb works undisturbed, with the clock set back since the change.
+        try accounts.rebuild {
+            try write("pwd.db", at: 250)
+            try write("spwd.db", at: 250)
+        }
+        expectEqual(try accounts.state(), .current, "databases made with an earlier clock")
+        expectEqual(accounts.startable(jobs), jobs, "SSH starts again")
+        struct Failed: Error {}
+        try write("master.passwd", at: 600)
+        do {
+            try accounts.rebuild { throw Failed() }
+            expect(false, "a failed pwd_mkdb is reported")
+        } catch is Failed {}
+        expectEqual(try accounts.state(), .outdated, "a failed pwd_mkdb changes nothing")
     }
 
     /// The completed-bootstrap record and its conversion from earlier JSON.

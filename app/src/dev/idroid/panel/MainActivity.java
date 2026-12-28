@@ -437,13 +437,21 @@ public class MainActivity extends Activity {
                 }
                 if (mac) ExternalDisplay.setLaunchDisplayId(ExternalDisplay.activityDisplayId(MainActivity.this));
                 android.content.Context app = getApplicationContext();
-                if (Kernel.boot(app) != Kernel.State.RUNNING) BackgroundService.stop();
+                if (asksFirst() || Kernel.boot(app) != Kernel.State.RUNNING) BackgroundService.stop();
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         recreatingAfterRestart = true;
                         recreate();
                     }
                 });
+            }
+
+            // About the default password. Out of sight there is nobody to ask, and iOS is not
+            // to stay off for it.
+            @Override
+            public boolean asksFirst() {
+                return started && BootstrapAccounts.usesDefaultPassword(
+                        new java.io.File(Kernel.home(getApplicationContext()), "root"));
             }
 
             @Override
@@ -1107,7 +1115,7 @@ public class MainActivity extends Activity {
      * a pause alone (a dialog, a permission) is not an entry and does not set this.
      */
     private boolean lockEntryPending = true;
-    private boolean started;
+    private volatile boolean started;
     private boolean lockReceiverRegistered;
     private final android.content.BroadcastReceiver lockReceiver =
             new android.content.BroadcastReceiver() {
@@ -1567,6 +1575,7 @@ public class MainActivity extends Activity {
         }
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
             if (Kernel.ended()) Kernel.awaitPhantomKill(Kernel.generation(), 1500);
+            if (!defaultPasswordAnswered(app, startLink, generation)) return;
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             BootStats previous = Kernel.stats;
             // The service follows the guest, not the Activity connection. Keep the
@@ -1657,6 +1666,31 @@ public class MainActivity extends Activity {
     private boolean bootCallbackCurrent(PanelLink startLink, int generation) {
         return link == startLink && !linkRetiring && generation == startGeneration
                 && started && !isFinishing() && !isDestroyed();
+    }
+
+    private BootstrapPassword passwordWarning;  // main thread, as its answer's completion by onStop
+    private java.util.concurrent.CompletableFuture<Boolean> passwordAnswer;
+
+    /**
+     * Before a start of a system whose bootstrap still has the default password, says so and
+     * waits for the answer. False when the activity was left instead: its next start asks again.
+     * Boot thread.
+     */
+    private boolean defaultPasswordAnswered(android.content.Context app, PanelLink startLink, int generation) {
+        java.io.File root = new java.io.File(Kernel.home(app), "root");
+        if (!BootstrapAccounts.usesDefaultPassword(root) || Kernel.displayFailure() != null || Setup.needed(app)
+                || Kernel.running(app)) return true;
+        java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
+        runOnUiThread(() -> {
+            if (!bootCallbackCurrent(startLink, generation)) {
+                answer.complete(false);
+                return;
+            }
+            passwordAnswer = answer;
+            passwordWarning = new BootstrapPassword(this, root);
+            passwordWarning.warn(() -> answer.complete(true));
+        });
+        return answer.join();
     }
 
     private void openSetup(PanelLink startLink, int generation) {
@@ -1899,6 +1933,11 @@ public class MainActivity extends Activity {
             failure.leave(isChangingConfigurations() || recreatingAfterRestart);
         if (timerWake != null) { timerWake.stop(); timerWake = null; }
         started = false;
+        if (passwordWarning != null) {
+            passwordWarning.dismiss();
+            passwordWarning = null;
+            passwordAnswer.complete(false);  // (nothing where it was answered)
+        }
         lockEntryPending = true;  // coming back from here is an entry
         if (panel != null) {
             // Leaving for another app locks iOS, where its Lock Screen is asked for.

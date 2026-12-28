@@ -468,6 +468,12 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   and embeds the DNS, location, cellular, IPA inbox, Home Screen readiness, and orientation
   lock bridges. Process-tree hook injection runs through `/usr/lib/launchdhook-idroid.dylib`
   (loaded into PID 1 by `ikernel`) and `/usr/lib/SystemHook-idroid.dylib`.
+  RootHide's root and mobile come with a default password, and so does rootless's mobile (its
+  root is locked). The app looks for it in the bootstrap's `etc/master.passwd`
+  (`BootstrapAccounts.java`), warns before it starts such a system, and writes another one there;
+  the daemon makes the account databases again from that file as it starts, or at once on
+  `bootstrap.accounts`. A database has the time of the file it was made from. While one is older
+  than the file, the change is not in effect: Settings says so, and the daemon does not start SSH.
 - **IPA installer (`InstallActivity.java`, `Installer.java`, `guest/installer/`).** Sharing
   or opening an `.ipa` with iDroid ("Install in iOS") unpacks the `.app` into an inbox in
   the root; `idroid-daemon` (embedding `guest/installer/idroid-installd.m`)

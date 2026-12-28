@@ -13,7 +13,7 @@ Add a row to the page it belongs to, beside its peers.
 
 | Page | Examples | When to show it |
 | --- | --- | --- |
-| Device (`device`) | Switch system, safe mode, watch charger, serial number, download connections, package manager (Irisin), delete a system | All devices. Safe mode and the package manager only on iPhone, charger only on Watch |
+| Device (`device`) | Switch system, safe mode, watch charger, serial number, download connections, package manager (Irisin) and the password of its accounts, delete a system | All devices. Safe mode and the package manager only on iPhone, charger only on Watch |
 | Display and graphics (`display`) | Interface size, Immersive, rendering quality, Dynamic Island, Lock Screen, brightness, refresh rate, performance overlay, advanced graphics | All devices. Size, Immersive, quality, Dynamic Island and the Lock Screen only on iPhone. Driver choices only in builds carrying a bundled Mesa driver (Turnip or PanVK) |
 | Navigation and input (`controls`) | Quick actions, floating button, picture in picture, Android bars, iPad zoom, Mac touch input | iPhone, iPad and Mac. Check PiP support and the Android version for the respective controls |
 | Apps and files (`apps`) | Install an IPA, install history, iDroid Assistant, clipboard, shared Android folder, extract Mac apps, Mac Downloads | iPhone, iPad, Mac and Apple TV. Clipboard only on iPhone. Mac only shows DMG extraction and Downloads. Apple TV only shows Install an IPA and install history |

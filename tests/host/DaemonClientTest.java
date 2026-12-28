@@ -272,6 +272,13 @@ public final class DaemonClientTest {
         check(mock.requests.get(0).contains("\"method\":\"bootstrap.uninstall\""), "bootstrap.uninstall method");
         check(mock.requests.get(0).contains("\"force\":true"), "force:true sent");
         check(mock.requests.get(0).contains("\"reboot\":true"), "reboot:true sent");
+
+        // 6. A changed master.passwd is taken up.
+        mock = new MockTransport();
+        mock.enqueueJson(200, "{\"type\":\"response\",\"id\":\"1\",\"result\":{\"current\":true}}");
+        client = new DaemonClient(mock, 1L, 500L);
+        client.refreshAccounts();
+        check(mock.requests.get(0).contains("\"method\":\"bootstrap.accounts\""), "bootstrap.accounts method");
     }
 
     private static void testLocalPlistAndLegacyCleanup() throws Exception {

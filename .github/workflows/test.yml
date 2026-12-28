@@ -306,11 +306,14 @@ jobs:
           javac --release 8 -encoding UTF-8 -Xlint:-options -cp "$PRIV_CP" -d build/host/java-classes \
             app/src/dev/idroid/panel/DaemonClient.java \
             tests/host/DaemonClientTest.java \
+            app/src/dev/idroid/panel/BootstrapAccounts.java app/src/dev/idroid/panel/Sha512Crypt.java \
+            tests/host/BootstrapAccountsTest.java \
             app/src/dev/idroid/panel/PrivilegeBinderProvider.java \
             app/src/dev/idroid/panel/PrivilegeRootServer.java \
             app/src/dev/idroid/panel/HostPrivilege.java \
             tests/android/HostPrivilegeTest.java
           java -cp "$PRIV_CP" dev.idroid.panel.DaemonClientTest
+          java -cp "$PRIV_CP" dev.idroid.panel.BootstrapAccountsTest
           java -cp "$PRIV_CP" dev.idroid.panel.HostPrivilegeTest
 
   build-ikernel:

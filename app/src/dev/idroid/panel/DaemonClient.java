@@ -407,6 +407,14 @@ final class DaemonClient {
         return new PackagesResult(Collections.<String>emptyList(), null, "The packages did not finish in time.");
     }
 
+    /**
+     * Has the running guest take up a changed master.passwd (see {@link BootstrapAccounts}), via
+     * {@code bootstrap.accounts}. What it did not take up it does when it next starts.
+     */
+    void refreshAccounts() throws IOException {
+        call("bootstrap.accounts", Collections.<String, Object>emptyMap(), DEFAULT_TIMEOUT_MS);
+    }
+
     /** Uninstalls the bootstrap via {@code bootstrap.uninstall}. */
     UninstallResult uninstallBootstrap(List<String> expectedRoots, boolean reboot) throws IOException {
         if (expectedRoots == null || expectedRoots.isEmpty()) {

@@ -167,6 +167,8 @@ extension GuestAPI {
                 expectedRoots: roots,
                 reboot: params["reboot"] as? Bool ?? true,
             )
+        case .bootstrapAccounts:
+            return try GuestIrisinInstaller.refreshAccounts()
         case .bootstrapFirmware:
             return try GuestIrisinInstaller.repairFirmwareRecord()
         case .inputTouch:
