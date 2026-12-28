@@ -158,6 +158,8 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow =
 // The caller holds the inode stripe for the whole comparison and update.
 int compare_guest_flags(const char* file, uint32_t uid, uint32_t owner, uint32_t expected,
                         uint32_t desired, uint32_t* actual);
+// Only ENODATA proves that there is no staged save to finish.
+bool absent_guest_flags(const char* host_path);
 int stage_guest_flags(const char* proc, uint32_t flags, uint32_t id, uint32_t next);
 int read_guest_flags(const char* host_path, int fd, bool follow, uint32_t* flags,
                      uint32_t* document, bool finish = false, bool* readable = nullptr);

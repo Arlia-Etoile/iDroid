@@ -250,6 +250,10 @@ static int save_name(const char* proc, SaveFlags& record) {
   return 0;
 }
 
+bool absent_guest_flags(const char* host_path) {
+  return lgetxattr(host_path, kFlagsAttr, nullptr, 0) < 0 && errno == ENODATA;
+}
+
 int stage_guest_flags(const char* proc, uint32_t flags, uint32_t id, uint32_t next) {
   SaveFlags record{};
   record.before = {flags, id};

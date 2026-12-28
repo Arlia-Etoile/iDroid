@@ -1339,6 +1339,9 @@ int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
 Sys unlink_file(const char* name) {
   if (!d::tracks_documents()) return host(path::unlink_file(name));
   AttrHold order(name, name);
+  // A new staged replacement needs this same name lock. With no flags
+  // there is nothing to recover, even if an open fd outlives the name.
+  if (d::g_ios_documents && d::absent_guest_flags(name)) return host(path::unlink_file(name));
   int fd = open(name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return Sys::fail(d::err(errno));
   struct stat st;
@@ -1427,6 +1430,12 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
   // A second save to the same name must pin the new target, not the
   // previous one. The inode locks alone cannot serialize that lookup.
   AttrHold order(from, to);
+  // An ordinary move to an absent name has no target ID to transfer.
+  // Leave exchanges, replacements and any uncertain lookup on the full path.
+  if (d::g_ios_documents && !swap && d::absent_guest_flags(from)) {
+    struct stat target;
+    if (lstat(to, &target) && errno == ENOENT) return perform();
+  }
   // Pin both objects: a second rename must not transfer a document ID to
   // an unrelated replacement. O_PATH also leaves guest record locks alone.
   struct File {
