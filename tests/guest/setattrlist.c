@@ -36,6 +36,27 @@ static int compare_flags(int fd, struct cas_flags* flags) {
     }                                                                        \
   } while (0)
 
+// An APFS volume role query and a private output request observed in the
+// guest. A failed lookup must leave the entire caller buffer unchanged.
+static void control_targets(const char* dir) {
+  char missing[1024];
+  snprintf(missing, sizeof missing, "%s/absent", dir);
+  uint64_t value = UINT64_MAX;
+  const unsigned role = 0x40024a6cu, query = 0x40084a4au;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  CHECK(syscall(SYS_ffsctl, -1, query, &value, 0) == -1 && errno == EBADF);
+  CHECK(syscall(SYS_ffsctl, -1, role, &value, 0) == -1 && errno == EBADF);
+  CHECK(syscall(SYS_fsctl, missing, query, &value, 0) == -1 && errno == ENOENT);
+  CHECK(syscall(SYS_fsctl, missing, role, &value, 0) == -1 && errno == ENOENT);
+  CHECK(value == UINT64_MAX);
+  uint16_t by_path = 0, by_fd = 0;
+  CHECK(!syscall(SYS_fsctl, dir, role, &by_path, 0));
+  CHECK(!syscall(SYS_ffsctl, g_dir, role, &by_fd, 0));
+  CHECK(by_path && by_path == by_fd);
+#pragma clang diagnostic pop
+}
+
 // setattrlistat of `common` on `name` in the test's directory: 0 or the errno.
 static int set_at(const char* name, attrgroup_t common, void* buf, size_t size, uint32_t options) {
   struct attrlist al = {0};
@@ -162,6 +183,7 @@ int main(void) {
   CHECK(chmod(dir, 0777) == 0);
   g_dir = open(dir, O_RDONLY | O_DIRECTORY);
   CHECK(g_dir >= 0);
+  control_targets(dir);
   if (access("/System/Volumes/Data", F_OK) == 0) {
     mac_safe_save();
     mac_lookup_race(dir);

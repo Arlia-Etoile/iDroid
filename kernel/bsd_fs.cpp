@@ -3067,20 +3067,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_chflags: case B_fchflags: case B_fsctl: case B_ffsctl: {
       const bool ctl = n == B_fsctl || n == B_ffsctl;
       const uint32_t req = static_cast<uint32_t>(a[1]);
-      if (ctl && req != kCasBsdFlags) {
-        if (apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1, a[0], req, a[2], a[3], out)) return true;
-        // Unhandled file-system private requests: no snapshot, sealed state or device status.
-        uint32_t len = (req >> 16) & 0x1FFF;
-        ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
-             static_cast<char>((req >> 8) & 0xFF), req & 0xFF, len);
-        static constexpr uint8_t kZeros[8192]{};
-        if ((req & 0x40000000u) && a[2] && len && !copy_out(a[2], kZeros, len)) {
-          *out = Sys::fail(d::EFAULT_);
-          return true;
-        }
-        *out = Sys::ok();
-        return true;
-      }
+      const bool other_ctl = ctl && req != kCasBsdFlags;
+      // apfs_fsctl uses -1 to select its path form, never a guest descriptor.
+      if (n == B_ffsctl && static_cast<int>(a[0]) < 0) { *out = Sys::fail(d::EBADF_); return true; }
+      if (other_ctl && apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1,
+                                  a[0], req, a[2], a[3], out)) return true;
+      // Even a request with an empty compatibility reply must name a live
+      // object. Resolve it before touching the caller's output buffer.
       int held;
       if (n == B_fchflags || n == B_ffsctl) {
         held = hold_file(static_cast<int>(a[0]));
@@ -3092,9 +3085,23 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
         const bool follow = dir_only || !ctl || !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
         if ((e = path::resolve(name, follow, hp, nullptr, nullptr, no_links))) { *out = Sys::fail(e); return true; }
-        if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
+        if (sandbox::host_path_denied(hp, !other_ctl)) { *out = Sys::fail(d::EPERM_); return true; }
         held = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
         if (held < 0) { *out = Sys::fail(d::err(errno)); return true; }
+      }
+      if (other_ctl) {
+        close(held);
+        // Unhandled file-system private requests: no snapshot, sealed state or device status.
+        uint32_t len = (req >> 16) & 0x1FFF;
+        ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
+             static_cast<char>((req >> 8) & 0xFF), req & 0xFF, len);
+        static constexpr uint8_t kZeros[8192]{};
+        if ((req & 0x40000000u) && a[2] && len && !copy_out(a[2], kZeros, len)) {
+          *out = Sys::fail(d::EFAULT_);
+          return true;
+        }
+        *out = Sys::ok();
+        return true;
       }
       *out = change_flags(held, a[ctl ? 2 : 1], ctl);
       close(held);
@@ -3956,9 +3963,14 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
       char name[kDarwinPathMax];
       if ((e = copy_in_path(path_addr, name))) { *out = Sys::fail(e); return true; }
       const bool no_links = (options & kFsoptNoFollowAny) != 0;
-      const bool follow = !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+      const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+      const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
       if ((e = path::resolve(name, follow, hp, gpath, nullptr, no_links))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
+      // Resolving the final component does not imply it exists.
+      struct stat st;
+      if (lstat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+      if (dir_only && !S_ISDIR(st.st_mode)) { *out = Sys::fail(d::ENOTDIR_); return true; }
     } else {
       if ((e = fd_guest_path(fd, gpath))) { *out = Sys::fail(e); return true; }
     }
