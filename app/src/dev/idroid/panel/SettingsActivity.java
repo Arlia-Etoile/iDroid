@@ -184,6 +184,9 @@ public final class SettingsActivity extends Activity {
             else recreate();
             return;
         }
+        new Thread(() -> {
+            if (Kernel.recallCpuDisplay(this)) runOnUiThread(this::render);
+        }, "display-renderer").start();
         if (rebuildIcons != null && rebuildIcons.isChecked() != panelPrefs.getBoolean(
                 IconCache.REBUILD + Device.current(this).model, false)) render();
         if (resumedOnce && page == Page.DEVICE) {

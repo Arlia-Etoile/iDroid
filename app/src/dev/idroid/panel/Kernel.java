@@ -650,6 +650,7 @@ final class Kernel {
         killAll();
         stats = null;
         process = null;
+        reattachedCpu = false;
         activeMacPanelSpec = null;
         saveMacPanelSpec(c, null);
         // The processes are ending, not ended: the new device's system starts once the old
@@ -1262,6 +1263,18 @@ final class Kernel {
         } catch (Exception ignored) {
             return false;
         }
+    }
+
+    /**
+     * How the running system is drawn, for Settings restored by an app process that has neither
+     * booted nor reattached to one. True if that changed. Not on the main thread.
+     */
+    static synchronized boolean recallCpuDisplay(Context c) {
+        if (stats != null || process != null || reattached != null) return false;
+        boolean cpu = new File(home(c), CPU_BOOT).exists() && panelAnswers(c);
+        if (cpu == reattachedCpu) return false;
+        reattachedCpu = cpu;
+        return true;
     }
 
     private static void markCpuBoot(File marker, boolean cpu) {
