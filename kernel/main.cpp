@@ -302,6 +302,7 @@ int main(int argc, char** argv) {
   // Determine System-volume seal policy once from the host-selected guest root and preserve
   // it across all guest fork/exec calls (never derived from guest Mach-O metadata).
   darwin::g_macos_ssv = identity::mac();
+  darwin::g_ios_documents = identity::ios();
   if (fold_volume && !trap::set_casefold_volume(fold_volume)) {
     logf("ikernel: --casefold-volume requires a casefold directory under /Users/darwin/");
     return 2;

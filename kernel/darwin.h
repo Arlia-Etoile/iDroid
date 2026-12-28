@@ -151,7 +151,7 @@ int app_bundle_denies(const char* host_path, uint32_t euid, uint32_t egid, bool 
 // The same for both ends of a rename, 0 where the source is missing (the rename says so).
 int app_bundle_denies_rename(const char* from, const char* to, uint32_t euid, uint32_t egid);
 // BSD file flags (chflags/fchflags, e.g. UF_DATAVAULT), persisted in user.idroid.flags.
-// On macOS, tracking a document assigns it an ID unless a safe save supplies
+// On macOS and iOS, tracking a document assigns it an ID unless a safe save supplies
 // the existing one. UF_TRACKED and ATTR_CMN_DOCUMENT_ID: Darwin sys/stat.h, sys/attr.h.
 inline constexpr uint32_t UF_TRACKED_ = 0x40;
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow = true);
@@ -191,6 +191,9 @@ ssize_t get_guest_acl(const char* host_path, int fd, bool follow, void* data, si
 void lower_guest_crtime(const char* host_path, int fd, const struct ::timespec& old_ctime, bool follow = true);
 // True when running a macOS guest whose immutable System trees carry SF_RESTRICTED.
 extern bool g_macos_ssv;
+// iOS has tracked documents on Data without the Mac sealed volume layout.
+extern bool g_ios_documents;
+inline bool tracks_documents() { return g_macos_ssv || g_ios_documents; }
 // True when a guest path, host path, or open fd targets the read-only sealed macOS System
 // volume (/System outside its writable Data and Hardware mounts, /usr, /bin, /sbin).
 bool is_macos_sealed_guest_path(const char* guest_path);
