@@ -1118,9 +1118,11 @@ public final class SettingsActivity extends Activity {
                     "tall screen immersive tall screen aspect black bars vertical room "
                             + searchTranslations(R.string.phone_immersive_detail),
                     Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
-            indexSetting(R.string.phone_pixel_perfect,
-                    "pixel perfect alignment 像素 精确 对齐", Page.DISPLAY,
-                    R.drawable.ic_ui_home_display, indigo);
+            if (pixelPerfectDisplay() != null) {
+                indexSetting(R.string.phone_pixel_perfect,
+                        "pixel perfect alignment 像素 精确 对齐", Page.DISPLAY,
+                        R.drawable.ic_ui_home_display, indigo);
+            }
             indexSetting(R.string.settings_dynamic_island,
                     "dynamic island notch cutout live activity 灵动岛 刘海 遮挡 实时活动 "
                             + searchTranslations(R.string.settings_dynamic_island_off,
@@ -2106,6 +2108,15 @@ public final class SettingsActivity extends Activity {
                 .show();
     }
 
+    /** Return the effective frame when it fits now or Auto can match the panel exactly. */
+    private PhoneDisplay pixelPerfectDisplay() {
+        android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+        int scale = Gpu.cpuAllowed(this, Kernel.home(this)) ? 2 : prefs.getInt(PhoneDisplay.SCALE, 3);
+        PhoneDisplay frame = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390), scale);
+        return frame.fitsPhysicalPanel() || Device.phoneDisplay(this, PhoneDisplay.AUTO, scale).nativeFit()
+                ? frame : null;
+    }
+
     private void display() {
         title.setText(R.string.settings_cat_display);
         // Appearance belongs to this page, as in iOS/HyperOS: the rest of the page changes
@@ -2123,16 +2134,13 @@ public final class SettingsActivity extends Activity {
                     });
         }
         Device current = Device.current(this);
-        TextView phoneZoomDetail = null;
-        PhoneDisplay phoneDisplay = null;
         LinearLayout g;
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = Device.phoneDisplay(this, prefs.getInt(PhoneDisplay.WIDTH, 390),
                     prefs.getInt(PhoneDisplay.SCALE, 3));
-            phoneDisplay = display;
             LinearLayout screen = group(getString(R.string.phone_display));
-            phoneZoomDetail = row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
+            row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
                     v -> chooseDisplay(prefs, display, true));
             row(screen, getString(R.string.phone_quality), qualityLabel(display),
                     v -> chooseDisplay(prefs, display, false));
@@ -2146,15 +2154,15 @@ public final class SettingsActivity extends Activity {
                     });
             // The default is worth knowing only while these still are; a choice just made says what it takes.
             ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
-            PhoneDisplay autoFit = Device.phoneDisplay(this, PhoneDisplay.AUTO, display.quality);
-            if (display.fitsPhysicalPanel() || autoFit.nativeFit()) {
+            PhoneDisplay frame = pixelPerfectDisplay();
+            if (frame != null) {
                 ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
                         getString(R.string.phone_pixel_perfect_detail),
                         prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
                         (button, checked) -> {
                             android.content.SharedPreferences.Editor ed = prefs.edit()
                                     .putBoolean(PhoneDisplay.PIXEL_PERFECT, checked);
-                            if (checked && !display.fitsPhysicalPanel() && autoFit.nativeFit()) {
+                            if (checked && !frame.fitsPhysicalPanel()) {
                                 ed.putInt(PhoneDisplay.WIDTH, PhoneDisplay.AUTO);
                                 hint = getString(R.string.phone_next_boot);
                             }
@@ -2241,45 +2249,15 @@ public final class SettingsActivity extends Activity {
         }
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
-        android.content.SharedPreferences ratePrefs = getSharedPreferences("panel", MODE_PRIVATE);
-        int[] vrrRange = Gpu.ltpoVrrRange(this);
-        if (Gpu.RefreshMode.supported(this).size() > 2) {
-            ui.switchRow(rate, getString(R.string.settings_refresh_lock),
-                    getString(R.string.settings_refresh_lock_detail),
-                    ratePrefs.getBoolean(Gpu.FORCE_LOCK_REFRESH, false),
-                    (button, checked) -> {
-                        android.content.SharedPreferences.Editor ed = ratePrefs.edit()
-                                .putBoolean(Gpu.FORCE_LOCK_REFRESH, checked);
-                        if (checked) ed.putBoolean(Gpu.LTPO_VRR, false);
-                        ed.apply();
-                        if (checked && vrrRange != null) render();
-                    });
-        }
-        if (vrrRange != null) {
-            ui.switchRow(rate, getString(R.string.settings_refresh_ltpo),
-                    getString(R.string.settings_refresh_ltpo_detail, vrrRange[0], vrrRange[1]),
-                    ratePrefs.getBoolean(Gpu.LTPO_VRR, false),
-                    (button, checked) -> {
-                        android.content.SharedPreferences.Editor ed = ratePrefs.edit()
-                                .putBoolean(Gpu.LTPO_VRR, checked);
-                        if (checked) ed.putBoolean(Gpu.FORCE_LOCK_REFRESH, false);
-                        ed.apply();
-                        if (checked) render();
-                    });
-        }
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
         if (Gpu.cpuChosen(this)) {
             // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
-            final TextView zoomDetail = phoneZoomDetail;
-            final PhoneDisplay zoomDisplay = phoneDisplay;
             LinearLayout cpu = group(null);
             ui.switchRow(cpu, getString(R.string.settings_cpu_rendering),
                     Device.current(this).words(getString(R.string.settings_cpu_rendering_detail)).toString(), true,
                     (button, checked) -> {
                         Gpu.chooseCpu(this, checked);
-                        if (zoomDetail != null && zoomDisplay != null) {
-                            zoomDetail.setText(pointsLabel(zoomDisplay.requestedWidth, zoomDisplay));
-                        }
+                        render();
                     });
             // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
             // (Locales.reduceTransparency); the quality row above stays the GPU's.

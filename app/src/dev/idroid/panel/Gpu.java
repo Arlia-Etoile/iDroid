@@ -845,8 +845,7 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        boolean forceLock = forceLockRefresh(c);
-        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, !forceLock && a.small);
+        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, a.small);
         int limit = device == Device.VISION ? 60 : RefreshMode.current(c).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
@@ -855,69 +854,8 @@ final class Gpu {
 
     /**
      * The refresh rate Settings gives iOS from the next boot: as fast as the screen allows, or
-     * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
-     * processor). The one source of the guest's --refresh, with allowedRate.
+     * limited by a selected ceiling. CPU rendering can deliver at most 60 Hz.
      */
-    static final String FORCE_LOCK_REFRESH = "force-lock-refresh";
-    static final String LTPO_VRR = "ltpo-vrr";
-
-    /** Whether Settings forces the display to stay locked at the target refresh rate. */
-    static boolean forceLockRefresh(Context c) {
-        return WatchSettings.flag(c, FORCE_LOCK_REFRESH, false);
-    }
-
-    /** Whether Settings enables LTPO variable refresh rate (mutually exclusive with force lock). */
-    static boolean ltpoVrr(Context c) {
-        return !forceLockRefresh(c) && WatchSettings.flag(c, LTPO_VRR, false) && ltpoVrrRange(c) != null;
-    }
-
-    /**
-     * Returns [minHz, maxHz] if the host display supports LTPO / adaptive variable refresh rate,
-     * or null when unsupported. Uses Android 15's Display.hasArrSupport() when available, and
-     * falls back to detecting low-rate LTPO alternative refresh rates on Android 12-14.
-     */
-    static int[] ltpoVrrRange(Context c) {
-        Device device = Device.current(c);
-        Display d = device == Device.MAC || device == Device.TV ? ExternalDisplay.pickDisplay(c) : null;
-        if (d == null) {
-            DisplayManager dm = c.getSystemService(DisplayManager.class);
-            d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
-        }
-        if (d == null) return null;
-        Boolean arr = displayHasArrSupport(d);
-        float[] rates = supportedDisplayRates(c, device);
-        return ltpoVrrRangeFor(arr, rates);
-    }
-
-    private static Boolean displayHasArrSupport(Display d) {
-        if (Build.VERSION.SDK_INT < 35) return null;
-        try {
-            Object res = Display.class.getMethod("hasArrSupport").invoke(d);
-            return res instanceof Boolean ? (Boolean) res : null;
-        } catch (ReflectiveOperationException ignored) {
-            return null;
-        }
-    }
-
-    static int[] ltpoVrrRangeFor(Boolean hasArrSupport, float[] rates) {
-        if (rates == null || rates.length == 0) return null;
-        float minRate = Float.MAX_VALUE, maxRate = 0f;
-        for (float r : rates) {
-            if (r < 1f) continue;
-            if (r < minRate) minRate = r;
-            if (r > maxRate) maxRate = r;
-        }
-        if (maxRate < 89f || minRate >= maxRate - 1f) return null;
-        if (hasArrSupport != null) {
-            if (!hasArrSupport) return null;
-        } else {
-            // Before Android 15 (no hasArrSupport API): require a low LTPO step (<= 48 Hz)
-            // so fixed dual-mode 60/120 Hz panels are not misidentified as LTPO.
-            if (minRate > 48.5f) return null;
-        }
-        return new int[]{Math.max(1, Math.round(minRate)), Math.round(maxRate)};
-    }
-
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
         HZ240(R.string.settings_refresh_240, R.string.settings_refresh_240_detail, 240),
@@ -945,16 +883,24 @@ final class Gpu {
         static RefreshMode current(Context c) {
             String saved = WatchSettings.string(c, PREF, null);
             if (saved == null) return WatchSettings.flag(c, LEGACY_CAP_60, false) ? HZ60 : AUTO;
-            try { return valueOf(saved); }
+            return effective(saved, supported(c), cpuAllowed(c, Kernel.home(c)));
+        }
+
+        // Keep the stored cap for when the original display or renderer returns.
+        static RefreshMode effective(String saved, List<RefreshMode> choices, boolean cpu) {
+            RefreshMode mode;
+            try { mode = valueOf(saved); }
             catch (IllegalArgumentException e) { return AUTO; }
+            if (cpu && mode.hz > 60) mode = HZ60;
+            return choices.contains(mode) ? mode : AUTO;
         }
 
         /** Refresh modes supported by the host Android display at its current physical resolution. */
         static List<RefreshMode> supported(Context c) {
-            return supportedForRates(supportedDisplayRates(c, Device.current(c)));
+            return supportedForRates(supportedDisplayRates(c, Device.current(c)), cpuAllowed(c, Kernel.home(c)));
         }
 
-        static List<RefreshMode> supportedForRates(float[] rates) {
+        static List<RefreshMode> supportedForRates(float[] rates, boolean cpu) {
             List<RefreshMode> out = new ArrayList<>();
             out.add(AUTO);
             if (rates == null || rates.length == 0) {
@@ -962,17 +908,9 @@ final class Gpu {
                 out.add(HZ30);
                 return out;
             }
-            float maxRate = 0f;
-            for (float r : rates) if (r > maxRate) maxRate = r;
             for (RefreshMode mode : values()) {
-                if (mode == AUTO) continue;
-                if (mode == HZ30) {
-                    out.add(mode);
-                } else if (mode == HZ60) {
-                    if (maxRate >= 60f - RATE_TOLERANCE_HZ) out.add(mode);
-                } else if (hasRate(rates, mode.hz)) {
-                    out.add(mode);
-                }
+                if (mode == AUTO || (cpu && mode.hz > 60)) continue;
+                if (mode.hz <= 60 || hasRate(rates, mode.hz)) out.add(mode);
             }
             return out;
         }
@@ -1022,7 +960,7 @@ final class Gpu {
     static int limitedRate(Context c) {
         int limit = RefreshMode.current(c).hz;
         if (limit <= 0) return 0;
-        float rate = Math.min(limit, allowedRate(c, false));
+        float rate = Math.min(60, Math.min(limit, allowedRate(c, false)));
         return rate >= 10 ? Math.round(rate) : 0;
     }
 
@@ -1048,10 +986,9 @@ final class Gpu {
         Display.Mode now = d.getMode();
         if (now == null) return 0;
         float active = now.getRefreshRate();
-        boolean forceLock = forceLockRefresh(c);
-        if (external) return (!forceLock && saver) ? Math.min(active, 60f) : active;
-        float peak = forceLock ? 0 : Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
-        if (!forceLock && saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
+        if (external) return saver ? Math.min(active, 60f) : active;
+        float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
+        if (saver) peak = Math.min(peak == 0 ? 60 : peak, 60);
         float allowed = 0;
         // No known cap (no setting): keep the fastest mode at this resolution, as
         // before. With a cap but no mode fitting under it, clamp to the cap.

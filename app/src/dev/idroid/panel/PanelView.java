@@ -456,7 +456,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             padZoomPrefs.registerOnSharedPreferenceChangeListener(padZoomChanged);
         getContext().getContentResolver().registerContentObserver(
                 Settings.Global.getUriFor("low_power"), false, saverObserver);
-        if (requestedHz > 0 || Gpu.forceLockRefresh(getContext())) applyRateNow();
+        if (requestedHz > 0) applyRateNow();
     }
 
     @Override
@@ -2020,15 +2020,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return pm != null && pm.isPowerSaveMode();
     }
 
-    /** The rate to ask for now: locked to target rate if force-locked, otherwise `requestedHz` (capped under saver). */
+    /** The rate to ask for now: `requestedHz`, capped at the saver rate (60 Hz) under saver. */
     private int effectiveHz(boolean saver) {
-        if (Gpu.forceLockRefresh(getContext())) {
-            int locked = Math.round(Gpu.allowedRate(getContext(), false));
-            int limit = Gpu.RefreshMode.current(getContext()).hz;
-            if (limit > 0 && locked > limit) locked = limit;
-            if (locked >= 10) return locked;
-            return requestedHz;
-        }
         if (!saver) return requestedHz;
         int hz = Math.round(Gpu.allowedRate(getContext(), true));
         if (hz < 10) hz = 60;
@@ -2053,19 +2046,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void applyRate(int hz) {
         if (hz <= 0) return;
         DisplayLink.frameRate(this, hz);
-        boolean vrr = Gpu.ltpoVrr(getContext());
         post(() -> {
             Display display = getDisplay();
             if (display == null || !(getContext() instanceof Activity)) return;
-            Window window = ((Activity) getContext()).getWindow();
-            WindowManager.LayoutParams attrs = window.getAttributes();
-            if (vrr) {
-                if (attrs.preferredDisplayModeId == 0 && attrs.preferredRefreshRate == 0f) return;
-                attrs.preferredDisplayModeId = 0;
-                attrs.preferredRefreshRate = 0f;
-                window.setAttributes(attrs);
-                return;
-            }
             Display.Mode now = display.getMode(), best = null;
             for (Display.Mode m : display.getSupportedModes()) {
                 if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
@@ -2077,6 +2060,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     best = m;
             }
             if (best == null) return;
+            Window window = ((Activity) getContext()).getWindow();
+            WindowManager.LayoutParams attrs = window.getAttributes();
             float rate = best.getRefreshRate();
             if (attrs.preferredDisplayModeId == best.getModeId() && attrs.preferredRefreshRate == rate) return;
             attrs.preferredDisplayModeId = best.getModeId();

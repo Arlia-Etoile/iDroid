@@ -276,10 +276,6 @@
     <string name="settings_refresh_60_detail">60 Hz：畫面更平穩，也更省電</string>
     <string name="settings_refresh_30">30 Hz（低配裝置）</string>
     <string name="settings_refresh_30_detail">30 Hz：對較慢的處理器負擔最小</string>
-    <string name="settings_refresh_lock">強制鎖幀</string>
-    <string name="settings_refresh_lock_detail">始終鎖定在所選重新整理率全速運行，不隨系統動態降幀</string>
-    <string name="settings_refresh_ltpo">LTPO 可變重新整理率</string>
-    <string name="settings_refresh_ltpo_detail">在螢幕支援的 %1$d–%2$d Hz 範圍內動態調節重新整理率（與強制鎖幀互斥）</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次啟動時生效</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>
