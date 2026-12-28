@@ -5413,7 +5413,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       auto try_open = [&](const char* guest, int* err_out, bool* stale_out) -> int {
         *stale_out = false;
         char host[path::kMax];
-        if (int e = path::resolve(guest, true, host)) {
+        if (int e = path::resolve(guest, !(lflags & O_NOFOLLOW), host)) {
           *err_out = e;
           *stale_out = (e == d::ENOENT_ || e == d::ENOTDIR_);
           return -1;
@@ -5443,7 +5443,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           *stale_out = false;
           return -1;
         }
-        int fd = checked_write_open(host, lflags & ~(O_CREAT | O_TRUNC), 0, created);
+        // O_SYMLINK needs the resolved path: only a link (or a special
+        // file) needs O_PATH. A regular file or directory must be readable.
+        const int flags = d::open_flags_to_linux(dflags, host);
+        int fd = checked_write_open(host, flags & ~(O_CREAT | O_TRUNC), 0, created);
         if (fd < 0) {
           const int e = errno;
           *err_out = d::err(e);
