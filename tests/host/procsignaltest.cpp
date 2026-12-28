@@ -530,7 +530,30 @@ int main() {
     const int swap = run(3301, 3315, 5);
     host_memory(40, 8388608);
     const int then_idle_exit = run(3315, 3900, 5);
-    for (int i = 100; i < 190; ++i) {
+    // A small swap device can be nearly full well before swap use reaches 45% of RAM.
+    // Run the real reaper against synthetic counters, with kill wrapped above.
+    for (int i = 190; i < 260; ++i) {
+      table.procs[i].used = true;
+      table.procs[i].pid = table.procs[i].host_pid = 100000 + i;
+    }
+    snprintf(fake_meminfo, sizeof fake_meminfo,
+             "MemTotal: 7504588 kB\nMemAvailable: 1250700 kB\nSwapTotal: 3752288 kB\nSwapFree: 800000 kB\n");
+    snprintf(child.path, sizeof child.path, "/usr/libexec/tipsd");
+    started(start + 3900 * kSec);
+    const int too_recent = run(3900, 3930, 5);
+    const int small_swap = run(3930, 4010, 5);
+    const int restarted = run(4010, 4140, 5);
+    snprintf(child.path, sizeof child.path, "/usr/libexec/itunesstored");
+    started(start + 4140 * kSec);
+    child.dirty.flags &= ~D::kIdleExit;
+    const int no_idle_exit = run(4140, 4210, 5);
+    if (too_recent || small_swap != 1 || restarted || no_idle_exit) {
+      fprintf(stderr, "small swap: recent=%d idle=%d restarted=%d not opted in=%d\n",
+              too_recent, small_swap, restarted, no_idle_exit);
+      return 1;
+    }
+    puts("ok tight swap permits earlier idle-exit once, only for opted-in daemons");
+    for (int i = 100; i < 260; ++i) {
       table.procs[i].used = false;
       table.procs[i].pid = table.procs[i].host_pid = 0;
     }

@@ -2352,6 +2352,13 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
                  (live_procs == 0 || live_procs > 75))
               : (hidden_long && swap_used_pct >= 25 && pct < 35 &&
                  (live_procs == 0 || live_procs > 110));
+  // With swap sized at half of RAM, the 45%-of-RAM trigger coincides with
+  // 90% swap occupancy. Android may already be ending the foreground app.
+  // In the gap use the narrower idle-exit rules, and only on a crowded
+  // foreground guest with tight available memory and substantial swap use.
+  p.expedite_idle_exit = !is_mac && !hidden_for_ns && live_procs > 140 && pct < 22 &&
+                         !fg_daemon_pressure && swap_used_pct >= 25 &&
+                         swap_free_kb >= 0 && swap_free_kb <= swap_total_kb / 4;
   if (fg_daemon_pressure || bg_daemon_pressure) {
     p.shed_idle_daemons = true;
     p.early_appex_limit = low_ram ? 4 : 8;
@@ -2792,6 +2799,9 @@ void shed_under_pressure() {
                                                      hidden_for, is_mac, live_procs)
                               : SwapPressurePolicy{};
   const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
+  // sp is empty for the first minute. Keep normal ages for app extensions.
+  const int idle_budget = sp.expedite_idle_exit ? 2 : iep.budget;
+  constexpr int64_t kTightIdleNs = 30000000000LL;
   const int orig_budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
   const int swap_tier0_cap =
       (sp.shed_idle_daemons && early_appex > sp.early_appex_limit)
@@ -2799,7 +2809,7 @@ void shed_under_pressure() {
           : 0;
   const bool report_pressure = (orig_budget > 0 || sp.elevated_pressure) && pct >= 20;
   g->pressure.store({static_cast<int16_t>(report_pressure ? 20 : pct), false});
-  if (orig_budget <= 0 && sp.swap_budget <= 0 && iep.budget <= 0) return;
+  if (orig_budget <= 0 && sp.swap_budget <= 0 && idle_budget <= 0) return;
 
   struct Victim {
     int32_t pid;
@@ -2862,12 +2872,14 @@ void shed_under_pressure() {
         snprintf(victims[n].path, sizeof victims[n].path, "%s", p.path);
         ++n;
       }
-      if (iep.budget > 0) {
-        if (is_reapable_idle_exit(p.path, p.dirty, p.memstat, now, iep.min_idle_ns, !is_mac)) {
+      if (idle_budget > 0) {
+        const bool early = sp.expedite_idle_exit &&
+            is_reapable_idle_exit(p.path, p.dirty, p.memstat, now, kTightIdleNs, false);
+        if (early || is_reapable_idle_exit(p.path, p.dirty, p.memstat, now, iep.min_idle_ns, !is_mac)) {
           idle_cands[nidle].pid = p.pid;
           idle_cands[nidle].host = p.host_pid;
           idle_cands[nidle].tier = 0;
-          idle_cands[nidle].from_swap_policy = false;
+          idle_cands[nidle].from_swap_policy = early;
           idle_cands[nidle].stamp_ns = std::max(p.dirty.clean_at_ns, p.memstat.idle_since_ns);
           snprintf(idle_cands[nidle].path, sizeof idle_cands[nidle].path, "%s", p.path);
           ++nidle;
@@ -2990,19 +3002,20 @@ void shed_under_pressure() {
   }
 
   // 3. Proactive XNU-style idle-exit for clean kIdleExit processes (longest-idle first),
-  // strictly capped by iep.budget and protected by IdleExitHistory so daemons respawned
+  // strictly capped by idle_budget and protected by IdleExitHistory so daemons respawned
   // quickly by live clients are pinned out and never churned in a loop.
-  if (iep.budget > 0 && nidle > 0) {
+  if (idle_budget > 0 && nidle > 0) {
     std::sort(idle_cands, idle_cands + nidle, [](const Victim& a, const Victim& b) {
       return a.stamp_ns < b.stamp_ns;
     });
     int idle_killed = 0;
-    for (int i = 0; i < nidle && idle_killed < iep.budget; ++i) {
+    for (int i = 0; i < nidle && idle_killed < idle_budget; ++i) {
       if (was_killed(idle_cands[i].pid)) continue;
       if (!history.may_shed(idle_cands[i].path, now, /*severe=*/false)) continue;
       if (!idle_history.may_reap(idle_cands[i].path, idle_cands[i].stamp_ns)) continue;
-      if (!reap_picked_idle_exit(idle_cands[i].pid, idle_cands[i].host, now, iep.min_idle_ns,
-                                 !is_mac)) {
+      const bool early = idle_cands[i].from_swap_policy;
+      if (!reap_picked_idle_exit(idle_cands[i].pid, idle_cands[i].host, now,
+                                 early ? kTightIdleNs : iep.min_idle_ns, !is_mac && !early)) {
         continue;
       }
       ++idle_killed;
