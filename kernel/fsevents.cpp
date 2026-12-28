@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "fileport.h"
+#include "identity.h"
 #include "log.h"
 #include "open_guard.h"
 #include "proc.h"
@@ -305,8 +306,9 @@ int clone(const int8_t* list, int32_t count, int32_t depth, int* error) {
   uint32_t types = 0;
   for (int i = 0; i < count && i < kTypes; ++i)
     if (list[i] == 1) types |= 1u << i;
-  // On iOS a watcher is as idle as before: what its fseventsd does with events is untried.
-  if (!d::g_macos_ssv) types = 0;
+  // iOS fseventsd subscribes to directory changes just like its macOS counterpart.
+  // Leave watchers idle on the other firmware families until tested there.
+  if (!d::g_macos_ssv && !identity::ios()) types = 0;
 
   // No fork while the descriptor is half made: the child would keep the watcher alive.
   Hold guard(trap::g_open_lock);

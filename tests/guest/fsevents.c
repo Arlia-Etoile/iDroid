@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // /dev/fsevents as fseventsd uses it: what each call that changes a directory's entries says of
 // itself, to whom, and what a watcher is told when it was too slow. The changes are made by a
-// child, as every other process's are. ikernel makes events for a macOS guest alone: on iOS this
-// tests who may watch, what is refused, the descriptors, and that a watcher hears nothing.
-// The macOS part is written to XNU's behavior, to be run on a Mac too (as root).
+// child, as every other process's are. Run the same delivery checks on iOS and macOS guests.
+// The test can also run on a Mac as root.
 // "bench DIR" instead times the calls that make events, in a new directory of its own in DIR,
 // and "bench DIR watched" with a watcher that keeps up.
 #include <errno.h>
@@ -25,6 +24,7 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -508,7 +508,7 @@ static int bench_main(const char *where, int watched) {
   return failed;
 }
 
-// An iOS guest: the watchers there are idle.
+// Other firmware families keep idle watchers.
 static int check_idle(void) {
   int fd = watch_all(0), n = 0, many[16];
   MUST(fd >= 0);
@@ -519,7 +519,7 @@ static int check_idle(void) {
   int copy = dup(fd);
   close(fd);
   by_child(two);
-  CHECK(!readable(copy, 500), "a watcher hears of changes, which this test is then to check on iOS too");
+  CHECK(!readable(copy, 500), "a watcher heard changes on an unsupported guest");
   CHECK(!ioctl(copy, GET_CURRENT_ID, &id) && !id, "the id with no event: %llu", id);
   while (n < 16 && (many[n] = watch_all(0)) >= 0) ++n;
   CHECK(n < 16 && errno == ENOSPC, "watchers end: %d", n);
@@ -531,7 +531,7 @@ static int check_idle(void) {
   close(copy);
   MUST(!rmdir(dir));
   if (failures) { printf("%d failed\n", failures); return 1; }
-  puts("idle watchers (iOS): ok");
+  puts("idle watchers: ok");
   puts("done");
   return 0;
 }
@@ -576,7 +576,11 @@ int main(int argc, char **argv) {
   device = open("/dev/fsevents", O_RDONLY);
   MUST(device >= 0);
   // Told by the system, not by the SDK this was built with.
-  idle = access("/System/Library/CoreServices/Finder.app", F_OK) != 0;
+  char machine[64] = {0};
+  size_t size = sizeof machine - 1;
+  MUST(!sysctlbyname("hw.machine", machine, &size, NULL, 0));
+  idle = strncmp(machine, "iPhone", 6) && strncmp(machine, "iPad", 4) &&
+         access("/System/Library/CoreServices/Finder.app", F_OK) != 0;
   // First, as any clone, even one that then fails, has this process and its children know watchers.
   by_child(receive_message);
   by_child(receive_port);
