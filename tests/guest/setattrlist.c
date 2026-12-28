@@ -238,7 +238,13 @@ int main(void) {
   size_t len = sizeof machine;
   CHECK(!sysctlbyname("hw.machine", machine, &len, NULL, 0));
   int ios = !strncmp(machine, "iPhone", 6) || !strncmp(machine, "iPad", 4);
-  if (ios) CHECK(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
+  if (ios) {
+    CHECK(info.volume.valid[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
+    CHECK(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
+    // The test directory lives on Data. Its document IDs do not extend to the system volume.
+    CHECK(!getattrlist("/", &caps, &info, sizeof info, 0) && info.len == sizeof info);
+    CHECK(!(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID));
+  }
   if (access("/System/Volumes/Data", F_OK) == 0 || ios) {
     track_document();
     safe_save();
