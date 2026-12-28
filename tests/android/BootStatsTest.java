@@ -249,6 +249,9 @@ public class BootStatsTest {
         if (!renderer.cpuDisplay()) throw new AssertionError("wallpaper GPU");
         renderer.failed = true;
         if (renderer.cpuDisplay()) throw new AssertionError("stale renderer");
+        if (!BootStats.cpuDisplay(null, true)) throw new AssertionError("reattached CPU guest");
+        if (BootStats.cpuDisplay(null, false)) throw new AssertionError("reattached GPU guest");
+        if (BootStats.cpuDisplay(renderer, true)) throw new AssertionError("reattachment outlived a boot");
         System.out.println("BootStats OK");
     }
 }

@@ -175,8 +175,8 @@ final class Gpu {
 
     // Permission to fall back says nothing about which attempt actually started.
     static boolean cpuDisplay(Context c) {
-        BootStats boot = Kernel.stats;
-        return (boot != null && boot.cpuDisplay()) || new File(Kernel.home(c), "no-gpu").exists();
+        return BootStats.cpuDisplay(Kernel.stats, Kernel.reattachedCpu)
+                || new File(Kernel.home(c), "no-gpu").exists();
     }
 
     static void chooseCpu(Context c, boolean on) {

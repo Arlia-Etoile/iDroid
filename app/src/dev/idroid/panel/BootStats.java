@@ -235,6 +235,11 @@ final class BootStats {
         return "activities".equals(mode) || "always".equals(mode) ? mode : "off";
     }
 
+    /** Whether the running system is drawn on the CPU. One that this process did not boot has no BootStats. */
+    static boolean cpuDisplay(BootStats boot, boolean reattachedCpu) {
+        return boot != null ? boot.cpuDisplay() : reattachedCpu;
+    }
+
     // A GPU host serving only wallpapers still leaves display rendering to the CPU.
     synchronized boolean cpuDisplay() {
         return launched >= 0 && !ended() && (!gpu || serviceGpu);
