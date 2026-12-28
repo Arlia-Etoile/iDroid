@@ -101,6 +101,7 @@ final class Kernel {
     static int analyzedBoot, phantomKilledBoot;
     static volatile BootStats stats;
     static Reattached reattached;
+    static volatile boolean reattachedCpu;
     static volatile int shownBoot = -1;
     static String activeMacPanelSpec;
     static File lastMacPanelFile;
@@ -175,6 +176,7 @@ final class Kernel {
             HomeReady.marker = false;
             process = null;
             stats = null;
+            reattachedCpu = true;
             check(runsWithoutHandle(new Context()), "a running system was not found");
             reattach(new Context(), marker);
         }
@@ -267,6 +269,7 @@ final class Kernel {
         // What it left behind goes, and the watch that runs beside a phone stays.
         reattached(marker, () -> HomeReady.marker = true, "stopped, why", "kill true false", "await");
         check(!BackgroundService.running, "the service outlived a reattached iOS");
+        check(!reattachedCpu, "the display renderer outlived a reattached iOS");
         reattached(marker, () -> shown(), "stopped, why", "kill true false", "await");
         // The app process was made anew while iOS was still starting.
         reattached(marker, nothing, "did not start, why", "kill true false", "await");
