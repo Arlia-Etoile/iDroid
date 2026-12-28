@@ -169,6 +169,9 @@ struct MockHost {
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> next_seqno{41};
   std::atomic<int> surface_hold_count{1};
+  std::atomic<uint32_t> hold_selector{0};
+  std::atomic<bool> held_selector_entered{false};
+  std::atomic<bool> held_doorbell_seen{false};
   std::mutex log_lock;
   std::vector<std::pair<uint32_t, uint32_t>> seen;  // (op, selector)
   std::thread thread;
@@ -231,12 +234,22 @@ struct MockHost {
             std::lock_guard<std::mutex> hold(log_lock);
             seen.push_back({rq.op, rq.selector});
           }
+          if (rq.selector != 0 && hold_selector.load(std::memory_order_acquire) == rq.selector) {
+            held_selector_entered.store(true, std::memory_order_release);
+            const auto deadline = now_ms() + 2000;
+            while (!held_doorbell_seen.load(std::memory_order_acquire) && !stop.load() &&
+                   now_ms() < deadline)
+              usleep(1000);
+          }
           if (rq.selector == 0x100 && rq.scalars_out >= 5) {
             rp.scalars_out = rq.scalars_out;
             rp.out[0] = 7;  // context 7
             rp.out[1] = 7ull << 40;
             rp.out[2] = 1ull << 46;
             rp.out[4] = 4ull << 20;
+          } else if (rq.selector == 0x101 && rq.scalars_out >= 1) {
+            rp.scalars_out = 1;
+            rp.out[0] = 0;
           } else if (rq.selector == 0x103 && rq.scalars_out >= 1) {
             rp.scalars_out = rq.scalars_out;
             rp.out[0] = 0;  // RGFX_STATUS_OK
@@ -268,6 +281,7 @@ struct MockHost {
             std::lock_guard<std::mutex> hold(log_lock);
             seen.push_back({rq.op, rq.selector});
           }
+          if (rq.selector == 0) held_doorbell_seen.store(true, std::memory_order_release);
           continue;
         case gpulink::kSurfaceClientGone:
           rp.scalars_out = 1;
@@ -374,6 +388,8 @@ struct MockHost {
                 std::lock_guard<std::mutex> hold(log_lock);
                 seen.push_back({srq.op, srq.selector});
               }
+              if (srq.op == gpulink::kMethodNoReply && srq.selector == 0)
+                held_doorbell_seen.store(true, std::memory_order_release);
               if (srq.op == gpulink::kMethod && head.seq != 0) {
                 gpulink::Reply srp{};
                 srp.scalars_out = srq.scalars_out;
@@ -659,6 +675,7 @@ int main() {
         {gpulink::kMethod, 0x103},
         {gpulink::kMethodNoReply, 0},
         {gpulink::kMethodNoReply, 9},
+        {gpulink::kMethod, 3},  // drain_ordered barrier before pooled SurfaceBlockRelease (8)
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 0x105},
@@ -763,6 +780,66 @@ int main() {
     };
     std::lock_guard<std::mutex> hold(host.log_lock);
     check(host.seen == want_drain, "shm RPC FIFO order preserved across pooled TakeAnswers drain");
+  }
+  gpu::close(gpu::kBundleClient);
+
+  // Regression test: Free (0x102), Alloc (0x101), and SurfaceBlockRelease (8) waiting on the host
+  // must run on pooled connections so a sibling thread's Doorbell (0) is not blocked behind
+  // g_ordered_lock (which deadlocks against reims-vgpu's drain_context_after_published).
+  check(gpu::open(gpu::kBundleClient) == 0, "open for pooled Alloc/Free/SurfaceBlockRelease test");
+  {
+    std::vector<uint64_t> out5(5, 0);
+    std::vector<uint8_t> bytes;
+    check(gpu::method(gpu::kBundleClient, 0x100, {}, "", 0, out5, bytes) == 0 && out5[0] == 7,
+          "OpenContext for pooled Alloc/Free/SurfaceBlockRelease test");
+    for (uint32_t sel : {0x102u, 0x101u, 8u}) {
+      host.held_selector_entered.store(false, std::memory_order_release);
+      host.held_doorbell_seen.store(false, std::memory_order_release);
+      host.hold_selector.store(sel, std::memory_order_release);
+      if (sel == 8) host.surface_hold_count.store(1, std::memory_order_release);
+      int32_t worker_r = -1;
+      const int64_t t0 = now_ms();
+      std::thread worker([&] {
+        std::vector<uint64_t> wout;
+        std::vector<uint8_t> wbytes;
+        if (sel == 0x102) {
+          const uint64_t win[] = {0x2000};
+          worker_r = gpu::method(gpu::kBundleClient, sel, win, "", 0, wout, wbytes);
+        } else if (sel == 0x101) {
+          const uint64_t win[] = {4096};
+          wout.assign(1, 0);
+          worker_r = gpu::method(gpu::kBundleClient, sel, win, "", 0, wout, wbytes);
+        } else {
+          const uint64_t win[] = {0x1000};
+          worker_r = gpu::method(gpu::kBundleClient, sel, win, "", 0, wout, wbytes);
+        }
+      });
+      const auto enter_deadline = now_ms() + 1000;
+      while (!host.held_selector_entered.load(std::memory_order_acquire) &&
+             now_ms() < enter_deadline)
+        usleep(1000);
+      const uint64_t bell_in[] = {1};
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> bbytes;
+      const int64_t bt0 = now_ms();
+      const int32_t br = gpu::method(gpu::kBundleClient, 0, bell_in, "", 0, none, bbytes);
+      const int64_t bell_ms = now_ms() - bt0;
+      // Wait briefly for the mock host's SHM-RPC worker to observe the Doorbell.
+      const auto bell_deadline = now_ms() + 200;
+      while (!host.held_doorbell_seen.load(std::memory_order_acquire) && now_ms() < bell_deadline)
+        usleep(1000);
+      worker.join();
+      const int64_t total_ms = now_ms() - t0;
+      char msg[128];
+      snprintf(msg, sizeof msg,
+               "pooled selector 0x%x does not block Doorbell (br=%d bell=%lldms total=%lldms)", sel,
+               br, (long long)bell_ms, (long long)total_ms);
+      check(host.held_selector_entered.load(std::memory_order_acquire) && br == 0 &&
+                bell_ms < 200 && host.held_doorbell_seen.load(std::memory_order_acquire) &&
+                worker_r == 0 && total_ms < 500,
+            msg);
+    }
+    host.hold_selector.store(0, std::memory_order_release);
   }
   gpu::close(gpu::kBundleClient);
 

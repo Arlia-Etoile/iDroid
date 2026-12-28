@@ -74,10 +74,12 @@ constexpr uint32_t kRgfxSelDoorbell = 0;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelSubmitBatch = 5;
 constexpr uint32_t kRgfxSelTakeAnswers = 7;
+constexpr uint32_t kRgfxSelSurfaceBlockRelease = 8;
 constexpr uint32_t kRgfxSelSurfaceRetire = 9;
 constexpr uint32_t kRgfxSelPoolTake = 16;
 constexpr uint32_t kRgfxSelPoolGive = 17;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
+constexpr uint32_t kRgfxSelAlloc = 0x101;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelQueueCreate = 0x103;
 constexpr uint32_t kRgfxSelQueueDestroy = 0x104;
@@ -1313,8 +1315,13 @@ void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 
 bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string& struct_in) {
   if (op == gpulink::kEventExport || op == gpulink::kEventImport) return true;
-  if (selector == kRgfxSelTakeAnswers || selector == kRgfxSelSurfaceBlock ||
-      selector == kRgfxSelPoolTake)
+  // Alloc, Free, and SurfaceBlockRelease can block synchronously in gpu-host waiting on
+  // RGFX_CMD_BLOCK_RELEASE / drain_context_after_published / wait_for_blocks or surface
+  // release waits. Run them on pooled connections so sibling threads can still deliver
+  // Doorbell / SubmitBatch on the ordered channel without deadlocking on g_ordered_lock.
+  if (selector == kRgfxSelTakeAnswers || selector == kRgfxSelSurfaceBlockRelease ||
+      selector == kRgfxSelPoolTake || selector == kRgfxSelAlloc || selector == kRgfxSelFree ||
+      selector == kRgfxSelSurfaceBlock)
     return true;
   if (selector == kRgfxSelSubmit && struct_in.size() >= sizeof(uint32_t)) {
     uint32_t type = 0;
