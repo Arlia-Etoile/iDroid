@@ -37,11 +37,20 @@ public final class DaemonClientTest {
             check(!DaemonClient.adoptLegacyBootstrap(root), "incomplete installation");
             Files.createDirectories(jb.resolve("usr/lib"));
             for (String file : new String[]{"Library/dpkg/status", "Applications/irisin.app/Info.plist",
-                    "Library/LaunchDaemons/wiki.qaq.irisind.plist", "usr/libexec/irisind"}) {
+                    "Library/LaunchDaemons/wiki.qaq.irisind.plist", "usr/libexec/irisind",
+                    "usr/libexec/irisin-install"}) {
                 Path member = jb.resolve(file);
                 Files.createDirectories(member.getParent());
                 Files.write(member, new byte[]{1});
             }
+            Path executable = jb.resolve("Applications/irisin.app/irisin");
+            check(!DaemonClient.adoptLegacyBootstrap(root), "missing app executable");
+            Files.createSymbolicLink(executable, jb.resolve("usr/libexec/irisind"));
+            check(!DaemonClient.adoptLegacyBootstrap(root), "linked app executable");
+            Files.delete(executable);
+            Files.createFile(executable);
+            check(!DaemonClient.adoptLegacyBootstrap(root), "empty app executable");
+            Files.write(executable, new byte[]{1});
             Files.delete(marker);
             Files.createSymbolicLink(marker, jb.resolve("Library/dpkg/status"));
             check(!DaemonClient.adoptLegacyBootstrap(root), "linked marker");

@@ -542,7 +542,8 @@ final class DaemonClient {
             if (!Files.isDirectory(jb.resolve(dir), LinkOption.NOFOLLOW_LINKS)) return false;
         }
         for (String file : new String[]{"Library/dpkg/status", "Applications/irisin.app/Info.plist",
-                "Library/LaunchDaemons/wiki.qaq.irisind.plist", "usr/libexec/irisind"}) {
+                "Applications/irisin.app/irisin", "Library/LaunchDaemons/wiki.qaq.irisind.plist",
+                "usr/libexec/irisind", "usr/libexec/irisin-install"}) {
             Path member = jb.resolve(file);
             if (!Files.isRegularFile(member, LinkOption.NOFOLLOW_LINKS) || Files.size(member) == 0) return false;
         }
