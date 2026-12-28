@@ -49,11 +49,27 @@ static void control_targets(const char* dir) {
   CHECK(syscall(SYS_ffsctl, -1, role, &value, 0) == -1 && errno == EBADF);
   CHECK(syscall(SYS_fsctl, missing, query, &value, 0) == -1 && errno == ENOENT);
   CHECK(syscall(SYS_fsctl, missing, role, &value, 0) == -1 && errno == ENOENT);
+  snprintf(missing, sizeof missing, "%s/roots/", dir);
+  CHECK(syscall(SYS_fsctl, missing, role, &value, 0) == -1 && errno == ENOTDIR);
+  CHECK(syscall(SYS_fsctl, missing, query, &value, 0) == -1 && errno == ENOTDIR);
   CHECK(value == UINT64_MAX);
   uint16_t by_path = 0, by_fd = 0;
   CHECK(!syscall(SYS_fsctl, dir, role, &by_path, 0));
   CHECK(!syscall(SYS_ffsctl, g_dir, role, &by_fd, 0));
   CHECK(by_path && by_path == by_fd);
+
+  // The compatibility reply needs no spare fd. Exhaust only the child's
+  // table, as in csreplace, and retain the original directory descriptor.
+  pid_t child = fork();
+  CHECK(child >= 0);
+  if (!child) {
+    while (dup(g_dir) >= 0) {}
+    if (errno != EMFILE) _exit(1);
+    if (syscall(SYS_ffsctl, g_dir, query, &value, 0) || value) _exit(2);
+    _exit(0);
+  }
+  int status;
+  CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 #pragma clang diagnostic pop
 }
 
@@ -183,7 +199,6 @@ int main(void) {
   CHECK(chmod(dir, 0777) == 0);
   g_dir = open(dir, O_RDONLY | O_DIRECTORY);
   CHECK(g_dir >= 0);
-  control_targets(dir);
   if (access("/System/Volumes/Data", F_OK) == 0) {
     mac_safe_save();
     mac_lookup_race(dir);
@@ -247,6 +262,7 @@ int main(void) {
   word = SF_ARCHIVED | UF_HIDDEN;
   CHECK(set_at("roots", ATTR_CMN_FLAGS, &word, 4, 0) == 0);
   CHECK(fstat(fd, &st) == 0 && st.st_flags == (SF_ARCHIVED | UF_HIDDEN));
+  control_targets(dir);
   // A stale comparison returns the current flags, leaving the file alone.
   struct cas_flags cas = {0, UF_HIDDEN, 0};
   CHECK(compare_flags(fd, &cas) == 0 && cas.actual == word);

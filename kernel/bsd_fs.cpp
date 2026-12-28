@@ -1223,6 +1223,21 @@ constexpr uint64_t kAttrMaxBuffer = 8192;
 // before anything is looked at, not answered as if the restriction held.
 constexpr uint64_t kFsoptRestrictedLookup = kFsoptResolveBeneath;
 
+// Read-only fsctl queries must also work with a full descriptor table.
+// Validate the resolved path without allocating a temporary descriptor.
+int control_path(uint64_t addr, uint64_t options, char* guest) {
+  char name[kDarwinPathMax], hp[path::kMax];
+  if (int e = copy_in_path(addr, name)) return e;
+  const bool no_links = (options & kFsoptNoFollowAny) != 0;
+  const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+  if (int e = path::resolve(name, follow, hp, guest, nullptr, no_links)) return e;
+  if (sandbox::host_path_denied(hp, false)) return d::EPERM_;
+  struct stat st;
+  if (lstat(hp, &st)) return d::err(errno);
+  return dir_only && !S_ISDIR(st.st_mode) ? d::ENOTDIR_ : 0;
+}
+
 // Whether the caller may write the file, by the guest's owner and mode of it (the host's
 // say nothing: every guest user is the one host user).
 // The file a descriptor refers to, held by a descriptor of its own: an O_PATH one, opened
@@ -3067,30 +3082,19 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     case B_chflags: case B_fchflags: case B_fsctl: case B_ffsctl: {
       const bool ctl = n == B_fsctl || n == B_ffsctl;
       const uint32_t req = static_cast<uint32_t>(a[1]);
-      const bool other_ctl = ctl && req != kCasBsdFlags;
-      // apfs_fsctl uses -1 to select its path form, never a guest descriptor.
-      if (n == B_ffsctl && static_cast<int>(a[0]) < 0) { *out = Sys::fail(d::EBADF_); return true; }
-      if (other_ctl && apfs_fsctl(n == B_ffsctl ? static_cast<int>(a[0]) : -1,
-                                  a[0], req, a[2], a[3], out)) return true;
-      // Even a request with an empty compatibility reply must name a live
-      // object. Resolve it before touching the caller's output buffer.
-      int held;
-      if (n == B_fchflags || n == B_ffsctl) {
-        held = hold_file(static_cast<int>(a[0]));
-        if (held < 0) { *out = Sys::fail(d::EBADF_); return true; }
-      } else {
-        char name[kDarwinPathMax];
-        if ((e = copy_in_path(a[0], name))) { *out = Sys::fail(e); return true; }
-        const bool no_links = ctl && (a[3] & kFsoptNoFollowAny);
-        const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
-        const bool follow = dir_only || !ctl || !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
-        if ((e = path::resolve(name, follow, hp, nullptr, nullptr, no_links))) { *out = Sys::fail(e); return true; }
-        if (sandbox::host_path_denied(hp, !other_ctl)) { *out = Sys::fail(d::EPERM_); return true; }
-        held = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
-        if (held < 0) { *out = Sys::fail(d::err(errno)); return true; }
-      }
-      if (other_ctl) {
-        close(held);
+      if (ctl && req != kCasBsdFlags) {
+        // The APFS helper uses -1 for a pathname. Reject an invalid
+        // descriptor before it can be mistaken for a path pointer.
+        const int fd = n == B_ffsctl ? static_cast<int>(a[0]) : -1;
+        if (n == B_ffsctl && fd < 0) { *out = Sys::fail(d::EBADF_); return true; }
+        if (apfs_fsctl(fd, a[0], req, a[2], a[3], out)) return true;
+        if (fd >= 0) {
+          struct stat st;
+          if (fstat(fd, &st)) { *out = Sys::fail(d::err(errno)); return true; }
+        } else if ((e = control_path(a[0], a[3], nullptr))) {
+          *out = Sys::fail(e);
+          return true;
+        }
         // Unhandled file-system private requests: no snapshot, sealed state or device status.
         uint32_t len = (req >> 16) & 0x1FFF;
         ILOG(kMissing, "%s request %#x ('%c' %u, %u bytes): zeroes", bsd_name(n), req,
@@ -3102,6 +3106,21 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         }
         *out = Sys::ok();
         return true;
+      }
+      int held;
+      if (n == B_fchflags || n == B_ffsctl) {
+        held = hold_file(static_cast<int>(a[0]));
+        if (held < 0) { *out = Sys::fail(d::EBADF_); return true; }
+      } else {
+        char name[kDarwinPathMax];
+        if ((e = copy_in_path(a[0], name))) { *out = Sys::fail(e); return true; }
+        const bool no_links = ctl && (a[3] & kFsoptNoFollowAny);
+        const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+        const bool follow = dir_only || !ctl || !(a[3] & (kFsoptNoFollow | kFsoptNoFollowAny));
+        if ((e = path::resolve(name, follow, hp, nullptr, nullptr, no_links))) { *out = Sys::fail(e); return true; }
+        if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
+        held = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
+        if (held < 0) { *out = Sys::fail(d::err(errno)); return true; }
       }
       *out = change_flags(held, a[ctl ? 2 : 1], ctl);
       close(held);
@@ -3960,17 +3979,7 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
   int e = 0;
   if (req == 0x40024a6cu /*APFSIOC_GET_VOLUME_ROLE*/) {
     if (fd < 0) {
-      char name[kDarwinPathMax];
-      if ((e = copy_in_path(path_addr, name))) { *out = Sys::fail(e); return true; }
-      const bool no_links = (options & kFsoptNoFollowAny) != 0;
-      const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
-      const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
-      if ((e = path::resolve(name, follow, hp, gpath, nullptr, no_links))) { *out = Sys::fail(e); return true; }
-      if (sandbox::host_path_denied(hp, false)) { *out = Sys::fail(d::EPERM_); return true; }
-      // Resolving the final component does not imply it exists.
-      struct stat st;
-      if (lstat(hp, &st)) { *out = Sys::fail(d::err(errno)); return true; }
-      if (dir_only && !S_ISDIR(st.st_mode)) { *out = Sys::fail(d::ENOTDIR_); return true; }
+      if ((e = control_path(path_addr, options, gpath))) { *out = Sys::fail(e); return true; }
     } else {
       if ((e = fd_guest_path(fd, gpath))) { *out = Sys::fail(e); return true; }
     }
