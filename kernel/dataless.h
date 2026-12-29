@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <atomic>
+#include <new>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -43,6 +44,14 @@ constexpr uint64_t kFdUnknown = 0;
 constexpr uint64_t kFdClean = 1;
 constexpr uint64_t kFdPendingReg = 2;
 constexpr uint64_t kFdPendingDir = 3;
+// Each slot packs [63:34] per-slot replacement generation (30 bits),
+// [33:2] global marker epoch low 32 bits, [1:0] cached state (kFd*).
+// fd_invalidate() bumps the slot generation so a stale probe from before
+// close/dup2 reuse cannot CAS its old result onto the replacement descriptor.
+constexpr unsigned kFdEpShift = 2;
+constexpr uint64_t kFdEpMask = 0xffffffffull;
+constexpr unsigned kFdGenShift = 34;
+constexpr uint64_t kFdGenMask = 0x3fffffffull;
 inline std::atomic<uint64_t> g_fd_cache[kFdCacheSize]{};
 
 inline bool (*g_manipulator_fn)() = nullptr;
@@ -72,22 +81,36 @@ inline uint64_t epoch() {
   return g_shared->epoch.load(std::memory_order_acquire);
 }
 
-inline void fd_invalidate(int fd) {
-  if (fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize)
-    g_fd_cache[fd].store(0, std::memory_order_relaxed);
+inline uint64_t fd_pack(uint64_t gen, uint64_t ep, uint64_t st) {
+  return ((gen & kFdGenMask) << kFdGenShift) | ((ep & kFdEpMask) << kFdEpShift) | (st & 3u);
 }
 
-inline void fd_set_state(int fd, uint64_t ep, uint64_t st) {
-  if (fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize)
-    g_fd_cache[fd].store((ep << 2) | (st & 3u), std::memory_order_relaxed);
+inline void fd_invalidate(int fd) {
+  if (fd < 0 || static_cast<size_t>(fd) >= kFdCacheSize) return;
+  uint64_t cur = g_fd_cache[fd].load(std::memory_order_relaxed);
+  for (;;) {
+    const uint64_t next = fd_pack((cur >> kFdGenShift) + 1, 0, kFdUnknown);
+    if (g_fd_cache[fd].compare_exchange_weak(cur, next, std::memory_order_release, std::memory_order_relaxed))
+      return;
+  }
+}
+
+inline void fd_publish(int fd, uint64_t expected, uint64_t ep, uint64_t st) {
+  if (fd < 0 || static_cast<size_t>(fd) >= kFdCacheSize) return;
+  if (epoch() != ep) return;
+  const uint64_t next = fd_pack(expected >> kFdGenShift, ep, st);
+  g_fd_cache[fd].compare_exchange_strong(expected, next, std::memory_order_release, std::memory_order_relaxed);
 }
 
 inline void fd_duplicated(int from, int to) {
-  if (to < 0 || static_cast<size_t>(to) >= kFdCacheSize) return;
-  if (from >= 0 && static_cast<size_t>(from) < kFdCacheSize)
-    g_fd_cache[to].store(g_fd_cache[from].load(std::memory_order_relaxed), std::memory_order_relaxed);
-  else
-    g_fd_cache[to].store(0, std::memory_order_relaxed);
+  (void)from;
+  fd_invalidate(to);
+}
+
+inline uint64_t bump_epoch() {
+  uint64_t ep = g_shared->epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if ((ep & kFdEpMask) == 0) ep = g_shared->epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
+  return ep;
 }
 
 // Create and durably fsync the persistent .dataless_ever stamp file and its
@@ -128,19 +151,20 @@ inline bool ensure_stamp(const char* stamp_host_path) {
 }
 
 inline void note_marker_created(int fd = -1, bool is_dir = false) {
+  (void)is_dir;
   if (g_stamp_path[0] && g_stamp_written.load(std::memory_order_acquire) == 0) {
     if (ensure_stamp(g_stamp_path))
       g_stamp_written.store(1, std::memory_order_release);
   }
   g_shared->active.store(1, std::memory_order_release);
-  uint64_t ep = g_shared->epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-  if (fd >= 0) fd_set_state(fd, ep, is_dir ? kFdPendingDir : kFdPendingReg);
+  bump_epoch();
+  if (fd >= 0) fd_invalidate(fd);
 }
 
 // Called before the marker goes, once the contents are final, and again after it went: a size
 // read since the first call is the final one, and what was cached before the second expires.
 inline void note_marker_removed() {
-  g_shared->epoch.fetch_add(1, std::memory_order_acq_rel);
+  bump_epoch();
 }
 
 inline bool caller_is_manipulator() {
@@ -167,10 +191,63 @@ inline bool decode(const void* bytes, size_t length, int64_t& size) {
   return true;
 }
 
+// On Linux, user.* getxattr/fgetxattr returns EACCES on a write-only (0200) inode,
+// while listxattr/flistxattr still lists keys without reading values (same pattern as
+// kernel/darwin.cpp read_guest_flags). Return true if the marker key is present OR if
+// listing fails (fail-closed); return false only when absence is confirmed.
+inline bool marker_in_xattr_list(const char* file, int fd, bool follow) {
+  char proc[64];
+  auto list_into = [&](char* buf, size_t cap) -> ssize_t {
+    if (fd >= 0) {
+      ssize_t n = flistxattr(fd, buf, cap);
+      if (n < 0 && errno == EBADF) {
+        path::format_proc_self_fd(proc, sizeof proc, fd);
+        n = listxattr(proc, buf, cap);
+      }
+      return n;
+    }
+    if (!file) { errno = EBADF; return -1; }
+    return follow ? listxattr(file, buf, cap) : llistxattr(file, buf, cap);
+  };
+  char stack_buf[4096];
+  char* buf = stack_buf;
+  char* heap_buf = nullptr;
+  ssize_t bytes = list_into(stack_buf, sizeof stack_buf);
+  if (bytes < 0 && errno == ERANGE) {
+    ssize_t need = list_into(nullptr, 0);
+    if (need > 0 && need <= 65536) {
+      heap_buf = new (std::nothrow) char[static_cast<size_t>(need)];
+      if (heap_buf) {
+        buf = heap_buf;
+        bytes = list_into(heap_buf, static_cast<size_t>(need));
+      }
+    }
+  }
+  bool present = true;  // fail closed unless absence is confirmed
+  if (bytes < 0) {
+    if (errno == ENOTSUP) present = false;
+  } else {
+    present = false;
+    for (ssize_t off = 0; off < bytes;) {
+      const char* name = buf + off;
+      const size_t nlen = strnlen(name, static_cast<size_t>(bytes - off));
+      if (nlen == sizeof(key) - 1 && memcmp(name, key, nlen) == 0) {
+        present = true;
+        break;
+      }
+      off += static_cast<ssize_t>(nlen) + 1;
+    }
+  }
+  delete[] heap_buf;
+  return present;
+}
+
 // Return ENODATA only for a confirmed absent marker. Treat a malformed
 // marker or a failed metadata read as an error, never a zero-byte version.
 inline int inspect(const char* file, int fd, bool follow, int64_t& size) {
   char proc[64];
+  const char* orig_file = file;
+  const bool orig_follow = follow;
   if (fd >= 0) {
     path::format_proc_self_fd(proc, sizeof proc, fd);
     file = proc;
@@ -179,7 +256,12 @@ inline int inspect(const char* file, int fd, bool follow, int64_t& size) {
   if (!file) return EBADF;
   char bytes[3802];
   ssize_t len = follow ? getxattr(file, key, bytes, sizeof bytes) : lgetxattr(file, key, bytes, sizeof bytes);
-  if (len < 0) return errno == ENOTSUP ? ENODATA : errno;
+  if (len < 0) {
+    const int e = errno;
+    if (e == ENOTSUP) return ENODATA;
+    if (e == EACCES && !marker_in_xattr_list(orig_file, fd, orig_follow)) return ENODATA;
+    return e;
+  }
   return decode(bytes, len, size) ? 0 : EIO;
 }
 
@@ -215,7 +297,10 @@ inline void refresh(Stat& out, const struct stat& now) {
 
 inline bool has_marker(const char* file, bool follow = true) {
   ssize_t n = follow ? getxattr(file, key, nullptr, 0) : lgetxattr(file, key, nullptr, 0);
-  return n >= 0 || (errno != ENODATA && errno != ENOTSUP);
+  if (n >= 0) return true;
+  if (errno == ENODATA || errno == ENOTSUP) return false;
+  if (errno == EACCES) return marker_in_xattr_list(file, -1, follow);
+  return true;
 }
 
 inline bool xattr_present_fd(int fd) {
@@ -225,7 +310,10 @@ inline bool xattr_present_fd(int fd) {
     path::format_proc_self_fd(proc, sizeof proc, fd);
     n = getxattr(proc, key, nullptr, 0);
   }
-  return n >= 0 || (errno != ENODATA && errno != ENOTSUP);
+  if (n >= 0) return true;
+  if (errno == ENODATA || errno == ENOTSUP) return false;
+  if (errno == EACCES) return marker_in_xattr_list(nullptr, fd, true);
+  return true;
 }
 
 // Uncached checks for kernel-private or freshly opened descriptors that are
@@ -250,19 +338,24 @@ inline bool pending_dir_uncached(int fd) {
 // Use only for guest-owned descriptors (read/write/mmap/lseek/FIONREAD/ftruncate).
 inline bool pending(int fd) {
   if (!active()) return false;
-  const uint64_t ep = epoch();
-  if (fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize) {
-    const uint64_t cached = g_fd_cache[fd].load(std::memory_order_relaxed);
-    if ((cached >> 2) == ep) return (cached & 3u) == kFdPendingReg;
+  const bool track = fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize;
+  uint64_t expected = 0;
+  uint64_t ep = 0;
+  if (track) {
+    expected = g_fd_cache[fd].load(std::memory_order_acquire);
+    ep = epoch();
+    const uint64_t st = expected & 3u;
+    if (st != kFdUnknown && ((expected >> kFdEpShift) & kFdEpMask) == (ep & kFdEpMask))
+      return st == kFdPendingReg;
   }
   struct stat st{};
   if (fstat(fd, &st)) return false;
   if (!S_ISREG(st.st_mode)) {
-    if (!S_ISDIR(st.st_mode)) fd_set_state(fd, ep, kFdClean);
+    if (track && !S_ISDIR(st.st_mode)) fd_publish(fd, expected, ep, kFdClean);
     return false;
   }
   const bool mark = xattr_present_fd(fd);
-  fd_set_state(fd, ep, mark ? kFdPendingReg : kFdClean);
+  if (track) fd_publish(fd, expected, ep, mark ? kFdPendingReg : kFdClean);
   return mark;
 }
 
@@ -271,19 +364,24 @@ inline bool pending(int fd) {
 // while the directory is still dataless. Determine solely by marker presence.
 inline bool pending_dir(int fd) {
   if (!active()) return false;
-  const uint64_t ep = epoch();
-  if (fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize) {
-    const uint64_t cached = g_fd_cache[fd].load(std::memory_order_relaxed);
-    if ((cached >> 2) == ep) return (cached & 3u) == kFdPendingDir;
+  const bool track = fd >= 0 && static_cast<size_t>(fd) < kFdCacheSize;
+  uint64_t expected = 0;
+  uint64_t ep = 0;
+  if (track) {
+    expected = g_fd_cache[fd].load(std::memory_order_acquire);
+    ep = epoch();
+    const uint64_t st = expected & 3u;
+    if (st != kFdUnknown && ((expected >> kFdEpShift) & kFdEpMask) == (ep & kFdEpMask))
+      return st == kFdPendingDir;
   }
   struct stat st{};
   if (fstat(fd, &st)) return false;
   if (!S_ISDIR(st.st_mode)) {
-    if (!S_ISREG(st.st_mode)) fd_set_state(fd, ep, kFdClean);
+    if (track && !S_ISREG(st.st_mode)) fd_publish(fd, expected, ep, kFdClean);
     return false;
   }
   const bool mark = xattr_present_fd(fd);
-  fd_set_state(fd, ep, mark ? kFdPendingDir : kFdClean);
+  if (track) fd_publish(fd, expected, ep, mark ? kFdPendingDir : kFdClean);
   return mark;
 }
 

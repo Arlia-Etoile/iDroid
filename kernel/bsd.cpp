@@ -1814,6 +1814,22 @@ struct WatchedFd : FdWatch {
   WatchedFd& operator=(const WatchedFd&) = delete;
 };
 
+ssize_t run_watched_pair(const void* pa, const void* pb, ssize_t (*fn)(void*), void* ctx) {
+  const auto& a = *static_cast<const FdWatch*>(pa);
+  const auto& b = *static_cast<const FdWatch*>(pb);
+  Lock* x = &fd_slot(a.fd);
+  Lock* y = &fd_slot(b.fd);
+  if (y < x) std::swap(x, y);
+  Hold first(*x);
+  std::optional<Hold> second;
+  if (y != x) second.emplace(*y);
+  if (a.replaced || b.replaced) {
+    errno = EBADF;
+    return -1;
+  }
+  return fn(ctx);
+}
+
 // What XNU has as a vnode behind a descriptor (DTYPE_VNODE): a file, a directory, a device,
 // a FIFO that has a name. Not a pipe, a socket, or what ikernel keeps a host descriptor for.
 bool fd_of_a_file(int fd, const struct stat& st) {
@@ -2095,25 +2111,38 @@ Sys do_fcntl(const uint64_t* a) {
         return Sys::fail(d::EBADF_);
       if (fd == dst_fd) return Sys::fail(d::EINVAL_);
       WatchedFd in(fd), out(dst_fd);
-      const int src_fl = fcntl(fd, F_GETFL);
-      const int dst_fl = fcntl(dst_fd, F_GETFL);
-      if (src_fl < 0 || dst_fl < 0) return Sys::fail(d::EBADF_);
-      if ((src_fl & O_PATH) || (src_fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
-      if ((dst_fl & O_PATH) || (dst_fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
-      if (sandbox::fd_denied(fd, false) || sandbox::fd_denied(dst_fd, true)) return Sys::fail(d::EPERM_);
-      if (d::is_read_only_fd(dst_fd)) return Sys::fail(d::EROFS_);
-      if (is_log_file(dst_fd)) return Sys::fail(d::EPERM_);
-      struct stat st_src{}, st_dst{};
-      if (fstat(fd, &st_src) != 0 || fstat(dst_fd, &st_dst) != 0) return Sys::fail(d::err(errno));
-      if (!S_ISREG(st_src.st_mode) || !S_ISREG(st_dst.st_mode) ||
-          fd_is_disk(fd, &st_src) || fd_is_disk(dst_fd, &st_dst))
-        return Sys::fail(d::EINVAL_);
-      if (st_src.st_dev != st_dst.st_dev) return Sys::fail(d::EXDEV_);
-      if (st_src.st_ino == st_dst.st_ino) return Sys::fail(d::EINVAL_);
-      if (dataless::pending_uncached(fd)) return Sys::fail(d::EAGAIN_);
-      if (!dataless::pending_uncached(dst_fd)) return Sys::fail(d::ENOTSUP_);
+      struct ValidateCtx {
+        int src, dst, dst_fl, err;
+        struct stat st_src, st_dst;
+      } vctx{fd, dst_fd, 0, 0, {}, {}};
+      const ssize_t ok = run_watched_pair(
+          &in, &out,
+          [](void* raw) -> ssize_t {
+            auto& c = *static_cast<ValidateCtx*>(raw);
+            const int src_fl = fcntl(c.src, F_GETFL);
+            c.dst_fl = fcntl(c.dst, F_GETFL);
+            if (src_fl < 0 || c.dst_fl < 0) { c.err = d::EBADF_; return -1; }
+            if ((src_fl & O_PATH) || (src_fl & O_ACCMODE) == O_WRONLY) { c.err = d::EBADF_; return -1; }
+            if ((c.dst_fl & O_PATH) || (c.dst_fl & O_ACCMODE) == O_RDONLY) { c.err = d::EBADF_; return -1; }
+            if (sandbox::fd_denied(c.src, false) || sandbox::fd_denied(c.dst, true)) { c.err = d::EPERM_; return -1; }
+            if (d::is_read_only_fd(c.dst)) { c.err = d::EROFS_; return -1; }
+            if (is_log_file(c.dst)) { c.err = d::EPERM_; return -1; }
+            if (fstat(c.src, &c.st_src) != 0 || fstat(c.dst, &c.st_dst) != 0) { c.err = d::err(errno); return -1; }
+            if (!S_ISREG(c.st_src.st_mode) || !S_ISREG(c.st_dst.st_mode) ||
+                fd_is_disk(c.src, &c.st_src) || fd_is_disk(c.dst, &c.st_dst)) {
+              c.err = d::EINVAL_;
+              return -1;
+            }
+            if (c.st_src.st_dev != c.st_dst.st_dev) { c.err = d::EXDEV_; return -1; }
+            if (c.st_src.st_ino == c.st_dst.st_ino) { c.err = d::EINVAL_; return -1; }
+            if (dataless::pending_uncached(c.src)) { c.err = d::EAGAIN_; return -1; }
+            if (!dataless::pending_uncached(c.dst)) { c.err = d::ENOTSUP_; return -1; }
+            return 0;
+          },
+          &vctx);
+      if (ok < 0) return Sys::fail(vctx.err ? vctx.err : d::err(errno));
       threads::BlockingGuard bg;
-      return fill_placeholder(fd, dst_fd, dst_fl, st_src, st_dst, in.replaced, out.replaced);
+      return fill_placeholder(fd, dst_fd, vctx.dst_fl, vctx.st_src, vctx.st_dst, &in, &out, run_watched_pair);
     }
     case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
     case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
@@ -3386,6 +3415,7 @@ int close_guest_slot(int fd) {
   fd_replaced(fd);
   const uint64_t gen = exec_fd_gen(fd);
   int result = change_fd(fd, [&] { return close(fd); });
+  dataless::fd_invalidate(fd);
   if (result == 0 && gen) forget_exec_fd(fd, gen);
   return result;
 }

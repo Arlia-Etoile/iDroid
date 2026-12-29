@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <thread>
 
 #include "../../kernel/darwin.h"
 #include "../../kernel/dataless.h"
@@ -42,6 +43,9 @@ static std::atomic<int> g_fgetxattr_calls{0};
 static std::atomic<int> g_getxattr_calls{0};
 static std::atomic<int> g_lgetxattr_calls{0};
 static int g_lgetxattr_fail = 0;
+static int g_getxattr_fail = 0;
+static int g_fgetxattr_fail = 0;
+static void (*g_fgetxattr_hook)(int fd) = nullptr;
 
 int __wrap_fstat(int fd, struct stat* st) {
   g_fstat_calls.fetch_add(1, std::memory_order_relaxed);
@@ -53,10 +57,16 @@ int __wrap_lstat(const char* path, struct stat* st) {
 }
 ssize_t __wrap_fgetxattr(int fd, const char* name, void* value, size_t size) {
   g_fgetxattr_calls.fetch_add(1, std::memory_order_relaxed);
-  return __real_fgetxattr(fd, name, value, size);
+  if (g_fgetxattr_fail) { errno = g_fgetxattr_fail; return -1; }
+  ssize_t r = __real_fgetxattr(fd, name, value, size);
+  int saved = errno;
+  if (g_fgetxattr_hook) g_fgetxattr_hook(fd);
+  errno = saved;
+  return r;
 }
 ssize_t __wrap_getxattr(const char* path, const char* name, void* value, size_t size) {
   g_getxattr_calls.fetch_add(1, std::memory_order_relaxed);
+  if (g_getxattr_fail) { errno = g_getxattr_fail; return -1; }
   return __real_getxattr(path, name, value, size);
 }
 ssize_t __wrap_lgetxattr(const char* path, const char* name, void* value, size_t size) {
@@ -92,8 +102,14 @@ static void make_hdr(uint8_t out[36], uint64_t sz, uint8_t tag) {
 }
 
 int main() {
-  char root_tmpl[] = "/tmp/datalesstest_XXXXXX";
-  assert(mkdtemp(root_tmpl) != nullptr);
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  char root_tmpl[256];
+  snprintf(root_tmpl, sizeof root_tmpl, "%s/datalesstest_XXXXXX", tmp);
+  if (!mkdtemp(root_tmpl)) {
+    perror("mkdtemp");
+    return 2;
+  }
   std::string root(root_tmpl);
   assert(mkdir((root + "/private").c_str(), 0755) == 0);
   assert(mkdir((root + "/private/var").c_str(), 0755) == 0);
@@ -169,11 +185,15 @@ int main() {
 
   // pending_uncached must NOT write g_fd_cache[]
   dataless::fd_invalidate(fd);
+  const uint64_t fd_slot_before = dataless::g_fd_cache[fd].load();
+  assert((fd_slot_before & 3u) == dataless::kFdUnknown);
   assert(!dataless::pending_uncached(fd));
-  assert(dataless::g_fd_cache[fd].load() == 0);
+  assert(dataless::g_fd_cache[fd].load() == fd_slot_before);
   dataless::fd_invalidate(dfd);
+  const uint64_t dfd_slot_before = dataless::g_fd_cache[dfd].load();
+  assert((dfd_slot_before & 3u) == dataless::kFdUnknown);
   assert(!dataless::pending_dir_uncached(dfd));
-  assert(dataless::g_fd_cache[dfd].load() == 0);
+  assert(dataless::g_fd_cache[dfd].load() == dfd_slot_before);
   printf("phase2b (uncached does not poison fd cache): PASSED\n");
 
   // ensure_stamp fails on unwritable path and succeeds on writable path
@@ -302,6 +322,178 @@ int main() {
     g_fake_manipulator = false;
 
     printf("phase4 (half-written regular placeholder + old-fd epoch invalidation + write_open_allowed): PASSED\n");
+  }
+
+  // --- Phase 5: Write-only (0200 / EACCES) ordinary files vs placeholders ---
+  {
+    std::string wo_plain = root + "/private/var/tmp/wo_plain";
+    std::string wo_ph = root + "/private/var/tmp/wo_ph";
+    int wfd = open(wo_plain.c_str(), O_CREAT | O_WRONLY | O_EXCL, 0200);
+    assert(wfd >= 0);
+    assert(write(wfd, "ok", 2) == 2);
+
+    int phfd = open(wo_ph.c_str(), O_CREAT | O_RDWR | O_EXCL, 0644);
+    assert(phfd >= 0);
+    uint8_t whdr[36];
+    make_hdr(whdr, 4096, 0x91);
+    assert(fsetxattr(phfd, dataless::key, whdr, sizeof whdr, XATTR_CREATE) == 0);
+    assert(fchmod(phfd, 0200) == 0);
+
+    // Even when running host tests as root (CAP_DAC_OVERRIDE), force EACCES on
+    // getxattr/fgetxattr/lgetxattr to exercise the exact Linux non-root 0200 path.
+    g_fgetxattr_fail = EACCES;
+    g_getxattr_fail = EACCES;
+    g_lgetxattr_fail = EACCES;
+
+    dataless::fd_invalidate(wfd);
+    assert(!dataless::xattr_present_fd(wfd));
+    assert(!dataless::pending_uncached(wfd));
+    assert(!dataless::pending(wfd));
+    assert(!dataless::has_marker(wo_plain.c_str(), true));
+    assert(!dataless::has_marker(wo_plain.c_str(), false));
+    assert(!dataless::pending_reg_path(wo_plain.c_str()));
+    int64_t isz = -1;
+    assert(dataless::inspect(wo_plain.c_str(), -1, true, isz) == ENODATA);
+    assert(dataless::inspect(nullptr, wfd, true, isz) == ENODATA);
+
+    // Real placeholder returning EACCES on getxattr MUST still be detected via listxattr.
+    dataless::fd_invalidate(phfd);
+    assert(dataless::xattr_present_fd(phfd));
+    assert(dataless::pending_uncached(phfd));
+    assert(dataless::pending(phfd));
+    assert(dataless::has_marker(wo_ph.c_str(), true));
+    assert(dataless::has_marker(wo_ph.c_str(), false));
+    assert(dataless::pending_reg_path(wo_ph.c_str()));
+    assert(dataless::inspect(wo_ph.c_str(), -1, true, isz) == EACCES);
+    assert(dataless::inspect(nullptr, phfd, true, isz) == EACCES);
+
+    // When listxattr itself fails (e.g. bad fd / missing path), fail closed (protect).
+    assert(dataless::xattr_present_fd(99999));
+    assert(dataless::has_marker((root + "/private/var/tmp/no_such_wo").c_str(), false));
+
+    g_fgetxattr_fail = 0;
+    g_getxattr_fail = 0;
+    g_lgetxattr_fail = 0;
+
+    // Also test real 0200 without wrapper overrides (exercises non-root Android shell).
+    dataless::fd_invalidate(wfd);
+    assert(!dataless::pending_uncached(wfd));
+    assert(!dataless::pending(wfd));
+
+    close(phfd);
+    close(wfd);
+    unlink(wo_ph.c_str());
+    unlink(wo_plain.c_str());
+    printf("phase5 (write-only 0200 / EACCES listxattr fallback): PASSED\n");
+  }
+
+  // --- Phase 6: Stale cache fill vs concurrent descriptor reuse of existing placeholder ---
+  {
+    // 6a. Deterministic interleaving for pending(): thread probes ordinary file,
+    //     another thread closes & reuses the slot for an EXISTING placeholder (no epoch bump!)
+    //     before the first thread attempts to publish kFdClean.
+    std::string ex_ph = root + "/private/var/tmp/existing_ph";
+    int ph_src = open(ex_ph.c_str(), O_CREAT | O_RDWR | O_EXCL, 0644);
+    assert(ph_src >= 0);
+    uint8_t phdr[36];
+    make_hdr(phdr, 4096, 0x55);
+    assert(fsetxattr(ph_src, dataless::key, phdr, sizeof phdr, XATTR_CREATE) == 0);
+    dataless::note_marker_created(ph_src, false);
+
+    static int s_replace_target = -1;
+    static int s_replace_from = -1;
+    static int s_hook_fired = 0;
+    int victim = open(fpath.c_str(), O_RDONLY);
+    assert(victim >= 0);
+    dataless::fd_invalidate(victim);
+    const uint64_t ep_before = dataless::epoch();
+
+    s_replace_target = victim;
+    s_replace_from = ph_src;
+    s_hook_fired = 0;
+    g_fgetxattr_hook = [](int probed_fd) {
+      if (probed_fd == s_replace_target && !s_hook_fired) {
+        s_hook_fired = 1;
+        assert(dup2(s_replace_from, s_replace_target) == s_replace_target);
+        dataless::fd_invalidate(s_replace_target);
+      }
+    };
+    // Stale probe saw the old ordinary file before replacement...
+    assert(!dataless::pending(victim));
+    g_fgetxattr_hook = nullptr;
+    assert(s_hook_fired == 1);
+    // Epoch did NOT change during reuse of an already-existing placeholder!
+    assert(dataless::epoch() == ep_before);
+    // Stale kFdClean MUST NOT have survived fd_invalidate(): next call sees placeholder!
+    assert(dataless::pending(victim));
+    close(victim);
+    dataless::fd_invalidate(victim);
+    close(ph_src);
+    unlink(ex_ph.c_str());
+
+    // 6b. Deterministic interleaving for pending_dir() with an EXISTING dataless dir.
+    std::string ex_pdir = root + "/private/var/tmp/existing_pdir";
+    assert(mkdir(ex_pdir.c_str(), 0755) == 0);
+    int pdir_src = open(ex_pdir.c_str(), O_RDONLY | O_DIRECTORY);
+    assert(pdir_src >= 0);
+    make_hdr(phdr, 0xfffd, 0x66);
+    assert(fsetxattr(pdir_src, dataless::key, phdr, sizeof phdr, XATTR_CREATE) == 0);
+    dataless::note_marker_created(pdir_src, true);
+
+    int dvictim = open(dpath.c_str(), O_RDONLY | O_DIRECTORY);
+    assert(dvictim >= 0);
+    dataless::fd_invalidate(dvictim);
+    const uint64_t dep_before = dataless::epoch();
+
+    s_replace_target = dvictim;
+    s_replace_from = pdir_src;
+    s_hook_fired = 0;
+    g_fgetxattr_hook = [](int probed_fd) {
+      if (probed_fd == s_replace_target && !s_hook_fired) {
+        s_hook_fired = 1;
+        assert(dup2(s_replace_from, s_replace_target) == s_replace_target);
+        dataless::fd_invalidate(s_replace_target);
+      }
+    };
+    assert(!dataless::pending_dir(dvictim));
+    g_fgetxattr_hook = nullptr;
+    assert(s_hook_fired == 1);
+    assert(dataless::epoch() == dep_before);
+    assert(dataless::pending_dir(dvictim));
+    close(dvictim);
+    dataless::fd_invalidate(dvictim);
+    close(pdir_src);
+    rmdir(ex_pdir.c_str());
+
+    // 6c. Concurrent stress test: reader races pending() while replacer swaps ordinary -> placeholder.
+    int ph2 = open(ex_ph.c_str(), O_CREAT | O_RDWR | O_EXCL, 0644);
+    assert(ph2 >= 0);
+    make_hdr(phdr, 4096, 0x77);
+    assert(fsetxattr(ph2, dataless::key, phdr, sizeof phdr, XATTR_CREATE) == 0);
+    dataless::note_marker_created(ph2, false);
+    int slot = open(fpath.c_str(), O_RDONLY);
+    assert(slot >= 0);
+    for (int iter = 0; iter < 128; ++iter) {
+      assert(dup2(fd, slot) == slot);
+      dataless::fd_invalidate(slot);
+      std::atomic<bool> go{false};
+      std::thread reader([&] {
+        while (!go.load(std::memory_order_acquire)) {}
+        (void)dataless::pending(slot);
+      });
+      go.store(true, std::memory_order_release);
+      assert(dup2(ph2, slot) == slot);
+      dataless::fd_invalidate(slot);
+      reader.join();
+      // Once both threads quiesce with `slot` pointing at `ph2`, cache MUST NOT say kFdClean!
+      assert(dataless::pending(slot));
+    }
+    close(slot);
+    dataless::fd_invalidate(slot);
+    close(ph2);
+    unlink(ex_ph.c_str());
+    unlink(stamp.c_str());
+    printf("phase6 (stale cache fill vs concurrent fd reuse): PASSED\n");
   }
 
   close(dfd);

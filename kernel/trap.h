@@ -121,9 +121,12 @@ void reset_volume_uuid_cache_after_fork();
 int spawn_open(const char* name, int flags, unsigned mode);
 Sys checked_truncate(const char* name, int64_t length);
 bool is_open_receiver(int fd);
-// F_MOVEDATAEXTENTS onto a placeholder (bsd_fs.cpp). *_gone: the guest closed or replaced the descriptor.
+// Runs `fn(ctx)` while holding ordered fd_slot locks for both watched descriptors,
+// failing with EBADF if either was closed or replaced.
+using UnreplacedFn = ssize_t (*)(const void* a, const void* b, ssize_t (*fn)(void*), void* ctx);
+// F_MOVEDATAEXTENTS onto a placeholder (bsd_fs.cpp), serialized against concurrent close/dup2.
 Sys fill_placeholder(int src, int dst, int dst_flags, const struct stat& st_src, const struct stat& st_dst,
-                     const bool& src_gone, const bool& dst_gone);
+                     const void* src_watch, const void* dst_watch, UnreplacedFn run_step);
 bool begin_open_exec();
 void end_open_exec();
 void open_before_fork();

@@ -35,8 +35,81 @@
 #include <sys/wait.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <mach-o/dyld.h>
+#include <pthread.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+
+static char g_self_bin[1024] = "/usr/local/bin/fpdir";
+static char g_prov_bin[1024] = "/usr/local/bin/fpdir-prov";
+static char g_res_bin[1024] = "/usr/local/bin/fpdir-res";
+
+static void resolve_helper_path(const char* self_dir, const char* name, char* out, size_t cap) {
+  if (self_dir && self_dir[0]) {
+    snprintf(out, cap, "%s/%s", self_dir, name);
+    if (access(out, X_OK) == 0) return;
+  }
+  snprintf(out, cap, "/usr/local/bin/%s", name);
+  if (access(out, X_OK) == 0) return;
+  snprintf(out, cap, "/usr/lib/%s", name);
+  if (access(out, X_OK) == 0) return;
+  if (self_dir && self_dir[0]) snprintf(out, cap, "%s/%s", self_dir, name);
+  else snprintf(out, cap, "/usr/local/bin/%s", name);
+}
+
+static void init_helper_paths(const char* argv0) {
+  char self_path[1024] = {0};
+  uint32_t sz = sizeof self_path;
+  if (_NSGetExecutablePath(self_path, &sz) != 0 && argv0)
+    snprintf(self_path, sizeof self_path, "%s", argv0);
+  char self_dir[1024] = {0};
+  const char* slash = strrchr(self_path, '/');
+  if (slash && slash > self_path) {
+    size_t n = (size_t)(slash - self_path);
+    if (n >= sizeof self_dir) n = sizeof self_dir - 1;
+    memcpy(self_dir, self_path, n);
+    self_dir[n] = 0;
+  }
+  resolve_helper_path(self_dir, "fpdir", g_self_bin, sizeof g_self_bin);
+  resolve_helper_path(self_dir, "fpdir-prov", g_prov_bin, sizeof g_prov_bin);
+  resolve_helper_path(self_dir, "fpdir-res", g_res_bin, sizeof g_res_bin);
+}
+
+// Create an isolated test directory inside the real CloudStorage provider root,
+// tracking which ancestors were created so cleanup removes only what we made.
+typedef struct {
+  char dir[256];
+  int made[5];
+} ProvTestDir;
+
+static const char* const kProvAncestors[4] = {
+  "/private/var/mobile",
+  "/private/var/mobile/Library",
+  "/private/var/mobile/Library/CloudStorage",
+  NULL
+};
+
+static int prov_test_dir_create(ProvTestDir* t, const char* tag) {
+  memset(t, 0, sizeof *t);
+  for (int i = 0; kProvAncestors[i]; ++i) {
+    if (mkdir(kProvAncestors[i], 0755) == 0) t->made[i] = 1;
+    else if (errno != EEXIST) return -1;
+  }
+  snprintf(t->dir, sizeof t->dir, "/private/var/mobile/Library/CloudStorage/idroid-%s-%d",
+           tag, (int)getpid());
+  if (mkdir(t->dir, 0755) == 0) {
+    t->made[3] = 1;
+    return 0;
+  }
+  return errno == EEXIST ? 0 : -1;
+}
+
+static void prov_test_dir_cleanup(const ProvTestDir* t) {
+  if (t->made[3]) rmdir(t->dir);
+  for (int i = 2; i >= 0; --i) {
+    if (t->made[i]) rmdir(kProvAncestors[i]);
+  }
+}
 
 #ifndef UF_TRACKED
 #define UF_TRACKED 0x40
@@ -672,11 +745,28 @@ static uint64_t prov_count(int fd) {
   return f[4];
 }
 
+static void prov_mark_evictable(int fd, uint64_t gen) {
+  uint64_t args[3] = {
+    0x10104ull | 0x800ull | (5ull << 28) | (gen << 32) | 0x20000ull,
+    0x777ull,
+    0
+  };
+  CHECK(syscall(SYS_ffsctl, fd, APFS_SET_EVICTABLE_CTL, args, 0) == 0,
+        "prov_mark_evictable errno %d", errno);
+}
+
 static int prov_dl_evict_mode(const char* file, const char* how) {
   int fd = open(file, strcmp(how, "ro") ? O_RDWR : O_RDONLY);
   struct stat before, st;
   CHECK(fd >= 0 && fstat(fd, &before) == 0, "prov-dl-evict open errno %d", errno);
-  CHECK(!strcmp(how, "unasked") || prov_count(fd) != 0, "prov-dl-evict count");
+  uint64_t gen = 0;
+  if (strcmp(how, "unasked") != 0) {
+    gen = prov_count(fd);
+    CHECK(gen != 0, "prov-dl-evict count");
+  }
+  const int should_mark = strcmp(how, "unasked") != 0 && strcmp(how, "unmarked") != 0;
+  if (should_mark) prov_mark_evictable(fd, gen);
+
   uint8_t rec[36];
   uint32_t head[2] = { FAULT_MAGIC, 0x80000001u }, flags = 6;
   uint64_t size = (uint64_t)before.st_size;
@@ -684,12 +774,45 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
   memcpy(rec + 8, &size, 8);
   memcpy(rec + 16, &flags, 4);
   memset(rec + 20, 0x71, 16);
-  CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
-  int want = strcmp(how, "unasked") ? atoi(how) : EBUSY;
-  if (!strcmp(how, "write")) {
-    usleep(30000);
-    CHECK(pwrite(fd, "changed", 7, 0) == 7, "prov-dl-evict write");
+
+  int want = 0;
+  if (!strcmp(how, "unasked") || !strcmp(how, "unmarked")) {
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
     want = EBUSY;
+  } else if (!strcmp(how, "pinned")) {
+    // Stage record first, then pin (Keep Downloaded ON -> 0xc0084a44(0)).
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
+    uint64_t zero = 0;
+    CHECK(syscall(SYS_ffsctl, fd, APFS_MARK_PURGEABLE_CTL, &zero, 0) == 0, "prov-dl-evict pin");
+    want = EBUSY;
+  } else if (!strcmp(how, "pinned-late")) {
+    // Pin first, then a queued eviction stages its record after pinning.
+    uint64_t zero = 0;
+    CHECK(syscall(SYS_ffsctl, fd, APFS_MARK_PURGEABLE_CTL, &zero, 0) == 0, "prov-dl-evict pin-late");
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record late");
+    want = EBUSY;
+  } else if (!strcmp(how, "pinned-xattr")) {
+    // Pinned xattr set before fileproviderd clears purgeable state.
+    CHECK(fsetxattr(fd, "com.apple.fileprovider.pinned#PX", "1", 1, 0, 0) == 0, "prov-dl-evict pinned xattr");
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record xattr");
+    want = EBUSY;
+  } else if (!strcmp(how, "edit-queried")) {
+    // Local edit followed by an entitled generation query (sets kSeenKey for new gen,
+    // but new gen was never marked evictable!).
+    usleep(30000);
+    CHECK(pwrite(fd, "edited!", 7, 0) == 7, "prov-dl-evict edit");
+    uint64_t gen2 = prov_count(fd);
+    CHECK(gen2 != 0 && gen2 != gen, "prov-dl-evict edit gen");
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict edit record");
+    want = EBUSY;
+  } else {
+    CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
+    want = atoi(how);
+    if (!strcmp(how, "write")) {
+      usleep(30000);
+      CHECK(pwrite(fd, "changed", 7, 0) == 7, "prov-dl-evict write");
+      want = EBUSY;
+    }
   }
   union { uint8_t raw[32]; uint64_t q[4]; } arg;
   memset(&arg, 0, sizeof arg);
@@ -698,6 +821,8 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
   if (want) {
     CHECK(rc < 0 && errno == want, "prov-dl-evict %s: rc %d errno %d", how, rc, errno);
     CHECK(fstat(fd, &st) == 0 && !(st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict kept");
+    if (!strcmp(how, "pinned-xattr")) fremovexattr(fd, "com.apple.fileprovider.pinned#PX", 0);
+    close(fd);
     return 0;
   }
   CHECK(rc == 0, "prov-dl-evict purge errno %d", errno);
@@ -717,6 +842,69 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
     CHECK(fstat(fd, &st) == 0 && (st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict after metadata");
   }
   close(fd);
+  return 0;
+}
+
+// Concurrent close/dup2 reuse against F_MOVEDATAEXTENTS must never truncate or overwrite an unrelated file.
+struct ReuseArgs {
+  int dst_fd;
+  int victim_fd;
+  int delay_us;
+  volatile int go;
+};
+
+static void* reuse_racer(void* arg) {
+  struct ReuseArgs* a = (struct ReuseArgs*)arg;
+  while (!a->go) {}
+  if (a->delay_us > 0) usleep((useconds_t)a->delay_us);
+  (void)dup2(a->victim_fd, a->dst_fd);
+  return NULL;
+}
+
+static int prov_dl_reuse_mode(const char* ph, const char* src_path) {
+  const char* victim_path = "/private/var/tmp/fpdir-dl/reuse_victim";
+  const size_t victim_len = 65536;
+  unlink(victim_path);
+  int vf = open(victim_path, O_CREAT | O_RDWR | O_EXCL, 0644);
+  CHECK(vf >= 0, "dl-reuse create victim");
+  uint8_t vbuf[4096];
+  memset(vbuf, 0x7e, sizeof vbuf);
+  for (size_t off = 0; off < victim_len; off += sizeof vbuf)
+    CHECK(pwrite(vf, vbuf, sizeof vbuf, (off_t)off) == (ssize_t)sizeof vbuf, "dl-reuse fill victim");
+
+  int sfd = open(src_path, O_RDONLY);
+  CHECK(sfd >= 0, "dl-reuse open src");
+  struct stat sst;
+  CHECK(fstat(sfd, &sst) == 0 && sst.st_size > 0, "dl-reuse stat src");
+
+  for (int i = 0; i < 32; ++i) {
+    unlink(ph);
+    int dfd = open(ph, O_CREAT | O_RDWR | O_EXCL, 0644);
+    CHECK(dfd >= 0 && set_decmpfs_hdr(dfd, (uint64_t)sst.st_size, (uint8_t)(0x30 + (i & 15))) == 0,
+          "dl-reuse make ph %d", i);
+    struct ReuseArgs ra = { dfd, vf, (i % 8) * 25, 0 };
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, reuse_racer, &ra) == 0, "dl-reuse pthread_create");
+    __sync_synchronize();
+    ra.go = 1;
+    (void)fcntl(sfd, F_MOVEDATAEXTENTS, dfd);
+    CHECK(pthread_join(th, NULL) == 0, "dl-reuse pthread_join");
+    close(dfd);
+
+    // Victim file MUST remain completely untouched (same size and every byte == 0x7e).
+    struct stat vst;
+    CHECK(fstat(vf, &vst) == 0 && (size_t)vst.st_size == victim_len,
+          "dl-reuse victim size corrupted at iter %d: %lld", i, (long long)vst.st_size);
+    for (size_t off = 0; off < victim_len; off += sizeof vbuf) {
+      uint8_t chk[4096];
+      CHECK(pread(vf, chk, sizeof chk, (off_t)off) == (ssize_t)sizeof chk, "dl-reuse read victim");
+      CHECK(memcmp(chk, vbuf, sizeof chk) == 0, "dl-reuse victim bytes corrupted at iter %d off %zu", i, off);
+    }
+  }
+  close(sfd);
+  close(vf);
+  unlink(victim_path);
+  unlink(ph);
   return 0;
 }
 
@@ -748,7 +936,9 @@ static int prov_dl_evict_map_mode(const char* file) {
   CHECK(syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, arg, 0) < 0 && errno == EBUSY, "prov-dl-evict-map unasked errno %d", errno);
   CHECK(pread(fd, &c, 1, 0) == 1 && c == 'c', "prov-dl-evict-map: last write is there");
   // A reader in the way, then the same record again without it.
-  prov_count(fd);
+  uint64_t g3 = prov_count(fd);
+  CHECK(g3 != 0, "prov-dl-evict-map third count");
+  prov_mark_evictable(fd, g3);
   CHECK(replace_record(NULL, fd, FAULT_MAGIC, 8192, 0x71, 0) == 0, "prov-dl-evict-map record third");
   int r = open(file, O_RDONLY);
   errno = 0;
@@ -1111,8 +1301,8 @@ static int prov_dl_fork_exec_mode(const char* file, const char* src_path) {
   if (pid == 0) {
     char fd_str[32];
     snprintf(fd_str, sizeof fd_str, "%d", fd);
-    char* argv[5] = { (char*)"/usr/lib/fpdir", (char*)"--unpriv-fd", fd_str, (char*)src_path, NULL };
-    execv("/usr/lib/fpdir", argv);
+    char* argv[5] = { (char*)g_self_bin, (char*)"--unpriv-fd", fd_str, (char*)src_path, NULL };
+    execv(g_self_bin, argv);
     _exit(127);
   }
   close(fd);
@@ -1312,11 +1502,11 @@ static void test_stale_fd_cache_and_recv(void) {
   errno = 0;
   CHECK(replace_record("/private/var/tmp/fpdir-lab/live/reg_ph2", -1, FAULT_MAGIC, 1, 0x70, XATTR_SHOWCOMPRESSION) < 0 &&
         errno == ENOTSUP, "record replaced without the entitlement");
-  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-replace", "/private/var/tmp/fpdir-lab/live/reg_ph2",
+  CHECK(run_helper(g_prov_bin, "--prov-replace", "/private/var/tmp/fpdir-lab/live/reg_ph2",
                    "/private/var/tmp/fpdir-lab/live/ordinary") == 0, "fpdir-prov replaces the record");
 
   // Entitled provider in-place fill still returns EBUSY
-  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-inplace", "/private/var/tmp/fpdir-lab/live/reg_ph2", "") == 0,
+  CHECK(run_helper(g_prov_bin, "--prov-inplace", "/private/var/tmp/fpdir-lab/live/reg_ph2", "") == 0,
         "fpdir-prov in-place fill still EBUSY");
 }
 
@@ -1423,7 +1613,7 @@ static void cleanup_dl_dir(void) {
 }
 
 static pid_t spawn_prov(const char* mode, const char* file, const char* from) {
-  char* argv[5] = { (char*)"/usr/lib/fpdir-prov", (char*)mode, (char*)file, (char*)from, NULL };
+  char* argv[5] = { (char*)g_prov_bin, (char*)mode, (char*)file, (char*)from, NULL };
   pid_t pid = -1;
   CHECK(posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) == 0, "spawn %s", mode);
   return pid;
@@ -1470,42 +1660,48 @@ static void test_download_materialize(const char* sub) {
     snprintf(ebusy, sizeof ebusy, "%d", EBUSY);
     snprintf(emlink, sizeof emlink, "%d", EMLINK);
     make_pattern_file(ph, 8192, 0x5a);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ok") == 0, "evict");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "ok") == 0, "evict");
     int old = open(ph, O_RDONLY);
     errno = 0;
     CHECK(old >= 0 && read(old, b, sizeof b) < 0 && errno == EAGAIN, "evict: a reader gets EAGAIN, errno %d", errno);
     close(old);
     errno = 0;
     CHECK(open(ph, O_RDWR) < 0 && errno == EBUSY, "evict: no writer");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "evict: download again");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_full) == 0, "evict: download again");
     check_whole(ph, 8192, 0x5a, "evict: again");
     make_pattern_file(ph, 8192, 0x5a);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ro") == 0, "evict through a read-only descriptor");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "ro") == 0, "evict through a read-only descriptor");
     make_pattern_file(ph, 8192, 0x5a);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict-map", ph, "") == 0, "evict and a mapping");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict-map", ph, "") == 0, "evict and a mapping");
     make_pattern_file(ph, 0, 0);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ok") == 0, "evict empty");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, "") == 0, "evict empty: download again");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "ok") == 0, "evict empty");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, "") == 0, "evict empty: download again");
     check_whole(ph, 0, 0, "evict empty: again");
     // Refusals leave the file whole.
     make_pattern_file(ph, 8192, 0x5a);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "unasked") == 0, "evict of contents the provider never asked about");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "unasked") == 0, "evict of contents the provider never asked about");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "unmarked") == 0, "evict of file never marked evictable");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "pinned") == 0, "evict after Keep Downloaded (record before pin)");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "pinned-late") == 0, "evict after Keep Downloaded (record after pin)");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "pinned-xattr") == 0, "evict with pinned#PX xattr");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "edit-queried") == 0, "evict after local edit + gen query");
+    make_pattern_file(ph, 8192, 0x5a);
     int w = open(ph, O_WRONLY);
-    CHECK(w >= 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict with a writer");
+    CHECK(w >= 0 && run_helper(g_prov_bin, "--prov-dl-evict", ph, ebusy) == 0, "evict with a writer");
     close(w);
     int r = open(ph, O_RDONLY);
-    CHECK(r >= 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict with a reader");
+    CHECK(r >= 0 && run_helper(g_prov_bin, "--prov-dl-evict", ph, ebusy) == 0, "evict with a reader");
     uint8_t* map = (uint8_t*)mmap(NULL, 8192, PROT_READ, MAP_SHARED, r, 0);
     CHECK(map != MAP_FAILED, "evict: map");
     close(r);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict while mapped");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, ebusy) == 0, "evict while mapped");
     check_pattern_buf(map, 8192, 0x5a, "evict: mapped");
     munmap(map, 8192);
     unlink(link2);
-    CHECK(link(ph, link2) == 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, emlink) == 0, "evict with links");
+    CHECK(link(ph, link2) == 0 && run_helper(g_prov_bin, "--prov-dl-evict", ph, emlink) == 0, "evict with links");
     unlink(link2);
     check_whole(ph, 8192, 0x5a, "evict: refused");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "write") == 0, "evict after a write");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "write") == 0, "evict after a write");
     r = open(ph, O_RDWR);
     memset(b, 0, 32);
     errno = 0;
@@ -1514,6 +1710,15 @@ static void test_download_materialize(const char* sub) {
     close(r);
     unlink(ph);
     printf("LAB dl_evict ok\n");
+  }
+
+  // Concurrent close/dup2 reuse during F_MOVEDATAEXTENTS must never touch unrelated files.
+  if (!sub || strcmp(sub, "dl_reuse") == 0) {
+    const char* big_src = "/private/var/tmp/fpdir-dl/big_a";
+    make_pattern_file(big_src, 256 * 1024, 0x41);
+    CHECK(run_helper(g_prov_bin, "--prov-dl-reuse", ph, big_src) == 0, "dl_reuse");
+    unlink(big_src);
+    printf("LAB dl_reuse ok\n");
   }
 
   // Purgeable flags & ATTR_CMNEXT_EXT_FLAGS (EF_IS_PURGEABLE)
@@ -1532,7 +1737,7 @@ static void test_download_materialize(const char* sub) {
           "unpriv 0xc0084a44 fault expected EPERM");
     close(ufd);
 
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-purgeable", ph, src_full) == 0, "dl_purgeable prov");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-purgeable", ph, src_full) == 0, "dl_purgeable prov");
 
     // Provider left `ph` marked fault-purgeable: unprivileged clear must fail with EPERM.
     ufd = open(ph, O_RDONLY);
@@ -1585,12 +1790,13 @@ static void test_download_materialize(const char* sub) {
     // Which file has a document ID, as GenerationalStorage asks the volume.
     {
       struct { uint32_t id, version; uint64_t ino; } q = { 0, 1, 0 };
-      const char* top = "/private/var/tmp/idroid-fpfs-test";
-      const char* sub = "/private/var/tmp/idroid-fpfs-test/docs";
-      const char* one = "/private/var/tmp/idroid-fpfs-test/docs/one";
-      const char* two = "/private/var/tmp/idroid-fpfs-test/docs/two";
+      ProvTestDir ptd;
+      CHECK(prov_test_dir_create(&ptd, "docid") == 0, "create CloudStorage test dir");
+      char sub[320], one[360], two[360];
+      snprintf(sub, sizeof sub, "%s/docs", ptd.dir);
+      snprintf(one, sizeof one, "%s/docs/one", ptd.dir);
+      snprintf(two, sizeof two, "%s/docs/two", ptd.dir);
       const unsigned long ask = 0xc0104a5dul;
-      int made_top = mkdir(top, 0755) == 0;
       CHECK(mkdir(sub, 0755) == 0, "mkdir docs");
       int f = open(one, O_CREAT | O_RDWR | O_EXCL, 0644);
       struct stat a, b;
@@ -1618,7 +1824,7 @@ static void test_download_materialize(const char* sub) {
       errno = 0;
       CHECK(fsctl("/private/var", ask, &q, 1) < 0 && errno == ENOTSUP, "document ID of a removed file");
       rmdir(sub);
-      if (made_top) rmdir(top);
+      prov_test_dir_cleanup(&ptd);
     }
 
     // FSE_XATTR_MODIFIED (9) & FSE_XATTR_REMOVED (10) in a file provider folder (e.g. Keep Downloaded pinned#PX).
@@ -1634,9 +1840,12 @@ static void test_download_materialize(const char* sub) {
       CHECK(ioctl(fdev, _IOW('s', 1, cargs), &cargs) == 0 && wfd >= 0, "FSEVENTS_CLONE xattr");
       close(fdev);
 
-      const char* pdir = "/private/var/tmp/idroid-fpfs-test";
-      const char* pfile = "/private/var/tmp/idroid-fpfs-test/xev_pin";
-      int made_dir = (mkdir(pdir, 0755) == 0);
+      ProvTestDir ptd;
+      CHECK(prov_test_dir_create(&ptd, "xev") == 0, "create CloudStorage xev dir");
+      char pfile[320], psub[320], dfile[320];
+      snprintf(pfile, sizeof pfile, "%s/xev_pin", ptd.dir);
+      snprintf(psub, sizeof psub, "%s/xev_dir", ptd.dir);
+      snprintf(dfile, sizeof dfile, "%s/xev_dl", ptd.dir);
       unlink(pfile);
       int pfd = open(pfile, O_CREAT | O_RDWR | O_EXCL, 0644);
       CHECK(pfd >= 0, "create xev_pin");
@@ -1681,7 +1890,6 @@ static void test_download_materialize(const char* sub) {
             "removexattr event type=%d (want 10)", etype);
 
       // Directory inside provided folder also emits 9 / 10 (e.g. Keep Downloaded on a folder).
-      const char* psub = "/private/var/tmp/idroid-fpfs-test/xev_dir";
       rmdir(psub);
       CHECK(mkdir(psub, 0755) == 0, "mkdir xev_dir");
       int dfd2 = open(psub, O_RDONLY | O_DIRECTORY);
@@ -1704,7 +1912,6 @@ static void test_download_materialize(const char* sub) {
       rmdir(psub);
 
       // Dataless file inside provided folder emits FSE_XATTR_MODIFIED without materializing.
-      const char* dfile = "/private/var/tmp/idroid-fpfs-test/xev_dl";
       unlink(dfile);
       int df = open(dfile, O_CREAT | O_RDWR | O_EXCL, 0644);
       CHECK(df >= 0 && set_decmpfs_hdr(df, 4096, 0x55) == 0, "create dataless xev_dl");
@@ -1732,7 +1939,7 @@ static void test_download_materialize(const char* sub) {
       CHECK(poll(&pf, 1, 100) == 0, "unexpected xattr event outside provided folder");
 
       unlink(pfile);
-      if (made_dir) rmdir(pdir);
+      prov_test_dir_cleanup(&ptd);
       close(wfd);
     }
     printf("LAB dl_purgeable ok\n");
@@ -1763,7 +1970,7 @@ static void test_download_materialize(const char* sub) {
     CHECK(fcntl(sfd, F_MOVEDATAEXTENTS, ro) < 0 && errno == EPERM, "unpriv F_MOVEDATAEXTENTS EPERM");
     close(sfd);
     close(ro);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-inplace", ph, "") == 0, "dl_open prov checks");
+    CHECK(run_helper(g_prov_bin, "--prov-inplace", ph, "") == 0, "dl_open prov checks");
     printf("LAB dl_open ok\n");
   }
 
@@ -1772,7 +1979,7 @@ static void test_download_materialize(const char* sub) {
     MAKE_DL_PH(ph, 8192, 0x12);
     int ro_before = open(ph, O_RDONLY);
     CHECK(ro_before >= 0, "dl_partial open ro_before");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-partial", ph, src_half) == 0,
+    CHECK(run_helper(g_prov_bin, "--prov-dl-partial", ph, src_half) == 0,
           "dl_partial prov writes half");
     int ro_after = open(ph, O_RDONLY);
     CHECK(ro_after >= 0, "dl_partial open ro_after");
@@ -1788,11 +1995,11 @@ static void test_download_materialize(const char* sub) {
     MAKE_DL_PH(ph, 8192, 0x13);
     unlink(ready);
     char* argv[6] = {
-      (char*)"/usr/lib/fpdir-prov", (char*)"--prov-dl-partial-sleep",
+      (char*)g_prov_bin, (char*)"--prov-dl-partial-sleep",
       (char*)ph, (char*)src_half, (char*)ready, NULL
     };
     pid_t pid = -1;
-    CHECK(posix_spawn(&pid, "/usr/lib/fpdir-prov", NULL, NULL, argv, environ) == 0, "spawn prov sleep");
+    CHECK(posix_spawn(&pid, g_prov_bin, NULL, NULL, argv, environ) == 0, "spawn prov sleep");
     struct stat rst;
     int waited = 0;
     while (stat(ready, &rst) != 0 && waited < 500) {
@@ -1854,8 +2061,8 @@ static void test_download_materialize(const char* sub) {
     CHECK(read(c2p[0], &cr, 1) == 1 && cr == 'R', "wait child ready");
 
     // Run full download sequence (including partial attempt -> recovery -> complete!)
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-partial", ph, src_half) == 0, "dl_full partial first");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_full complete");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-partial", ph, src_half) == 0, "dl_full partial first");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_full) == 0, "dl_full complete");
 
     // Parent checks its own old_ro fd immediately after 0x80044a7a
     struct stat pst;
@@ -1885,7 +2092,7 @@ static void test_download_materialize(const char* sub) {
     CHECK(zro >= 0, "open ph_zero RO");
     errno = 0;
     CHECK(read(zro, probe, sizeof probe) < 0 && errno == EAGAIN, "ph_zero pre-dl EAGAIN");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph0, "") == 0, "ph_zero complete");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph0, "") == 0, "ph_zero complete");
     CHECK(read(zro, probe, sizeof probe) == 0, "ph_zero post-dl EOF=0");
     CHECK(fstat(zro, &pst) == 0 && pst.st_size == 0 && (pst.st_flags & SF_DATALESS) == 0, "ph_zero post-dl fstat");
     close(zro);
@@ -1897,7 +2104,7 @@ static void test_download_materialize(const char* sub) {
     CHECK(dfd >= 0 && set_decmpfs_hdr(dfd, 0xfffd, 0x16) == 0, "mark dclear");
     errno = 0;
     CHECK(getdents_once(dfd) < 0 && errno == EAGAIN, "dclear pre-clear EAGAIN");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-dir-clear", dclear, "") == 0, "dclear 0x80044a7a");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-dir-clear", dclear, "") == 0, "dclear 0x80044a7a");
     CHECK(getdents_once(dfd) >= 0, "dclear post-clear getdents ok");
     close(dfd);
     CHECK(rmdir(dclear) == 0, "rmdir dclear");
@@ -1915,9 +2122,9 @@ static void test_download_materialize(const char* sub) {
     CHECK(fl >= 0 && fcntl(sv[1], F_SETFD, fl & ~FD_CLOEXEC) == 0, "dl_pass clear cloexec");
     char sock_str[32];
     snprintf(sock_str, sizeof sock_str, "%d", sv[1]);
-    char* argv[5] = { (char*)"/usr/lib/fpdir-prov", (char*)"--prov-dl-send-fd", (char*)ph, sock_str, NULL };
+    char* argv[5] = { (char*)g_prov_bin, (char*)"--prov-dl-send-fd", (char*)ph, sock_str, NULL };
     pid_t pid = -1;
-    CHECK(posix_spawn(&pid, "/usr/lib/fpdir-prov", NULL, NULL, argv, environ) == 0, "spawn prov-dl-send-fd");
+    CHECK(posix_spawn(&pid, g_prov_bin, NULL, NULL, argv, environ) == 0, "spawn prov-dl-send-fd");
     close(sv[1]);
     char rbyte = 0;
     struct iovec riov = { &rbyte, 1 };
@@ -1960,7 +2167,7 @@ static void test_download_materialize(const char* sub) {
     close(passed_fd);
 
     // 5b. fork + exec from entitled provider to unprivileged fpdir inheriting writable fd
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-fork-exec", ph, src_full) == 0,
+    CHECK(run_helper(g_prov_bin, "--prov-dl-fork-exec", ph, src_full) == 0,
           "dl_pass fork+exec unpriv check");
 
     // 5c. SCM_RIGHTS of O_RDONLY fd across download completion
@@ -1971,7 +2178,7 @@ static void test_download_materialize(const char* sub) {
     char probe[8];
     errno = 0;
     CHECK(read(ro_recv, probe, sizeof probe) < 0 && errno == EAGAIN, "dl_pass ro_recv pre-dl EAGAIN");
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_pass complete");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_full) == 0, "dl_pass complete");
     uint8_t rbuf[8192];
     CHECK(pread(ro_recv, rbuf, sizeof rbuf, 0) == 8192, "dl_pass ro_recv post-dl pread 8192");
     check_pattern_buf(rbuf, sizeof rbuf, 0x5a, "dl_pass ro_recv post-dl bytes");
@@ -1983,18 +2190,18 @@ static void test_download_materialize(const char* sub) {
   // Case 6: dl_size — the version that came is not the one the record was made for
   if (!sub || strcmp(sub, "dl_size") == 0) {
     MAKE_DL_PH(ph, 100, 0x16);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_size longer");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_full) == 0, "dl_size longer");
     check_whole(ph, 8192, 0x5a, "dl_size longer");
     MAKE_DL_PH(ph, 8192, 0x17);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_half) == 0, "dl_size shorter");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_half) == 0, "dl_size shorter");
     check_whole(ph, 4096, 0x33, "dl_size shorter");
     MAKE_DL_PH(ph, 8192, 0x18);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-replace", ph, src_half) == 0, "dl_size new record");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-replace", ph, src_half) == 0, "dl_size new record");
     int ro = open(ph, O_RDONLY);
     CHECK(ro >= 0, "dl_size open after new record");
     verify_unpriv_sees_dataless(ph, ro, 4096, "dl_size(new record)");
     close(ro);
-    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_size after new record");
+    CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, src_full) == 0, "dl_size after new record");
     check_whole(ph, 8192, 0x5a, "dl_size after new record");
     printf("LAB dl_size ok\n");
   }
@@ -2020,7 +2227,7 @@ static void test_download_materialize(const char* sub) {
       CHECK(ro >= 0, "dl_big open after kill");
       verify_unpriv_sees_dataless(ph, ro, (int64_t)len_a, "dl_big(after SIGKILL)");
       close(ro);
-      CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, big_b) == 0, "dl_big again");
+      CHECK(run_helper(g_prov_bin, "--prov-dl-complete", ph, big_b) == 0, "dl_big again");
       check_whole(ph, len_b, 0x42, "dl_big again");
     }
     int won = 0;
@@ -2051,8 +2258,8 @@ static void test_download_materialize(const char* sub) {
 #undef MAKE_DL_PH
 static void run_on_tests(const char* only_case) {
   // Required entitled helpers must exist (never silently skip!)
-  CHECK(access("/usr/lib/fpdir-prov", X_OK) == 0, "/usr/lib/fpdir-prov missing");
-  CHECK(access("/usr/lib/fpdir-res", X_OK) == 0, "/usr/lib/fpdir-res missing");
+  CHECK(access(g_prov_bin, X_OK) == 0, "fpdir-prov missing (%s)", g_prov_bin);
+  CHECK(access(g_res_bin, X_OK) == 0, "fpdir-res missing (%s)", g_res_bin);
 
   if (only_case && strncmp(only_case, "dl", 2) == 0) {
     test_download_materialize(strcmp(only_case, "dl") == 0 ? NULL : only_case);
@@ -2277,9 +2484,9 @@ static void run_on_tests(const char* only_case) {
         "unlinkat AT_REMOVEDIR_DATALESS");
 
   // 7. Entitled provider populates subdir (st_nlink -> 3); resolver-only helper can also traverse (Item 10)
-  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-sub", "/private/var/tmp/fpdir-lab/live/d1", "sub") == 0,
+  CHECK(run_helper(g_prov_bin, "--prov-sub", "/private/var/tmp/fpdir-lab/live/d1", "sub") == 0,
         "fpdir-prov populate sub inside dataless dir");
-  CHECK(run_helper("/usr/lib/fpdir-res", "--prov-check", "/private/var/tmp/fpdir-lab/live/d1", "sub") == 0,
+  CHECK(run_helper(g_res_bin, "--prov-check", "/private/var/tmp/fpdir-lab/live/d1", "sub") == 0,
         "fpdir-res (dataless-resolver entitlement) MUST traverse dataless dir");
   if (only_case && strcmp(only_case, "resolver") == 0) {
     cleanup_tree();
@@ -2313,7 +2520,7 @@ static void run_on_tests(const char* only_case) {
         "dataless dir still marked after refused unentitled clear");
 
   // Entitled fpdir-prov clears the marker -> normal enumeration & lookup resume!
-  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-clear", "/private/var/tmp/fpdir-lab/live/d1", "") == 0,
+  CHECK(run_helper(g_prov_bin, "--prov-clear", "/private/var/tmp/fpdir-lab/live/d1", "") == 0,
         "fpdir-prov clear com.apple.decmpfs");
   CHECK(stat("/private/var/tmp/fpdir-lab/live/d1", &st) == 0, "stat after materialize");
   CHECK((st.st_flags & (SF_DATALESS | UF_COMPRESSED)) == 0, "flags cleared=%#x", st.st_flags);
@@ -2339,7 +2546,23 @@ static void run_on_tests(const char* only_case) {
   CHECK(pd >= 0 && set_decmpfs_hdr(pd, 0xfffd, 0x22) == 0, "mark pdir");
   close(pd);
 
+  // 10. Ordinary write-only (0200) files must not be misclassified as placeholders.
+  {
+    const char* wo = "/private/var/tmp/fpdir-wo-on";
+    unlink(wo);
+    mode_t prev = umask(0444);
+    int wfd = open(wo, O_CREAT | O_WRONLY, 0600);
+    CHECK(wfd >= 0 && write(wfd, "ok", 2) == 2 && close(wfd) == 0, "wo on create+write errno %d", errno);
+    wfd = open(wo, O_WRONLY | O_EXLOCK);
+    CHECK(wfd >= 0 && write(wfd, "2", 1) == 1 && close(wfd) == 0, "wo on O_WRONLY|O_EXLOCK errno %d", errno);
+    wfd = open(wo, O_WRONLY);
+    CHECK(wfd >= 0 && close(wfd) == 0, "wo on O_WRONLY reopen errno %d", errno);
+    umask(prev);
+    unlink(wo);
+  }
+
   printf("LAB fpdir on ok\n");
+  printf("done\n");
 }
 
 static void run_off_tests(void) {
@@ -2366,8 +2589,25 @@ static void run_off_tests(void) {
   close(zf);
   unlink("/private/var/tmp/fpdir-offzero");
 
+  // 1b. Ordinary write-only (0200) files must still work in OFF mode (even with .dataless_ever active).
+  {
+    const char* wo = "/private/var/tmp/fpdir-wo-off";
+    unlink(wo);
+    mode_t prev = umask(0444);
+    int wfd = open(wo, O_CREAT | O_WRONLY, 0600);
+    CHECK(wfd >= 0 && write(wfd, "ok", 2) == 2 && close(wfd) == 0, "wo off create+write errno %d", errno);
+    wfd = open(wo, O_WRONLY | O_EXLOCK);
+    CHECK(wfd >= 0 && write(wfd, "2", 1) == 1 && close(wfd) == 0, "wo off O_WRONLY|O_EXLOCK errno %d", errno);
+    wfd = open(wo, O_WRONLY);
+    CHECK(wfd >= 0 && close(wfd) == 0, "wo off O_WRONLY reopen errno %d", errno);
+    umask(prev);
+    unlink(wo);
+  }
+
   // 2. Existing placeholders created while ON MUST STILL be protected when OFF
+  //    (when running standalone without a prior ON run, fpdir-persist is absent).
   struct stat st;
+  if (stat("/private/var/tmp/fpdir-persist", &st) == 0) {
   CHECK(stat("/private/var/tmp/fpdir-persist/pfile", &st) == 0, "stat pfile off");
   CHECK((st.st_flags & (SF_DATALESS | UF_COMPRESSED)) == (SF_DATALESS | UF_COMPRESSED), "pfile flags off=%#x", st.st_flags);
   CHECK(st.st_size == 4096, "pfile size off=%lld", (long long)st.st_size);
@@ -2432,15 +2672,18 @@ static void run_off_tests(void) {
   rmdir("/private/var/tmp/fpdir-persist/otherdir");
 
   // In OFF mode, even entitled provider MUST NOT write-open or clear lingering placeholder.
-  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-off", "/private/var/tmp/fpdir-persist/pfile", "") == 0,
+  CHECK(run_helper(g_prov_bin, "--prov-dl-off", "/private/var/tmp/fpdir-persist/pfile", "") == 0,
         "prov off-mode placeholder protection");
 
   // Cleanup persist fixtures
   CHECK(unlink("/private/var/tmp/fpdir-persist/pfile") == 0, "unlink pfile");
   CHECK(unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-persist/pdir", AT_REMOVEDIR_DATALESS) == 0, "unlinkat pdir");
   CHECK(rmdir("/private/var/tmp/fpdir-persist") == 0, "rmdir persist");
+  } else {
+    printf("LAB fpdir off: persistence fixtures absent (run ON phase first to verify persistence)\n");
+  }
 
-  // OFF mode: /dev/fsevents must not emit xattr or document ID events even inside idroid-fpfs-test.
+  // OFF mode: /dev/fsevents must not emit xattr or document ID events even inside CloudStorage.
   {
     int fdev = open("/dev/fsevents", O_RDONLY);
     CHECK(fdev >= 0, "off-mode open /dev/fsevents");
@@ -2453,9 +2696,10 @@ static void run_off_tests(void) {
     struct { int8_t* list; int32_t count, depth; int32_t* fd; } cargs = { elist, 15, 64, &wfd };
     CHECK(ioctl(fdev, _IOW('s', 1, cargs), &cargs) == 0 && wfd >= 0, "off-mode FSEVENTS_CLONE");
     close(fdev);
-    const char* pdir = "/private/var/tmp/idroid-fpfs-test";
-    const char* pfile = "/private/var/tmp/idroid-fpfs-test/xev_off";
-    int made_dir = (mkdir(pdir, 0755) == 0);
+    ProvTestDir ptd;
+    CHECK(prov_test_dir_create(&ptd, "xevoff") == 0, "off-mode create CloudStorage test dir");
+    char pfile[320];
+    snprintf(pfile, sizeof pfile, "%s/xev_off", ptd.dir);
     unlink(pfile);
     int pfd = open(pfile, O_CREAT | O_RDWR | O_EXCL, 0644);
     CHECK(pfd >= 0, "off-mode create xev_off");
@@ -2464,15 +2708,17 @@ static void run_off_tests(void) {
     CHECK(fchflags(pfd, UF_TRACKED) == 0, "off-mode track");
     close(pfd);
     unlink(pfile);
-    if (made_dir) rmdir(pdir);
+    prov_test_dir_cleanup(&ptd);
     struct pollfd pf = { wfd, POLLIN, 0 };
     CHECK(poll(&pf, 1, 100) == 0, "off-mode must not emit events");
     close(wfd);
   }
   printf("LAB fpdir off ok\n");
+  printf("done\n");
 }
 
 int main(int argc, char** argv) {
+  init_helper_paths(argc > 0 ? argv[0] : NULL);
   if (argc == 4 && strcmp(argv[1], "--prov-sub") == 0) return prov_sub_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-check") == 0) return prov_check_mode(argv[2], argv[3]);
   if (argc >= 3 && strcmp(argv[1], "--prov-clear") == 0) return prov_clear_mode(argv[2]);
@@ -2482,6 +2728,7 @@ int main(int argc, char** argv) {
   if (argc == 5 && strcmp(argv[1], "--prov-dl-partial-sleep") == 0) return prov_dl_partial_mode(argv[2], argv[3], argv[4]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-replace") == 0) return prov_dl_replace_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict") == 0) return prov_dl_evict_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-reuse") == 0) return prov_dl_reuse_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict-map") == 0) return prov_dl_evict_map_mode(argv[2]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-purgeable") == 0) return prov_dl_purgeable_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-loop") == 0) return prov_dl_loop_mode(argv[2], argv[3], 0);
