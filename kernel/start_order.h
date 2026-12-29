@@ -75,12 +75,12 @@ inline Part part_of(std::string_view path) {
   return Part::kUsual;
 }
 
-// Two of the efficiency CPUs, or none where the phone has no two or no others.
-inline bool few_cpus(const cpu_topo::Info& topo, cpu_set_t* few) {
+// Two of the efficiency CPUs a thread may use, or none where there are no two or no others.
+inline bool few_cpus(const cpu_topo::Info& topo, const cpu_set_t& allowed, cpu_set_t* few) {
   CPU_ZERO(few);
   if (!topo.heterogeneous) return false;
   for (int c = 0; c < topo.total && CPU_COUNT(few) < 2; ++c)
-    if (CPU_ISSET(c, &topo.e_mask)) CPU_SET(c, few);
+    if (CPU_ISSET(c, &topo.e_mask) && CPU_ISSET(c, &allowed)) CPU_SET(c, few);
   return CPU_COUNT(few) == 2;
 }
 
@@ -92,36 +92,41 @@ struct Affinity {
 // Confines the calling thread, which the process's others inherit it from. Not where somebody
 // chose CPUs for it (--p-cores, --e-cores): asking for every CPU tells that from the CPUs that
 // Android withholds by itself (a cpuset, a CPU that is off), which it goes on withholding.
-inline bool confine(const cpu_topo::Info& topo, const Affinity& sys = {}) {
-  cpu_set_t few, was, all;
-  if (!few_cpus(topo, &few) || sys.get(0, sizeof was, &was) ||
+// `few` is what it was confined to, for release_thread().
+inline bool confine(const cpu_topo::Info& topo, cpu_set_t* few, const Affinity& sys = {}) {
+  cpu_set_t was, all, now;
+  if (sys.get(0, sizeof was, &was) || !few_cpus(topo, was, few) ||
       sys.set(0, sizeof topo.all_mask, &topo.all_mask))
     return false;
   if (sys.get(0, sizeof all, &all) || !CPU_EQUAL(&all, &was)) {
     sys.set(0, sizeof was, &was);
     return false;
   }
-  return sys.set(0, sizeof few, &few) == 0;
+  if (sys.set(0, sizeof *few, few)) return false;
+  // One of the two may have been taken away meanwhile: a single CPU for them all is too few.
+  if (!sys.get(0, sizeof now, &now) && CPU_EQUAL(&now, few)) return true;
+  sys.set(0, sizeof topo.all_mask, &topo.all_mask);
+  return false;
 }
 
 // Gives a thread every CPU again if it is still confined; whether it was.
-inline bool release_thread(const cpu_topo::Info& topo, pid_t tid, const Affinity& sys = {}) {
-  cpu_set_t few, now, both;
-  if (!few_cpus(topo, &few) || sys.get(tid, sizeof now, &now)) return false;
+inline bool release_thread(const cpu_topo::Info& topo, const cpu_set_t& few, pid_t tid, const Affinity& sys = {}) {
+  cpu_set_t now, both;
+  if (sys.get(tid, sizeof now, &now)) return false;
   CPU_AND(&both, &now, &few);  // (one of the two may be off)
   if (!CPU_EQUAL(&both, &now)) return false;
   return sys.set(tid, sizeof topo.all_mask, &topo.all_mask) == 0;
 }
 
 // Every thread of the process. A confined one may start another meanwhile: again until none is.
-inline void release_all(const cpu_topo::Info& topo) {
+inline void release_all(const cpu_topo::Info& topo, const cpu_set_t& few) {
   for (int pass = 0, found = 1; found && pass < 16; ++pass) {
     found = 0;
     DIR* tasks = opendir("/proc/self/task");
     if (!tasks) return;
     while (dirent* e = readdir(tasks)) {
       const int tid = atoi(e->d_name);
-      if (tid > 0 && release_thread(topo, tid)) ++found;
+      if (tid > 0 && release_thread(topo, few, tid)) ++found;
     }
     closedir(tasks);
   }
@@ -129,6 +134,8 @@ inline void release_all(const cpu_topo::Info& topo) {
 
 // The program starting in this process, on its first thread, before any other of its own.
 void begin(const char* path);
+// Before another program replaces this one in the same process, and before CPUs are chosen for it.
+void end();
 // In a fork's child: it is no daemon of these until it starts one.
 void after_fork();
 // Whether this process is one that goes first, and it is still the start.

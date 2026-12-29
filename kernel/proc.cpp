@@ -1481,6 +1481,7 @@ static void clear_assumed_identity();
   record_exec_image(path_buf, resolved, sizeof resolved, argc, argv, own_responsibility);
   launch_boost::end();
   g_frame_thread_sent = false;
+  start_order::end();
   exec_affinity(resolved);
   snprintf(g_exe_path, 1024, "%s", resolved);
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
