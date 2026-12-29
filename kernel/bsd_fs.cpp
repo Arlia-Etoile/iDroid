@@ -3435,6 +3435,13 @@ bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap, const ch
     if (budget > 0) completed[n_completed++] = r.path;
   }
 
+  // The folders for temporary files, with budgets of their own: after the larger roots below
+  // nothing was left to find a file there with.
+  for (const char* r : {"/private/var/tmp", "/private/tmp"}) {
+    int budget = 2048;
+    if (try_root(r, 0, &budget, nullptr, 0)) return true;
+  }
+
   // Then all of those places, with the full original 4096-entry budget.
   int budget = 4096;  // entries looked at, so that a miss is not a stall
   for (const char* r : kRoots) {
