@@ -8,6 +8,7 @@
 //   0               indirect BSD syscall, number in x0, arguments from x1
 //   positive        BSD syscall; on error PSTATE.C is set and x0 = errno
 #pragma once
+#include "shm.h"
 #include <sys/types.h>
 #include <cstddef>
 #include <cstdint>
@@ -120,6 +121,9 @@ void reset_volume_uuid_cache_after_fork();
 int spawn_open(const char* name, int flags, unsigned mode);
 Sys checked_truncate(const char* name, int64_t length);
 bool is_open_receiver(int fd);
+// F_MOVEDATAEXTENTS onto a placeholder (bsd_fs.cpp). *_gone: the guest closed or replaced the descriptor.
+Sys fill_placeholder(int src, int dst, int dst_flags, const struct stat& st_src, const struct stat& st_dst,
+                     const bool& src_gone, const bool& dst_gone);
 bool begin_open_exec();
 void end_open_exec();
 void open_before_fork();
@@ -319,6 +323,10 @@ Sys named_sem_unlink(const char* name);
 // APFS fsctl/ffsctl handlers, path getattrlist, and fd setattrlist (bsd_fs.cpp).
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
 Sys replace_fault(int fd, uint64_t path_addr, uint64_t value, uint64_t length, uint64_t options);
+// Guest processes must not observe an owner-write window between the
+// host chmod and publication of the narrower guest mode, nor open a file for writing between
+// the check for a placeholder's marker and purge_file making one.
+extern shm::Lock* g_open_mode_lock;
 Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
 Sys fsetattrlist_fd(int fd, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
 

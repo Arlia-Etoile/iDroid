@@ -592,10 +592,6 @@ int open_known(const char* path, int flags, mode_t mode, bool& created) {
   return -1;
 }
 
-// Guest processes must not observe an owner-write window between the
-// host chmod and publication of the narrower guest mode.
-shm::Lock* g_open_mode_lock;
-
 bool needs_write(int flags) {
   return (flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC);
 }
@@ -716,13 +712,41 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
       may_block_fifo = stat(name, &st) == 0 && S_ISFIFO(st.st_mode);
     }
     threads::BlockingGuard bg(may_block_fifo);
-    int fd = open_telling(name, flags, mode, created);
-    if (!created && fd >= 0 && needs_write(flags) && dataless::pending_uncached(fd)) {
-      if (dataless::caller_is_manipulator())
-        logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)", g_exe_path, proc::self_pid(), flags);
-      close(fd);
-      errno = EBUSY;
-      return -1;
+    const bool defer_trunc = (flags & O_TRUNC) && dataless::active();
+    const int open_flags = defer_trunc ? (flags & ~O_TRUNC) : flags;
+    int fd = open_telling(name, open_flags, mode, created);
+    if (fd >= 0 && needs_write(flags) && dataless::pending_uncached(fd)) {
+      if (!dataless::write_open_allowed(d::g_ios_fpfs, flags)) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)",
+               g_exe_path, proc::self_pid(), flags);
+        close(fd);
+        errno = EBUSY;
+        return -1;
+      }
+    } else if (defer_trunc && fd >= 0) {
+      struct stat st{};
+      if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        close(fd);
+        errno = EISDIR;
+        return -1;
+      }
+      if (S_ISREG(st.st_mode)) {
+        int tr;
+        if ((open_flags & O_ACCMODE) != O_RDONLY) {
+          tr = ftruncate(fd, 0);
+        } else {
+          char proc[64];
+          path::format_proc_self_fd(proc, sizeof proc, fd);
+          tr = truncate(proc, 0);
+        }
+        if (tr != 0) {
+          int saved = errno;
+          close(fd);
+          errno = saved;
+          return -1;
+        }
+      }
     }
     return fd;
   }
@@ -757,9 +781,11 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
         path::format_proc_self_fd(link, sizeof link, path);
         shm::Hold mode_guard(*g_open_mode_lock);
         int error = write_denied(link, -1, cr.euid, cr.egid, cr);
-        if (!error && !st.st_size && dataless::pending_uncached(path)) {
+        if (!error && dataless::pending_uncached(path) &&
+            !dataless::write_open_allowed(d::g_ios_fpfs, flags)) {
           if (dataless::caller_is_manipulator())
-            logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)", g_exe_path, proc::self_pid(), flags);
+            logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)",
+                 g_exe_path, proc::self_pid(), flags);
           error = EBUSY;
         }
         int fd = -1;
@@ -1221,9 +1247,11 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   if (!opening) return Sys::fail(d::EBUSY_);
   int fd = lock ? locked_open(th, open_name, lflags, create_mode, lock, creating, pinned)
                 : checked_write_open(open_name, lflags, create_mode, creating);
-  if (lock && fd >= 0 && !creating && needs_write(lflags) && dataless::pending_uncached(fd)) {
+  if (lock && fd >= 0 && !creating && needs_write(lflags) && dataless::pending_uncached(fd) &&
+      !dataless::write_open_allowed(d::g_ios_fpfs, lflags)) {
     if (dataless::caller_is_manipulator())
-      logf("ikernel: dataless regular-file locked_open refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+      logf("ikernel: dataless regular-file locked_open refused EBUSY for entitled %s (pid %d, flags %#x)",
+           g_exe_path, proc::self_pid(), lflags);
     close(fd);
     return Sys::fail(d::EBUSY_);
   }
@@ -1298,7 +1326,9 @@ Sys stat_real_volume(Sys r, const char* host, uint64_t out) {
   return copy_out(out, &st, sizeof st) ? r : Sys::fail(d::EFAULT_);
 }
 
-Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat* pre_st = nullptr) {
+// `epoch` was read before pre_st was taken. A provider that finished in between left a size
+// from before the last bytes: the marker is gone, so the state is final and is read again.
+Sys do_stat(const char* host_path, bool follow, uint64_t out, uint64_t epoch, const struct stat* pre_st = nullptr) {
   if (!vm::range_in_guest(out, sizeof(d::stat64_))) return Sys::fail(d::EFAULT_);
   struct stat st;
   int r;
@@ -1332,10 +1362,14 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
   d::sealed_volume_times(host_path, st);
   d::stat_from_linux(st, &dst);
   dst.flags = d::get_guest_flags(host_path, -1, follow);
-  if (dataless::active()) {
-    if (S_ISREG(st.st_mode) && !dst.size) {
+  if (dataless::active() && !d::is_read_only_host_path(host_path)) {
+    if (S_ISREG(st.st_mode)) {
       if (int e = dataless::describe(host_path, -1, follow, dst.size, dst.flags)) return Sys::fail(d::err(e));
-    } else if (S_ISDIR(st.st_mode) && !d::is_read_only_host_path(host_path)) {
+      struct stat now;
+      if (!(dst.flags & 0x40000000u) && dataless::epoch() != epoch &&
+          !(follow ? stat(host_path, &now) : lstat(host_path, &now)) && now.st_ino == st.st_ino)
+        dataless::refresh(dst, now);
+    } else if (S_ISDIR(st.st_mode)) {
       if (int e = dataless::describe_dir(host_path, -1, follow, dst.flags)) return Sys::fail(d::err(e));
     }
   }
@@ -1894,6 +1928,7 @@ Sys do_fcntl(const uint64_t* a) {
       if (!S_ISREG(st.st_mode) || fd_is_disk(fd, &st) || range.reserved || range.offset < 0 || range.length < 0 ||
           range.offset > INT64_MAX - range.length || (range.offset | range.length) % 4096)
         return Sys::fail(d::EINVAL_);
+      if (dataless::pending(fd)) return Sys::fail(d::EBUSY_);
       if (!range.length || range.offset >= st.st_size) return Sys::ok();
       return host(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, range.offset, range.length));
     }
@@ -1927,6 +1962,7 @@ Sys do_fcntl(const uint64_t* a) {
       else if (store.length < 0) error = d::EINVAL_;
       else if (is_log_file(fd) || sandbox::fd_denied(fd, true)) error = d::EPERM_;
       else if (d::is_read_only_fd(fd)) error = d::EROFS_;
+      else if (dataless::pending(fd)) error = d::EBUSY_;
       else if (store.length) error = bsd_fd::reserve(fd, store.length, &store.bytesalloc);
       if (!copy_out(arg, &store, sizeof store) && !error) error = d::EFAULT_;
       return error ? Sys::fail(error) : Sys::ok();
@@ -2051,6 +2087,34 @@ Sys do_fcntl(const uint64_t* a) {
       return Sys::ok(4);  // NSFileProtectionNone... class D
     case 64:   // F_SETPROTECTIONCLASS
       return Sys::ok();
+    case 69: {  // F_MOVEDATAEXTENTS: FileProvider materializes a placeholder from a staged download
+      if (!d::g_ios_fpfs || !dataless::caller_is_manipulator()) return Sys::fail(d::EPERM_);
+      const int dst_fd = static_cast<int>(arg);
+      if (fd < 0 || dst_fd < 0) return Sys::fail(d::EBADF_);
+      if (dst_fd >= fileport::kPrivate && (is_open_receiver(dst_fd) || gpu::is_host_pidfd(dst_fd)))
+        return Sys::fail(d::EBADF_);
+      if (fd == dst_fd) return Sys::fail(d::EINVAL_);
+      WatchedFd in(fd), out(dst_fd);
+      const int src_fl = fcntl(fd, F_GETFL);
+      const int dst_fl = fcntl(dst_fd, F_GETFL);
+      if (src_fl < 0 || dst_fl < 0) return Sys::fail(d::EBADF_);
+      if ((src_fl & O_PATH) || (src_fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+      if ((dst_fl & O_PATH) || (dst_fl & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EBADF_);
+      if (sandbox::fd_denied(fd, false) || sandbox::fd_denied(dst_fd, true)) return Sys::fail(d::EPERM_);
+      if (d::is_read_only_fd(dst_fd)) return Sys::fail(d::EROFS_);
+      if (is_log_file(dst_fd)) return Sys::fail(d::EPERM_);
+      struct stat st_src{}, st_dst{};
+      if (fstat(fd, &st_src) != 0 || fstat(dst_fd, &st_dst) != 0) return Sys::fail(d::err(errno));
+      if (!S_ISREG(st_src.st_mode) || !S_ISREG(st_dst.st_mode) ||
+          fd_is_disk(fd, &st_src) || fd_is_disk(dst_fd, &st_dst))
+        return Sys::fail(d::EINVAL_);
+      if (st_src.st_dev != st_dst.st_dev) return Sys::fail(d::EXDEV_);
+      if (st_src.st_ino == st_dst.st_ino) return Sys::fail(d::EINVAL_);
+      if (dataless::pending_uncached(fd)) return Sys::fail(d::EAGAIN_);
+      if (!dataless::pending_uncached(dst_fd)) return Sys::fail(d::ENOTSUP_);
+      threads::BlockingGuard bg;
+      return fill_placeholder(fd, dst_fd, dst_fl, st_src, st_dst, in.replaced, out.replaced);
+    }
     case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
     case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
       return Sys::ok();
@@ -3162,7 +3226,7 @@ Sys checked_truncate(const char* name, int64_t length) {
   if (!cr.euid && !d::g_ios_fpfs) {
     if (dataless::active()) {
       struct stat st{};
-      if (!stat(name, &st) && S_ISREG(st.st_mode) && !st.st_size && dataless::has_marker(name)) {
+      if (!stat(name, &st) && S_ISREG(st.st_mode) && dataless::has_marker(name)) {
         if (dataless::caller_is_manipulator())
           logf("ikernel: dataless regular-file truncate refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
         return Sys::fail(d::EBUSY_);
@@ -3923,12 +3987,12 @@ static Sys send_file(Ctx& c, const uint64_t* a, off_t& sent) {
   const off_t offset = static_cast<off_t>(a[2]);
   struct stat st{};
   if (fstat(in.fd, &st)) return Sys::fail(d::err(errno));
-  if (!st.st_size && dataless::pending(in.fd)) return Sys::fail(d::EAGAIN_);
   // Sockets and pipes are no files at all; then the access mode, then the kind of file.
   if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(in.fd)))
     return Sys::fail(d::ENOTSUP_);
   if ((fcntl(in.fd, F_GETFL) & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
   if (!S_ISREG(st.st_mode) || fd_is_disk(in.fd, &st)) return Sys::fail(d::ENOTSUP_);
+  if (dataless::pending(in.fd)) return Sys::fail(d::EAGAIN_);
   if (out.fd >= fileport::kPrivate && (is_open_receiver(out.fd) || gpu::is_host_pidfd(out.fd)))
     return Sys::fail(d::EBADF_);
   int type = 0;
@@ -4149,6 +4213,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
+      if (a[2] && dataless::pending(fd)) {
+        const int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || (fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+        return Sys::fail(d::EAGAIN_);
+      }
       const iovec iov{gp<void>(a[1]), a[2]};
       if (!prepare_datagram(fd, &iov, 1, 0)) return Sys::fail(d::EAGAIN_);
       prepare_file_read(fd, &iov, 1, nullptr);
@@ -4227,10 +4296,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_pread: case B_pread_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
+      const int fd = static_cast<int>(a[0]);
+      const off_t off = static_cast<off_t>(a[3]);
+      if (a[2] && dataless::pending(fd)) {
+        const int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || (fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+        if (off < 0) return Sys::fail(d::EINVAL_);
+        return Sys::fail(d::EAGAIN_);
+      }
       const iovec iov{gp<void>(a[1]), a[2]};
-      const off_t offset = static_cast<off_t>(a[3]);
-      prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
-      ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+      prepare_file_read(fd, &iov, 1, &off);
+      ssize_t r = pread(fd, gp<void>(a[1]), a[2], off);
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
       if (dataless::missing_read(static_cast<int>(a[0]), r, a[2]))
@@ -4250,9 +4326,16 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
-      const off_t offset = static_cast<off_t>(a[3]);
-      prepare_file_read(static_cast<int>(a[0]), iovs, cnt, &offset);
-      ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+      const int fd = static_cast<int>(a[0]);
+      const off_t off = static_cast<off_t>(a[3]);
+      if (dataless::active() && dataless::has_bytes(iovs, cnt) && dataless::pending(fd)) {
+        const int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || (fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+        if (off < 0) return Sys::fail(d::EINVAL_);
+        return Sys::fail(d::EAGAIN_);
+      }
+      prepare_file_read(fd, iovs, cnt, &off);
+      ssize_t r = preadv(fd, iovs, cnt, off);
       if (r < 0 && errno == EFAULT) {
         bool hit = false;
         for (int i = 0; i < cnt; ++i)
@@ -4292,6 +4375,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
+      if (dataless::active() && dataless::has_bytes(iovs, cnt) && dataless::pending(fd)) {
+        const int fl = fcntl(fd, F_GETFL);
+        if (fl < 0 || (fl & O_ACCMODE) == O_WRONLY) return Sys::fail(d::EBADF_);
+        return Sys::fail(d::EAGAIN_);
+      }
       if (!prepare_datagram(fd, iovs, cnt, 0)) return Sys::fail(d::EAGAIN_);
       prepare_file_read(fd, iovs, cnt, nullptr);
       auto do_readv = [&] {
@@ -4546,6 +4634,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!vm::range_in_guest(a[1], sizeof(d::stat64_))) return Sys::fail(d::EFAULT_);
       int fd = static_cast<int>(a[0]);
       struct stat st;
+      const uint64_t epoch = dataless::epoch();
       if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
       // Resolve the fd's host path once: reused for disk detection, immutable-system
       // xattr skipping, default_owner, and volume_dev (instead of three readlinks).
@@ -4570,10 +4659,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (hp) d::sealed_volume_times(hp, st);
       d::stat_from_linux(st, &dst);
       dst.flags = d::get_guest_flags(hp, fd);
-      if (dataless::active()) {
-        if (S_ISREG(st.st_mode) && !dst.size) {
-          if (int e = dataless::describe(hp, fd, true, dst.size, dst.flags)) return Sys::fail(d::err(e));
-        } else if (S_ISDIR(st.st_mode) && !d::is_read_only_fd(fd)) {
+      if (dataless::active() && !d::is_read_only_fd(fd)) {
+        if (S_ISREG(st.st_mode)) {
+          if (dataless::pending(fd))
+            if (int e = dataless::describe(nullptr, fd, true, dst.size, dst.flags)) return Sys::fail(d::err(e));
+          struct stat now;
+          if (!(dst.flags & 0x40000000u) && dataless::epoch() != epoch && !fstat(fd, &now))
+            dataless::refresh(dst, now);
+        } else if (S_ISDIR(st.st_mode)) {
           if (int e = dataless::describe_dir(hp, fd, true, dst.flags)) return Sys::fail(d::err(e));
         }
       }
@@ -4592,6 +4685,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return copy_out(a[1], &dst, sizeof dst) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }
     case B_stat64: case B_lstat64: case B_stat64_extended: case B_lstat64_extended: {
+      const uint64_t epoch = dataless::epoch();
       // _extended: (path, stat*, xsecurity*, size_t* xsecurity_size) also gives the
       // file's ACL.
       char gpth[path::kMax], hp[path::kMax];
@@ -4605,7 +4699,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
       if (missing && vm::range_in_guest(a[1], sizeof(d::stat64_))) return Sys::fail(d::ENOENT_);
-      Sys r = do_stat(hp, follow, a[1], have_st ? &st : nullptr);
+      Sys r = do_stat(hp, follow, a[1], epoch, have_st ? &st : nullptr);
       if (r.err || n == B_stat64 || n == B_lstat64) return r;
       return give_acl(hp, -1, follow, a[2], a[3]);
     }
@@ -4615,6 +4709,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       return r.err ? r : give_acl(nullptr, static_cast<int>(a[0]), true, a[2], a[3]);
     }
     case B_fstatat64: {
+      const uint64_t epoch = dataless::epoch();
       char gpth[path::kMax], hp[path::kMax];
       if (static_cast<uint32_t>(a[3]) & ~d::AT_STAT_FLAGS_) return Sys::fail(d::EINVAL_);
       // AT_FDONLY: XNU stats the descriptor and ignores the name, which may be NULL (mds
@@ -4646,7 +4741,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       struct stat dst;
       if (as_dir && stat(hp, &dst) == 0 && !S_ISDIR(dst.st_mode)) return Sys::fail(d::ENOTDIR_);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
-      Sys r = do_stat(hp, follow, a[2], have_st ? &st : nullptr);
+      Sys r = do_stat(hp, follow, a[2], epoch, have_st ? &st : nullptr);
       return a[3] & 0x200 /*AT_REALDEV*/ ? stat_real_volume(r, hp, a[2]) : r;
     }
     case B_access: case B_faccessat: {
@@ -5990,9 +6085,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
       }
       if (fd < 0) return Sys::fail(err);
-      if (needs_write(lflags) && dataless::pending_uncached(fd)) {
+      if (needs_write(lflags) && dataless::pending_uncached(fd) &&
+          !dataless::write_open_allowed(d::g_ios_fpfs, lflags)) {
         if (dataless::caller_is_manipulator())
-          logf("ikernel: dataless regular-file openbyid_np refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+          logf("ikernel: dataless regular-file openbyid_np refused EBUSY for entitled %s (pid %d, flags %#x)",
+               g_exe_path, proc::self_pid(), lflags);
         close(fd);
         return Sys::fail(d::EBUSY_);
       }

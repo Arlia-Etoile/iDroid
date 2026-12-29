@@ -137,12 +137,20 @@ inline void note_marker_created(int fd = -1, bool is_dir = false) {
   if (fd >= 0) fd_set_state(fd, ep, is_dir ? kFdPendingDir : kFdPendingReg);
 }
 
+// Called before the marker goes, once the contents are final, and again after it went: a size
+// read since the first call is the final one, and what was cached before the second expires.
 inline void note_marker_removed() {
   g_shared->epoch.fetch_add(1, std::memory_order_acq_rel);
 }
 
 inline bool caller_is_manipulator() {
   return g_manipulator_fn && g_manipulator_fn();
+}
+
+// Regular dataless placeholders may only be opened for writing by an entitled
+// FileProvider manipulator while fpfs is enabled, and never with O_TRUNC.
+inline bool write_open_allowed(bool fpfs_on, int linux_flags) {
+  return fpfs_on && !(linux_flags & O_TRUNC) && caller_is_manipulator();
 }
 
 inline int dir_enum_error() {
@@ -196,6 +204,15 @@ inline int describe_dir(const char* file, int fd, bool follow, uint32_t& attribu
   return rc;
 }
 
+// A file that a provider finished between the size and the marker lookup (do_stat).
+template <class Stat>
+inline void refresh(Stat& out, const struct stat& now) {
+  out.size = now.st_size;
+  out.blocks = now.st_blocks;
+  out.mtime = {now.st_mtim.tv_sec, now.st_mtim.tv_nsec};
+  out.ctime = {now.st_ctim.tv_sec, now.st_ctim.tv_nsec};
+}
+
 inline bool has_marker(const char* file, bool follow = true) {
   ssize_t n = follow ? getxattr(file, key, nullptr, 0) : lgetxattr(file, key, nullptr, 0);
   return n >= 0 || (errno != ENODATA && errno != ENOTSUP);
@@ -213,10 +230,12 @@ inline bool xattr_present_fd(int fd) {
 
 // Uncached checks for kernel-private or freshly opened descriptors that are
 // closed with raw close() or live in a helper fd table. Never read/write g_fd_cache[].
+// Never gate on st_size == 0: while a provider materializes extents in place before
+// clearing the marker (0x80044a7a), st_size > 0 while the file is still dataless.
 inline bool pending_uncached(int fd) {
   if (!active()) return false;
   struct stat st{};
-  return !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_size && xattr_present_fd(fd);
+  return !fstat(fd, &st) && S_ISREG(st.st_mode) && xattr_present_fd(fd);
 }
 
 inline bool pending_dir_uncached(int fd) {
@@ -238,7 +257,7 @@ inline bool pending(int fd) {
   }
   struct stat st{};
   if (fstat(fd, &st)) return false;
-  if (!S_ISREG(st.st_mode) || st.st_size) {
+  if (!S_ISREG(st.st_mode)) {
     if (!S_ISDIR(st.st_mode)) fd_set_state(fd, ep, kFdClean);
     return false;
   }
@@ -260,7 +279,7 @@ inline bool pending_dir(int fd) {
   struct stat st{};
   if (fstat(fd, &st)) return false;
   if (!S_ISDIR(st.st_mode)) {
-    if (!S_ISREG(st.st_mode) || st.st_size) fd_set_state(fd, ep, kFdClean);
+    if (!S_ISREG(st.st_mode)) fd_set_state(fd, ep, kFdClean);
     return false;
   }
   const bool mark = xattr_present_fd(fd);
@@ -278,7 +297,7 @@ inline bool pending_dir_path(const char* file) {
 inline bool pending_reg_path(const char* file) {
   if (!active()) return false;
   struct stat st{};
-  if (lstat(file, &st) || !S_ISREG(st.st_mode) || st.st_size) return false;
+  if (lstat(file, &st) || !S_ISREG(st.st_mode)) return false;
   return has_marker(file, false);
 }
 

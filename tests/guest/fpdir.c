@@ -12,7 +12,10 @@
 //    tests/guest/fpdir-provider.entitlements, and fpdir-res signed with
 //    tests/guest/fpdir-resolver.entitlements.)
 
+#include <aio.h>
 #include <dirent.h>
+#include <signal.h>
+#include <sys/uio.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -27,6 +30,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -133,6 +137,125 @@ static int replace_record(const char* path, int fd, uint32_t magic, uint64_t siz
 }
 
 #define FAULT_MAGIC 0x636d7066u
+#ifndef F_MOVEDATAEXTENTS
+#define F_MOVEDATAEXTENTS 69
+#endif
+#ifndef F_PUNCHHOLE
+#define F_PUNCHHOLE 99
+#endif
+#ifndef F_PREALLOCATE
+#define F_PREALLOCATE 42
+#endif
+#define FPFS_UNSET_DATALESS 0x80044a7aul
+#define FPFS_PURGE_SINGLE   0xc0204a5ful
+
+static int unset_dataless(int fd) {
+  uint32_t zero = 0;
+  return (int)syscall(SYS_ffsctl, fd, FPFS_UNSET_DATALESS, &zero, 0);
+}
+
+static int open_by_id_flags(const char* path, int oflags) {
+  struct stat st;
+  CHECK(stat(path, &st) == 0, "stat for openbyid %s", path);
+  struct statfs sfs;
+  CHECK(statfs(path, &sfs) == 0, "statfs for openbyid %s", path);
+  uint64_t objid = st.st_ino;
+  return (int)syscall(SYS_openbyid_np, &sfs.f_fsid, &objid, oflags);
+}
+
+static void make_pattern_file(const char* path, size_t len, uint8_t pat) {
+  unlink(path);
+  int fd = open(path, O_CREAT | O_RDWR | O_EXCL, 0644);
+  CHECK(fd >= 0, "create pattern file %s", path);
+  if (len > 0) {
+    uint8_t* buf = (uint8_t*)malloc(len);
+    CHECK(buf != NULL, "malloc %zu", len);
+    for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)(pat ^ (uint8_t)(i & 0xff));
+    size_t off = 0;
+    while (off < len) {
+      ssize_t w = write(fd, buf + off, len - off);
+      CHECK(w > 0, "write pattern file %s", path);
+      off += (size_t)w;
+    }
+    free(buf);
+  }
+  close(fd);
+}
+
+static void check_pattern_buf(const uint8_t* buf, size_t len, uint8_t pat, const char* what) {
+  for (size_t i = 0; i < len; ++i) {
+    uint8_t want = (uint8_t)(pat ^ (uint8_t)(i & 0xff));
+    CHECK(buf[i] == want, "%s mismatch at %zu (got %#x want %#x)", what, i, buf[i], want);
+  }
+}
+
+static void get_attr_size_flags(const char* path, int64_t* out_size, uint32_t* out_flags) {
+  struct attrlist al;
+  memset(&al, 0, sizeof al);
+  al.bitmapcount = ATTR_BIT_MAP_COUNT;
+  al.commonattr = ATTR_CMN_FLAGS;
+  al.fileattr = ATTR_FILE_DATALENGTH;
+  struct __attribute__((packed)) {
+    uint32_t len;
+    uint32_t flags;
+    int64_t datalength;
+  } buf;
+  memset(&buf, 0, sizeof buf);
+  CHECK(getattrlist(path, &al, &buf, sizeof buf, FSOPT_NOFOLLOW) == 0, "getattrlist size+flags %s", path);
+  if (out_flags) *out_flags = buf.flags;
+  if (out_size) *out_size = buf.datalength;
+}
+
+static void check_aio_write_ebusy(int fd) {
+  struct aiocb cb;
+  memset(&cb, 0, sizeof cb);
+  static char one = 'A';
+  cb.aio_fildes = fd;
+  cb.aio_buf = &one;
+  cb.aio_nbytes = 1;
+  cb.aio_offset = 0;
+  errno = 0;
+  int r = aio_write(&cb);
+  if (r == 0) {
+    while (aio_error(&cb) == EINPROGRESS) {}
+    int ae = aio_error(&cb);
+    CHECK(ae == EBUSY, "aio_write completion error=%d expected EBUSY", ae);
+    CHECK(aio_return(&cb) < 0, "aio_return of a refused write");
+  } else {
+    CHECK(errno == EBUSY, "aio_write immediate expected EBUSY");
+  }
+}
+
+static void check_direct_writes_blocked(int fd, int allow_read_eagain) {
+  char b[16] = "hello";
+  struct iovec iov = { b, 5 };
+  errno = 0;
+  CHECK(write(fd, b, 5) < 0 && errno == EBUSY, "write on placeholder EBUSY");
+  errno = 0;
+  CHECK(pwrite(fd, b, 5, 0) < 0 && errno == EBUSY, "pwrite on placeholder EBUSY");
+  errno = 0;
+  CHECK(writev(fd, &iov, 1) < 0 && errno == EBUSY, "writev on placeholder EBUSY");
+  errno = 0;
+  CHECK(pwritev(fd, &iov, 1, 0) < 0 && errno == EBUSY, "pwritev on placeholder EBUSY");
+  check_aio_write_ebusy(fd);
+  errno = 0;
+  CHECK(ftruncate(fd, 123) < 0 && errno == EBUSY, "ftruncate(non-zero) on placeholder EBUSY");
+  errno = 0;
+  CHECK(mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EAGAIN,
+        "mmap RW on placeholder EAGAIN");
+  struct { uint32_t flags, reserved; int64_t off, len; } ph = { 0, 0, 0, 4096 };
+  errno = 0;
+  CHECK(fcntl(fd, F_PUNCHHOLE, &ph) < 0 && errno == EBUSY, "F_PUNCHHOLE on placeholder EBUSY");
+  struct { uint32_t flags; int32_t posmode; int64_t off, len, alloc; } fs = { 0, 3, 0, 4096, 0 };
+  errno = 0;
+  CHECK(fcntl(fd, F_PREALLOCATE, &fs) < 0 && errno == EBUSY, "F_PREALLOCATE on placeholder EBUSY");
+  if (allow_read_eagain) {
+    errno = 0;
+    CHECK(read(fd, b, 5) < 0 && errno == EAGAIN, "read on O_RDWR placeholder EAGAIN");
+    errno = 0;
+    CHECK(pread(fd, b, 5, 0) < 0 && errno == EAGAIN, "pread on O_RDWR placeholder EAGAIN");
+  }
+}
 
 static uint32_t get_attr_flags(const char* path) {
   struct attrlist al;
@@ -269,6 +392,8 @@ static void cleanup_tree(void) {
   unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-lab/live/d_rm", AT_REMOVEDIR_DATALESS);
   unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-lab/live/d_swap_a", AT_REMOVEDIR_DATALESS);
   unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-lab/live/d_swap_b", AT_REMOVEDIR_DATALESS);
+  unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-lab/live/replaced", AT_REMOVEDIR_DATALESS);
+  rmdir("/private/var/tmp/fpdir-lab/live/replaced");
   rmdir("/private/var/tmp/fpdir-lab/live/otherdir");
   rmdir("/private/var/tmp/fpdir-lab/live/normdir");
   unlink("/private/var/tmp/fpdir-lab/live/normfile");
@@ -325,13 +450,338 @@ static int prov_clear_mode(const char* dir) {
 }
 
 static int prov_inplace_mode(const char* file) {
-  // Review Item 9: entitled process must still get EBUSY on in-place fill (log only, not exempt)
+  // Entitled manipulator may open a regular placeholder for writing (without O_TRUNC),
+  // but direct writes / O_TRUNC / non-zero ftruncate / mmap / aio / premature clear stay refused.
+  int wfd = open(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(wfd >= 0, "prov open O_WRONLY|O_NONBLOCK|O_NOFOLLOW placeholder");
+  char rbuf[8];
   errno = 0;
-  CHECK(open(file, O_RDWR) < 0 && errno == EBUSY, "prov open O_RDWR placeholder EBUSY");
+  CHECK(read(wfd, rbuf, sizeof rbuf) < 0 && errno == EBADF, "read on O_WRONLY placeholder EBADF");
+  check_direct_writes_blocked(wfd, 0);
+  CHECK(ftruncate(wfd, 0) == 0, "prov ftruncate(0) on placeholder");
   errno = 0;
-  CHECK(truncate(file, 0) < 0 && errno == EBUSY, "prov truncate placeholder EBUSY");
+  CHECK(unset_dataless(wfd) < 0 && errno == EINVAL, "prov 0x80044a7a on empty non-zero-logical placeholder EINVAL");
+  errno = 0;
+  CHECK(fremovexattr(wfd, "com.apple.decmpfs", 0) < 0 && errno == EBUSY,
+        "prov fremovexattr on empty non-zero-logical placeholder EBUSY");
+  close(wfd);
+
+  int rwfd = open(file, O_RDWR);
+  CHECK(rwfd >= 0, "prov open O_RDWR placeholder");
+  check_direct_writes_blocked(rwfd, 1);
+  close(rwfd);
+
+  int bid = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(bid >= 0, "prov openbyid_np O_WRONLY|O_NONBLOCK|O_NOFOLLOW placeholder");
+  close(bid);
+
+  errno = 0;
+  CHECK(open(file, O_WRONLY | O_TRUNC) < 0 && errno == EBUSY, "prov open O_WRONLY|O_TRUNC EBUSY");
+  errno = 0;
+  CHECK(open(file, O_RDWR | O_TRUNC) < 0 && errno == EBUSY, "prov open O_RDWR|O_TRUNC EBUSY");
+  errno = 0;
+  CHECK(open(file, O_RDONLY | O_TRUNC) < 0 && errno == EBUSY, "prov open O_RDONLY|O_TRUNC EBUSY");
+  errno = 0;
+  CHECK(open_by_id_flags(file, O_WRONLY | O_TRUNC) < 0 && errno == EBUSY, "prov openbyid_np O_WRONLY|O_TRUNC EBUSY");
+  errno = 0;
+  CHECK(open_by_id_flags(file, O_RDONLY | O_TRUNC) < 0 && errno == EBUSY, "prov openbyid_np O_RDONLY|O_TRUNC EBUSY");
+  errno = 0;
+  CHECK(truncate(file, 0) < 0 && errno == EBUSY, "prov truncate(path) placeholder EBUSY");
   errno = 0;
   CHECK(removexattr(file, "com.apple.decmpfs", 0) < 0 && errno == EBUSY, "prov removexattr placeholder EBUSY");
+  return 0;
+}
+
+static int prov_dl_partial_mode(const char* file, const char* src_half, const char* ready_file) {
+  int dst = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(dst >= 0, "prov-dl-partial open dst");
+  int src = open(src_half, O_RDONLY);
+  CHECK(src >= 0, "prov-dl-partial open src");
+  CHECK(ftruncate(dst, 0) == 0, "prov-dl-partial ftruncate(0)");
+  CHECK(fcntl(src, F_MOVEDATAEXTENTS, dst) == 0, "prov-dl-partial F_MOVEDATAEXTENTS");
+  close(src);
+  // Without the bytes of a finished move the marker must stay.
+  CHECK(ftruncate(dst, 0) == 0, "prov-dl-partial second ftruncate(0)");
+  errno = 0;
+  CHECK(unset_dataless(dst) < 0 && errno == EINVAL, "0x80044a7a after ftruncate(0) MUST fail EINVAL");
+  errno = 0;
+  CHECK(fremovexattr(dst, "com.apple.decmpfs", 0) < 0 && errno == EBUSY,
+        "fremovexattr after ftruncate(0) MUST fail EBUSY");
+  src = open(src_half, O_RDONLY);
+  CHECK(src >= 0 && fcntl(src, F_MOVEDATAEXTENTS, dst) == 0, "prov-dl-partial moves again");
+  close(src);
+  if (ready_file && ready_file[0]) {
+    int rf = open(ready_file, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    CHECK(rf >= 0, "create ready file");
+    CHECK(write(rf, "1", 1) == 1, "write ready file");
+    close(rf);
+    for (;;) pause();
+  }
+  close(dst);
+  return 0;
+}
+
+static int prov_dl_complete_mode(const char* file, const char* src_full) {
+  int dst = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(dst >= 0, "prov-dl-complete openbyid_np dst");
+  struct stat dst_st;
+  CHECK(fstat(dst, &dst_st) == 0, "prov-dl-complete fstat dst");
+  CHECK((dst_st.st_flags & SF_DATALESS) != 0, "prov-dl-complete dst must start SF_DATALESS");
+  CHECK(ftruncate(dst, 0) == 0, "prov-dl-complete ftruncate(0)");
+  uint64_t expected_size = 0;
+  if (src_full && src_full[0]) {
+    int src = open(src_full, O_RDONLY);
+    CHECK(src >= 0, "prov-dl-complete open src");
+    struct stat src_st;
+    CHECK(fstat(src, &src_st) == 0, "prov-dl-complete fstat src");
+    expected_size = (uint64_t)src_st.st_size;
+    if (expected_size > 0) {
+      CHECK(fcntl(src, F_MOVEDATAEXTENTS, dst) == 0, "prov-dl-complete F_MOVEDATAEXTENTS");
+    }
+    close(src);
+  }
+  CHECK(unset_dataless(dst) == 0, "prov-dl-complete 0x80044a7a");
+  // Exact _fpfs_unset_dataless_cmpfs_attrs tail: fremovexattr(XATTR_SHOWCOMPRESSION) -> ENOATTR
+  errno = 0;
+  CHECK(fremovexattr(dst, "com.apple.decmpfs", XATTR_SHOWCOMPRESSION) < 0 && errno == ENOATTR,
+        "prov-dl-complete fremovexattr after 0x80044a7a expects ENOATTR");
+  // Nothing to purge into: no record was written for the contents that are there now.
+  uint8_t purge_buf[32];
+  memset(purge_buf, 0, sizeof purge_buf);
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, dst, FPFS_PURGE_SINGLE, purge_buf, 0) < 0 && errno == ENOTSUP,
+        "prov-dl-complete 0xc0204a5f without a record expects ENOTSUP");
+  // Exact _fpfs_set_evictable call inside _fpfs_fset_metadata: fsetxattr(options=0) must succeed
+  // as a safe no-op without re-marking the materialized file dataless!
+  CHECK(replace_record(NULL, dst, FAULT_MAGIC, expected_size, 0x61, 0) == 0,
+        "prov-dl-complete _fpfs_set_evictable fsetxattr(options=0) succeeds");
+  CHECK(fstat(dst, &dst_st) == 0, "prov-dl-complete fstat after clear");
+  CHECK((dst_st.st_flags & (SF_DATALESS | UF_COMPRESSED)) == 0,
+        "prov-dl-complete flags must stay clear (got %#x)", dst_st.st_flags);
+  CHECK((uint64_t)dst_st.st_size == expected_size, "prov-dl-complete size %lld != %llu",
+        (long long)dst_st.st_size, (unsigned long long)expected_size);
+  close(dst);
+  return 0;
+}
+
+// _fpfs_evict on a file: record, purge, the same record as a placeholder's. `how`: "ok", an errno
+// the purge must fail with, or "write" to change the file in between.
+static uint64_t prov_count(int fd) {
+  uint64_t f[5] = { 1 };
+  CHECK(syscall(SYS_ffsctl, fd, 0xc0284a20u, f, 0) == 0, "prov-count errno %d", errno);
+  return f[4];
+}
+
+static int prov_dl_evict_mode(const char* file, const char* how) {
+  int fd = open(file, strcmp(how, "ro") ? O_RDWR : O_RDONLY);
+  struct stat before, st;
+  CHECK(fd >= 0 && fstat(fd, &before) == 0, "prov-dl-evict open errno %d", errno);
+  CHECK(!strcmp(how, "unasked") || prov_count(fd) != 0, "prov-dl-evict count");
+  uint8_t rec[36];
+  uint32_t head[2] = { FAULT_MAGIC, 0x80000001u }, flags = 6;
+  uint64_t size = (uint64_t)before.st_size;
+  memcpy(rec, head, 8);
+  memcpy(rec + 8, &size, 8);
+  memcpy(rec + 16, &flags, 4);
+  memset(rec + 20, 0x71, 16);
+  CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
+  int want = strcmp(how, "unasked") ? atoi(how) : EBUSY;
+  if (!strcmp(how, "write")) {
+    usleep(30000);
+    CHECK(pwrite(fd, "changed", 7, 0) == 7, "prov-dl-evict write");
+    want = EBUSY;
+  }
+  union { uint8_t raw[32]; uint64_t q[4]; } arg;
+  memset(&arg, 0, sizeof arg);
+  errno = 0;
+  int rc = (int)syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, &arg, 0);
+  if (want) {
+    CHECK(rc < 0 && errno == want, "prov-dl-evict %s: rc %d errno %d", how, rc, errno);
+    CHECK(fstat(fd, &st) == 0 && !(st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict kept");
+    return 0;
+  }
+  CHECK(rc == 0, "prov-dl-evict purge errno %d", errno);
+  CHECK(arg.q[3] != 0 || before.st_size == 0, "prov-dl-evict freed");
+  CHECK(fstat(fd, &st) == 0 && (st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict dataless");
+  CHECK(st.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec && st.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec,
+        "prov-dl-evict mtime");
+  if (strcmp(how, "ro")) {
+    // The record once more, as metadata: another flags word is taken, another record is not.
+    struct { uint64_t address, length; } in = { (uint64_t)rec, sizeof rec };
+    flags = 2;
+    memcpy(rec + 16, &flags, 4);
+    CHECK(syscall(SYS_ffsctl, fd, 0x80104a39u, &in, 0) == 0, "prov-dl-evict metadata errno %d", errno);
+    rec[24] ^= 1;
+    errno = 0;
+    CHECK(syscall(SYS_ffsctl, fd, 0x80104a39u, &in, 0) < 0 && errno == EBUSY, "prov-dl-evict other record");
+    CHECK(fstat(fd, &st) == 0 && (st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict after metadata");
+  }
+  close(fd);
+  return 0;
+}
+
+
+// Writes through one dirty page of a mapping: each is seen, and none is lost to a purge.
+static int prov_dl_evict_map_mode(const char* file) {
+  int fd = open(file, O_RDWR);
+  uint8_t* map = (uint8_t*)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  CHECK(fd >= 0 && map != MAP_FAILED, "prov-dl-evict-map open");
+  map[0] = 'a';
+  uint64_t one = prov_count(fd);
+  CHECK(prov_count(fd) == one, "prov-dl-evict-map: no write, same count");
+  usleep(30000);
+  map[0] = 'b';
+  uint64_t two = prov_count(fd);
+  CHECK(two != one, "prov-dl-evict-map: second write is counted");
+  CHECK(replace_record(NULL, fd, FAULT_MAGIC, 8192, 0x71, 0) == 0, "prov-dl-evict-map record");
+  usleep(30000);
+  map[0] = 'c';
+  munmap(map, 4096);
+  uint8_t arg[32] = { 0 }, c = 0;
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, arg, 0) < 0 && errno == EBUSY, "prov-dl-evict-map purge errno %d", errno);
+  // Setting the time by hand does not hide the write.
+  struct timeval tv[2] = { { 1700000000, 0 }, { 1700000000, 0 } };
+  CHECK(futimes(fd, tv) == 0, "prov-dl-evict-map futimes");
+  CHECK(replace_record(NULL, fd, FAULT_MAGIC, 8192, 0x71, 0) == 0, "prov-dl-evict-map record again");
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, arg, 0) < 0 && errno == EBUSY, "prov-dl-evict-map unasked errno %d", errno);
+  CHECK(pread(fd, &c, 1, 0) == 1 && c == 'c', "prov-dl-evict-map: last write is there");
+  // A reader in the way, then the same record again without it.
+  prov_count(fd);
+  CHECK(replace_record(NULL, fd, FAULT_MAGIC, 8192, 0x71, 0) == 0, "prov-dl-evict-map record third");
+  int r = open(file, O_RDONLY);
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, arg, 0) < 0 && errno == EBUSY, "prov-dl-evict-map reader");
+  close(r);
+  CHECK(syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, arg, 0) == 0, "prov-dl-evict-map second try errno %d", errno);
+  close(fd);
+  return 0;
+}
+
+// A new record drops the bytes of the old version, and does not make them complete.
+static int prov_dl_replace_mode(const char* file, const char* src_half) {
+  int dst = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  int src = open(src_half, O_RDONLY);
+  CHECK(dst >= 0 && src >= 0, "prov-dl-replace open");
+  CHECK(fcntl(src, F_MOVEDATAEXTENTS, dst) == 0, "prov-dl-replace move");
+  CHECK(replace_record(NULL, dst, FAULT_MAGIC, 4096, 0x55, 0) == 0, "prov-dl-replace new record");
+  errno = 0;
+  CHECK(unset_dataless(dst) < 0 && errno == EINVAL, "prov-dl-replace clear after new record EINVAL");
+  close(src);
+  close(dst);
+  return 0;
+}
+
+// Moves until killed (no `once`), or once and then clears. Exit 3: another fill took over.
+static int prov_dl_loop_mode(const char* file, const char* from, int once) {
+  int dst = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+  int src = open(from, O_RDONLY);
+  CHECK(dst >= 0 && src >= 0, "prov-dl-loop open");
+  do {
+    if (fcntl(src, F_MOVEDATAEXTENTS, dst) != 0) {
+      CHECK(once && (errno == EBUSY || errno == ENOTSUP), "prov-dl-loop move errno %d", errno);
+      return 3;
+    }
+  } while (!once);
+  if (unset_dataless(dst) != 0) {
+    CHECK(errno == EINVAL, "prov-dl-loop clear errno %d", errno);
+    return 3;
+  }
+  return 0;
+}
+
+static int prov_dl_dir_clear_mode(const char* dir) {
+  int dfd = open(dir, O_RDONLY | O_DIRECTORY);
+  CHECK(dfd >= 0, "prov-dl-dir-clear open");
+  CHECK(unset_dataless(dfd) == 0, "prov-dl-dir-clear 0x80044a7a");
+  CHECK(replace_record(NULL, dfd, FAULT_MAGIC, 0xfffd, 0x62, 0) == 0, "package folder set_evictable is accepted");
+  struct stat dir_st;
+  CHECK(fstat(dfd, &dir_st) == 0 && !(dir_st.st_flags & SF_DATALESS), "folder stays clear");
+  close(dfd);
+  return 0;
+}
+
+static int prov_dl_send_fd_mode(const char* file, const char* sock_str) {
+  int sock = atoi(sock_str);
+  int fd = open(file, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(fd >= 0, "prov-dl-send-fd open O_RDWR");
+  char byte = 'P';
+  struct iovec iov = { &byte, 1 };
+  union {
+    struct cmsghdr hdr;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } ctrl;
+  memset(&ctrl, 0, sizeof ctrl);
+  struct msghdr msg;
+  memset(&msg, 0, sizeof msg);
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = ctrl.buf;
+  msg.msg_controllen = sizeof ctrl.buf;
+  struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+  cmsg->cmsg_level = SOL_SOCKET;
+  cmsg->cmsg_type = SCM_RIGHTS;
+  cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
+  CHECK(sendmsg(sock, &msg, 0) == 1, "prov-dl-send-fd sendmsg");
+  close(fd);
+  close(sock);
+  return 0;
+}
+
+static int prov_dl_fork_exec_mode(const char* file, const char* src_path) {
+  int fd = open(file, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+  CHECK(fd >= 0, "prov-dl-fork-exec open O_RDWR");
+  int fl = fcntl(fd, F_GETFD);
+  CHECK(fl >= 0 && fcntl(fd, F_SETFD, fl & ~FD_CLOEXEC) == 0, "clear FD_CLOEXEC");
+  pid_t pid = fork();
+  CHECK(pid >= 0, "fork in prov-dl-fork-exec");
+  if (pid == 0) {
+    char fd_str[32];
+    snprintf(fd_str, sizeof fd_str, "%d", fd);
+    char* argv[5] = { (char*)"/usr/lib/fpdir", (char*)"--unpriv-fd", fd_str, (char*)src_path, NULL };
+    execv("/usr/lib/fpdir", argv);
+    _exit(127);
+  }
+  close(fd);
+  int st = 0;
+  CHECK(waitpid(pid, &st, 0) == pid, "waitpid unpriv child");
+  CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "unpriv-fd child failed (status=%#x)", st);
+  return 0;
+}
+
+static int unpriv_fd_mode(const char* fd_str, const char* src_path) {
+  int fd = atoi(fd_str);
+  check_direct_writes_blocked(fd, 1);
+  errno = 0;
+  CHECK(ftruncate(fd, 0) < 0 && errno == EBUSY, "unpriv ftruncate(0) on inherited/passed placeholder EBUSY");
+  errno = 0;
+  CHECK(unset_dataless(fd) < 0 && errno == EPERM, "unpriv 0x80044a7a on inherited/passed placeholder EPERM");
+  errno = 0;
+  CHECK(fremovexattr(fd, "com.apple.decmpfs", 0) < 0 && errno == EBUSY,
+        "unpriv fremovexattr on inherited/passed placeholder EBUSY");
+  int src = open(src_path, O_RDONLY);
+  CHECK(src >= 0, "unpriv open src");
+  errno = 0;
+  CHECK(fcntl(src, F_MOVEDATAEXTENTS, fd) < 0 && errno == EPERM,
+        "unpriv F_MOVEDATAEXTENTS on inherited/passed placeholder EPERM");
+  close(src);
+  close(fd);
+  return 0;
+}
+
+static int prov_dl_off_mode(const char* file) {
+  errno = 0;
+  CHECK(open(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW) < 0 && errno == EBUSY,
+        "prov off-mode open O_WRONLY placeholder EBUSY");
+  int ro = open(file, O_RDONLY);
+  CHECK(ro >= 0, "prov off-mode open RO");
+  errno = 0;
+  CHECK(unset_dataless(ro) < 0 && errno == ENOTSUP, "prov off-mode 0x80044a7a ENOTSUP");
+  errno = 0;
+  CHECK(fcntl(ro, F_MOVEDATAEXTENTS, ro) < 0 && errno == EPERM, "prov off-mode F_MOVEDATAEXTENTS EPERM");
+  close(ro);
   return 0;
 }
 
@@ -342,8 +792,10 @@ static int prov_replace_mode(const char* file, const char* ordinary) {
   CHECK(mkdir(folder, 0755) == 0, "mkdir folder");
   int dir = open(folder, O_RDONLY | O_DIRECTORY);
   CHECK(dir >= 0, "open folder");
-  errno = 0;
-  CHECK(replace_record(NULL, dir, FAULT_MAGIC, 3, 0x75, 0) < 0 && errno == ENOTSUP, "folder without a record");
+  // As for a complete package folder: accepted, and nothing is recorded.
+  struct stat plain;
+  CHECK(replace_record(NULL, dir, FAULT_MAGIC, 3, 0x75, 0) == 0, "folder without a record");
+  CHECK(fstat(dir, &plain) == 0 && !(plain.st_flags & SF_DATALESS), "folder without a record stays plain");
   CHECK(set_decmpfs_hdr(dir, 2, 0x75) == 0, "mark folder");
   CHECK(replace_record(NULL, dir, FAULT_MAGIC, 3, 0x76, 0) == 0, "prov replaces a folder's record");
   uint8_t record[64];
@@ -525,10 +977,483 @@ static void test_openbyid_ro_trunc_0444(void) {
   CHECK(stat(p, &st) == 0 && st.st_size == 4, "ro444 file was truncated! size=%lld", (long long)st.st_size);
 }
 
+static void verify_unpriv_sees_dataless(const char* ph_path, int ro_fd, int64_t logical_sz, const char* tag) {
+  struct stat st;
+  CHECK(stat(ph_path, &st) == 0, "%s stat", tag);
+  CHECK((st.st_flags & (SF_DATALESS | UF_COMPRESSED)) == (SF_DATALESS | UF_COMPRESSED),
+        "%s stat flags=%#x", tag, st.st_flags);
+  CHECK(st.st_size == logical_sz, "%s stat size=%lld want=%lld", tag, (long long)st.st_size, (long long)logical_sz);
+
+  CHECK(fstat(ro_fd, &st) == 0, "%s fstat", tag);
+  CHECK((st.st_flags & (SF_DATALESS | UF_COMPRESSED)) == (SF_DATALESS | UF_COMPRESSED),
+        "%s fstat flags=%#x", tag, st.st_flags);
+  CHECK(st.st_size == logical_sz, "%s fstat size=%lld want=%lld", tag, (long long)st.st_size, (long long)logical_sz);
+
+  int64_t gsz = -1;
+  uint32_t gfl = 0;
+  get_attr_size_flags(ph_path, &gsz, &gfl);
+  CHECK((gfl & (SF_DATALESS | UF_COMPRESSED)) == (SF_DATALESS | UF_COMPRESSED), "%s getattrlist flags=%#x", tag, gfl);
+  CHECK(gsz == logical_sz, "%s getattrlist size=%lld want=%lld", tag, (long long)gsz, (long long)logical_sz);
+
+  char buf[64];
+  struct iovec iov = { buf, sizeof buf };
+  errno = 0;
+  CHECK(read(ro_fd, buf, sizeof buf) < 0 && errno == EAGAIN, "%s read EAGAIN", tag);
+  errno = 0;
+  CHECK(pread(ro_fd, buf, sizeof buf, 0) < 0 && errno == EAGAIN, "%s pread EAGAIN", tag);
+  errno = 0;
+  CHECK(readv(ro_fd, &iov, 1) < 0 && errno == EAGAIN, "%s readv EAGAIN", tag);
+  errno = 0;
+  CHECK(preadv(ro_fd, &iov, 1, 0) < 0 && errno == EAGAIN, "%s preadv EAGAIN", tag);
+  errno = 0;
+  CHECK(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, ro_fd, 0) == MAP_FAILED && errno == EAGAIN, "%s mmap EAGAIN", tag);
+  CHECK(lseek(ro_fd, 0, SEEK_END) == (off_t)logical_sz, "%s lseek SEEK_END", tag);
+  CHECK(lseek(ro_fd, 0, SEEK_SET) == 0, "%s lseek SEEK_SET", tag);
+#ifdef SEEK_DATA
+  errno = 0;
+  CHECK(lseek(ro_fd, 0, SEEK_DATA) < 0 && errno == EAGAIN, "%s lseek SEEK_DATA EAGAIN", tag);
+#endif
+  const char* cldst = "/private/var/tmp/fpdir-dl/clone_out";
+  unlink(cldst);
+  errno = 0;
+  CHECK(clonefile(ph_path, cldst, 0) < 0 && errno == EAGAIN, "%s clonefile EAGAIN", tag);
+  errno = 0;
+  CHECK(fclonefileat(ro_fd, AT_FDCWD, cldst, 0) < 0 && errno == EAGAIN, "%s fclonefileat EAGAIN", tag);
+  errno = 0;
+  CHECK(open(ph_path, O_WRONLY | O_TRUNC) < 0 && errno == EBUSY, "%s open O_WRONLY|O_TRUNC EBUSY", tag);
+  errno = 0;
+  CHECK(open(ph_path, O_RDONLY | O_TRUNC) < 0 && errno == EBUSY, "%s open O_RDONLY|O_TRUNC EBUSY", tag);
+}
+
+static void cleanup_dl_dir(void) {
+  unlink("/private/var/tmp/fpdir-dl/ph");
+  unlink("/private/var/tmp/fpdir-dl/ph_zero");
+  unlink("/private/var/tmp/fpdir-dl/src_half");
+  unlink("/private/var/tmp/fpdir-dl/src_full");
+  unlink("/private/var/tmp/fpdir-dl/ready");
+  unlink("/private/var/tmp/fpdir-dl/big_a");
+  unlink("/private/var/tmp/fpdir-dl/big_b");
+  unlink("/private/var/tmp/fpdir-dl/clone_out");
+  unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-dl/dclear", AT_REMOVEDIR_DATALESS);
+  rmdir("/private/var/tmp/fpdir-dl/dclear");
+  rmdir("/private/var/tmp/fpdir-dl");
+}
+
+static pid_t spawn_prov(const char* mode, const char* file, const char* from) {
+  char* argv[5] = { (char*)"/usr/lib/fpdir-prov", (char*)mode, (char*)file, (char*)from, NULL };
+  pid_t pid = -1;
+  CHECK(posix_spawn(&pid, argv[0], NULL, NULL, argv, environ) == 0, "spawn %s", mode);
+  return pid;
+}
+
+// Every byte is `pat` and there are `len` of them.
+static void check_whole(const char* path, size_t len, uint8_t pat, const char* what) {
+  static uint8_t buf[1 << 20];
+  struct stat st;
+  CHECK(stat(path, &st) == 0 && (size_t)st.st_size == len, "%s size %lld", what, (long long)st.st_size);
+  int fd = open(path, O_RDONLY);
+  CHECK(fd >= 0, "%s open", what);
+  size_t seen = 0;
+  for (ssize_t n; (n = read(fd, buf, sizeof buf)) != 0; seen += (size_t)n) {
+    CHECK(n > 0, "%s read errno %d", what, errno);
+    check_pattern_buf(buf, (size_t)n, pat, what);
+  }
+  CHECK(seen == len, "%s read %zu of %zu", what, seen, len);
+  close(fd);
+}
+
+static void test_download_materialize(const char* sub) {
+  cleanup_dl_dir();
+  CHECK(mkdir("/private/var/tmp/fpdir-dl", 0755) == 0, "mkdir fpdir-dl");
+  const char* ph = "/private/var/tmp/fpdir-dl/ph";
+  const char* src_half = "/private/var/tmp/fpdir-dl/src_half";
+  const char* src_full = "/private/var/tmp/fpdir-dl/src_full";
+  const char* ready = "/private/var/tmp/fpdir-dl/ready";
+  make_pattern_file(src_half, 4096, 0x33);
+  make_pattern_file(src_full, 8192, 0x5a);
+
+  // Helper macro to create fresh placeholder
+#define MAKE_DL_PH(path_, sz_, tag_) do { \
+    unlink(path_); \
+    int _f = open(path_, O_CREAT | O_RDWR | O_EXCL, 0644); \
+    CHECK(_f >= 0 && set_decmpfs_hdr(_f, (sz_), (tag_)) == 0, "create dl placeholder %s", path_); \
+    close(_f); \
+  } while (0)
+
+  // Remove Download, and the download after it
+  if (!sub || strcmp(sub, "dl_evict") == 0) {
+    const char* link2 = "/private/var/tmp/fpdir-dl/ready";
+    char ebusy[8], emlink[8], b[64];
+    snprintf(ebusy, sizeof ebusy, "%d", EBUSY);
+    snprintf(emlink, sizeof emlink, "%d", EMLINK);
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ok") == 0, "evict");
+    int old = open(ph, O_RDONLY);
+    errno = 0;
+    CHECK(old >= 0 && read(old, b, sizeof b) < 0 && errno == EAGAIN, "evict: a reader gets EAGAIN, errno %d", errno);
+    close(old);
+    errno = 0;
+    CHECK(open(ph, O_RDWR) < 0 && errno == EBUSY, "evict: no writer");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "evict: download again");
+    check_whole(ph, 8192, 0x5a, "evict: again");
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ro") == 0, "evict through a read-only descriptor");
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict-map", ph, "") == 0, "evict and a mapping");
+    make_pattern_file(ph, 0, 0);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "ok") == 0, "evict empty");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, "") == 0, "evict empty: download again");
+    check_whole(ph, 0, 0, "evict empty: again");
+    // Refusals leave the file whole.
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "unasked") == 0, "evict of contents the provider never asked about");
+    int w = open(ph, O_WRONLY);
+    CHECK(w >= 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict with a writer");
+    close(w);
+    int r = open(ph, O_RDONLY);
+    CHECK(r >= 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict with a reader");
+    uint8_t* map = (uint8_t*)mmap(NULL, 8192, PROT_READ, MAP_SHARED, r, 0);
+    CHECK(map != MAP_FAILED, "evict: map");
+    close(r);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, ebusy) == 0, "evict while mapped");
+    check_pattern_buf(map, 8192, 0x5a, "evict: mapped");
+    munmap(map, 8192);
+    unlink(link2);
+    CHECK(link(ph, link2) == 0 && run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, emlink) == 0, "evict with links");
+    unlink(link2);
+    check_whole(ph, 8192, 0x5a, "evict: refused");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-evict", ph, "write") == 0, "evict after a write");
+    r = open(ph, O_RDWR);
+    memset(b, 0, 32);
+    errno = 0;
+    CHECK(r >= 0 && syscall(SYS_ffsctl, r, FPFS_PURGE_SINGLE, b, 0) < 0 && errno == EPERM, "evict without the entitlement");
+    CHECK(pread(r, b, 7, 0) == 7 && !memcmp(b, "changed", 7), "evict: the write is there");
+    close(r);
+    unlink(ph);
+    printf("LAB dl_evict ok\n");
+  }
+
+  // Case 1: dl_open — entitled vs unentitled write-open, O_TRUNC, direct writes, premature clear
+  if (!sub || strcmp(sub, "dl_open") == 0) {
+    MAKE_DL_PH(ph, 8192, 0x11);
+    errno = 0;
+    CHECK(open(ph, O_WRONLY) < 0 && errno == EBUSY, "unpriv open O_WRONLY EBUSY");
+    errno = 0;
+    CHECK(open(ph, O_RDWR) < 0 && errno == EBUSY, "unpriv open O_RDWR EBUSY");
+    errno = 0;
+    CHECK(open(ph, O_WRONLY | O_TRUNC) < 0 && errno == EBUSY, "unpriv open O_WRONLY|O_TRUNC EBUSY");
+    errno = 0;
+    CHECK(open(ph, O_RDONLY | O_TRUNC) < 0 && errno == EBUSY, "unpriv open O_RDONLY|O_TRUNC EBUSY");
+    errno = 0;
+    CHECK(open_by_id_flags(ph, O_WRONLY) < 0 && errno == EBUSY, "unpriv openbyid_np O_WRONLY EBUSY");
+    errno = 0;
+    CHECK(open_by_id_flags(ph, O_RDONLY | O_TRUNC) < 0 && errno == EBUSY, "unpriv openbyid_np O_RDONLY|O_TRUNC EBUSY");
+    int ro = open(ph, O_RDONLY);
+    CHECK(ro >= 0, "unpriv open RO");
+    errno = 0;
+    CHECK(unset_dataless(ro) < 0 && errno == EPERM, "unpriv 0x80044a7a EPERM");
+    int sfd = open(src_full, O_RDONLY);
+    CHECK(sfd >= 0, "open src_full");
+    errno = 0;
+    CHECK(fcntl(sfd, F_MOVEDATAEXTENTS, ro) < 0 && errno == EPERM, "unpriv F_MOVEDATAEXTENTS EPERM");
+    close(sfd);
+    close(ro);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-inplace", ph, "") == 0, "dl_open prov checks");
+    printf("LAB dl_open ok\n");
+  }
+
+  // Case 2: dl_partial — half-written (4096/8192) isolated from unpriv read/stat/mmap/clone/O_TRUNC
+  if (!sub || strcmp(sub, "dl_partial") == 0) {
+    MAKE_DL_PH(ph, 8192, 0x12);
+    int ro_before = open(ph, O_RDONLY);
+    CHECK(ro_before >= 0, "dl_partial open ro_before");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-partial", ph, src_half) == 0,
+          "dl_partial prov writes half");
+    int ro_after = open(ph, O_RDONLY);
+    CHECK(ro_after >= 0, "dl_partial open ro_after");
+    verify_unpriv_sees_dataless(ph, ro_before, 8192, "dl_partial(old_fd)");
+    verify_unpriv_sees_dataless(ph, ro_after, 8192, "dl_partial(fresh_fd)");
+    close(ro_after);
+    close(ro_before);
+    printf("LAB dl_partial ok\n");
+  }
+
+  // Case 3: dl_kill — provider SIGKILLed mid-download leaves placeholder protected
+  if (!sub || strcmp(sub, "dl_kill") == 0) {
+    MAKE_DL_PH(ph, 8192, 0x13);
+    unlink(ready);
+    char* argv[6] = {
+      (char*)"/usr/lib/fpdir-prov", (char*)"--prov-dl-partial-sleep",
+      (char*)ph, (char*)src_half, (char*)ready, NULL
+    };
+    pid_t pid = -1;
+    CHECK(posix_spawn(&pid, "/usr/lib/fpdir-prov", NULL, NULL, argv, environ) == 0, "spawn prov sleep");
+    struct stat rst;
+    int waited = 0;
+    while (stat(ready, &rst) != 0 && waited < 500) {
+      usleep(10000);
+      ++waited;
+    }
+    CHECK(stat(ready, &rst) == 0, "prov-dl-partial-sleep did not reach ready state");
+    CHECK(kill(pid, SIGKILL) == 0, "SIGKILL prov");
+    int wst = 0;
+    CHECK(waitpid(pid, &wst, 0) == pid && WIFSIGNALED(wst) && WTERMSIG(wst) == SIGKILL,
+          "prov exited via SIGKILL (status=%#x)", wst);
+    int ro = open(ph, O_RDONLY);
+    CHECK(ro >= 0, "dl_kill open ro after kill");
+    verify_unpriv_sees_dataless(ph, ro, 8192, "dl_kill(after SIGKILL)");
+    close(ro);
+    unlink(ready);
+    printf("LAB dl_kill ok\n");
+  }
+
+  // Case 4: dl_full — full _fpfs_materialize sequence + old fd in parent & forked child + 0-byte + dir
+  if (!sub || strcmp(sub, "dl_full") == 0) {
+    MAKE_DL_PH(ph, 8192, 0x14);
+    int old_ro = open(ph, O_RDONLY);
+    CHECK(old_ro >= 0, "dl_full open old_ro");
+    // Prime old_ro fd cache with EAGAIN before download!
+    char probe[8];
+    errno = 0;
+    CHECK(read(old_ro, probe, sizeof probe) < 0 && errno == EAGAIN, "dl_full prime old_ro cache EAGAIN");
+
+    // Also open a second process holding old_ro across fork before download!
+    int p2c[2], c2p[2];
+    CHECK(pipe(p2c) == 0 && pipe(c2p) == 0, "dl_full pipes");
+    pid_t child = fork();
+    CHECK(child >= 0, "dl_full fork reader");
+    if (child == 0) {
+      close(p2c[1]);
+      close(c2p[0]);
+      // Prime child's own per-process fd cache BEFORE download
+      errno = 0;
+      CHECK(read(old_ro, probe, sizeof probe) < 0 && errno == EAGAIN, "child pre-dl read EAGAIN");
+      CHECK(write(c2p[1], "R", 1) == 1, "child ready");
+      char go = 0;
+      CHECK(read(p2c[0], &go, 1) == 1, "child wait go");
+      struct stat cst;
+      CHECK(fstat(old_ro, &cst) == 0 && cst.st_size == 8192 &&
+            (cst.st_flags & (SF_DATALESS | UF_COMPRESSED)) == 0, "child post-dl fstat");
+      uint8_t cbuf[8192];
+      CHECK(pread(old_ro, cbuf, sizeof cbuf, 0) == 8192, "child post-dl pread old_ro");
+      check_pattern_buf(cbuf, sizeof cbuf, 0x5a, "child post-dl bytes");
+      void* cm = mmap(NULL, 8192, PROT_READ, MAP_PRIVATE, old_ro, 0);
+      CHECK(cm != MAP_FAILED, "child post-dl mmap old_ro");
+      check_pattern_buf((const uint8_t*)cm, 8192, 0x5a, "child post-dl mmap bytes");
+      munmap(cm, 8192);
+      _exit(0);
+    }
+    close(p2c[0]);
+    close(c2p[1]);
+    char cr = 0;
+    CHECK(read(c2p[0], &cr, 1) == 1 && cr == 'R', "wait child ready");
+
+    // Run full download sequence (including partial attempt -> recovery -> complete!)
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-partial", ph, src_half) == 0, "dl_full partial first");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_full complete");
+
+    // Parent checks its own old_ro fd immediately after 0x80044a7a
+    struct stat pst;
+    CHECK(fstat(old_ro, &pst) == 0 && pst.st_size == 8192 &&
+          (pst.st_flags & (SF_DATALESS | UF_COMPRESSED)) == 0, "parent post-dl fstat old_ro");
+    uint8_t pbuf[8192];
+    CHECK(pread(old_ro, pbuf, sizeof pbuf, 0) == 8192, "parent post-dl pread old_ro");
+    check_pattern_buf(pbuf, sizeof pbuf, 0x5a, "parent post-dl bytes");
+    void* pm = mmap(NULL, 8192, PROT_READ, MAP_PRIVATE, old_ro, 0);
+    CHECK(pm != MAP_FAILED, "parent post-dl mmap old_ro");
+    check_pattern_buf((const uint8_t*)pm, 8192, 0x5a, "parent post-dl mmap bytes");
+    munmap(pm, 8192);
+
+    // Wake forked child to verify cross-process epoch invalidation on its old_ro fd
+    CHECK(write(p2c[1], "G", 1) == 1, "wake child");
+    int wst = 0;
+    CHECK(waitpid(child, &wst, 0) == child && WIFEXITED(wst) && WEXITSTATUS(wst) == 0,
+          "dl_full child failed (status=%#x)", wst);
+    close(p2c[1]);
+    close(c2p[0]);
+    close(old_ro);
+
+    // 0-byte placeholder full materialization
+    const char* ph0 = "/private/var/tmp/fpdir-dl/ph_zero";
+    MAKE_DL_PH(ph0, 0, 0x15);
+    int zro = open(ph0, O_RDONLY);
+    CHECK(zro >= 0, "open ph_zero RO");
+    errno = 0;
+    CHECK(read(zro, probe, sizeof probe) < 0 && errno == EAGAIN, "ph_zero pre-dl EAGAIN");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph0, "") == 0, "ph_zero complete");
+    CHECK(read(zro, probe, sizeof probe) == 0, "ph_zero post-dl EOF=0");
+    CHECK(fstat(zro, &pst) == 0 && pst.st_size == 0 && (pst.st_flags & SF_DATALESS) == 0, "ph_zero post-dl fstat");
+    close(zro);
+
+    // Dataless directory clear via 0x80044a7a
+    const char* dclear = "/private/var/tmp/fpdir-dl/dclear";
+    CHECK(mkdir(dclear, 0755) == 0, "mkdir dclear");
+    int dfd = open(dclear, O_RDONLY | O_DIRECTORY);
+    CHECK(dfd >= 0 && set_decmpfs_hdr(dfd, 0xfffd, 0x16) == 0, "mark dclear");
+    errno = 0;
+    CHECK(getdents_once(dfd) < 0 && errno == EAGAIN, "dclear pre-clear EAGAIN");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-dir-clear", dclear, "") == 0, "dclear 0x80044a7a");
+    CHECK(getdents_once(dfd) >= 0, "dclear post-clear getdents ok");
+    close(dfd);
+    CHECK(rmdir(dclear) == 0, "rmdir dclear");
+    printf("LAB dl_full ok\n");
+  }
+
+  // Case 5: dl_pass — SCM_RIGHTS & fork+exec of provider's writable fd to unprivileged process
+  if (!sub || strcmp(sub, "dl_pass") == 0) {
+    MAKE_DL_PH(ph, 8192, 0x17);
+
+    // 5a. SCM_RIGHTS from fpdir-prov to unprivileged parent
+    int sv[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0, "dl_pass socketpair");
+    int fl = fcntl(sv[1], F_GETFD);
+    CHECK(fl >= 0 && fcntl(sv[1], F_SETFD, fl & ~FD_CLOEXEC) == 0, "dl_pass clear cloexec");
+    char sock_str[32];
+    snprintf(sock_str, sizeof sock_str, "%d", sv[1]);
+    char* argv[5] = { (char*)"/usr/lib/fpdir-prov", (char*)"--prov-dl-send-fd", (char*)ph, sock_str, NULL };
+    pid_t pid = -1;
+    CHECK(posix_spawn(&pid, "/usr/lib/fpdir-prov", NULL, NULL, argv, environ) == 0, "spawn prov-dl-send-fd");
+    close(sv[1]);
+    char rbyte = 0;
+    struct iovec riov = { &rbyte, 1 };
+    union {
+      struct cmsghdr hdr;
+      char buf[CMSG_SPACE(sizeof(int))];
+    } rctrl;
+    memset(&rctrl, 0, sizeof rctrl);
+    struct msghdr rmsg;
+    memset(&rmsg, 0, sizeof rmsg);
+    rmsg.msg_iov = &riov;
+    rmsg.msg_iovlen = 1;
+    rmsg.msg_control = rctrl.buf;
+    rmsg.msg_controllen = sizeof rctrl.buf;
+    CHECK(recvmsg(sv[0], &rmsg, 0) == 1, "recvmsg SCM_RIGHTS from prov");
+    struct cmsghdr* rcmsg = CMSG_FIRSTHDR(&rmsg);
+    CHECK(rcmsg && rcmsg->cmsg_level == SOL_SOCKET && rcmsg->cmsg_type == SCM_RIGHTS, "SCM_RIGHTS cmsg");
+    int passed_fd = -1;
+    memcpy(&passed_fd, CMSG_DATA(rcmsg), sizeof(int));
+    CHECK(passed_fd >= 0, "received valid passed_fd");
+    close(sv[0]);
+    int wst = 0;
+    CHECK(waitpid(pid, &wst, 0) == pid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0, "prov-dl-send-fd exited 0");
+
+    // Unprivileged parent MUST NOT be able to write/ftruncate/move/clear via passed_fd!
+    check_direct_writes_blocked(passed_fd, 1);
+    errno = 0;
+    CHECK(ftruncate(passed_fd, 0) < 0 && errno == EBUSY, "unpriv SCM_RIGHTS ftruncate(0) EBUSY");
+    errno = 0;
+    CHECK(unset_dataless(passed_fd) < 0 && errno == EPERM, "unpriv SCM_RIGHTS 0x80044a7a EPERM");
+    errno = 0;
+    CHECK(fremovexattr(passed_fd, "com.apple.decmpfs", 0) < 0 && errno == EBUSY,
+          "unpriv SCM_RIGHTS fremovexattr EBUSY");
+    int sfd = open(src_full, O_RDONLY);
+    CHECK(sfd >= 0, "open src_full");
+    errno = 0;
+    CHECK(fcntl(sfd, F_MOVEDATAEXTENTS, passed_fd) < 0 && errno == EPERM,
+          "unpriv SCM_RIGHTS F_MOVEDATAEXTENTS EPERM");
+    close(sfd);
+    close(passed_fd);
+
+    // 5b. fork + exec from entitled provider to unprivileged fpdir inheriting writable fd
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-fork-exec", ph, src_full) == 0,
+          "dl_pass fork+exec unpriv check");
+
+    // 5c. SCM_RIGHTS of O_RDONLY fd across download completion
+    int ro_src = open(ph, O_RDONLY);
+    CHECK(ro_src >= 0, "dl_pass open ro_src");
+    int ro_recv = send_recv_fd(ro_src);
+    CHECK(ro_recv >= 0, "dl_pass ro_recv");
+    char probe[8];
+    errno = 0;
+    CHECK(read(ro_recv, probe, sizeof probe) < 0 && errno == EAGAIN, "dl_pass ro_recv pre-dl EAGAIN");
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_pass complete");
+    uint8_t rbuf[8192];
+    CHECK(pread(ro_recv, rbuf, sizeof rbuf, 0) == 8192, "dl_pass ro_recv post-dl pread 8192");
+    check_pattern_buf(rbuf, sizeof rbuf, 0x5a, "dl_pass ro_recv post-dl bytes");
+    close(ro_recv);
+    close(ro_src);
+    printf("LAB dl_pass ok\n");
+  }
+
+  // Case 6: dl_size — the version that came is not the one the record was made for
+  if (!sub || strcmp(sub, "dl_size") == 0) {
+    MAKE_DL_PH(ph, 100, 0x16);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_size longer");
+    check_whole(ph, 8192, 0x5a, "dl_size longer");
+    MAKE_DL_PH(ph, 8192, 0x17);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_half) == 0, "dl_size shorter");
+    check_whole(ph, 4096, 0x33, "dl_size shorter");
+    MAKE_DL_PH(ph, 8192, 0x18);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-replace", ph, src_half) == 0, "dl_size new record");
+    int ro = open(ph, O_RDONLY);
+    CHECK(ro >= 0, "dl_size open after new record");
+    verify_unpriv_sees_dataless(ph, ro, 4096, "dl_size(new record)");
+    close(ro);
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, src_full) == 0, "dl_size after new record");
+    check_whole(ph, 8192, 0x5a, "dl_size after new record");
+    printf("LAB dl_size ok\n");
+  }
+
+  // Case 7: dl_big — killed in the middle of the bytes, then two providers at once
+  if (!sub || strcmp(sub, "dl_big") == 0) {
+    const char* big_a = "/private/var/tmp/fpdir-dl/big_a";
+    const char* big_b = "/private/var/tmp/fpdir-dl/big_b";
+    const size_t len_a = 24u << 20, len_b = (20u << 20) + 123;
+    make_pattern_file(big_a, len_a, 0x41);
+    make_pattern_file(big_b, len_b, 0x42);
+    int wst = 0;
+    for (int i = 0; i < 6; ++i) {
+      MAKE_DL_PH(ph, len_a, 0x19);
+      pid_t pid = spawn_prov("--prov-dl-loop", ph, big_a);
+      usleep(30000 + 7000 * i);
+      struct stat st;
+      for (int k = 0; k < 200; ++k)
+        CHECK(stat(ph, &st) == 0 && (st.st_flags & SF_DATALESS) && (size_t)st.st_size == len_a, "dl_big stat");
+      kill(pid, SIGKILL);
+      CHECK(waitpid(pid, &wst, 0) == pid && WIFSIGNALED(wst), "dl_big killed (status=%#x)", wst);
+      int ro = open(ph, O_RDONLY);
+      CHECK(ro >= 0, "dl_big open after kill");
+      verify_unpriv_sees_dataless(ph, ro, (int64_t)len_a, "dl_big(after SIGKILL)");
+      close(ro);
+      CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-complete", ph, big_b) == 0, "dl_big again");
+      check_whole(ph, len_b, 0x42, "dl_big again");
+    }
+    int won = 0;
+    for (int i = 0; i < 8; ++i) {
+      MAKE_DL_PH(ph, len_a, 0x1a);
+      pid_t a = spawn_prov("--prov-dl-once", ph, big_a), b = spawn_prov("--prov-dl-once", ph, big_b);
+      struct stat st;
+      do {  // a size without the marker is a final one
+        CHECK(stat(ph, &st) == 0, "dl_big race stat");
+        CHECK((size_t)st.st_size == len_a || (size_t)st.st_size == len_b, "dl_big race size %lld",
+              (long long)st.st_size);
+        CHECK((st.st_flags & SF_DATALESS) || st.st_size > 0, "dl_big race empty");
+      } while ((st.st_flags & SF_DATALESS) && kill(a, 0) == 0 && kill(b, 0) == 0 && waitpid(-1, NULL, WNOHANG) == 0);
+      int left = 0;
+      while (waitpid(-1, &left, 0) > 0) {}
+      CHECK(stat(ph, &st) == 0, "dl_big race end");
+      if (st.st_flags & SF_DATALESS) continue;
+      ++won;
+      check_whole(ph, (size_t)st.st_size, (size_t)st.st_size == len_a ? 0x41 : 0x42, "dl_big race bytes");
+    }
+    CHECK(won > 0, "dl_big race: no fill ever finished");
+    printf("LAB dl_big ok (%d of 8 races finished)\n", won);
+  }
+
+  cleanup_dl_dir();
+}
+
+#undef MAKE_DL_PH
 static void run_on_tests(const char* only_case) {
   // Required entitled helpers must exist (never silently skip!)
   CHECK(access("/usr/lib/fpdir-prov", X_OK) == 0, "/usr/lib/fpdir-prov missing");
   CHECK(access("/usr/lib/fpdir-res", X_OK) == 0, "/usr/lib/fpdir-res missing");
+
+  if (only_case && strncmp(only_case, "dl", 2) == 0) {
+    test_download_materialize(strcmp(only_case, "dl") == 0 ? NULL : only_case);
+    printf("LAB case %s ok\n", only_case);
+    return;
+  }
 
   cleanup_tree();
   unlink("/private/var/tmp/fpdir-persist/pfile");
@@ -797,6 +1722,8 @@ static void run_on_tests(const char* only_case) {
 
   cleanup_tree();
 
+  test_download_materialize(NULL);
+
   // 9. Persistent fixtures for OFF-mode protection test (Requirement 5)
   CHECK(mkdir("/private/var/tmp/fpdir-persist", 0755) == 0, "mkdir persist");
   int pf = open("/private/var/tmp/fpdir-persist/pfile", O_CREAT | O_RDWR | O_EXCL, 0644);
@@ -899,6 +1826,10 @@ static void run_off_tests(void) {
         errno == ENOTEMPTY, "rename over pdir off ENOTEMPTY");
   rmdir("/private/var/tmp/fpdir-persist/otherdir");
 
+  // In OFF mode, even entitled provider MUST NOT write-open or clear lingering placeholder.
+  CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-off", "/private/var/tmp/fpdir-persist/pfile", "") == 0,
+        "prov off-mode placeholder protection");
+
   // Cleanup persist fixtures
   CHECK(unlink("/private/var/tmp/fpdir-persist/pfile") == 0, "unlink pfile");
   CHECK(unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-persist/pdir", AT_REMOVEDIR_DATALESS) == 0, "unlinkat pdir");
@@ -913,6 +1844,19 @@ int main(int argc, char** argv) {
   if (argc >= 3 && strcmp(argv[1], "--prov-clear") == 0) return prov_clear_mode(argv[2]);
   if (argc == 4 && strcmp(argv[1], "--prov-replace") == 0) return prov_replace_mode(argv[2], argv[3]);
   if (argc >= 3 && strcmp(argv[1], "--prov-inplace") == 0) return prov_inplace_mode(argv[2]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-partial") == 0) return prov_dl_partial_mode(argv[2], argv[3], NULL);
+  if (argc == 5 && strcmp(argv[1], "--prov-dl-partial-sleep") == 0) return prov_dl_partial_mode(argv[2], argv[3], argv[4]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-replace") == 0) return prov_dl_replace_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-evict") == 0) return prov_dl_evict_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-evict-map") == 0) return prov_dl_evict_map_mode(argv[2]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-loop") == 0) return prov_dl_loop_mode(argv[2], argv[3], 0);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-once") == 0) return prov_dl_loop_mode(argv[2], argv[3], 1);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-complete") == 0) return prov_dl_complete_mode(argv[2], argv[3]);
+  if (argc >= 3 && strcmp(argv[1], "--prov-dl-dir-clear") == 0) return prov_dl_dir_clear_mode(argv[2]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-send-fd") == 0) return prov_dl_send_fd_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-fork-exec") == 0) return prov_dl_fork_exec_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--unpriv-fd") == 0) return unpriv_fd_mode(argv[2], argv[3]);
+  if (argc >= 3 && strcmp(argv[1], "--prov-dl-off") == 0) return prov_dl_off_mode(argv[2]);
   const char* only = (argc == 3 && strcmp(argv[1], "--case") == 0) ? argv[2] : NULL;
   struct stat st;
   if (stat("/private/var/idroid/fpfs", &st) == 0) {

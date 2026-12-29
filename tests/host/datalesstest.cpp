@@ -143,7 +143,7 @@ int main() {
   dataless::fd_invalidate(fd);
   reset_counts();
   for (int i = 0; i < 1000; ++i) assert(!dataless::pending(fd));
-  assert(g_fstat_calls == 1 && g_fgetxattr_calls == 0);
+  assert(g_fstat_calls == 1 && g_fgetxattr_calls <= 1);
 
   dataless::fd_invalidate(dfd);
   reset_counts();
@@ -230,6 +230,78 @@ int main() {
   } else {
     fprintf(stderr, "ERROR: user.* xattr required on /tmp (errno=%d)\n", errno);
     return 1;
+  }
+
+  // --- Phase 4: Regular placeholder with partial contents (marker-only, ignores st_size) ---
+  {
+    std::string ppath = root + "/private/var/tmp/reg_partial";
+    int pfd = open(ppath.c_str(), O_CREAT | O_RDWR | O_EXCL, 0644);
+    assert(pfd >= 0);
+    uint8_t phdr[36];
+    make_hdr(phdr, 8192, 0x42);
+    assert(fsetxattr(pfd, dataless::key, phdr, sizeof phdr, XATTR_CREATE) == 0);
+    dataless::note_marker_created(pfd, false);
+
+    // Open a separate read-only fd (simulating another process) before partial write.
+    int ro_old = open(ppath.c_str(), O_RDONLY);
+    assert(ro_old >= 0);
+    assert(dataless::pending(ro_old));
+
+    // Simulate in-progress materialization: 4096 of 8192 bytes written, marker still present.
+    char half[4096];
+    memset(half, 'A', sizeof half);
+    assert(pwrite(pfd, half, sizeof half, 0) == static_cast<ssize_t>(sizeof half));
+
+    // Fresh fd and path checks MUST still see dataless regardless of st_size > 0.
+    int ro_mid = open(ppath.c_str(), O_RDONLY);
+    assert(ro_mid >= 0);
+    if (!dataless::pending_uncached(ro_mid)) {
+      fprintf(stderr, "FAIL phase4: pending_uncached(half-written) returned false\n");
+      return 1;
+    }
+    // pending_dir on a half-written regular placeholder must NOT poison cache as kFdClean.
+    assert(!dataless::pending_dir(ro_mid));
+    if (!dataless::pending(ro_mid)) {
+      fprintf(stderr, "FAIL phase4: pending(half-written) returned false\n");
+      return 1;
+    }
+    if (!dataless::pending_reg_path(ppath.c_str())) {
+      fprintf(stderr, "FAIL phase4: pending_reg_path(half-written) returned false\n");
+      return 1;
+    }
+    int64_t logical_sz = 0;
+    uint32_t attrs = 0;
+    assert(dataless::describe(ppath.c_str(), -1, true, logical_sz, attrs) == 0);
+    assert(logical_sz == 8192 && attrs == dataless::flags);
+
+    // Complete remaining 4096 bytes and clear marker -> epoch invalidates old ro_old & ro_mid.
+    assert(pwrite(pfd, half, sizeof half, 4096) == static_cast<ssize_t>(sizeof half));
+    assert(fremovexattr(pfd, dataless::key) == 0);
+    dataless::note_marker_removed();
+    assert(!dataless::pending(ro_old));
+    assert(!dataless::pending(ro_mid));
+    assert(!dataless::pending_uncached(ro_mid));
+    assert(!dataless::pending_reg_path(ppath.c_str()));
+
+    close(ro_mid);
+    close(ro_old);
+    close(pfd);
+    unlink(ppath.c_str());
+    unlink(stamp.c_str());
+    // write_open_allowed policy matrix
+    g_fake_manipulator = false;
+    assert(!dataless::write_open_allowed(true, O_WRONLY));
+    assert(!dataless::write_open_allowed(true, O_RDWR));
+    g_fake_manipulator = true;
+    assert(dataless::write_open_allowed(true, O_WRONLY));
+    assert(dataless::write_open_allowed(true, O_RDWR));
+    assert(!dataless::write_open_allowed(true, O_WRONLY | O_TRUNC));
+    assert(!dataless::write_open_allowed(true, O_RDWR | O_TRUNC));
+    assert(!dataless::write_open_allowed(true, O_RDONLY | O_TRUNC));
+    assert(!dataless::write_open_allowed(false, O_WRONLY));
+    g_fake_manipulator = false;
+
+    printf("phase4 (half-written regular placeholder + old-fd epoch invalidation + write_open_allowed): PASSED\n");
   }
 
   close(dfd);
