@@ -137,6 +137,42 @@ int copy_in_str(uint64_t p, char* out, size_t cap) {
 
 Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
 
+}  // namespace
+
+// The guest path of a file by volume and inode (fsgetpath, and namei's /.vol/FSID/OBJID).
+bool path_of_id(int32_t dev, uint64_t ino, char* out, size_t cap) {
+  auto give = [&](const char* p) {
+    if (strlen(p) >= cap) return false;
+    strcpy(out, p);
+    return true;
+  };
+  auto matches_live = [&](const char* candidate) {
+    char hp[path::kMax];
+    struct stat st;
+    return path::resolve(candidate, false, hp) == 0 && lstat(hp, &st) == 0 &&
+           identity_matches(dev, hp) && static_cast<uint64_t>(st.st_ino) == ino;
+  };
+  // APFS object 2 names the mount itself. Don't walk its contents.
+  const char* known = volume_root_path(dev, ino);
+  if (!known && ino != 2) known = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), ino);
+  if (known) return give(known);
+  char cached[path::kMax], local[path::kMax];
+  if (lookup_inode_path(dev, ino, cached, sizeof cached)) {
+    if (matches_live(cached)) return give(cached);
+    if (lookup_local_inode_path(dev, ino, local, sizeof local) && strcmp(local, cached) != 0 &&
+        matches_live(local)) {
+      return give(local);
+    }
+  }
+  // A file the cache has not seen: the volume's own tree is walked for the inode, once,
+  // near the bottom of the volume (the containers an app works in are three levels down).
+  // Foundation asks for a path by inode before replacing a file in place, and the answer
+  // decides whether the replacement happens at all.
+  return find_inode_path(dev, ino, out, cap);
+}
+
+namespace {
+
 
 // Guest path of an open directory fd (for *at calls): the host path minus the root.
 bool fd_guest_path(int fd, char* out) {
@@ -5850,34 +5886,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // fsgetpath(buf, size, fsid_t*, objid) / fsgetpath_ext(buf, size, fsid_t*, objid, flags)
       uint32_t fsid[2];
       if (!copy_in(fsid, a[2], sizeof fsid)) return Sys::fail(d::EFAULT_);
-      const int32_t dev = static_cast<int32_t>(fsid[0]);
-      auto matches_live = [&](const char* candidate) {
-        char hp[path::kMax];
-        struct stat st;
-        return path::resolve(candidate, false, hp) == 0 && lstat(hp, &st) == 0 &&
-               identity_matches(dev, hp) && static_cast<uint64_t>(st.st_ino) == a[3];
-      };
-      char cached[path::kMax], local[path::kMax];
-      // APFS object 2 names the mount itself. Don't walk its contents.
-      const char* known = volume_root_path(dev, a[3]);
-      if (!known && a[3] != 2) known = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), a[3]);
-      if (!known && lookup_inode_path(dev, a[3], cached, sizeof cached)) {
-        if (matches_live(cached)) {
-          known = cached;
-        } else if (lookup_local_inode_path(dev, a[3], local, sizeof local) &&
-                   strcmp(local, cached) != 0 && matches_live(local)) {
-          known = local;
-        }
-      }
-      // A file the cache has not seen: the volume's own tree is walked for the inode, once,
-      // near the bottom of the volume (the containers an app works in are three levels down).
-      // Foundation asks for a path by inode before replacing a file in place, and the answer
-      // decides whether the replacement happens at all.
-      char walked[path::kMax];
-      if (!known && find_inode_path(static_cast<int32_t>(fsid[0]), a[3], walked, sizeof walked)) {
-        known = walked;
-      }
-      if (!known) {
+      char known[path::kMax];
+      if (!path_of_id(static_cast<int32_t>(fsid[0]), a[3], known, sizeof known)) {
         ILOG(kMissing, "fsgetpath dev %#x ino %llu", fsid[0], (unsigned long long)a[3]);
         return Sys::fail(d::ENOENT_);
       }
