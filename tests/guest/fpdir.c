@@ -829,7 +829,7 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
       if (want_n > 0) {
         CHECK(pread(fd, sample, want_n, 0) == (ssize_t)want_n, "prov-dl-evict %s read", how);
         for (size_t k = 0; k < want_n; ++k)
-          CHECK(sample[k] == 0x5a, "prov-dl-evict %s byte %zu corrupted", how, k);
+          CHECK(sample[k] == (uint8_t)(0x5a ^ k), "prov-dl-evict %s byte %zu corrupted", how, k);
       }
     }
     if (!strcmp(how, "pinned-xattr")) fremovexattr(fd, "com.apple.fileprovider.pinned#PX", 0);
@@ -1093,7 +1093,7 @@ static int prov_dl_pin_race_mode(const char* file, const char* src_full) {
       uint8_t sample[64];
       CHECK(pread(fd, sample, sizeof sample, 0) == (ssize_t)sizeof sample, "pin-race read kept");
       for (size_t k = 0; k < sizeof sample; ++k)
-        CHECK(sample[k] == 0x5a, "pin-race byte %zu corrupted", k);
+        CHECK(sample[k] == (uint8_t)(0x5a ^ k), "pin-race byte %zu corrupted", k);
     }
     close(fd);
   }
