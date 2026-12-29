@@ -148,6 +148,79 @@ static int replace_record(const char* path, int fd, uint32_t magic, uint64_t siz
 #endif
 #define FPFS_UNSET_DATALESS 0x80044a7aul
 #define FPFS_PURGE_SINGLE   0xc0204a5ful
+#ifndef SYS_fsctl
+#define SYS_fsctl 242
+#endif
+#ifndef FSOPT_PACK_INVAL_ATTRS
+#define FSOPT_PACK_INVAL_ATTRS 0x8
+#endif
+#ifndef FSOPT_ATTR_CMN_EXTENDED
+#define FSOPT_ATTR_CMN_EXTENDED 0x20
+#endif
+#ifndef ATTR_CMNEXT_EXT_FLAGS
+#define ATTR_CMNEXT_EXT_FLAGS 0x00000200u
+#endif
+#ifndef EF_IS_PURGEABLE
+#define EF_IS_PURGEABLE 0x00000008ull
+#endif
+#define APFS_MARK_PURGEABLE_CTL      0xc0084a44ul
+#define APFS_GET_PURGEABLE_FLAGS     0x40084a47ul
+#define APFS_SET_EVICTABLE_CTL       0xc0184a4ful
+#define APFS_GET_PURGEABLE_FLAGS_EXT 0x40304a6dul
+#define APFS_MARK_PURGEABLE_EXT_CTL  0xc0304a6ful
+#define APFS_GET_PRISTINE_INFO       0x40104a7bul
+
+static uint64_t get_ext_flags(int fd, const char* path, uint32_t* out_ret_fork) {
+  struct attrlist al;
+  memset(&al, 0, sizeof al);
+  al.bitmapcount = ATTR_BIT_MAP_COUNT;
+  al.commonattr = ATTR_CMN_RETURNED_ATTRS;
+  al.forkattr = ATTR_CMNEXT_EXT_FLAGS;
+  struct __attribute__((packed)) {
+    uint32_t len;
+    attribute_set_t ret;
+    uint64_t ext_flags;
+  } buf;
+  memset(&buf, 0, sizeof buf);
+  uint64_t opts = FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS;
+  int r = fd >= 0 ? fgetattrlist(fd, &al, &buf, sizeof buf, opts)
+                  : getattrlist(path, &al, &buf, sizeof buf, opts | FSOPT_NOFOLLOW);
+  CHECK(r == 0, "get_ext_flags %s", path ? path : "<fd>");
+  if (out_ret_fork) *out_ret_fork = buf.ret.forkattr;
+  return (buf.ret.forkattr & ATTR_CMNEXT_EXT_FLAGS) ? buf.ext_flags : 0;
+}
+
+static int bulk_get_ext_flags(int dfd, const char* want_name, uint32_t* out_ret_fork, uint64_t* out_ef) {
+  struct attrlist al;
+  memset(&al, 0, sizeof al);
+  al.bitmapcount = ATTR_BIT_MAP_COUNT;
+  al.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME;
+  al.forkattr = ATTR_CMNEXT_EXT_FLAGS;
+  uint8_t buf[4096];
+  lseek(dfd, 0, SEEK_SET);
+  for (;;) {
+    int n = (int)syscall(SYS_getattrlistbulk, dfd, &al, buf, sizeof buf, 0);
+    if (n <= 0) return n;
+    uint8_t* ptr = buf;
+    for (int i = 0; i < n; i++) {
+      uint32_t rlen = 0;
+      memcpy(&rlen, ptr, 4);
+      attribute_set_t ret;
+      memcpy(&ret, ptr + 4, sizeof ret);
+      attrreference_t nref;
+      memcpy(&nref, ptr + 24, sizeof nref);
+      const char* nm = (const char*)(ptr + 24 + nref.attr_dataoffset);
+      uint64_t ef = 0;
+      if (ret.forkattr & ATTR_CMNEXT_EXT_FLAGS) memcpy(&ef, ptr + 32, 8);
+      if (strcmp(nm, want_name) == 0) {
+        if (out_ret_fork) *out_ret_fork = ret.forkattr;
+        if (out_ef) *out_ef = ef;
+        return 1;
+      }
+      ptr += rlen;
+    }
+  }
+}
 
 static int unset_dataless(int fd) {
   uint32_t zero = 0;
@@ -659,6 +732,277 @@ static int prov_dl_evict_map_mode(const char* file) {
   return 0;
 }
 
+// APFS purgeable metadata & ATTR_CMNEXT_EXT_FLAGS (EF_IS_PURGEABLE) provider checks.
+static int prov_dl_purgeable_mode(const char* file, const char* src_full) {
+  int ro = open(file, O_RDONLY);
+  CHECK(ro >= 0, "purgeable open ro");
+
+  // 1. Initially not purgeable; ATTR_CMNEXT_EXT_FLAGS is reported as 0.
+  uint32_t ret_fork = 0;
+  uint64_t ef = get_ext_flags(ro, NULL, &ret_fork);
+  CHECK((ret_fork & ATTR_CMNEXT_EXT_FLAGS) != 0 && ef == 0,
+        "initial ext_flags ret_fork=%#x ef=%#llx", ret_fork, (unsigned long long)ef);
+  uint64_t pflags = 0xdeadbeefull;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0,
+        "initial 0x40084a47 pflags=%#llx", (unsigned long long)pflags);
+  uint64_t ext[6];
+  memset(ext, 0xaa, sizeof ext);
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS_EXT, ext, 0) == 0, "initial 0x40304a6d");
+  CHECK(ext[0] == 0 && ext[2] == 0 && ext[3] == 0 && ext[4] == 0, "initial ext nonzero");
+  uint64_t pinfo[2] = { 0xdeadbeefull, 0xdeadbeefull };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0 && pinfo[0] == 0 && pinfo[1] == 0,
+        "initial 0x40104a7b");
+
+  // 2. Ask GEN_COUNT, verify wrong gen_count fails with EBUSY, then mark via 0xc0184a4f on O_RDONLY.
+  uint64_t gen = prov_count(ro);
+  CHECK(gen != 0, "purgeable gen_count == 0");
+  uint64_t set_args[3] = {
+    0x10104ull | 0x800ull | (5ull << 28) | ((gen + 7) << 32) | 0x20000ull,
+    0x123456789abcull,
+    0
+  };
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, set_args, 0) < 0 && errno == EBUSY,
+        "0xc0184a4f wrong gen expected EBUSY");
+
+  set_args[0] = 0x10104ull | 0x800ull | (5ull << 28) | (gen << 32) | 0x20000ull;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, set_args, 0) == 0, "0xc0184a4f mark on O_RDONLY");
+
+  // Verify ATTR_CMNEXT_EXT_FLAGS via fgetattrlist, getattrlist, and getattrlistbulk.
+  ret_fork = 0;
+  ef = get_ext_flags(ro, NULL, &ret_fork);
+  CHECK((ret_fork & ATTR_CMNEXT_EXT_FLAGS) != 0 && (ef & EF_IS_PURGEABLE) != 0,
+        "marked fgetattrlist ext_flags=%#llx", (unsigned long long)ef);
+  ret_fork = 0;
+  ef = get_ext_flags(-1, file, &ret_fork);
+  CHECK((ret_fork & ATTR_CMNEXT_EXT_FLAGS) != 0 && (ef & EF_IS_PURGEABLE) != 0,
+        "marked getattrlist ext_flags=%#llx", (unsigned long long)ef);
+  int dfd = open("/private/var/tmp/fpdir-dl", O_RDONLY | O_DIRECTORY);
+  CHECK(dfd >= 0, "open fpdir-dl for bulk");
+  ret_fork = 0;
+  ef = 0;
+  CHECK(bulk_get_ext_flags(dfd, "ph", &ret_fork, &ef) == 1 &&
+        (ret_fork & ATTR_CMNEXT_EXT_FLAGS) != 0 && (ef & EF_IS_PURGEABLE) != 0,
+        "marked bulk ext_flags ret_fork=%#x ef=%#llx", ret_fork, (unsigned long long)ef);
+  close(dfd);
+
+  // Verify 0x40084a47, 0x40304a6d, 0x40104a7b (and fsctl path form).
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0, "0x40084a47 after mark");
+  CHECK((pflags & 0x100ull) != 0 && (pflags & 0x8e00ull) == 0x800ull,
+        "0x40084a47 flags=%#llx", (unsigned long long)pflags);
+  uint64_t pflags_path = 0;
+  CHECK(syscall(SYS_fsctl, file, APFS_GET_PURGEABLE_FLAGS, &pflags_path, 0) == 0 && pflags_path == pflags,
+        "fsctl 0x40084a47 path mismatch");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS_EXT, ext, 0) == 0, "0x40304a6d after mark");
+  CHECK(ext[0] == pflags && ext[2] != 0 && ext[3] == gen && ext[4] == 0x123456789abcull,
+        "0x40304a6d mismatch f=%#llx t=%llu g=%llu sr=%#llx",
+        (unsigned long long)ext[0], (unsigned long long)ext[2],
+        (unsigned long long)ext[3], (unsigned long long)ext[4]);
+  uint64_t orig_ns = ext[2];
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0, "0x40104a7b after mark");
+  uint8_t byte6 = (uint8_t)((pinfo[0] >> 48) & 0xffu);
+  CHECK((byte6 & 1u) == 1u && ((byte6 >> 2) & 0xfu) == 5u && pinfo[1] == orig_ns,
+        "0x40104a7b byte6=%#x ns=%llu", byte6, (unsigned long long)pinfo[1]);
+
+  // Verify user.idroid.purgeable is hidden from flistxattr.
+  char xbuf[1024];
+  ssize_t xn = flistxattr(ro, xbuf, sizeof xbuf, 0);
+  CHECK(xn >= 0, "flistxattr");
+  for (ssize_t off = 0; off < xn; ) {
+    CHECK(strstr(xbuf + off, "idroid") == NULL, "leaked internal xattr %s", xbuf + off);
+    off += (ssize_t)strlen(xbuf + off) + 1;
+  }
+
+  // 3. _fpfs_update_purgency (0x410104 | new_urgency) preserves residency and pristine_ns.
+  usleep(20000);
+  uint64_t upd_args[3] = {
+    0x410104ull | 0x400ull | (gen << 32) | 0x20000ull,
+    ext[4],
+    0
+  };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, upd_args, 0) == 0, "0xc0184a4f update urgency");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 &&
+        (pflags & 0x100ull) != 0 && (pflags & 0x8e00ull) == 0x400ull,
+        "updated urgency=%#llx", (unsigned long long)pflags);
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0, "0x40104a7b after update");
+  byte6 = (uint8_t)((pinfo[0] >> 48) & 0xffu);
+  CHECK((byte6 & 1u) == 1u && ((byte6 >> 2) & 0xfu) == 5u && pinfo[1] == orig_ns,
+        "update urgency must preserve residency=5 & pristine_ns");
+
+  // 4. Metadata-only fsetattrlist(MODTIME) keeps purgeability intact.
+  struct attrlist sal;
+  memset(&sal, 0, sizeof sal);
+  sal.bitmapcount = ATTR_BIT_MAP_COUNT;
+  sal.commonattr = ATTR_CMN_MODTIME;
+  struct timespec new_mt = { 1700000000, 123456000 };
+  CHECK(fsetattrlist(ro, &sal, &new_mt, sizeof new_mt, 0) == 0, "fsetattrlist modtime");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) != 0, "modtime must not clear EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 &&
+        (pflags & 0x8e00ull) == 0x400ull, "modtime must not clear 0x40084a47");
+
+  // 5. Content modification (pwrite) immediately invalidates purgeability & rejects stale gen.
+  int rw = open(file, O_RDWR);
+  CHECK(rw >= 0, "open rw for write");
+  usleep(30000);
+  CHECK(pwrite(rw, "X", 1, 0) == 1, "pwrite invalidates purgeable");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "pwrite must clear EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0,
+        "pwrite must clear 0x40084a47");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS_EXT, ext, 0) == 0 && ext[0] == 0,
+        "pwrite must clear 0x40304a6d");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0 && pinfo[0] == 0 && pinfo[1] == 0,
+        "pwrite must clear 0x40104a7b");
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, set_args, 0) < 0 && errno == EBUSY,
+        "0xc0184a4f stale gen after pwrite expected EBUSY");
+
+  // Re-mark without CHECK_GEN_COUNT (gen == 0) — kernel settles and stores current gen_count.
+  uint64_t nogen_args[3] = { 0x10104ull | 0x200ull | (3ull << 28), 0x55aaull, 0 };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, nogen_args, 0) == 0, "0xc0184a4f without CHECK_GEN_COUNT");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS_EXT, ext, 0) == 0 &&
+        (ext[0] & 0x8e00ull) == 0x200ull && ext[3] != 0 && ext[3] != gen && ext[4] == 0x55aaull,
+        "nogen mark ext check");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) != 0, "nogen mark EF_IS_PURGEABLE");
+
+  // 6. Content modification via mmap invalidates purgeability after GEN_COUNT+EXT_FLAGS query.
+  uint8_t* map = (uint8_t*)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, rw, 0);
+  CHECK(map != MAP_FAILED, "mmap for invalidation");
+  usleep(30000);
+  map[1] = 'Y';
+  munmap(map, 4096);
+  close(rw);
+  struct attrlist al_both;
+  memset(&al_both, 0, sizeof al_both);
+  al_both.bitmapcount = ATTR_BIT_MAP_COUNT;
+  al_both.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_GEN_COUNT;
+  al_both.forkattr = ATTR_CMNEXT_EXT_FLAGS;
+  struct __attribute__((packed)) {
+    uint32_t len;
+    attribute_set_t ret;
+    uint32_t gen_count;
+    uint64_t ext_flags;
+  } bbuf;
+  memset(&bbuf, 0, sizeof bbuf);
+  CHECK(fgetattrlist(ro, &al_both, &bbuf, sizeof bbuf, FSOPT_ATTR_CMN_EXTENDED | FSOPT_PACK_INVAL_ATTRS) == 0,
+        "fgetattrlist GEN_COUNT+EXT_FLAGS after mmap");
+  CHECK((bbuf.ret.forkattr & ATTR_CMNEXT_EXT_FLAGS) != 0 && (bbuf.ext_flags & EF_IS_PURGEABLE) == 0,
+        "mmap write must clear EF_IS_PURGEABLE");
+  CHECK(bbuf.gen_count != 0 && bbuf.gen_count != ext[3], "mmap write must bump gen_count");
+
+  // 7. Mark again with bbuf.gen_count, then purge_file (0xc0204a5f) — must clear purgeability!
+  uint64_t ev_args[3] = {
+    0x10104ull | 0x800ull | (5ull << 28) | ((uint64_t)bbuf.gen_count << 32) | 0x20000ull,
+    0x777ull,
+    0
+  };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, ev_args, 0) == 0, "mark before purge");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) != 0, "marked before purge");
+  struct stat st;
+  CHECK(fstat(ro, &st) == 0, "fstat before purge");
+  CHECK(replace_record(NULL, ro, FAULT_MAGIC, (uint64_t)st.st_size, 0x71, 0) == 0, "record before purge");
+  uint8_t parg[32] = { 0 };
+  CHECK(syscall(SYS_ffsctl, ro, FPFS_PURGE_SINGLE, parg, 0) == 0, "purge_file after mark");
+  CHECK(fstat(ro, &st) == 0 && (st.st_flags & SF_DATALESS) != 0, "purged is dataless");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "purged must not report EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0,
+        "purged 0x40084a47 must be 0");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0 && pinfo[0] == 0,
+        "purged 0x40104a7b must be 0");
+  // Cannot mark dataless file purgeable.
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, nogen_args, 0) < 0 && errno == ENOTSUP,
+        "0xc0184a4f on dataless expected ENOTSUP");
+  close(ro);
+
+  // 8. Re-materialize, mark evictable, then unset via 0xc0084a44(0) ("Keep Downloaded ON").
+  CHECK(prov_dl_complete_mode(file, src_full) == 0, "re-materialize after purge");
+  ro = open(file, O_RDONLY);
+  CHECK(ro >= 0, "reopen ro after materialize");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "freshly materialized not purgeable yet");
+  uint64_t gen_m = prov_count(ro);
+  uint64_t m_args[3] = { 0x10104ull | 0x800ull | (5ull << 28) | (gen_m << 32) | 0x20000ull, 0x999ull, 0 };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, m_args, 0) == 0, "mark after re-materialize");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) != 0, "EF_IS_PURGEABLE after re-materialize");
+  uint64_t clear_flag = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_MARK_PURGEABLE_CTL, &clear_flag, 0) == 0 && clear_flag == 0,
+        "0xc0084a44(0) Keep Downloaded ON");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "Keep Downloaded ON clears EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0,
+        "Keep Downloaded ON clears 0x40084a47");
+  errno = 0;
+  CHECK(fremovexattr(ro, "com.apple.decmpfs", 0) < 0 && errno == ENOATTR,
+        "fremovexattr decmpfs on materialized expected ENOATTR");
+  // Urgency-only update (0x410104) after Keep Downloaded ON must fail ENOTSUP, not resurrect purgeability.
+  uint64_t stale_upd[3] = { 0x410104ull | 0x400ull | (gen_m << 32) | 0x20000ull, 0x999ull, 0 };
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, stale_upd, 0) < 0 && errno == ENOTSUP,
+        "update urgency after clear expected ENOTSUP");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "failed update must not resurrect EF_IS_PURGEABLE");
+
+  // 0-byte regular file (like untitled.txt): mark evictable, check ext_flags, purge, verify cleared.
+  const char* empty_p = "/private/var/tmp/fpdir-dl/ph_empty";
+  unlink(empty_p);
+  int efd = open(empty_p, O_CREAT | O_RDWR | O_EXCL, 0644);
+  CHECK(efd >= 0, "create empty purgeable file");
+  uint64_t egen = prov_count(efd);
+  uint64_t eargs[3] = { 0x10104ull | 0x800ull | (5ull << 28) | (egen << 32) | 0x20000ull, 0x42ull, 0 };
+  CHECK(syscall(SYS_ffsctl, efd, APFS_SET_EVICTABLE_CTL, eargs, 0) == 0, "mark empty file evictable");
+  CHECK((get_ext_flags(efd, NULL, NULL) & EF_IS_PURGEABLE) != 0, "empty file EF_IS_PURGEABLE");
+  CHECK(replace_record(NULL, efd, FAULT_MAGIC, 0, 0x72, 0) == 0, "empty file decmpfs record");
+  uint8_t eparg[32] = { 0 };
+  CHECK(syscall(SYS_ffsctl, efd, FPFS_PURGE_SINGLE, eparg, 0) == 0, "purge empty file");
+  CHECK((get_ext_flags(efd, NULL, NULL) & EF_IS_PURGEABLE) == 0, "purged empty file EF_IS_PURGEABLE == 0");
+  close(efd);
+  unlink(empty_p);
+
+  // 9. Non-evictable purgeable (0xc0084a44 & 0xc0304a6f), clonefile non-inheritance, package dir.
+  uint64_t non_ev = 0x10205ull;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_MARK_PURGEABLE_CTL, &non_ev, 0) == 0, "0xc0084a44 non-evictable");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) != 0, "non-evictable EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0x10205ull,
+        "non-evictable 0x40084a47=%#llx", (unsigned long long)pflags);
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PRISTINE_INFO, pinfo, 0) == 0 && pinfo[0] == 0,
+        "non-evictable pristine must be 0");
+  const char* clone_p = "/private/var/tmp/fpdir-dl/ph_clone";
+  unlink(clone_p);
+  CHECK(clonefile(file, clone_p, 0) == 0, "clonefile purgeable");
+  CHECK((get_ext_flags(-1, clone_p, NULL) & EF_IS_PURGEABLE) == 0, "clone must not inherit EF_IS_PURGEABLE");
+  unlink(clone_p);
+
+  uint64_t ext_set[6] = { 0x10405ull, 0, 0, 0, 0, 0 };
+  CHECK(syscall(SYS_ffsctl, ro, APFS_MARK_PURGEABLE_EXT_CTL, ext_set, 0) == 0, "0xc0304a6f non-evictable");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 && pflags == 0x10405ull,
+        "0xc0304a6f flags=%#llx", (unsigned long long)pflags);
+  clear_flag = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_MARK_PURGEABLE_CTL, &clear_flag, 0) == 0, "clear non-evictable");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "cleared non-evictable");
+  close(ro);
+
+  // Package directory (S_ISDIR) via 0xc0184a4f.
+  const char* pkg = "/private/var/tmp/fpdir-dl/pkg_dir";
+  rmdir(pkg);
+  CHECK(mkdir(pkg, 0755) == 0, "mkdir pkg_dir");
+  int pfd = open(pkg, O_RDONLY | O_DIRECTORY);
+  CHECK(pfd >= 0, "open pkg_dir");
+  uint64_t d_args[3] = { 0x10104ull | 0x800ull | (5ull << 28), 0x111ull, 0 };
+  CHECK(syscall(SYS_ffsctl, pfd, APFS_SET_EVICTABLE_CTL, d_args, 0) == 0, "0xc0184a4f on pkg_dir");
+  CHECK((get_ext_flags(pfd, NULL, NULL) & EF_IS_PURGEABLE) != 0, "pkg_dir EF_IS_PURGEABLE");
+  CHECK(syscall(SYS_ffsctl, pfd, APFS_GET_PURGEABLE_FLAGS, &pflags, 0) == 0 &&
+        (pflags & 0x100ull) != 0 && (pflags & 0x8e00ull) == 0x800ull, "pkg_dir 0x40084a47");
+  clear_flag = 0;
+  CHECK(syscall(SYS_ffsctl, pfd, APFS_MARK_PURGEABLE_CTL, &clear_flag, 0) == 0, "clear pkg_dir");
+  CHECK((get_ext_flags(pfd, NULL, NULL) & EF_IS_PURGEABLE) == 0, "pkg_dir cleared");
+  close(pfd);
+  rmdir(pkg);
+
+  // Leave `file` marked fault-purgeable so caller can verify unprivileged clear returns EPERM.
+  ro = open(file, O_RDONLY);
+  CHECK(ro >= 0, "reopen ro for unpriv test");
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, nogen_args, 0) == 0, "re-mark for unpriv test");
+  close(ro);
+  return 0;
+}
+
 // A new record drops the bytes of the old version, and does not make them complete.
 static int prov_dl_replace_mode(const char* file, const char* src_half) {
   int dst = open_by_id_flags(file, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
@@ -781,6 +1125,18 @@ static int prov_dl_off_mode(const char* file) {
   CHECK(unset_dataless(ro) < 0 && errno == ENOTSUP, "prov off-mode 0x80044a7a ENOTSUP");
   errno = 0;
   CHECK(fcntl(ro, F_MOVEDATAEXTENTS, ro) < 0 && errno == EPERM, "prov off-mode F_MOVEDATAEXTENTS EPERM");
+  uint64_t off_args[3] = { 0x10904ull, 0, 0 };
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_SET_EVICTABLE_CTL, off_args, 0) < 0 && errno == ENOTSUP,
+        "prov off-mode 0xc0184a4f ENOTSUP");
+  uint64_t off_flag = 0x10104ull;
+  errno = 0;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_MARK_PURGEABLE_CTL, &off_flag, 0) < 0 && errno == ENOTSUP,
+        "prov off-mode 0xc0084a44 fault ENOTSUP");
+  uint64_t off_out = 1;
+  CHECK(syscall(SYS_ffsctl, ro, APFS_GET_PURGEABLE_FLAGS, &off_out, 0) == 0 && off_out == 0,
+        "prov off-mode 0x40084a47 == 0");
+  CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0, "prov off-mode EF_IS_PURGEABLE == 0");
   close(ro);
   return 0;
 }
@@ -1131,6 +1487,37 @@ static void test_download_materialize(const char* sub) {
     close(r);
     unlink(ph);
     printf("LAB dl_evict ok\n");
+  }
+
+  // Purgeable flags & ATTR_CMNEXT_EXT_FLAGS (EF_IS_PURGEABLE)
+  if (!sub || strcmp(sub, "dl_purgeable") == 0) {
+    make_pattern_file(ph, 8192, 0x5a);
+    // Unprivileged callers cannot set fault-purgeable.
+    int ufd = open(ph, O_RDWR);
+    CHECK(ufd >= 0, "unpriv open ph");
+    uint64_t uargs[3] = { 0x10904ull, 0, 0 };
+    errno = 0;
+    CHECK(syscall(SYS_ffsctl, ufd, APFS_SET_EVICTABLE_CTL, uargs, 0) < 0 && errno == EPERM,
+          "unpriv 0xc0184a4f expected EPERM");
+    uint64_t uflag = 0x10104ull;
+    errno = 0;
+    CHECK(syscall(SYS_ffsctl, ufd, APFS_MARK_PURGEABLE_CTL, &uflag, 0) < 0 && errno == EPERM,
+          "unpriv 0xc0084a44 fault expected EPERM");
+    close(ufd);
+
+    CHECK(run_helper("/usr/lib/fpdir-prov", "--prov-dl-purgeable", ph, src_full) == 0, "dl_purgeable prov");
+
+    // Provider left `ph` marked fault-purgeable: unprivileged clear must fail with EPERM.
+    ufd = open(ph, O_RDONLY);
+    CHECK(ufd >= 0, "unpriv reopen ph");
+    CHECK((get_ext_flags(ufd, NULL, NULL) & EF_IS_PURGEABLE) != 0, "unpriv sees EF_IS_PURGEABLE");
+    uint64_t clr = 0;
+    errno = 0;
+    CHECK(syscall(SYS_ffsctl, ufd, APFS_MARK_PURGEABLE_CTL, &clr, 0) < 0 && errno == EPERM,
+          "unpriv clear fault-purgeable expected EPERM");
+    close(ufd);
+    unlink(ph);
+    printf("LAB dl_purgeable ok\n");
   }
 
   // Case 1: dl_open — entitled vs unentitled write-open, O_TRUNC, direct writes, premature clear
@@ -1849,6 +2236,7 @@ int main(int argc, char** argv) {
   if (argc == 4 && strcmp(argv[1], "--prov-dl-replace") == 0) return prov_dl_replace_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict") == 0) return prov_dl_evict_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict-map") == 0) return prov_dl_evict_map_mode(argv[2]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-purgeable") == 0) return prov_dl_purgeable_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-loop") == 0) return prov_dl_loop_mode(argv[2], argv[3], 0);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-once") == 0) return prov_dl_loop_mode(argv[2], argv[3], 1);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-complete") == 0) return prov_dl_complete_mode(argv[2], argv[3]);

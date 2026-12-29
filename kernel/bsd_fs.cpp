@@ -973,9 +973,9 @@ constexpr uint64_t kFsoptNoFollow = 0x1, kFsoptCmnExtended = 0x20, kFsoptReturnR
                    kFsoptResolveBeneath = 0x1000;
 // Darwin bsd/sys/attr.h: ATTR_CMNEXT_* share the fork bitmap.
 constexpr uint32_t kCmnExtRelPath = 0x4, kCmnExtLinkId = 0x10, kCmnExtNoFirmlinkPath = 0x20,
-                   kCmnExtRealDev = 0x40, kCmnExtRealFsid = 0x80;
+                   kCmnExtRealDev = 0x40, kCmnExtRealFsid = 0x80, kCmnExtExtFlags = 0x200;
 constexpr uint32_t kCmnExtKnown = kCmnExtRelPath | kCmnExtLinkId | kCmnExtNoFirmlinkPath |
-                                  kCmnExtRealDev | kCmnExtRealFsid;
+                                  kCmnExtRealDev | kCmnExtRealFsid | kCmnExtExtFlags;
 constexpr uint32_t kCmnExtValidMask = 0x1FFC, kForkValidMask = 0x3;
 
 // Keep metadata tied to the resolved parent even if the caller replaces
@@ -1189,6 +1189,53 @@ static void keep_write_generation(int held, const struct stat& before) {
   store_write_generation(proc, after, r.count);
 }
 
+// APFS purgeable state for ATTR_CMNEXT_EXT_FLAGS (EF_IS_PURGEABLE = 0x8) and APFS 'J' purgeable
+// fsctls (68/71/79/109/111/123). Kept in user.idroid.purgeable so guest listxattr and clonefile
+// skip it automatically. For APFS_PURGEABLE_FAULT (0x100) on regular files (and any record with
+// gen_count != 0), validity is tied to WriteGenRecord via gen_count and same_contents(), so any
+// content write invalidates purgeability while metadata-only time updates preserve it.
+static constexpr char kPurgeableKey[] = "user.idroid.purgeable";
+constexpr uint64_t kPurgeableFault = 0x100ull;
+constexpr uint64_t kPurgeableMark = 0x10000ull;
+constexpr uint64_t kPurgeableCheckGen = 0x20000ull;
+constexpr uint64_t kPurgeableUpdate = 0x400000ull;
+constexpr uint64_t kPurgeableStoredMask = 0x0001ffffull;
+
+struct PurgeableRecord {
+  uint64_t flags;
+  uint64_t syncroot;
+  uint64_t pristine_ns;
+  uint32_t gen_count;
+  uint8_t residency;
+  uint8_t reserved[3];
+};
+
+static ssize_t read_xattr_on(const char* host_path, int fd, bool follow, const char* key, void* out, size_t len) {
+  if (fd >= 0) {
+    char proc[40];
+    path::format_proc_self_fd(proc, sizeof proc, fd);
+    return getxattr(proc, key, out, len);
+  }
+  return follow ? getxattr(host_path, key, out, len) : lgetxattr(host_path, key, out, len);
+}
+
+static bool read_purgeable(const char* host_path, int fd, bool follow, const struct stat& st, PurgeableRecord* out) {
+  if (!d::g_ios_fpfs || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) return false;
+  PurgeableRecord pr{};
+  if (read_xattr_on(host_path, fd, follow, kPurgeableKey, &pr, sizeof pr) != sizeof pr) return false;
+  if (!(pr.flags & kPurgeableMark)) return false;
+  // A dataless placeholder has no local contents to purge.
+  if (read_xattr_on(host_path, fd, follow, dataless::key, nullptr, 0) >= 0 || errno != ENODATA) return false;
+  const bool check_content = (S_ISREG(st.st_mode) && (pr.flags & kPurgeableFault)) || pr.gen_count != 0;
+  if (check_content) {
+    WriteGenRecord wg{};
+    if (read_xattr_on(host_path, fd, follow, kWriteGenKey, &wg, sizeof wg) != sizeof wg) return false;
+    if (!wg.count || (pr.gen_count && wg.count != pr.gen_count) || !same_contents(wg, st)) return false;
+  }
+  if (out) *out = pr;
+  return true;
+}
+
 // Keep the final component's metadata only for this getattrlist(at) call.
 struct AttrLookup {
   struct stat st;
@@ -1302,6 +1349,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   if (ext & kCmnExtNoFirmlinkPath) fixed += 8;
   if (ext & kCmnExtRealDev) fixed += 4;
   if (ext & kCmnExtRealFsid) fixed += 8;
+  if (ext & kCmnExtExtFlags) fixed += 8;
 
   // When called directly (bulk == nullptr), `buf` is a guest address: stage the packed
   // output in host memory and copy_out at the end so unmapped or read-only guest buffers
@@ -1381,6 +1429,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     } else if (S_ISDIR(st.st_mode) && (rc & 0x40000)) {
       if (int e = dataless::describe_dir(host_path, fd, !nofollow, flags)) return Sys::fail(d::err(e));
     }
+  }
+  uint64_t ext_flags = 0;
+  if (d::g_ios_fpfs && (ext & kCmnExtExtFlags) && !strcmp(mnt.on, "/private/var") &&
+      (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) {
+    if (read_purgeable(host_path, fd, !nofollow, st, nullptr)) ext_flags |= 0x8ull;  // EF_IS_PURGEABLE
   }
   // Translate the root ID only after taking locks on the real inode.
   bool vol_root = strcmp(guest_path, mnt.on) == 0 || (!guest_path[0] && !mnt.on[1]);
@@ -1678,6 +1731,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
     int32_t fs[2] = {mnt.fsid, mount_type(mnt)};
     o.put(fs, sizeof fs);
   }
+  if (ext & kCmnExtExtFlags) o.put64(ext_flags);
   uint32_t total = o.var;
   if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/))
     total = static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX));
@@ -5083,12 +5137,221 @@ Sys purge_file(int fd, uint64_t data) {
     return Sys::fail(d::err(failed));
   }
   purge_record(st, nullptr, true);
+  removexattr(proc, kPurgeableKey);
   const timespec times[2] = {{0, UTIME_OMIT}, now.st_mtim};
   utimensat(AT_FDCWD, proc, times, 0);
   if (!fstat(pin.fd, &after)) store_write_generation(proc, after, count.count);
   const uint64_t freed = static_cast<uint64_t>(now.st_blocks) * 512;
   memcpy(args + 6, &freed, sizeof freed);
   return copy_out(data, args, sizeof args) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
+static int open_purgeable_target(int fd, uint64_t path_addr, uint64_t options, bool write_access,
+                                 int* out_pin, struct stat* out_st) {
+  *out_pin = -1;
+  if (fd >= 0) {
+    int p = hold_file(fd);
+    if (p < 0) return errno == ENOENT ? d::EBADF_ : d::err(errno);
+    if (sandbox::fd_denied(p, write_access)) { close(p); return d::EPERM_; }
+    if (write_access && d::is_read_only_fd(p)) { close(p); return d::EROFS_; }
+    if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+    *out_pin = p;
+    return 0;
+  }
+  if (options & kFsoptRestrictedLookup) return d::ENOTSUP_;
+  char name[kDarwinPathMax], hp[path::kMax];
+  if (int e = copy_in_path(path_addr, name)) return e;
+  const bool no_links = (options & kFsoptNoFollowAny) != 0;
+  const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+  if (int e = path::resolve(name, follow, hp, nullptr, nullptr, no_links)) return e;
+  if (sandbox::host_path_denied(hp, write_access)) return d::EPERM_;
+  if (write_access && d::is_read_only_host_path(hp)) return d::EROFS_;
+  int p = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
+  if (p < 0) return d::err(errno);
+  if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+  if (dir_only && !S_ISDIR(out_st->st_mode)) { close(p); return d::ENOTDIR_; }
+  *out_pin = p;
+  return 0;
+}
+
+static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options) {
+  uint64_t in_flags = 0, syncroot = 0;
+  if (req == 0xc0184a4fu) {
+    uint64_t args[3]{};
+    if (!copy_in(args, data, sizeof args)) return Sys::fail(d::EFAULT_);
+    in_flags = args[0];
+    syncroot = args[1];
+    if (!d::g_ios_fpfs || !dataless::active()) return Sys::fail(d::ENOTSUP_);
+    if (!dataless::caller_is_manipulator()) return Sys::fail(d::EPERM_);
+  } else if (req == 0xc0084a44u) {
+    if (!copy_in(&in_flags, data, sizeof in_flags)) return Sys::fail(d::EFAULT_);
+  } else {
+    uint64_t args[6]{};
+    if (!copy_in(args, data, sizeof args)) return Sys::fail(d::EFAULT_);
+    in_flags = args[0];
+  }
+  if (!d::g_ios_fpfs) {
+    if (in_flags & kPurgeableFault) return Sys::fail(d::ENOTSUP_);
+    struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+    struct stat st{};
+    if (int e = open_purgeable_target(fd, path_addr, options, true, &pin.fd, &st)) return Sys::fail(e);
+    if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+      char proc[64];
+      path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+      if (dataless::has_marker(proc)) return Sys::fail(d::ENOTSUP_);
+    }
+    return Sys::ok();
+  }
+  if ((in_flags & kPurgeableFault) && !dataless::caller_is_manipulator()) return Sys::fail(d::EPERM_);
+
+  struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+  struct stat st{};
+  if (int e = open_purgeable_target(fd, path_addr, options, true, &pin.fd, &st)) return Sys::fail(e);
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  char proc[64], guest[path::kMax];
+  path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+  if (fd_guest_path(pin.fd, guest) || strcmp(mount_of(guest).on, "/private/var"))
+    return Sys::fail(d::ENOTSUP_);
+  struct stat owner = st;
+  d::apply_guest_mode(owner, proc, -1, true);
+  if (proc::cred().euid && proc::cred().euid != owner.st_uid) return Sys::fail(d::EPERM_);
+
+  if (in_flags == 0) {
+    AttrHold hold(st);
+    struct stat now{};
+    if (fstat(pin.fd, &now)) return Sys::fail(d::err(errno));
+    PurgeableRecord old_pr{};
+    if (read_purgeable(nullptr, pin.fd, true, now, &old_pr) &&
+        (old_pr.flags & kPurgeableFault) && !dataless::caller_is_manipulator())
+      return Sys::fail(d::EPERM_);
+    if (removexattr(proc, kPurgeableKey) && errno != ENODATA) return Sys::fail(d::err(errno));
+    if (req == 0xc0084a44u) {
+      uint64_t zero = 0;
+      if (!copy_out(data, &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
+    }
+    return Sys::ok();
+  }
+
+  if (!(in_flags & kPurgeableMark)) return Sys::fail(d::EINVAL_);
+  if (dataless::has_marker(proc)) return Sys::fail(d::ENOTSUP_);
+
+  const bool is_fault = (in_flags & kPurgeableFault) != 0;
+  const bool check_gen = (in_flags & kPurgeableCheckGen) != 0;
+  const bool is_update = (in_flags & kPurgeableUpdate) != 0;
+  const uint32_t want_gen = static_cast<uint32_t>(in_flags >> 32);
+  const bool track_gen = is_fault || check_gen;
+
+  uint32_t init_gen = 0;
+  struct stat settled_st{};
+  if (track_gen) {
+    if (check_gen) {
+      if (S_ISREG(st.st_mode) && !clean_pages(pin.fd)) return Sys::fail(d::EBUSY_);
+    } else {
+      if (int e = write_generation(pin.fd, &init_gen, settled_st)) return Sys::fail(e);
+    }
+  }
+
+  AttrHold hold(st);
+  struct stat now{};
+  if (fstat(pin.fd, &now)) return Sys::fail(d::err(errno));
+  if (dataless::has_marker(proc)) return Sys::fail(d::ENOTSUP_);
+
+  uint32_t rec_gen = 0;
+  if (track_gen) {
+    WriteGenRecord wg{};
+    if (int e = read_write_generation(proc, &wg)) return Sys::fail(e);
+    if (check_gen) {
+      if (!wg.count || wg.count != want_gen || !same_contents(wg, now)) return Sys::fail(d::EBUSY_);
+      rec_gen = wg.count;
+    } else if (S_ISREG(now.st_mode)) {
+      if (!same_state(settled_st, now) || !wg.count || wg.count != init_gen || !same_contents(wg, now))
+        return Sys::fail(d::EBUSY_);
+      rec_gen = wg.count;
+    } else {
+      rec_gen = (wg.count && same_contents(wg, now)) ? wg.count : 0;
+    }
+  }
+
+  PurgeableRecord old_pr{};
+  const bool had_valid = read_purgeable(nullptr, pin.fd, true, now, &old_pr);
+  if (had_valid && (old_pr.flags & kPurgeableFault) && !dataless::caller_is_manipulator())
+    return Sys::fail(d::EPERM_);
+  // An urgency-only update (_fpfs_update_purgency, 0x400000) must not resurrect a
+  // file whose purgeable state was concurrently cleared (e.g. Keep Downloaded ON).
+  if (is_update && (!had_valid || !(old_pr.flags & kPurgeableFault)))
+    return Sys::fail(d::ENOTSUP_);
+
+  uint8_t residency = static_cast<uint8_t>((in_flags >> 28) & 0xfu);
+  timespec ts{};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  uint64_t pristine_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ull + static_cast<uint64_t>(ts.tv_nsec);
+  if (is_update) {
+    if (!residency) residency = old_pr.residency;
+    if (old_pr.pristine_ns) pristine_ns = old_pr.pristine_ns;
+    if (!syncroot) syncroot = old_pr.syncroot;
+  }
+
+  PurgeableRecord rec{};
+  rec.flags = in_flags & kPurgeableStoredMask;
+  rec.syncroot = (req == 0xc0184a4fu) ? syncroot : 0;
+  rec.pristine_ns = pristine_ns;
+  rec.gen_count = rec_gen;
+  rec.residency = residency;
+  if (setxattr(proc, kPurgeableKey, &rec, sizeof rec, 0)) return Sys::fail(d::err(errno));
+  if (req == 0xc0084a44u && !copy_out(data, &rec.flags, sizeof rec.flags)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
+static Sys get_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options) {
+  PurgeableRecord pr{};
+  bool valid = false;
+  if (!d::g_ios_fpfs) {
+    if (fd >= 0) {
+      struct stat st{};
+      if (fstat(fd, &st)) return Sys::fail(d::err(errno));
+    } else if (int e = control_path(path_addr, options, nullptr)) {
+      return Sys::fail(e);
+    }
+  } else {
+    struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+    struct stat st{};
+    if (int e = open_purgeable_target(fd, path_addr, options, false, &pin.fd, &st)) return Sys::fail(e);
+    char guest[path::kMax];
+    if ((S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
+        !fd_guest_path(pin.fd, guest) && !strcmp(mount_of(guest).on, "/private/var")) {
+      if (S_ISREG(st.st_mode)) {
+        char proc[64];
+        path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+        PurgeableRecord peek{};
+        if (getxattr(proc, kPurgeableKey, &peek, sizeof peek) == sizeof peek && (peek.flags & kPurgeableFault)) {
+          if (!clean_pages(pin.fd)) return Sys::fail(d::EIO_);
+          if (fstat(pin.fd, &st)) return Sys::fail(d::err(errno));
+        }
+      }
+      valid = read_purgeable(nullptr, pin.fd, true, st, &pr);
+    }
+  }
+  if (req == 0x40084a47u) {
+    uint64_t out_flags = valid ? pr.flags : 0;
+    return copy_out(data, &out_flags, sizeof out_flags) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  }
+  if (req == 0x40304a6du) {
+    uint64_t out_ext[6]{};
+    if (valid) {
+      out_ext[0] = pr.flags;
+      out_ext[2] = pr.pristine_ns;
+      out_ext[3] = pr.gen_count;
+      out_ext[4] = pr.syncroot;
+    }
+    return copy_out(data, out_ext, sizeof out_ext) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  }
+  uint64_t out_info[2]{};
+  if (valid && (pr.flags & kPurgeableFault)) {
+    out_info[0] = (1ull << 48) | (static_cast<uint64_t>(pr.residency & 0xfu) << 50);
+    out_info[1] = pr.pristine_ns;
+  }
+  return copy_out(data, out_info, sizeof out_info) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
@@ -5175,6 +5438,7 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
       if (is_reg && !dataless::has_marker(proc))
         if (int e = drop_fill(proc)) return Sys::fail(d::err(e));
       if (!setxattr(proc, dataless::key, bytes, in.length, XATTR_CREATE)) {
+        removexattr(proc, kPurgeableKey);
         dataless::note_marker_created(fd, is_dir);
         return Sys::ok();
       }
@@ -5237,6 +5501,16 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
   // _fpfs_purge_single_file: "Remove Download".
   if (req == 0xc0204a5fu) {
     *out = fd < 0 ? Sys::fail(d::ENOTSUP_) : purge_file(fd, data);
+    return true;
+  }
+  // APFS purgeable state (FileProvider _fpfs_set_evictable, _fpfs_update_purgency,
+  // _fpfs_unset_evictable, _fpfs_eviction_properties, _fpfs_get_purgeable_info).
+  if (req == 0xc0184a4fu || req == 0xc0084a44u || req == 0xc0304a6fu) {
+    *out = set_purgeable_fsctl(fd, path_addr, req, data, options);
+    return true;
+  }
+  if (req == 0x40084a47u || req == 0x40304a6du || req == 0x40104a7bu) {
+    *out = get_purgeable_fsctl(fd, path_addr, req, data, options);
     return true;
   }
   if (req == 0x40024a6cu /*APFSIOC_GET_VOLUME_ROLE*/) {
