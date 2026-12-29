@@ -17,6 +17,7 @@
 
 #include "commpage.h"
 #include "darwin.h"
+#include "dataless.h"
 #include "device_id.h"
 #include "fileport.h"
 #include "fsevents.h"
@@ -59,6 +60,10 @@ bool zero_guest(uint64_t dst, size_t n) {
 }
 
 std::atomic<uint64_t> g_next_coalition{100};
+std::atomic<int32_t> g_iopol[3][32]{};
+thread_local int32_t t_iopol[32]{};
+// 0 = unknown, 1 = no, 2 = yes. Lock-free and fork-safe; reset at exec.
+std::atomic<int> g_dataless_manipulator{0};
 
 // Personas (usermanagerd registers them; others look them up). Kept in the shared arena so
 // every process sees the same set; no process is ever in a persona (PIDINFO/GET: ESRCH).
@@ -259,6 +264,7 @@ Sys fileport_makefd(uint32_t name) {
   }
   if (!duplicated) net_fd_received(fd);
   fsevents::fd_received(fd);
+  dataless::fd_invalidate(fd);
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 
@@ -718,8 +724,6 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // (cmd, struct _iopol_param_t* {iop_scope, iop_iotype, iop_policy}):
       // IOPOL_CMD_GET 1, IOPOL_CMD_SET 2.
       // Scope: IOPOL_SCOPE_PROCESS 0, IOPOL_SCOPE_THREAD 1, IOPOL_SCOPE_DARWIN_BG 2.
-      static std::atomic<int32_t> g_iopol[3][32]{};
-      thread_local int32_t t_iopol[32]{};
       if (!a[1]) { *out = Sys::fail(d::EFAULT_); return true; }
       int32_t p[3];
       if (!copy_in(p, a[1], sizeof p)) { *out = Sys::fail(d::EFAULT_); return true; }
@@ -1022,6 +1026,40 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
     default:
       return false;
   }
+}
+
+int iopol_materialize_dataless() {
+  // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES == 3; thread scope overrides process scope.
+  int32_t t = t_iopol[3];
+  if (t != 0) return t;
+  return g_iopol[0][3].load(std::memory_order_relaxed);
+}
+
+void reset_dataless_manipulator() {
+  g_dataless_manipulator.store(0, std::memory_order_release);
+}
+
+bool is_dataless_manipulator() {
+  if (!g_exe_path[0]) return false;
+  int st = g_dataless_manipulator.load(std::memory_order_acquire);
+  if (st != 0) return st == 2;
+  static thread_local bool checking = false;
+  if (checking) return false;
+  checking = true;
+  char value[16]{};
+  // XNU vfs_context_is_dataless_manipulator accepts either entitlement.
+  const bool res =
+      trap::entitlement(g_exe_path, "com.apple.private.vfs.dataless-manipulation", value, sizeof value) ||
+      trap::entitlement(g_exe_path, "com.apple.private.vfs.dataless-resolver", value, sizeof value);
+  checking = false;
+  g_dataless_manipulator.store(res ? 2 : 1, std::memory_order_release);
+  return res;
+}
+
+int dataless_dir_enum_error() {
+  if (is_dataless_manipulator()) return 0;
+  if (iopol_materialize_dataless() == 1) return d::EDEADLK_;
+  return d::EAGAIN_;
 }
 
 }  // namespace idroid::trap

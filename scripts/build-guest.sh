@@ -41,6 +41,10 @@ done
 # location's reader: the same program, entitled to the host's fix (tests/guest/location.c).
 cp build/guest/location build/guest/location-reader
 codesign -f -s - --entitlements tests/guest/location-reader.entitlements build/guest/location-reader
+cp build/guest/fpdir build/guest/fpdir-prov
+codesign -f -s - --entitlements tests/guest/fpdir-provider.entitlements build/guest/fpdir-prov
+cp build/guest/fpdir build/guest/fpdir-res
+codesign -f -s - --entitlements tests/guest/fpdir-resolver.entitlements build/guest/fpdir-res
 # The ABI tests (tests/abi), each built twice from the one source: for iOS, as abi-NAME beside
 # the others, to run under ikernel; and for this Mac itself (build/abi/xnu), whose XNU says
 # what they have to record (scripts/test-abi.sh).

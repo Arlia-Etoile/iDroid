@@ -88,7 +88,8 @@ namespace mig { enum class Kobj { kFileport }; }
 namespace ipc { mig::Kobj kobject_of(uint32_t, uint64_t* key) { *key = 1; return mig::Kobj::kFileport; } }
 namespace fileport { int copy(uint64_t, bool*, int) { return open("/dev/null", O_RDONLY | O_CLOEXEC); } }
 namespace fsevents { void fd_received(int) {} }
-namespace darwin { int err(int error) { return error; } }
+namespace dataless { void fd_invalidate(int) {} }
+namespace darwin { bool g_ios_fpfs = false; int err(int error) { return error; } }
 namespace wifi { bool is_internal_fd(int) { return false; } }
 namespace path {
 constexpr size_t kMax = 4096;
@@ -112,6 +113,7 @@ bool is_internal_exec_fd(int fd) {
          is_open_receiver(fd) || net_is_internal_fd(fd);
 }
 void net_fd_closed(int) {}
+void provided_file_closing(int) {}
 void net_fd_received(int) {}
 void necp_duplicated(int, int) {}
 void note_exec_pipe(int) {}

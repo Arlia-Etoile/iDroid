@@ -36,9 +36,10 @@ inline constexpr uint32_t kWantCompact = 0x20007365u;
 inline constexpr uint32_t kWantExtended = 0x20007366u;
 inline constexpr uint32_t kGetCurrentId = 0x40087367u;
 
-// The event types made here (FSE_*): changes of a directory's entries. Not made: changes of a
-// file's contents, attributes, owner, mode and document ID, clone pairs, and exchanges.
-inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kCreateDir = 7;
+// The event types made here (FSE_*): changes of a directory's entries, and of the contents of a
+// file in a file provider's folder (trap.h provided_file_closing). Not made: changes of other
+// contents, attributes, owner, mode and document ID, clone pairs, and exchanges.
+inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kContentModified = 4, kCreateDir = 7;
 inline constexpr int kTypes = 16;               // FSE_MAX_EVENTS
 inline constexpr int32_t kEventsDropped = 999;  // FSE_EVENTS_DROPPED
 

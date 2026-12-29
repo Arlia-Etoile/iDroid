@@ -43,6 +43,7 @@
 #include "bluetooth_audio.h"
 #include "commpage.h"
 #include "darwin.h"
+#include "dataless.h"
 #include "fsevents.h"
 #include "gen/trap_names.inc"
 #include "identity.h"
@@ -2636,6 +2637,7 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
       for (size_t i = 0; i < fit; ++i) {
         net_fd_received(fds[i]);
         fsevents::fd_received(fds[i]);
+        dataless::fd_invalidate(fds[i]);
         if (received_fds) received_fds->push_back(fds[i]);
       }
       at = std::min(room, darwin_cmsg_align(clen) + at);

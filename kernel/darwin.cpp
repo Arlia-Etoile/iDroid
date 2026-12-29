@@ -252,6 +252,10 @@ static int save_name(const char* proc, SaveFlags& record) {
   return 0;
 }
 
+bool absent_guest_flags(const char* host_path) {
+  return lgetxattr(host_path, kFlagsAttr, nullptr, 0) < 0 && errno == ENODATA;
+}
+
 int stage_guest_flags(const char* proc, uint32_t flags, uint32_t id, uint32_t next) {
   SaveFlags record{};
   record.before = {flags, id};
@@ -265,7 +269,7 @@ static int write_flags(const char* host_path, int fd, bool follow, FileFlags val
   int r = fd >= 0 ? fsetxattr(fd, kFlagsAttr, &value, size, 0)
                   : follow ? setxattr(host_path, kFlagsAttr, &value, size, 0)
                            : lsetxattr(host_path, kFlagsAttr, &value, size, 0);
-  if (r != 0 && (g_macos_ssv || (errno != ENOTSUP && errno != EOPNOTSUPP))) return err(errno);
+  if (r != 0 && (g_macos_ssv || value.id || (errno != ENOTSUP && errno != EOPNOTSUPP))) return err(errno);
   return 0;
 }
 
@@ -274,7 +278,7 @@ int compare_guest_flags(const char* file, uint32_t uid, uint32_t owner, uint32_t
   if (int e = read_guest_flags(file, -1, true, actual, nullptr)) return e;
   if (uid && (uid != owner || ((desired ^ *actual) & 0xffff0000u))) return EPERM_;
   if (*actual != expected) return 0;
-  if (*actual == desired && !(g_macos_ssv && (desired & UF_TRACKED_))) return 0;
+  if (*actual == desired && !(tracks_documents() && (desired & UF_TRACKED_))) return 0;
   return set_guest_flags(file, -1, desired);
 }
 
@@ -285,7 +289,7 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
   if (r != 0) return err(errno);
   if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return 0;
   uint32_t document = 0;
-  if (g_macos_ssv && (flags & UF_TRACKED_)) {
+  if (tracks_documents() && (flags & UF_TRACKED_)) {
     uint32_t before;
     if (int e = read_guest_flags(host_path, fd, follow, &before, &document)) return e;
     if (!document) {
@@ -293,9 +297,9 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     } else if (flags == before) return 0;
   }
   if (flags == 0 && !g_macos_ssv) {
-    if (fd >= 0) fremovexattr(fd, kFlagsAttr);
-    else if (follow) removexattr(host_path, kFlagsAttr);
-    else lremovexattr(host_path, kFlagsAttr);
+    int removed = fd >= 0 ? fremovexattr(fd, kFlagsAttr)
+                          : follow ? removexattr(host_path, kFlagsAttr) : lremovexattr(host_path, kFlagsAttr);
+    if (removed && g_ios_fpfs && errno != ENODATA && errno != ENOTSUP) return err(errno);
     return 0;
   }
   return write_flags(host_path, fd, follow, {flags, document});
@@ -454,6 +458,7 @@ void lower_guest_crtime(const char* host_path, int fd, const struct ::timespec& 
 }
 
 bool g_macos_ssv = false;
+bool g_ios_fpfs = false;
 
 bool is_macos_sealed_guest_path(const char* guest_path) {
   if (!g_macos_ssv || !guest_path) return false;
@@ -574,10 +579,10 @@ int read_guest_flags(const char* host_path, int fd, bool follow, uint32_t* flags
   };
   SaveFlags record;
   ssize_t n = read(kFlagsAttr, &record, sizeof record);
-  if (n < 0 && errno == EACCES && finish && fd >= 0) {
-    // The parent can permit unlink or rename even when umask left the
-    // file write-only. Linux can list the keys without reading values.
-    // Never treat a failed listing or an unreadable save as untracked.
+  if (n < 0 && errno == EACCES && fd >= 0 && (finish || document)) {
+    // A write-only file can still be listed, renamed or unlinked. Linux
+    // can list keys without reading values. Only a confirmed missing key
+    // permits a zero document ID, including during bulk enumeration.
     char names[4096];
     ssize_t bytes = listxattr(proc, names, sizeof names);
     if (bytes < 0) return err(errno);

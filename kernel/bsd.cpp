@@ -63,6 +63,7 @@
 #include "torch.h"
 #include "wifi.h"
 #include "darwin.h"
+#include "dataless.h"
 #include "readahead.h"
 #include "download.h"
 #include "loader.h"
@@ -697,7 +698,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
   // resolve_impl maps these fixed system devices directly to the host.
   // They carry no guest mode and need only the returned slot, even for
   // a SETEXEC redirection with one descriptor left. Never match /dev/fd.
-  if (!cr.euid || !needs_write(flags) || (flags & O_PATH) ||
+  if ((!cr.euid && !d::g_ios_fpfs) || !needs_write(flags) || (flags & O_PATH) ||
       !strcmp(name, "/dev/null") || !strcmp(name, "/dev/zero") ||
       !strcmp(name, "/dev/random") || !strcmp(name, "/dev/urandom") ||
       !strcmp(name, "/dev/tty") || !strcmp(name, "/dev/full") ||
@@ -715,7 +716,15 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
       may_block_fifo = stat(name, &st) == 0 && S_ISFIFO(st.st_mode);
     }
     threads::BlockingGuard bg(may_block_fifo);
-    return open_telling(name, flags, mode, created);
+    int fd = open_telling(name, flags, mode, created);
+    if (!created && fd >= 0 && needs_write(flags) && dataless::pending_uncached(fd)) {
+      if (dataless::caller_is_manipulator())
+        logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)", g_exe_path, proc::self_pid(), flags);
+      close(fd);
+      errno = EBUSY;
+      return -1;
+    }
+    return fd;
   }
   int pinned;
   int reopen = flags & ~(O_CREAT | O_EXCL | O_NOFOLLOW);
@@ -748,6 +757,11 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
         path::format_proc_self_fd(link, sizeof link, path);
         shm::Hold mode_guard(*g_open_mode_lock);
         int error = write_denied(link, -1, cr.euid, cr.egid, cr);
+        if (!error && !st.st_size && dataless::pending_uncached(path)) {
+          if (dataless::caller_is_manipulator())
+            logf("ikernel: dataless regular-file open refused EBUSY for entitled %s (pid %d, flags %#x)", g_exe_path, proc::self_pid(), flags);
+          error = EBUSY;
+        }
         int fd = -1;
         if (!error) {
           // Return the lowest free slot, including a closed stdout.
@@ -914,6 +928,12 @@ int truncate_locked(int fd, int flags) {
   struct stat st;
   if (fstat(fd, &st)) return -1;
   if (!S_ISREG(st.st_mode)) return 0;
+  if (dataless::pending_uncached(fd)) {
+    if (dataless::caller_is_manipulator())
+      logf("ikernel: dataless regular-file truncate_locked refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+    errno = EBUSY;
+    return -1;
+  }
   if ((flags & O_ACCMODE) != O_RDONLY) return ftruncate(fd, 0);
   // Resolve the transferred inode, even if the original name has moved.
   // Keep the caller's description read-only.
@@ -1201,6 +1221,12 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   if (!opening) return Sys::fail(d::EBUSY_);
   int fd = lock ? locked_open(th, open_name, lflags, create_mode, lock, creating, pinned)
                 : checked_write_open(open_name, lflags, create_mode, creating);
+  if (lock && fd >= 0 && !creating && needs_write(lflags) && dataless::pending_uncached(fd)) {
+    if (dataless::caller_is_manipulator())
+      logf("ikernel: dataless regular-file locked_open refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+    close(fd);
+    return Sys::fail(d::EBUSY_);
+  }
   if (fd >= 0 && download::writer(g_exe_path, host_path, lflags)) {
     if (int error = download::lock_writer(fd, host_path)) {
       close(fd);
@@ -1209,6 +1235,8 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   }
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  if (fd >= 0) dataless::fd_invalidate(fd);
+  if (fd >= 0 && d::g_ios_fpfs && needs_write(lflags)) provided_file_opened(fd);
   if (fd >= 0 && creating) event_created(host_path);
   // A new pair: its number may be one a closed pair had, whose grant is not this one's.
   if (unsigned ptn = 0; fd >= 0 && !strcmp(host_path, "/dev/ptmx") && ioctl(fd, 0x80045430u, &ptn) == 0)
@@ -1304,6 +1332,13 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
   d::sealed_volume_times(host_path, st);
   d::stat_from_linux(st, &dst);
   dst.flags = d::get_guest_flags(host_path, -1, follow);
+  if (dataless::active()) {
+    if (S_ISREG(st.st_mode) && !dst.size) {
+      if (int e = dataless::describe(host_path, -1, follow, dst.size, dst.flags)) return Sys::fail(d::err(e));
+    } else if (S_ISDIR(st.st_mode) && !d::is_read_only_host_path(host_path)) {
+      if (int e = dataless::describe_dir(host_path, -1, follow, dst.flags)) return Sys::fail(d::err(e));
+    }
+  }
   if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
                          d::get_guest_crtime(host_path, -1, follow, &sec, &nsec))
     dst.birthtime = {sec, nsec};
@@ -1437,6 +1472,7 @@ Sys do_mmap(const uint64_t* a) {
   int64_t off = static_cast<int64_t>(a[5]);
   if (len == 0) return Sys::fail(d::EINVAL_);
   bool anon = flags & d::MAP_ANON_;
+  if (!anon && dataless::pending(fd)) return Sys::fail(d::EAGAIN_);
   if (flags & d::MAP_FIXED_) {
     if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
@@ -1549,6 +1585,8 @@ Sys duplicated(int from, int to, bool clofork = false) {
     kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
     fsevents::fd_duplicated(from, to);
+    dataless::fd_duplicated(from, to);
+    if (d::g_ios_fpfs) provided_file_duplicated(from, to);
     dev_synth_duplicated(from, to);
   }
   return host(to);
@@ -1721,6 +1759,7 @@ FdWatch* fd_watches[std::size(fd_slots)];
 FdWatch*& fd_watch_list(int fd) { return fd_watches[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
 
 void fd_replaced(int fd) {  // the caller holds fd_slot(fd)
+  dataless::fd_invalidate(fd);
   for (FdWatch* w = fd_watch_list(fd); w; w = w->next)
     if (w->fd == fd) w->replaced = true;
 }
@@ -1896,6 +1935,13 @@ Sys do_fcntl(const uint64_t* a) {
       struct stat st;
       if (fstat(fd, &st) != 0 || !fd_of_a_file(fd, st)) return Sys::fail(d::EBADF_);
       return Sys::ok();
+    }
+    case 52: {  // F_PATHPKG_CHECK: which part of a path is a package, by the extensions registered
+      if (!d::g_ios_fpfs) return Sys::fail(d::EINVAL_);
+      char name[path::kMax];
+      if (int e = copy_in_str(arg, name, sizeof name)) return Sys::fail(e);
+      if (name[0] != '/') return Sys::fail(d::EINVAL_);
+      return Sys::ok(static_cast<uint64_t>(-1));  // none is registered with this kernel
     }
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
@@ -2338,6 +2384,9 @@ Sys do_getdirentries64(const uint64_t* a) {
   char dev_dir[path::kMax];
   const bool have_guest_path = fd_guest_path(fd, dev_dir);
   if (sandbox::profile_vault_denied(nullptr, fd)) return Sys::fail(d::EPERM_);
+  if (dataless::pending_dir(fd)) {
+    if (int de = dataless::dir_enum_error()) return Sys::fail(de);
+  }
   const bool is_dev = have_guest_path && !strcmp(dev_dir, "/dev");
   uint8_t stage[16384];
   const size_t cap = std::min<size_t>(a[2], sizeof stage);
@@ -3110,7 +3159,17 @@ int spawn_open(const char* name, int flags, unsigned mode) {
 
 Sys checked_truncate(const char* name, int64_t length) {
   const auto& cr = proc::cred();
-  if (!cr.euid) return host(truncate(name, length));
+  if (!cr.euid && !d::g_ios_fpfs) {
+    if (dataless::active()) {
+      struct stat st{};
+      if (!stat(name, &st) && S_ISREG(st.st_mode) && !st.st_size && dataless::has_marker(name)) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file truncate refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
+      }
+    }
+    return host(truncate(name, length));
+  }
   Hold hold(g_open_lock);
   struct Request {
     const char* path;
@@ -3132,6 +3191,11 @@ Sys checked_truncate(const char* name, int64_t length) {
     path::format_proc_self_fd(link, sizeof link, path);
     shm::Hold mode_guard(*g_open_mode_lock);
     int error = write_denied(link, -1, r.uid, r.gid, *r.cred);
+    if (!error && dataless::pending_uncached(path)) {
+      if (dataless::caller_is_manipulator())
+        logf("ikernel: dataless regular-file truncate refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+      error = EBUSY;
+    }
     if (!error && truncate(link, r.length)) error = errno;
     close(path);
     return error;
@@ -3253,6 +3317,7 @@ void reset_fd_slots_after_fork() {
 
 int close_guest_slot(int fd) {
   if (gpu::is_host_pidfd(fd)) { errno = EBADF; return -1; }
+  if (d::g_ios_fpfs) provided_file_closing(fd);
   Hold guard(fd_slot(fd));
   fd_replaced(fd);
   const uint64_t gen = exec_fd_gen(fd);
@@ -3263,6 +3328,7 @@ int close_guest_slot(int fd) {
 
 int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
+  if (d::g_ios_fpfs && from != to && fcntl(from, F_GETFD) >= 0) provided_file_closing(to);
   Hold guard(fd_slot(to));
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
@@ -3651,6 +3717,7 @@ Sys do_ulock_wake(uint32_t op, uint64_t addr) {
 
 [[noreturn]] void do_exit(int status) {
   ILOG(kTrap, "exit(%d)", status);
+  if (d::g_ios_fpfs) provided_files_ending();
   proc::on_exit(status << 8);
   _exit(status);
 }
@@ -3856,6 +3923,7 @@ static Sys send_file(Ctx& c, const uint64_t* a, off_t& sent) {
   const off_t offset = static_cast<off_t>(a[2]);
   struct stat st{};
   if (fstat(in.fd, &st)) return Sys::fail(d::err(errno));
+  if (!st.st_size && dataless::pending(in.fd)) return Sys::fail(d::EAGAIN_);
   // Sockets and pipes are no files at all; then the access mode, then the kind of file.
   if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(in.fd)))
     return Sys::fail(d::ENOTSUP_);
@@ -4092,6 +4160,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       };
       ssize_t r = do_read();
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = do_read();
+      if (dataless::missing_read(static_cast<int>(a[0]), r, a[2]))
+        return Sys::fail(d::EAGAIN_);
       return transfer(a[0], false, host(r));
     }
     case B_write: case B_write_nocancel: case B_guarded_write_np: {
@@ -4123,6 +4193,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (dgram) {
         iovec iov{buf, len};
         return net_dgram_write(fd, &iov, 1);
+      }
+      if (len && dataless::pending(fd)) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file write refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
       }
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));
       long r = nosigpipe_write(
@@ -4158,10 +4233,17 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+      if (dataless::missing_read(static_cast<int>(a[0]), r, a[2]))
+        return Sys::fail(d::EAGAIN_);
       return transfer(a[0], false, host(r));
     }
     case B_pwrite: case B_pwrite_nocancel:
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
+      if (a[2] && dataless::pending(static_cast<int>(a[0]))) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file pwrite refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
+      }
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
     case B_preadv: case B_preadv_nocancel: {
       int cnt = static_cast<int>(a[2]);
@@ -4177,6 +4259,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
         if (hit) r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
       }
+      if (dataless::missing_read(static_cast<int>(a[0]), r, iovs, cnt))
+        return Sys::fail(d::EAGAIN_);
       return transfer(a[0], false, host(r));
     }
     case B_pwritev: case B_pwritev_nocancel: {
@@ -4184,11 +4268,21 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      if (dataless::active() && dataless::has_bytes(iovs, cnt) && dataless::pending(static_cast<int>(a[0]))) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file pwritev refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
+      }
       return transfer(a[0], true, host(pwritev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]))));
     }
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
     case B_guarded_pwrite_np:
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
+      if (a[3] && dataless::pending(static_cast<int>(a[0]))) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file guarded_pwrite refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
+      }
       return transfer(a[0], true, host(pwrite(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
     case B_readv: case B_readv_nocancel: {
       const int fd = static_cast<int>(a[0]);
@@ -4213,6 +4307,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           hit |= memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len);
         if (hit) r = do_readv();
       }
+      if (dataless::missing_read(static_cast<int>(a[0]), r, iovs, cnt))
+        return Sys::fail(d::EAGAIN_);
       return transfer(a[0], false, host(r));
     }
     case B_writev: case B_writev_nocancel: case B_guarded_writev_np: {
@@ -4255,6 +4351,11 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (dgram) return net_dgram_write(fd, iovs, count);
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));
+      if (dataless::active() && dataless::has_bytes(iovs, count) && dataless::pending(fd)) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file writev refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
+        return Sys::fail(d::EBUSY_);
+      }
       auto short_write = [&](size_t written) {
         for (int i = 0; i < count; ++i) {
           if (iovs[i].iov_len > written) return true;
@@ -4362,6 +4463,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return Sys::ok(static_cast<uint64_t>(result));
         }
       }
+      if ((whence == SEEK_END || whence == SEEK_DATA || whence == SEEK_HOLE) &&
+          dataless::pending(fd)) {
+        // The end is the document's, not that of the empty file in its place, as in stat.
+        int64_t size, end;
+        if (whence != SEEK_END) return Sys::fail(d::EAGAIN_);
+        if (int e = dataless::inspect(nullptr, fd, true, size)) return Sys::fail(d::err(e));
+        if (__builtin_add_overflow(size, off, &end)) return Sys::fail(d::EOVERFLOW_);
+        return host(lseek(fd, end, SEEK_SET));
+      }
       return host(lseek(fd, off, whence));
     }
     // Guarded descriptors (path, guard*, guardflags, flags, mode): the guard only makes
@@ -4460,6 +4570,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (hp) d::sealed_volume_times(hp, st);
       d::stat_from_linux(st, &dst);
       dst.flags = d::get_guest_flags(hp, fd);
+      if (dataless::active()) {
+        if (S_ISREG(st.st_mode) && !dst.size) {
+          if (int e = dataless::describe(hp, fd, true, dst.size, dst.flags)) return Sys::fail(d::err(e));
+        } else if (S_ISDIR(st.st_mode) && !d::is_read_only_fd(fd)) {
+          if (int e = dataless::describe_dir(hp, fd, true, dst.flags)) return Sys::fail(d::err(e));
+        }
+      }
       // Only regular files and directories keep a creation time (darwin.h set_guest_crtime):
       // nothing is looked up for a pipe's, a socket's or a terminal's.
       if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
@@ -4749,6 +4866,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         case 0x4004667fu: {  // FIONREAD
           int avail = 0;
+          if (dataless::pending(static_cast<int>(a[0]))) return Sys::fail(d::EAGAIN_);
           if (ioctl(static_cast<int>(a[0]), 0x541B, &avail) != 0) return Sys::fail(d::err(errno));
           return copy_out(a[2], &avail, sizeof avail) ? Sys::ok() : Sys::fail(d::EFAULT_);
         }
@@ -5872,11 +5990,40 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
       }
       if (fd < 0) return Sys::fail(err);
-      if ((destructive & O_TRUNC) && ftruncate(fd, 0) != 0) {
-        const int e2 = errno;
+      if (needs_write(lflags) && dataless::pending_uncached(fd)) {
+        if (dataless::caller_is_manipulator())
+          logf("ikernel: dataless regular-file openbyid_np refused EBUSY for entitled %s (pid %d)", g_exe_path, proc::self_pid());
         close(fd);
-        return Sys::fail(d::err(e2));
+        return Sys::fail(d::EBUSY_);
       }
+      if (destructive & O_TRUNC) {
+        struct stat st{};
+        if (!fstat(fd, &st) && S_ISDIR(st.st_mode)) {
+          close(fd);
+          return Sys::fail(d::EISDIR_);
+        }
+        int tr;
+        if ((lflags & O_ACCMODE) != O_RDONLY) {
+          tr = ftruncate(fd, 0);
+        } else {
+          const auto& cr = proc::cred();
+          shm::Hold mode_guard(*g_open_mode_lock);
+          if (int e = write_denied(nullptr, fd, cr.euid, cr.egid, cr)) {
+            close(fd);
+            return Sys::fail(d::err(e));
+          }
+          char proc[64];
+          path::format_proc_self_fd(proc, sizeof proc, fd);
+          tr = truncate(proc, 0);
+        }
+        if (tr != 0) {
+          const int e2 = errno;
+          close(fd);
+          return Sys::fail(d::err(e2));
+        }
+      }
+      dataless::fd_invalidate(fd);
+      if (d::g_ios_fpfs && needs_write(lflags)) provided_file_opened(fd);
       if (destructive & O_APPEND) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_APPEND);
       if (lflags & O_CLOEXEC) record_exec_cloexec(fd);
       return Sys::ok(static_cast<uint64_t>(fd));
