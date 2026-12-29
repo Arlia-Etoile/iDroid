@@ -37,6 +37,7 @@
 #include <sys/ioctl.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -780,11 +781,12 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
     CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
     want = EBUSY;
   } else if (!strcmp(how, "pinned")) {
-    // Stage record first, then pin (Keep Downloaded ON -> 0xc0084a44(0)).
+    // Stage record first, then pin (Keep Downloaded ON -> 0xc0084a44(0)), which discards the
+    // staged purge record so the subsequent purge returns ENOTSUP while preserving contents.
     CHECK(fsetxattr(fd, "com.apple.decmpfs", rec, sizeof rec, 0, 0) == 0, "prov-dl-evict record");
     uint64_t zero = 0;
     CHECK(syscall(SYS_ffsctl, fd, APFS_MARK_PURGEABLE_CTL, &zero, 0) == 0, "prov-dl-evict pin");
-    want = EBUSY;
+    want = ENOTSUP;
   } else if (!strcmp(how, "pinned-late")) {
     // Pin first, then a queued eviction stages its record after pinning.
     uint64_t zero = 0;
@@ -821,6 +823,15 @@ static int prov_dl_evict_mode(const char* file, const char* how) {
   if (want) {
     CHECK(rc < 0 && errno == want, "prov-dl-evict %s: rc %d errno %d", how, rc, errno);
     CHECK(fstat(fd, &st) == 0 && !(st.st_flags & SF_DATALESS) && st.st_size == before.st_size, "prov-dl-evict kept");
+    if (!strcmp(how, "pinned") || !strcmp(how, "pinned-late") || !strcmp(how, "pinned-xattr")) {
+      uint8_t sample[64];
+      size_t want_n = before.st_size < (off_t)sizeof sample ? (size_t)before.st_size : sizeof sample;
+      if (want_n > 0) {
+        CHECK(pread(fd, sample, want_n, 0) == (ssize_t)want_n, "prov-dl-evict %s read", how);
+        for (size_t k = 0; k < want_n; ++k)
+          CHECK(sample[k] == 0x5a, "prov-dl-evict %s byte %zu corrupted", how, k);
+      }
+    }
     if (!strcmp(how, "pinned-xattr")) fremovexattr(fd, "com.apple.fileprovider.pinned#PX", 0);
     close(fd);
     return 0;
@@ -850,14 +861,17 @@ struct ReuseArgs {
   int dst_fd;
   int victim_fd;
   int delay_us;
-  volatile int go;
+  _Atomic int go;
+  int dup_res;
+  int dup_err;
 };
 
 static void* reuse_racer(void* arg) {
   struct ReuseArgs* a = (struct ReuseArgs*)arg;
-  while (!a->go) {}
+  while (!atomic_load_explicit(&a->go, memory_order_acquire)) {}
   if (a->delay_us > 0) usleep((useconds_t)a->delay_us);
-  (void)dup2(a->victim_fd, a->dst_fd);
+  a->dup_res = dup2(a->victim_fd, a->dst_fd);
+  a->dup_err = a->dup_res < 0 ? errno : 0;
   return NULL;
 }
 
@@ -882,13 +896,14 @@ static int prov_dl_reuse_mode(const char* ph, const char* src_path) {
     int dfd = open(ph, O_CREAT | O_RDWR | O_EXCL, 0644);
     CHECK(dfd >= 0 && set_decmpfs_hdr(dfd, (uint64_t)sst.st_size, (uint8_t)(0x30 + (i & 15))) == 0,
           "dl-reuse make ph %d", i);
-    struct ReuseArgs ra = { dfd, vf, (i % 8) * 25, 0 };
+    struct ReuseArgs ra = { dfd, vf, (i % 8) * 25, 0, -1, 0 };
+    atomic_init(&ra.go, 0);
     pthread_t th;
     CHECK(pthread_create(&th, NULL, reuse_racer, &ra) == 0, "dl-reuse pthread_create");
-    __sync_synchronize();
-    ra.go = 1;
+    atomic_store_explicit(&ra.go, 1, memory_order_release);
     (void)fcntl(sfd, F_MOVEDATAEXTENTS, dfd);
     CHECK(pthread_join(th, NULL) == 0, "dl-reuse pthread_join");
+    CHECK(ra.dup_res == dfd, "dl-reuse dup2 iter %d failed: rc %d errno %d", i, ra.dup_res, ra.dup_err);
     close(dfd);
 
     // Victim file MUST remain completely untouched (same size and every byte == 0x7e).
@@ -905,6 +920,187 @@ static int prov_dl_reuse_mode(const char* ph, const char* src_path) {
   close(vf);
   unlink(victim_path);
   unlink(ph);
+  return 0;
+}
+
+// Concurrent same-size pwrite versus utimes/setattrlist restoring an older mtime must never
+// leave a local edit evictable or invisible to generation queries.
+struct TimeRaceArgs {
+  int rw_fd;
+  int delay_us;
+  uint8_t mark[8];
+  _Atomic int go;
+  int write_ok;
+};
+
+static void* time_race_writer(void* arg) {
+  struct TimeRaceArgs* a = (struct TimeRaceArgs*)arg;
+  while (!atomic_load_explicit(&a->go, memory_order_acquire)) {}
+  if (a->delay_us > 0) usleep((useconds_t)a->delay_us);
+  a->write_ok = (pwrite(a->rw_fd, a->mark, sizeof a->mark, 0) == (ssize_t)sizeof a->mark);
+  return NULL;
+}
+
+static int prov_dl_time_race_mode(const char* file) {
+  for (int use_sal = 0; use_sal < 2; ++use_sal) {
+    for (int iter = 0; iter < 8; ++iter) {
+      int ro = open(file, O_RDONLY);
+      CHECK(ro >= 0, "time-race open ro");
+      uint64_t gen1 = prov_count(ro);
+      CHECK(gen1 != 0, "time-race gen1");
+      prov_mark_evictable(ro, gen1);
+      struct stat before;
+      CHECK(fstat(ro, &before) == 0, "time-race stat before");
+
+      int rw = open(file, O_RDWR);
+      CHECK(rw >= 0, "time-race open rw");
+      struct TimeRaceArgs ta;
+      memset(&ta, 0, sizeof ta);
+      ta.rw_fd = rw;
+      ta.delay_us = (iter % 4) * 15;
+      snprintf((char*)ta.mark, sizeof ta.mark, "ED%d%d%03d", use_sal, iter, iter * 7);
+      atomic_init(&ta.go, 0);
+
+      pthread_t th;
+      CHECK(pthread_create(&th, NULL, time_race_writer, &ta) == 0, "time-race pthread_create");
+      atomic_store_explicit(&ta.go, 1, memory_order_release);
+      if (use_sal) {
+        struct attrlist al;
+        memset(&al, 0, sizeof al);
+        al.bitmapcount = ATTR_BIT_MAP_COUNT;
+        al.commonattr = ATTR_CMN_MODTIME;
+        struct timespec mts = before.st_mtimespec;
+        CHECK(setattrlist(file, &al, &mts, sizeof mts, 0) == 0, "time-race setattrlist");
+      } else {
+        struct timeval tv[2] = {
+          { before.st_atimespec.tv_sec, (suseconds_t)(before.st_atimespec.tv_nsec / 1000) },
+          { before.st_mtimespec.tv_sec, (suseconds_t)(before.st_mtimespec.tv_nsec / 1000) }
+        };
+        CHECK(utimes(file, tv) == 0, "time-race utimes");
+      }
+      CHECK(pthread_join(th, NULL) == 0, "time-race pthread_join");
+      CHECK(ta.write_ok == 1, "time-race pwrite");
+      close(rw);
+
+      // Generation must have advanced, purgeability must be cleared, and eviction must fail EBUSY.
+      uint64_t gen2 = prov_count(ro);
+      CHECK(gen2 != 0 && gen2 != gen1, "time-race %s iter %d gen unchanged (%llu)",
+            use_sal ? "setattrlist" : "utimes", iter, (unsigned long long)gen1);
+      CHECK((get_ext_flags(ro, NULL, NULL) & EF_IS_PURGEABLE) == 0,
+            "time-race %s iter %d still purgeable", use_sal ? "setattrlist" : "utimes", iter);
+
+      CHECK(replace_record(NULL, ro, FAULT_MAGIC, (uint64_t)before.st_size, 0x71, 0) == 0,
+            "time-race stage record");
+      uint8_t arg[32] = { 0 };
+      errno = 0;
+      CHECK(syscall(SYS_ffsctl, ro, FPFS_PURGE_SINGLE, arg, 0) < 0 && errno == EBUSY,
+            "time-race %s iter %d purge should fail EBUSY (errno %d)",
+            use_sal ? "setattrlist" : "utimes", iter, errno);
+
+      struct stat after;
+      uint8_t head[8];
+      CHECK(fstat(ro, &after) == 0 && !(after.st_flags & SF_DATALESS) && after.st_size == before.st_size,
+            "time-race kept materialized");
+      CHECK(pread(ro, head, sizeof head, 0) == (ssize_t)sizeof head && memcmp(head, ta.mark, sizeof head) == 0,
+            "time-race local edit preserved");
+      close(ro);
+    }
+  }
+  return 0;
+}
+
+// Concurrent pinned#PX (both path setxattr and fd fsetxattr) versus purge_file must serialize
+// cleanly: eviction may never succeed after pin observed a materialized file.
+struct PinRaceArgs {
+  const char* path;
+  int use_fd;
+  int delay_us;
+  _Atomic int go;
+  int pin_rc;
+  int pin_err;
+  uint32_t flags_after_pin;
+};
+
+static void* pin_race_setter(void* arg) {
+  struct PinRaceArgs* a = (struct PinRaceArgs*)arg;
+  while (!atomic_load_explicit(&a->go, memory_order_acquire)) {}
+  if (a->delay_us > 0) usleep((useconds_t)a->delay_us);
+    if (a->use_fd) {
+      int pfd = open(a->path, O_EVTONLY);
+      if (pfd < 0) pfd = open(a->path, O_RDONLY);
+      if (pfd < 0) {
+        a->pin_rc = -1;
+        a->pin_err = errno;
+        return NULL;
+      }
+      a->pin_rc = fsetxattr(pfd, "com.apple.fileprovider.pinned#PX", "1", 1, 0, 0);
+      a->pin_err = a->pin_rc < 0 ? errno : 0;
+      struct stat st;
+      if (fstat(pfd, &st) == 0) a->flags_after_pin = st.st_flags;
+      close(pfd);
+    } else {
+    a->pin_rc = setxattr(a->path, "com.apple.fileprovider.pinned#PX", "1", 1, 0, 0);
+    a->pin_err = a->pin_rc < 0 ? errno : 0;
+    struct stat st;
+    if (stat(a->path, &st) == 0) a->flags_after_pin = st.st_flags;
+  }
+  return NULL;
+}
+
+static int prov_dl_pin_race_mode(const char* file, const char* src_full) {
+  for (int i = 0; i < 20; ++i) {
+    removexattr(file, "com.apple.fileprovider.pinned#PX", 0);
+    struct stat st;
+    CHECK(stat(file, &st) == 0, "pin-race stat");
+    if (st.st_flags & SF_DATALESS) {
+      CHECK(prov_dl_complete_mode(file, src_full) == 0, "pin-race re-materialize");
+      CHECK(stat(file, &st) == 0 && !(st.st_flags & SF_DATALESS), "pin-race materialized");
+    }
+    int fd = open(file, O_RDONLY);
+    CHECK(fd >= 0, "pin-race open");
+    uint64_t gen = prov_count(fd);
+    CHECK(gen != 0, "pin-race gen");
+    prov_mark_evictable(fd, gen);
+    CHECK(replace_record(NULL, fd, FAULT_MAGIC, (uint64_t)st.st_size, 0x71, 0) == 0, "pin-race record");
+
+    struct PinRaceArgs pa = { file, i & 1, (i % 5) * 15, 0, -1, 0, 0 };
+    atomic_init(&pa.go, 0);
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, pin_race_setter, &pa) == 0, "pin-race pthread_create");
+    atomic_store_explicit(&pa.go, 1, memory_order_release);
+    uint8_t parg[32] = { 0 };
+    errno = 0;
+    int prc = (int)syscall(SYS_ffsctl, fd, FPFS_PURGE_SINGLE, parg, 0);
+    int perr = prc < 0 ? errno : 0;
+    CHECK(pthread_join(th, NULL) == 0, "pin-race pthread_join");
+    CHECK(pa.pin_rc == 0, "pin-race setxattr iter %d failed errno %d", i, pa.pin_err);
+
+    char pv[8] = { 0 };
+    ssize_t pn = fgetxattr(fd, "com.apple.fileprovider.pinned#PX", pv, sizeof pv, 0, 0);
+    CHECK(pn == 1 && pv[0] == '1', "pin-race xattr present iter %d", i);
+    struct stat after;
+    CHECK(fstat(fd, &after) == 0, "pin-race fstat after");
+    if (prc == 0) {
+      // Eviction won: must already be dataless before setxattr returned.
+      CHECK((after.st_flags & SF_DATALESS) != 0, "pin-race evicted must be dataless");
+      CHECK((pa.flags_after_pin & SF_DATALESS) != 0,
+            "pin-race iter %d: eviction succeeded after pin saw materialized file!", i);
+    } else {
+      // Pin won: purge failed EBUSY and local content is intact.
+      CHECK(perr == EBUSY, "pin-race iter %d unexpected purge errno %d", i, perr);
+      CHECK(!(after.st_flags & SF_DATALESS) && after.st_size == st.st_size, "pin-race kept local");
+      CHECK(!(pa.flags_after_pin & SF_DATALESS), "pin-race flags_after_pin materialized");
+      uint8_t sample[64];
+      CHECK(pread(fd, sample, sizeof sample, 0) == (ssize_t)sizeof sample, "pin-race read kept");
+      for (size_t k = 0; k < sizeof sample; ++k)
+        CHECK(sample[k] == 0x5a, "pin-race byte %zu corrupted", k);
+    }
+    close(fd);
+  }
+  removexattr(file, "com.apple.fileprovider.pinned#PX", 0);
+  struct stat st;
+  if (stat(file, &st) == 0 && (st.st_flags & SF_DATALESS))
+    CHECK(prov_dl_complete_mode(file, src_full) == 0, "pin-race final restore");
   return 0;
 }
 
@@ -1685,6 +1881,10 @@ static void test_download_materialize(const char* sub) {
     CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "pinned-late") == 0, "evict after Keep Downloaded (record after pin)");
     CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "pinned-xattr") == 0, "evict with pinned#PX xattr");
     CHECK(run_helper(g_prov_bin, "--prov-dl-evict", ph, "edit-queried") == 0, "evict after local edit + gen query");
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper(g_prov_bin, "--prov-dl-time-race", ph, "") == 0, "evict vs concurrent write + utimes/setattrlist");
+    make_pattern_file(ph, 8192, 0x5a);
+    CHECK(run_helper(g_prov_bin, "--prov-dl-pin-race", ph, src_full) == 0, "evict vs concurrent pinned#PX");
     make_pattern_file(ph, 8192, 0x5a);
     int w = open(ph, O_WRONLY);
     CHECK(w >= 0 && run_helper(g_prov_bin, "--prov-dl-evict", ph, ebusy) == 0, "evict with a writer");
@@ -2729,6 +2929,8 @@ int main(int argc, char** argv) {
   if (argc == 4 && strcmp(argv[1], "--prov-dl-replace") == 0) return prov_dl_replace_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict") == 0) return prov_dl_evict_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-reuse") == 0) return prov_dl_reuse_mode(argv[2], argv[3]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-time-race") == 0) return prov_dl_time_race_mode(argv[2]);
+  if (argc == 4 && strcmp(argv[1], "--prov-dl-pin-race") == 0) return prov_dl_pin_race_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-evict-map") == 0) return prov_dl_evict_map_mode(argv[2]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-purgeable") == 0) return prov_dl_purgeable_mode(argv[2], argv[3]);
   if (argc == 4 && strcmp(argv[1], "--prov-dl-loop") == 0) return prov_dl_loop_mode(argv[2], argv[3], 0);

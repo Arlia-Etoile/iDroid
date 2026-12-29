@@ -142,6 +142,7 @@ EXPECTED_HOST_ORDER = [
     "systemeventtest",
     "diskimagetest",
     "dirstatstest",
+    "fpfsevicttest",
     "methodreplytest",
     "mmaptailtest",
     "workermasktest",

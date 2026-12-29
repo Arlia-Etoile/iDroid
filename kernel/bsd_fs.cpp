@@ -65,6 +65,8 @@ namespace d = idroid::darwin;
 std::atomic<int> g_darwin_proc_prio{0};
 }  // namespace
 
+static void drop_purge_record(const struct stat& st);
+
 void reset_darwin_proc_prio() { g_darwin_proc_prio.store(0, std::memory_order_relaxed); }
 
 namespace {
@@ -1174,9 +1176,11 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
   }
 }
 
+// Keep Downloaded pin xattr (serialized with purge_file under the inode's AttrHold).
+static constexpr char kPinnedKey[] = "user.com.apple.fileprovider.pinned#PX";
+
 // The modification time was set by hand: the contents did not change by that, but may have
-// before it. Under the file's AttrHold; `before` is its state right before the call. (A write
-// between that look and the call itself is not told apart from the call.)
+// before it. Under the file's AttrHold; `before` is its state right before the call.
 static void keep_write_generation(int held, const struct stat& before) {
   if (!d::g_ios_fpfs || held < 0 || (!S_ISREG(before.st_mode) && !S_ISDIR(before.st_mode))) return;
   char proc[40];
@@ -1234,6 +1238,108 @@ static bool read_purgeable(const char* host_path, int fd, bool follow, const str
   }
   if (out) *out = pr;
   return true;
+}
+
+// Applies a timestamp update under the inode's AttrHold while preventing a concurrent
+// same-size write from surviving under an older write generation and purgeable mark.
+// For regular files with a tracked WriteGenRecord, acquires an F_RDLCK lease in an isolated
+// descriptor table (so caller record locks are untouched) across flush + fstat + utimensat;
+// if any writable descriptor or mapping exists (or the lease cannot be taken), an intervening
+// write cannot be excluded, so the write generation is bumped unsettled and eviction eligibility
+// is invalidated.
+static int update_mtime_under_hold(int held, const char* proc, const timespec* ts, const struct stat& hint) {
+  const bool sets_mtime = !ts || ts[1].tv_nsec != UTIME_OMIT;
+  if (!d::g_ios_fpfs || !sets_mtime || (!S_ISREG(hint.st_mode) && !S_ISDIR(hint.st_mode))) {
+    return utimensat(AT_FDCWD, proc, ts, 0) == 0 ? 0 : d::err(errno);
+  }
+  if (S_ISDIR(hint.st_mode)) {
+    if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
+    keep_write_generation(held, hint);
+    return 0;
+  }
+  WriteGenRecord r;
+  const int rerr = read_write_generation(proc, &r);
+  if (rerr == 0 && !r.count) {
+    return utimensat(AT_FDCWD, proc, ts, 0) == 0 ? 0 : d::err(errno);
+  }
+  if (rerr != 0) {
+    if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
+    removexattr(proc, kPurgeableKey);
+    drop_purge_record(hint);
+    return 0;
+  }
+
+  struct TimeLeaseReq {
+    int held;
+    const char* proc;
+    const timespec* ts;
+    bool exclusive = false;
+    int utime_err = 0;
+    struct stat before{};
+    struct stat after{};
+    bool have_after = false;
+  } req{held, proc, ts};
+  auto run = [](void* arg) -> int {
+    auto& q = *static_cast<TimeLeaseReq*>(arg);
+    constexpr unsigned kWhole = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+    close(q.held ? 0 : 1);
+    const int f = open(q.proc, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (f < 0) return 0;
+    fcntl(f, F_SETSIG, SIGURG);
+    if (fcntl(f, F_SETLEASE, F_RDLCK) == 0) {
+      fcntl(f, F_SETOWN, 0);
+      // No writable descriptors or shared writable mappings exist while F_RDLCK is held.
+      // Flush dirty pages left by any previously closed writer before sampling `before`.
+      if (sync_file_range(f, 0, 0, kWhole) == 0 && fstat(f, &q.before) == 0) {
+        q.exclusive = true;
+        if (utimensat(AT_FDCWD, q.proc, q.ts, 0) != 0) {
+          q.utime_err = errno;
+        } else {
+          q.have_after = (fstat(f, &q.after) == 0);
+        }
+      }
+      fcntl(f, F_SETLEASE, F_UNLCK);
+      fcntl(f, F_SETSIG, 0);
+    }
+    close(f);
+    return 0;
+  };
+  alignas(16) char stack[16384];
+  const int pid = proc::clone_helper(run, stack + sizeof stack, CLONE_VM | CLONE_VFORK, &req);
+  shm::clear_tid_cache();
+  if (pid >= 0) {
+    int status;
+    while (proc::wait_helper(pid, &status) < 0 && errno == EINTR) {}
+  }
+
+  if (req.exclusive) {
+    if (req.utime_err) return d::err(req.utime_err);
+    if (!req.have_after && fstat(held, &req.after) != 0) return 0;
+    if (same_contents(r, req.before) && req.after.st_size == req.before.st_size) {
+      store_write_generation(proc, req.after, r.count, true);
+    } else {
+      if (!++r.count) r.count = 1;
+      store_write_generation(proc, req.after, r.count, true);
+      removexattr(proc, kPurgeableKey);
+      drop_purge_record(req.after);
+    }
+    return 0;
+  }
+
+  // A writable open/mapping exists (or lease unavailable): an intervening write cannot be
+  // excluded, so perform the time update and invalidate eviction eligibility.
+  if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
+  struct stat after{};
+  if (fstat(held, &after) == 0) {
+    if (!++r.count) r.count = 1;
+    store_write_generation(proc, after, r.count, false);
+    removexattr(proc, kPurgeableKey);
+    drop_purge_record(after);
+  } else {
+    removexattr(proc, kPurgeableKey);
+    drop_purge_record(hint);
+  }
+  return 0;
 }
 
 // Keep the final component's metadata only for this getattrlist(at) call.
@@ -2303,8 +2409,11 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
     if (int e = d::set_guest_acl(host_path, fd, follow, acl_data, acl_len)) return Sys::fail(e);
   }
   if (ts[0].tv_nsec != UTIME_OMIT || ts[1].tv_nsec != UTIME_OMIT) {
-    if (utimensat(AT_FDCWD, host_path, ts, 0) != 0) return Sys::fail(d::err(errno));
-    if (ts[1].tv_nsec != UTIME_OMIT && !is_link) keep_write_generation(held, before);
+    if (is_link) {
+      if (utimensat(AT_FDCWD, host_path, ts, 0) != 0) return Sys::fail(d::err(errno));
+    } else if (int e = update_mtime_under_hold(held, host_path, ts, before)) {
+      return Sys::fail(e);
+    }
   }
   // A symbolic link keeps no creation time here: Linux has no user.* xattrs on one, where
   // XNU keeps the link's own (tests/abi/deviations.txt). Its creation time stays the change
@@ -3992,15 +4101,19 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       return true;
     }
     case B_utimes: case B_futimes: {
-      struct timeval tv[2], *tp = nullptr;
+      struct timespec ts[2], *tp = nullptr;
       auto read_times = [&] {
         if (!a[1]) return true;
         // Darwin struct timeval has 64-bit tv_sec and 32-bit tv_usec followed by 4 bytes of padding.
         struct { int64_t sec; int32_t usec; int32_t pad; } dtv[2];
         if (!copy_in(dtv, a[1], sizeof dtv)) { *out = Sys::fail(d::EFAULT_); return false; }
-        tv[0] = {dtv[0].sec, dtv[0].usec};
-        tv[1] = {dtv[1].sec, dtv[1].usec};
-        tp = tv;
+        if (dtv[0].usec < 0 || dtv[0].usec >= 1000000 || dtv[1].usec < 0 || dtv[1].usec >= 1000000) {
+          *out = Sys::fail(d::EINVAL_);
+          return false;
+        }
+        ts[0] = {dtv[0].sec, static_cast<long>(dtv[0].usec) * 1000L};
+        ts[1] = {dtv[1].sec, static_cast<long>(dtv[1].usec) * 1000L};
+        tp = ts;
         return true;
       };
       // A modification time before the creation time takes the creation time back with it
@@ -4033,11 +4146,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       } else {
         AttrHold attr_hold(before);
         fstat(held, &before);
-        *out = host(utimes(name, tp));
-        if (!out->err) {
-          keep_write_generation(held, before);
-          d::lower_guest_crtime(name, -1, before.st_ctim);
-        }
+        const int uerr = update_mtime_under_hold(held, name, tp, before);
+        *out = uerr ? Sys::fail(uerr) : Sys::ok();
+        if (!out->err) d::lower_guest_crtime(name, -1, before.st_ctim);
       }
       close(held);
       return true;
@@ -4652,19 +4763,50 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // host check existence in the same operation that writes the value.
       if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }
       int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
+      const bool pinned_key = d::g_ios_fpfs && !strcmp(nm, kPinnedKey);
       int r;
       if (n == B_fsetxattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
         {
           int fd = static_cast<int>(a[0]);
-          r = fsetxattr(fd, nm, gp<void>(a[2]), a[3], flags);
-          if (r < 0 && errno == EBADF) {
-            int fl = fcntl(fd, F_GETFL);
-            if (fl >= 0 && (fl & O_PATH)) {
+          if (pinned_key) {
+            char pbuf[256];
+            const void* val = a[3] ? gp<void>(a[2]) : nullptr;
+            if (a[3] > 0 && a[3] <= sizeof pbuf) {
+              if (!copy_in(pbuf, a[2], a[3])) { *out = Sys::fail(d::EFAULT_); return true; }
+              val = pbuf;
+            }
+            int pin = hold_file(fd);
+            if (pin < 0) { *out = Sys::fail(errno == ENOENT ? d::EBADF_ : d::err(errno)); return true; }
+            struct stat st{};
+            if (fstat(pin, &st) != 0) {
+              const int err = errno;
+              close(pin);
+              *out = Sys::fail(d::err(err));
+              return true;
+            }
+            if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
               char proc[64];
-              path::format_proc_self_fd(proc, sizeof proc, fd);
-              r = setxattr(proc, nm, gp<void>(a[2]), a[3], flags);
+              path::format_proc_self_fd(proc, sizeof proc, pin);
+              AttrHold hold(st);
+              r = setxattr(proc, nm, val, a[3], flags);
+              const int saved = errno;
+              close(pin);
+              errno = saved;
+            } else {
+              close(pin);
+              r = fsetxattr(fd, nm, val, a[3], flags);
+            }
+          } else {
+            r = fsetxattr(fd, nm, gp<void>(a[2]), a[3], flags);
+            if (r < 0 && errno == EBADF) {
+              int fl = fcntl(fd, F_GETFL);
+              if (fl >= 0 && (fl & O_PATH)) {
+                char proc[64];
+                path::format_proc_self_fd(proc, sizeof proc, fd);
+                r = setxattr(proc, nm, gp<void>(a[2]), a[3], flags);
+              }
             }
           }
         }
@@ -4675,8 +4817,39 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         }
         if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
-        r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], flags)
-                       : setxattr(hp, nm, gp<void>(a[2]), a[3], flags);
+        if (pinned_key) {
+          char pbuf[256];
+          const void* val = a[3] ? gp<void>(a[2]) : nullptr;
+          if (a[3] > 0 && a[3] <= sizeof pbuf) {
+            if (!copy_in(pbuf, a[2], a[3])) { *out = Sys::fail(d::EFAULT_); return true; }
+            val = pbuf;
+          }
+          int pin = open(hp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+          if (pin < 0) { *out = Sys::fail(d::err(errno)); return true; }
+          struct stat st{};
+          if (fstat(pin, &st) != 0) {
+            const int err = errno;
+            close(pin);
+            *out = Sys::fail(d::err(err));
+            return true;
+          }
+          if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+            char proc[64];
+            path::format_proc_self_fd(proc, sizeof proc, pin);
+            AttrHold hold(st);
+            r = setxattr(proc, nm, val, a[3], flags);
+            const int saved = errno;
+            close(pin);
+            errno = saved;
+          } else {
+            close(pin);
+            r = (a[5] & 1) ? lsetxattr(hp, nm, val, a[3], flags)
+                           : setxattr(hp, nm, val, a[3], flags);
+          }
+        } else {
+          r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], flags)
+                         : setxattr(hp, nm, gp<void>(a[2]), a[3], flags);
+        }
       }
       if (r < 0 && errno == ENODATA) *out = Sys::fail(d::ENOATTR_);
       else if (r < 0 && !flags && (errno == ENOTSUP || errno == EOPNOTSUPP)) *out = Sys::ok();
@@ -4694,6 +4867,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       int r;
       const bool fault_key = dataless::active() && !strcmp(nm, dataless::key);
+      const bool pinned_key = d::g_ios_fpfs && !strcmp(nm, kPinnedKey);
       if (n == B_fremovexattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
@@ -4728,6 +4902,28 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
                   errno = EBADF;
                 }
               }
+            }
+          } else if (pinned_key) {
+            int pin = hold_file(fd);
+            if (pin < 0) { *out = Sys::fail(errno == ENOENT ? d::EBADF_ : d::err(errno)); return true; }
+            struct stat st{};
+            if (fstat(pin, &st) != 0) {
+              const int err = errno;
+              close(pin);
+              *out = Sys::fail(d::err(err));
+              return true;
+            }
+            if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+              char proc[64];
+              path::format_proc_self_fd(proc, sizeof proc, pin);
+              AttrHold hold(st);
+              r = removexattr(proc, nm);
+              const int saved = errno;
+              close(pin);
+              errno = saved;
+            } else {
+              close(pin);
+              r = fremovexattr(fd, nm);
             }
           } else {
             r = fremovexattr(fd, nm);
@@ -4786,6 +4982,28 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           const int saved = errno;
           close(pin);
           errno = saved;
+        } else if (pinned_key) {
+          int pin = open(hp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+          if (pin < 0) { *out = Sys::fail(d::err(errno)); return true; }
+          struct stat st{};
+          if (fstat(pin, &st) != 0) {
+            const int err = errno;
+            close(pin);
+            *out = Sys::fail(d::err(err));
+            return true;
+          }
+          if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
+            char proc[64];
+            path::format_proc_self_fd(proc, sizeof proc, pin);
+            AttrHold hold(st);
+            r = removexattr(proc, nm);
+            const int saved = errno;
+            close(pin);
+            errno = saved;
+          } else {
+            close(pin);
+            r = (a[2] & 1) ? lremovexattr(hp, nm) : removexattr(hp, nm);
+          }
         } else {
           r = (a[2] & 1) ? lremovexattr(hp, nm) : removexattr(hp, nm);
         }
@@ -5039,6 +5257,10 @@ bool purge_record(const struct stat& st, PurgeRecord* out, bool drop = false) {
   return false;
 }
 
+static void drop_purge_record(const struct stat& st) {
+  purge_record(st, nullptr, true);
+}
+
 // setxattr("com.apple.decmpfs"): FileProvider rewrites the record of a placeholder when the item
 // changes on the server, a folder's with options 0. Only that is allowed: the caller holds the
 // entitlement, and the object has a record and no contents. 0x80104a39 makes the first one.
@@ -5178,7 +5400,7 @@ Sys purge_file(int fd, uint64_t data) {
   // ("Keep Downloaded" / com.apple.fileprovider.pinned#PX).
   auto is_pinned = [&]() -> bool {
     char pval[16];
-    const ssize_t pn = getxattr(proc, "user.com.apple.fileprovider.pinned#PX", pval, sizeof pval);
+    const ssize_t pn = getxattr(proc, kPinnedKey, pval, sizeof pval);
     if (pn < 0) {
       if (errno == ENODATA || errno == ENOTSUP) return false;
       return true;  // ERANGE or unexpected read error: fail closed
