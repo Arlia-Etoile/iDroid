@@ -134,10 +134,10 @@ static Sys call_ffsctl(int fd, uint32_t req, void* data, uint64_t opts = 0) {
 }
 
 static uint64_t prov_count(int fd) {
-  uint64_t f[5] = {};
+  uint64_t f[5] = {1};  // version
   Sys r = call_ffsctl(fd, 0xc0284a20u, f, 0);
   if (r.err != 0) fatal("prov_count failed err=%d", r.err);
-  return f[0];
+  return f[4];
 }
 
 static void mark_evictable(int fd, uint64_t gen) {
