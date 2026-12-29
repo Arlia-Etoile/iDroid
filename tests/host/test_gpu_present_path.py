@@ -159,6 +159,17 @@ static int run_fifo_test() {
 int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   if (argc >= 2 && strcmp(argv[1], "fifo") == 0) _exit(run_fifo_test());
+  if (argc >= 2 && strcmp(argv[1], "ram") == 0) {
+    printf("%d %d %d %d %d %d\n",
+           DisplayOut::ring_images_for_ram(0),
+           DisplayOut::ring_images_for_ram(4ULL << 30),
+           DisplayOut::ring_images_for_ram(5585744ULL * 1024ULL),
+           DisplayOut::ring_images_for_ram(DisplayOut::kLowRamBytes),
+           DisplayOut::ring_images_for_ram(DisplayOut::kLowRamBytes + 4096ULL),
+           DisplayOut::ring_images_for_ram(8ULL << 30));
+    fflush(stdout);
+    _exit(0);
+  }
   auto* out = new DisplayOut(say);
   if (!out->start(64, 64, "exit 1 #")) return 2;
   const RvgAndroidAhbSink sink = out->ahb_sink();
@@ -232,6 +243,11 @@ class PresentPath(unittest.TestCase):
         self.assertEqual(self.way(asked='0'), 'reader')
         self.assertEqual(self.way('libvulkan_panfrost.so', '0'), 'reader')
         self.assertEqual(self.way('libvulkan_panfrost.so', ''), 'ring')
+
+    def test_ring_images_scales_with_ram(self):
+        out = subprocess.run([self.program, 'ram'], check=True, timeout=20,
+                             stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.assertEqual(out, '8 4 4 4 8 8')
 
 
 if __name__ == '__main__':

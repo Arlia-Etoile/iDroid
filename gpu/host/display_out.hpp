@@ -84,11 +84,22 @@ class DisplayOut {
            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
         : (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
-    sink.max_images = static_cast<uint32_t>(kImages);
+    sink.max_images = static_cast<uint32_t>(max_images_);
     // Without `present` the library draws into the reader's window.
     sink.present = presents_ring() ? &DisplayOut::present_ahb_trampoline : nullptr;
     sink.retire_ring = &DisplayOut::retire_ahb_ring_trampoline;
     return sink;
+  }
+
+  // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
+  // in flight at once (app/jni/display.c caches up to kBuffers = 16). On <= 6.5 GiB phones
+  // (capped at 60 Hz, peaking at 2-4 held buffers), 4 ring images save ~48 MiB of unswappable
+  // AHB DMA-BUF memory without causing acquire waits.
+  static constexpr int32_t kImages = 8;
+  static constexpr int32_t kLowRamImages = 4;
+  static constexpr uint64_t kLowRamBytes = 13ULL << 29;  // 6.5 GiB
+  static constexpr int32_t ring_images_for_ram(uint64_t total_bytes) {
+    return (total_bytes > 0 && total_bytes <= kLowRamBytes) ? kLowRamImages : kImages;
   }
   int64_t display_period_ns() const { return display_period_ns_.load(std::memory_order_relaxed); }
 
@@ -213,9 +224,15 @@ class DisplayOut {
     return true;
   }
 
-  // 120 Hz presentation with async release-fence feedback can legitimately keep 5-6 images
-  // in flight at once (app/jni/display.c caches up to kBuffers = 16).
-  static constexpr int32_t kImages = 8;
+  static int32_t ring_images() {
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    if (pages > 0 && page_size > 0) {
+      return ring_images_for_ram(static_cast<uint64_t>(pages) * static_cast<uint64_t>(page_size));
+    }
+    return kImages;
+  }
+  const int32_t max_images_ = ring_images();
   // One ID scheme per link. Android 11 has no AHardwareBuffer_getId.
   using GetId = int (*)(const AHardwareBuffer*, uint64_t*);
   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
@@ -229,7 +246,7 @@ class DisplayOut {
         : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
-                                                      AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
+                                                      AIMAGE_FORMAT_RGBA_8888, usage, max_images_, &reader);
     if (result != AMEDIA_OK || !reader) {
       say_("the display: no image reader (%d)", result);
       return nullptr;
@@ -645,10 +662,11 @@ class DisplayOut {
   // The reader's thread: a frame the library presented.
   void image_available(AImageReader* source) {
     std::unique_lock<std::mutex> hold(lock_);
-    if (source == reader_ && held_.size() == kImages) {
+    const size_t limit = static_cast<size_t>(max_images_);
+    if (source == reader_ && held_.size() == limit) {
       // SurfaceFlinger may still be scanning out the oldest image.
       ++waited_;
-      image_released_.wait(hold, [&] { return held_.size() < kImages || retired_ || source != reader_; });
+      image_released_.wait(hold, [&] { return held_.size() < limit || retired_ || source != reader_; });
     }
     // The new producer may draw before the replacement call returns. Drain its
     // frames while there is no link. Never acquire from the retired reader.
