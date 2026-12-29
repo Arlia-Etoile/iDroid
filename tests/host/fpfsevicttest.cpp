@@ -10,11 +10,19 @@
 //    post-pin staged records and pinned#PX xattrs refuse purge_file with EBUSY, keeping bytes;
 // 4. Concurrent path setxattr and O_PATH-fd fsetxattr for com.apple.fileprovider.pinned#PX
 //    serialize with purge_file under AttrHold so eviction never succeeds after pin observed
-//    a materialized file.
+//    a materialized file;
+// 5. A same-size edit whose mtime is restored while the opt-in file is gone is still seen once
+//    it is back;
+// 6. A process that ends right after the host changed the mtime leaves no file that hides an edit
+//    and may be evicted, and no times are set when the write generation cannot be kept.
 //   scripts/test-host.sh
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/ptrace.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -190,6 +198,71 @@ static bool check_head(const std::string& host_path, const void* want, size_t n)
   ssize_t r = pread(fd, got, n, 0);
   close(fd);
   return r == static_cast<ssize_t>(n) && memcmp(got, want, n) == 0;
+}
+
+// Runs `f` in a process of its own that is killed, with every helper it started, as soon as a
+// utimensat of one of them has succeeded. 1: so it went, 0: it ended by itself, -1: the host
+// cannot tell (no ptrace, or a Linux before 5.3).
+template <typename F>
+static int kill_after_utimensat(F f) {
+  // The C libraries disagree on the type of a request and on who declares the last one.
+  auto trace = [](long request, pid_t pid, uintptr_t addr, uintptr_t data) {
+    return syscall(SYS_ptrace, request, static_cast<long>(pid), addr, data);
+  };
+  constexpr long kGetSyscallInfo = 0x420e;
+  struct SyscallInfo {  // struct ptrace_syscall_info, up to what is read here
+    uint8_t op, pad[3];  // op 1: entry, 2: exit
+    uint32_t arch;
+    uint64_t pc, sp, first;  // the number, or the result
+    uint8_t is_error;
+  };
+  const pid_t child = fork();
+  if (child < 0) fatal("fork: %s", strerror(errno));
+  if (!child) {
+    shm::clear_tid_cache();
+    shm::reset_after_fork();
+    if (trace(PTRACE_TRACEME, 0, 0, 0)) _exit(77);
+    raise(SIGSTOP);
+    f();
+    _exit(0);
+  }
+  int status;
+  if (waitpid(child, &status, 0) != child || !WIFSTOPPED(status)) return -1;
+  int result = 0;
+  if (trace(PTRACE_SETOPTIONS, child, 0,
+            PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE |
+                PTRACE_O_EXITKILL)) {
+    result = -1;
+    kill(child, SIGKILL);
+  } else {
+    trace(PTRACE_SYSCALL, child, 0, 0);
+  }
+  pid_t inside = 0;  // who is in a utimensat
+  for (pid_t p; (p = waitpid(-1, &status, __WALL)) > 0 || errno == EINTR;) {
+    if (p < 0 || !WIFSTOPPED(status)) continue;
+    int sig = WSTOPSIG(status);
+    if (sig == (SIGTRAP | 0x80)) {
+      sig = 0;
+      SyscallInfo info{};
+      if (trace(kGetSyscallInfo, p, sizeof info, reinterpret_cast<uintptr_t>(&info)) <= 0) {
+        result = -1;
+      } else if (info.op == 1 && info.first == SYS_utimensat) {
+        inside = p;
+      } else if (info.op == 2 && inside == p) {
+        inside = 0;
+        if (!info.is_error) result = 1;
+      }
+      if (result) {
+        kill(p, SIGKILL);
+        kill(child, SIGKILL);
+        continue;
+      }
+    } else if (sig == SIGTRAP || sig == SIGSTOP) {
+      sig = 0;  // a new helper, or the event of its start
+    }
+    trace(PTRACE_SYSCALL, p, 0, static_cast<uintptr_t>(sig));
+  }
+  return result;
 }
 
 int main() {
@@ -509,6 +582,106 @@ int main() {
     }
     printf("pin-race summary: evicted_wins=%d pin_wins=%d\n", evicted_wins, pin_wins);
     check(all_ok, "pin-race: path & fd pinned#PX serialize cleanly with purge_file");
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. and 6. An edit whose mtime is restored with the opt-in file gone, by a process that ends
+  // right after the time changed, and with a write generation that cannot be kept.
+  // -------------------------------------------------------------------------
+  for (int use_sal = 0; use_sal < 2; ++use_sal) {
+    const char* gfile = "/private/var/mobile/Library/CloudStorage/test/hidden_edit";
+    std::string hfile = std::string(root) + gfile;
+    const uint64_t p_addr = put_guest(1024, gfile, strlen(gfile) + 1);
+    const std::string call = use_sal ? "setattrlist" : "utimes";
+    struct stat before{};
+    uint64_t gen1 = 0;
+    auto restore = [&] {
+      if (use_sal) {
+        uint32_t al[6] = {5, 0x400u /*ATTR_CMN_MODTIME*/, 0, 0, 0, 0};
+        struct timespec mts = before.st_mtim;
+        return call_fs(gen::B_setattrlist, p_addr, put_guest(1536, al, sizeof al),
+                       put_guest(1600, &mts, sizeof mts), sizeof mts, 0).err;
+      }
+      struct { int64_t sec; int32_t usec; int32_t pad; } dtv[2] = {
+          {before.st_atim.tv_sec, static_cast<int32_t>(before.st_atim.tv_nsec / 1000), 0},
+          {before.st_mtim.tv_sec, static_cast<int32_t>(before.st_mtim.tv_nsec / 1000), 0},
+      };
+      return call_fs(gen::B_utimes, p_addr, put_guest(1536, dtv, sizeof dtv)).err;
+    };
+    // An evictable file whose time utimes can restore exactly.
+    auto evictable = [&] {
+      if (!write_pattern(hfile, 8192, 0x5a)) fatal("hidden-edit: create");
+      const timespec old[2] = {{1700000000, 5000}, {1700000000, 7000}};
+      if (utimensat(AT_FDCWD, hfile.c_str(), old, 0)) fatal("hidden-edit: %s", strerror(errno));
+      const int fd = open(hfile.c_str(), O_RDONLY);
+      if (fd < 0 || fstat(fd, &before)) fatal("hidden-edit: %s", strerror(errno));
+      gen1 = prov_count(fd);
+      mark_evictable(fd, gen1);
+      if (!(get_purgeable_flags(fd) & 0x100ull)) fatal("hidden-edit: not purgeable");
+      return fd;
+    };
+    auto edit = [&](const char* text) {
+      const int fd = open(hfile.c_str(), O_RDWR);
+      if (fd < 0 || pwrite(fd, text, 7, 0) != 7) fatal("hidden-edit: %s", strerror(errno));
+      return fd;
+    };
+    auto time_restored = [&] {
+      struct stat now{};
+      return !stat(hfile.c_str(), &now) && now.st_mtim.tv_sec == before.st_mtim.tv_sec &&
+             now.st_mtim.tv_nsec == before.st_mtim.tv_nsec;
+    };
+    // Before anybody asks for the count again, as eviction may be the first to look.
+    auto kept = [&](int fd, const char* text, const std::string& what) {
+      check(get_purgeable_flags(fd) == 0, (what + ": not purgeable").c_str());
+      check(stage_decmpfs(fd, 8192).err == 0 && try_purge(fd).err == darwin::EBUSY_ &&
+                !dataless::has_marker(hfile.c_str()) && check_head(hfile, text, 7),
+            (what + ": eviction refused EBUSY & edit preserved").c_str());
+      check(prov_count(fd) != gen1, (what + ": gen advanced").c_str());
+    };
+
+    int ro = evictable();
+    darwin::g_ios_fpfs = false;
+    close(edit("OFFMODE"));
+    check(restore() == 0 && time_restored(), (call + " while off: time restored").c_str());
+    darwin::g_ios_fpfs = true;
+    kept(ro, "OFFMODE", call + " while off");
+    close(ro);
+
+    ro = evictable();
+    darwin::g_ios_fpfs = false;
+    check(restore() == 0, (call + " while off, no edit").c_str());
+    darwin::g_ios_fpfs = true;
+    check(prov_count(ro) == gen1 && (get_purgeable_flags(ro) & 0x100ull),
+          (call + " while off, no edit: gen & purgeable kept").c_str());
+    close(ro);
+
+    // An open writer takes the way without a lease.
+    for (int writer = 0; writer < 2; ++writer) {
+      const std::string what = call + (writer ? " killed, file open for writing" : " killed");
+      ro = evictable();
+      const int rw = edit("KILLED!");
+      if (!writer) close(rw);
+      const int killed = kill_after_utimensat(restore);
+      if (writer) close(rw);
+      if (killed < 0) {
+        printf("skip %s: the host cannot stop it there\n", what.c_str());
+      } else {
+        check(killed == 1 && time_restored(), (what + ": right after the time changed").c_str());
+        kept(ro, "KILLED!", what);
+      }
+      close(ro);
+    }
+
+    // The host keeps no user.* attribute of a file its owner may not write; root may always.
+    if (geteuid()) {
+      ro = evictable();
+      close(edit("NOSPACE"));
+      if (fchmod(ro, 0444)) fatal("hidden-edit: %s", strerror(errno));
+      check(restore() != 0 && !time_restored(), (call + " fails when the gen cannot be kept").c_str());
+      if (fchmod(ro, 0644)) fatal("hidden-edit: %s", strerror(errno));
+      kept(ro, "NOSPACE", call + " without a kept gen");
+      close(ro);
+    }
   }
 
   std::string rm = std::string("rm -rf ") + root;
