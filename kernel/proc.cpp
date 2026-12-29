@@ -4004,6 +4004,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   } else {
     stay_if_ending();
     threads::kill_others();
+    start_order::end();
     trap::reset_sync_after_fork(/*exec=*/true);
     gpu::reset_after_fork();
     iokit::forget_credentials();
@@ -4287,6 +4288,7 @@ static void prepare_exec_replace() {
   // Other threads of the old image end with it (exec keeps only the calling thread).
   stay_if_ending();
   threads::kill_others();
+  start_order::end();
   kevent::reset_after_exec();
   gpu::reset_after_fork();
   iosurface::reset_after_fork();

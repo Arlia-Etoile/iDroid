@@ -91,6 +91,7 @@ EXPECTED_HOST_ORDER = [
     "readaheadtest",
     "cputopotest",
     "startordertest",
+    "startorderexectest",
     "iosurfacetest",
     "surfaceexittest",
     "avcseektest",

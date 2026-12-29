@@ -16,24 +16,43 @@ cpu_set_t g_few;                 // what this process is confined to; set before
 // fork during the release takes the confinement along.
 std::atomic<bool> g_confined{false};
 
-void release_threads() {
+// Held while threads get their usual place back: what reads a thread's CPUs or class before end()
+// returns must not write them after it, over those of the program that comes next.
+std::atomic<bool> g_ending{false};
+
+struct Ending {
+  Ending() {
+    while (g_ending.exchange(true, std::memory_order_acquire)) {
+      const struct timespec ts = {0, 100000};
+      nanosleep(&ts, nullptr);
+    }
+  }
+  ~Ending() { g_ending.store(false, std::memory_order_release); }
+};
+
+// `last`: no thread is confined after it.
+void end_part(bool last) {
+  Ending hold;
+  if (g_part.exchange(Part::kUsual, std::memory_order_acq_rel) == Part::kFirst) threads::qos_nice_apply_again();
   if (g_confined.load(std::memory_order_acquire)) release_all(cpu_topo::info(), g_few);
+  if (last) g_confined.store(false, std::memory_order_release);
 }
 
 void* end_main(void*) {
   pthread_setname_np(pthread_self(), "start-order");
-  if (g_confined.load(std::memory_order_acquire)) release_thread(cpu_topo::info(), g_few, 0);
+  {
+    Ending hold;
+    if (g_confined.load(std::memory_order_acquire)) release_thread(cpu_topo::info(), g_few, 0);
+  }
   while (const int64_t left = left_ms()) {
     const struct timespec ts = {left / 1000, left % 1000 * 1000000};
     nanosleep(&ts, nullptr);
   }
   g_waiter.store(0, std::memory_order_release);
-  if (g_part.exchange(Part::kUsual, std::memory_order_acq_rel) == Part::kFirst) threads::qos_nice_apply_again();
-  release_threads();
+  end_part(false);
   if (g_confined.load(std::memory_order_acquire)) {
     sleep(1);  // a thread that was being created during the release may only be there now
-    release_threads();
-    g_confined.store(false, std::memory_order_release);
+    end_part(true);
   }
   return nullptr;
 }
@@ -54,14 +73,11 @@ bool start_waiter() {
 
 bool goes_first() { return g_part.load(std::memory_order_acquire) == Part::kFirst; }
 
-void end() {
-  if (g_part.exchange(Part::kUsual, std::memory_order_acq_rel) == Part::kFirst) threads::qos_nice_apply_again();
-  release_threads();
-  g_confined.store(false, std::memory_order_release);
-}
+void end() { end_part(true); }
 
 void after_fork() {
   g_part.store(Part::kUsual, std::memory_order_release);
+  g_ending.store(false, std::memory_order_release);  // its holder is a thread of the parent
   if (g_confined.exchange(false, std::memory_order_acq_rel)) release_thread(cpu_topo::info(), g_few, 0);
 }
 
@@ -69,6 +85,7 @@ void begin(const char* path) {
   const Part part = part_of(path);
   if (part == Part::kUsual || !left_ms()) return;
   if (part == Part::kLater) {
+    Ending hold;
     if (!confine(cpu_topo::info(), &g_few)) return;
     g_confined.store(true, std::memory_order_release);
   }
