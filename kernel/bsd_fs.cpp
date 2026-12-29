@@ -2743,8 +2743,8 @@ static void put_dir(T& table, int32_t fsid, uint64_t ino, const char* guest, siz
 void record_dir_path(int32_t fsid, uint64_t ino, const char* guest) {
   if (!g_ino_cache || !guest || guest[0] != '/' || ino <= 2) return;
   // The system volume has more folders than all the others, and no one asks for them.
-  const char* mount = mount_point(fsid);
-  if (!mount || !mount[1]) return;
+  // Told by its number: callers hold names from the mount list, which must not be taken again here.
+  if (fsid == kMacMounts[0].fsid) return;
   const size_t len = strlen(guest);
   if (len < g_ino_cache->dirs.kMaxLen) {
     put_dir(g_ino_cache->dirs, fsid, ino, guest, len);

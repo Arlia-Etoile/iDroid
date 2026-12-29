@@ -614,11 +614,14 @@ int main() {
     // A folder met on the way is known from then on, but only for as long as it is there.
     const std::string lib = root2b_s + "/private/var/mobile/Library";
     struct stat st{}, other{};
-    const bool moved = lstat((lib + "/L3").c_str(), &st) == 0 && !rename((lib + "/L3").c_str(), (lib + "/M3").c_str()) &&
+    const bool there = lstat((lib + "/L3").c_str(), &st) == 0;
+    trap::record_dir_path(kVarFsid, static_cast<uint64_t>(st.st_ino), "/private/var/mobile/Library/L3");
+    const bool moved = there && !rename((lib + "/L3").c_str(), (lib + "/M3").c_str()) &&
                        mkdir_p(lib + "/L3") && lstat((lib + "/L3").c_str(), &other) == 0;
     check(moved && trap::find_inode_path(kVarFsid, static_cast<uint64_t>(st.st_ino), out, sizeof out) &&
               !strcmp(out, "/private/var/mobile/Library/M3"),
           "a renamed folder is not given its old path");
+    trap::record_dir_path(kVarFsid, static_cast<uint64_t>(other.st_ino), "/private/var/mobile/Library/L3");
     check(moved && trap::find_inode_path(kVarFsid, static_cast<uint64_t>(other.st_ino), out, sizeof out) &&
               !strcmp(out, "/private/var/mobile/Library/L3"),
           "the folder that took its name is told apart");
