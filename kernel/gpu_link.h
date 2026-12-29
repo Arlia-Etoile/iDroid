@@ -28,10 +28,9 @@ enum Op : uint32_t {
   // A call of the client's: `selector`, the scalars in, the struct in after the request.
   kMethod = 4,
 
-  // Shared events across processes, as reims-vgpu's kext carries them: a port of the kext's
-  // (its 'RGSE' user client) that a process opens for an event of its own, which names the
-  // event device-wide (Export) and of which any process that holds the port makes an event of
-  // its own (Import). The port is ikernel's; its name is the host's.
+  // Shared events across processes. ikernel holds one host name for the lifetime of an
+  // IOSurface token (accelerator selectors 28 and 29) or an older bundle's 'RGSE'
+  // connection (selectors 10 and 11). Both forms use the same host requests below.
   //
   // A new port: out[0] its name, which no other port has. Of no client.
   kEventPort = 5,

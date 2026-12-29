@@ -59,6 +59,7 @@ void release_process(int32_t) {}
 }
 namespace identity {
 bool mac() { return false; }
+bool vision() { return false; }
 }
 
 namespace vm {

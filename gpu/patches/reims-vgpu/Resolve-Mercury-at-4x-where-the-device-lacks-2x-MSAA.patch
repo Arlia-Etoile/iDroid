@@ -16,7 +16,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 24 insertions(+), 4 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index e2790ed76759cfbb97a2007a4a527515528a203d..3aa802da15ba3db569b9fb55cfefa507676ef58c 100644
+index a8e7e150a9da4d513aeef9ab448bcac06229198d..fd5e79feeb630fa1dd822bd7f333ae7c5adb69b4 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
 @@ -28,6 +28,7 @@
@@ -27,7 +27,7 @@ index e2790ed76759cfbb97a2007a4a527515528a203d..3aa802da15ba3db569b9fb55cfefa507
  #include <cstring>
  #include <mach/mach.h>
  #include <mach/mach_vm.h>
-@@ -1299,6 +1300,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+@@ -1302,6 +1303,13 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
  		             "this process's device has no video codec",
  		             (unsigned)blob.video.version, (unsigned)RGFX_VIDEO_CAPS_VERSION);
  	}
@@ -38,10 +38,10 @@ index e2790ed76759cfbb97a2007a4a527515528a203d..3aa802da15ba3db569b9fb55cfefa507
 +	    strcmp(getprogname(), "MercuryPosterExtension") == 0)
 +		rgfxPromotePosterSamples.store(true, std::memory_order_relaxed);
 +#endif
- 	// Where the host orders command buffers of different queues over the surfaces they share,
- 	// this process names each one's order (rgfxIOSurfaceNameOrder).
- 	rgfxIOSurfaceSetOrder((_caps.features() & RGFX_FEATURE_SURFACE_ORDER) != 0);
-@@ -2375,7 +2383,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
+ 	// So a texture's upload is waited for by the command buffers after it, not by the call
+ 	// (RgfxTextureUploads.hpp).
+ 	_textureUploads = std::make_shared<RgfxTextureUploads>();
+@@ -2065,7 +2073,7 @@ - (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
  
  - (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount
  {
@@ -49,31 +49,31 @@ index e2790ed76759cfbb97a2007a4a527515528a203d..3aa802da15ba3db569b9fb55cfefa507
 +	return _caps.valid() && _caps.supportsSampleCount(rgfxRasterSamples(static_cast<uint32_t>(sampleCount)));
  }
  
- // --- MTLDeviceSPI (overridden; forward-declared in RgfxMetalPrivate.h) --------
+ // Where a pass of `count` samples that sets no positions has them, sample i at i. They are Metal's
 diff --git a/guest/bundle/src/RgfxRenderPipelineState.mm b/guest/bundle/src/RgfxRenderPipelineState.mm
-index 5d83addb5f2d0b94112b82d6c661a6b55015c258..eb6ec458a5944cc7b12352d96ce8c2d91b2f7754 100644
+index 638b32941d95e4dd924f2c0fee341c0fd772da82..8ae6d813be572fbed94b0bcc8fb52a0b9b3dd790 100644
 --- a/guest/bundle/src/RgfxRenderPipelineState.mm
 +++ b/guest/bundle/src/RgfxRenderPipelineState.mm
-@@ -390,7 +390,7 @@ + (instancetype)renderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *
+@@ -397,7 +397,7 @@ + (instancetype)renderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *
  		p.label = label.c_str();
  	}
  
--	p.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
-+	p.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
+-	p.msg.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
++	p.msg.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
  
- 	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
+ 	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
  
-@@ -633,7 +633,7 @@ + (instancetype)meshRenderPipelineStateWithDescriptor:(MTLMeshRenderPipelineDesc
+@@ -616,7 +616,7 @@ + (instancetype)meshRenderPipelineStateWithDescriptor:(MTLMeshRenderPipelineDesc
  		p.label = label.c_str();
  	}
  
--	p.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
-+	p.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
- 	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
- 	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
- 	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
+-	p.msg.raster_sample_count = static_cast<uint32_t>(descriptor.rasterSampleCount);
++	p.msg.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
+ 	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
+ 	p.msg.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
+ 	p.msg.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index 5d4efc3bcdbfddad81983b4c8f01d09b4f1450c4..2be2b08244fc868b2ced3d7fb82af4ff1ea659e8 100644
+index b9cc21cd88bc02993295def455e970da361f2f61..7e5c1f60af8a559419f9e7a4b0ca6bd4cc00cb71 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
 @@ -23,6 +23,18 @@
@@ -96,10 +96,10 @@ index 5d4efc3bcdbfddad81983b4c8f01d09b4f1450c4..2be2b08244fc868b2ced3d7fb82af4ff
  #import <Metal/Metal.h>
  
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 35e53a29f1408e28ebe3626fa5ee24b56160233e..005d2ff02bf09ea6cdd604ebe353817106a0d483 100644
+index 456bc2a668c43fd2e8294617353d62a80609a43e..b19652e6a312adcfa02a229b9fefa7b3c5d9bd0c 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -47,7 +47,7 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
+@@ -49,7 +49,7 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
  	out.depth = static_cast<uint32_t>(d.depth);
  	out.mipmap_level_count = static_cast<uint32_t>(d.mipmapLevelCount);
  	out.array_length = static_cast<uint32_t>(d.arrayLength);

@@ -12,10 +12,10 @@ Signed-off-by: tqmane <nomu78@iwink.jp>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 5ff96dfd3734622d91208e1154cf782847586814..2cdb44e444d9969ef079d7b6f1038d70e44e97c7 100644
+index 0e59545dbfd32ad8584d5bca1d93bcc7cb92e8fc..9d7f8320293f39f1186ad7b9ae86188f5e7963ed 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -2983,7 +2983,7 @@ fn refused(
+@@ -3138,7 +3138,7 @@ fn refused(
          then,
          &no.why(),
          (Kind::Merges, None),

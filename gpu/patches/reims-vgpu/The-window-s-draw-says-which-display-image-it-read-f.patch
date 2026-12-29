@@ -23,10 +23,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 137 insertions(+), 5 deletions(-)
 
 diff --git a/crates/reims-vgpu-graphics/src/device.rs b/crates/reims-vgpu-graphics/src/device.rs
-index ac4ca1e6fb60639466c0a97538e40e428363e5fb..bae0a6073f2ce7ddad4dfd86e82be6bfa12bc782 100644
+index 9d860f98e7153319949f2bc51f4ebd2fbeb055a9..410aebeafe11304d9b600efdd58fb2ce65ac5d50 100644
 --- a/crates/reims-vgpu-graphics/src/device.rs
 +++ b/crates/reims-vgpu-graphics/src/device.rs
-@@ -3511,6 +3511,24 @@ impl CompleteAnswer {
+@@ -3841,6 +3841,24 @@ impl CompleteAnswer {
          }
      }
  
@@ -52,10 +52,10 @@ index ac4ca1e6fb60639466c0a97538e40e428363e5fb..bae0a6073f2ce7ddad4dfd86e82be6bf
      /// on whichever thread gives it: the platform's that run a command buffer's handlers, where a
      /// drain's or a display hold's answer is given as the buffer completes, hold up every queue's
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db52ca7a191 100644
+index a547a22c152f3950a53e5555c5330880d0d84264..8ae80af237fa5096cb79a21714aaf8fa875f9aaa 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -3228,7 +3228,7 @@ pub(crate) struct DisplayHold {
+@@ -3277,7 +3277,7 @@ pub(crate) struct DisplayHold {
      /// The block the texture lies in, its offset and size; `None` for one in none.
      span: Option<(u64, u64)>,
      /// Given when the hold goes.
@@ -64,7 +64,7 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
      /// Whether every write of the bytes the texture reads is the platform's work, queued behind
      /// a window draw of it scheduled before ([`SurfacePresent`]'s `queued`): a draw of it
      /// then holds the presents' answers until it is scheduled, not until it has finished
-@@ -3276,7 +3276,7 @@ impl DisplayHold {
+@@ -3325,7 +3325,7 @@ impl DisplayHold {
      /// and a present replaces what the display shows before it asks this, so of the two, at
      /// least the later finds the other's work.
      fn hand_over_if_awaited(&self) -> bool {
@@ -73,7 +73,7 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
          if awaited {
              self.handed.store(true, Ordering::Release);
          }
-@@ -3290,6 +3290,23 @@ impl DisplayHold {
+@@ -3383,6 +3383,23 @@ impl HeldBlocks {
      }
  }
  
@@ -97,7 +97,7 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
  impl Drop for DisplayHold {
      fn drop(&mut self) {
          if let Some((at, size)) = self.span {
-@@ -3298,7 +3315,7 @@ impl Drop for DisplayHold {
+@@ -3391,7 +3408,7 @@ impl Drop for DisplayHold {
                  trail::Held::at(None, Some(at)),
              );
          }
@@ -106,7 +106,7 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
              answer();
          }
      }
-@@ -3570,10 +3587,13 @@ impl<P: Platform> Presented<P> {
+@@ -3656,10 +3673,13 @@ impl<P: Platform> Presented<P> {
              return answer;
          }
          let join = Arc::new(DisplayHold::of_no_block());
@@ -122,7 +122,7 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
          }
          // What the display shows, read once the waits are pushed: a present that replaces it
          // from here finds them, and hands its hold over itself ([`Self::show`]). Compared by
-@@ -4278,6 +4298,12 @@ impl<P: Platform> DrawnPresents<P> {
+@@ -4319,6 +4339,12 @@ impl<P: Platform> DrawnPresents<P> {
              {
                  hold.stamps.drawn(clock.answers.now());
              }
@@ -134,11 +134,11 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
 +            }
              drop((answers, hold));
          });
-         no_catch(command_buffer.add_completed_handler(OnFault::Die, finished));
-@@ -7088,6 +7114,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
-                 // Its block is held from here, before the texture's destroy and the block's
-                 // release can come: the present shows it later.
-                 let shown = presented.hold(texture, view, span, queued);
+         command_buffer.add_completed_handler(finished);
+@@ -7268,6 +7294,10 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+                     })
+                 });
+                 drop(decoder);
 +                #[cfg(target_os = "android")]
 +                {
 +                    shown.hold.answers.lock().copied = Some(answer.android_copy_notice());
@@ -147,12 +147,12 @@ index c3cdd99f944ec27e851f8934fe056a772aee48fc..5819fc9c53bfab1f01c5391eb4ba8db5
                  self.presents.present(
                      display,
 diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
-index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8aa41b406 100644
+index 1e08a7d19f9d29c7cbee932e7d9858fcdb709cc8..69deff57c7ee212f6b1640fc229fc9a618e31841 100644
 --- a/crates/reims-vgpu/src/graphics/rt_window.rs
 +++ b/crates/reims-vgpu/src/graphics/rt_window.rs
-@@ -241,6 +241,26 @@ struct RtPresenter {
-     presented_size: Option<(u64, u64)>,
- }
+@@ -486,6 +486,26 @@ impl RtPresenter {
+ /// How soon the presenter looks again while a frame it gave is still to be shown.
+ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
  
 +#[cfg(target_os = "android")]
 +impl super::DrawnPresents<RtPlatform> {
@@ -177,8 +177,8 @@ index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8
  impl Presenter for RtPresenter {
      /// The window's direct route's look, where the window has one and it waits on a release
      /// (`super::direct`): nothing otherwise, with no runtime entry, as on every host without a
-@@ -340,6 +360,8 @@ impl Presenter for RtPresenter {
-                 if !swapchain.encode_ready(frame, &command_buffer) {
+@@ -647,6 +667,8 @@ impl RtPresenter {
+                 if !frames.encode_ready(frame, &command_buffer) {
                      return None;
                  }
 +                #[cfg(target_os = "android")]
@@ -186,7 +186,7 @@ index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8
                  presents.after(&command_buffer);
                  if window_times::on() {
                      // Its GPU time, for the host's summary (the module doc).
-@@ -423,6 +445,68 @@ mod tests {
+@@ -761,6 +783,68 @@ mod tests {
          }
      }
  
@@ -219,7 +219,7 @@ index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8
 +            let ran = device.rt().new_shared_event().unwrap();
 +            for attempt in 0..=2 {
 +                let queue = device.new_command_queue().unwrap();
-+                let buffer = queue.command_buffer(OnFault::Return).unwrap().unwrap();
++                let buffer = queue.command_buffer().unwrap();
 +                if attempt == 0 {
 +                    buffer
 +                        .rt()
@@ -234,11 +234,11 @@ index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8
 +                draw.hold = Some(Arc::clone(&hold));
 +                draw.on_window_submission(buffer.rt()).unwrap();
 +                draw.after(&buffer);
-+                buffer.commit(OnFault::Return).unwrap();
++                buffer.commit().unwrap();
 +                if attempt == 0 {
 +                    queue.rt().abandon();
 +                }
-+                buffer.wait_until_completed(OnFault::Return).unwrap();
++                buffer.wait_until_completed();
 +                assert_eq!(
 +                    buffer.rt().error(),
 +                    (attempt == 0).then_some(metal2vulkan_runtime::CommandBufferError::NotRun)
@@ -253,5 +253,5 @@ index f11888bedc7541fd43a19607458158a5ea6f84fb..d3c78b8ffc8aff1850f7818c01402fe8
 +    }
 +
      /// On the host's GPU, once rt's device is lost (here a loss reported to rt as its own
-     /// `vkQueueSubmit2`'s, rt's `Device::report_loss`) the sink makes no presenter, and asks the
-     /// window for no surface: a window made after the loss stays empty (the module doc, "A lost
+     /// `vkQueueSubmit2`'s, rt's `Device::report_loss`) the sink asks the window for no surface, and
+     /// its presenter answers the loss: a window made after it stays empty (the module doc, "A lost

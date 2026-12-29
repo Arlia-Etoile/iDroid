@@ -6,28 +6,27 @@ Subject: [PATCH] Use in-place XR blending past the dual-source attachment
 
 When a synthesized source would exceed maxFragmentDualSrcAttachments, use the existing shader blend over the input attachment or tile image. Count written outputs rather than every declared attachment. The runtime can keep a linked input variant when only the optional bare variant hits the limit.
 
-Advance SEMANTICS_VERSION to 2530 for XR blend selection, validation and precision notes and RUNTIME_VERSION to 2711 for bare variant selection.
+Advance SEMANTICS_VERSION for XR blend selection, validation and precision notes and RUNTIME_VERSION for bare variant selection.
 
 Upstream-Status: Pending
 Signed-off-by: Lancy <i@lancy.me>
 ---
  crates/metal2vulkan-runtime/src/render.rs     |  51 ++++++++
- .../src/tests/extended_range.rs               | 113 +++++++++++++++++
- .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
+ .../src/tests/extended_range.rs               | 117 ++++++++++++++++++
  crates/metal2vulkan/src/cache/mod.rs          |   4 +-
  .../lower/stage_io/extended_unorm_color.rs    |  45 ++++++-
  .../metal2vulkan/src/lower/stage_io/plan.rs   |  23 ++++
- .../metal2vulkan/src/pipeline/color_writes.rs |  18 ++-
+ .../metal2vulkan/src/pipeline/color_writes.rs |  19 ++-
  .../src/pipeline/extended_blend.rs            |   5 +
  .../src/pipeline/link/graphics.rs             |  21 +++-
- .../tests/engine_extended_range/targets.rs    | 116 ++++++++++++++++++
- 10 files changed, 388 insertions(+), 9 deletions(-)
+ .../tests/engine_extended_range/targets.rs    | 115 +++++++++++++++++
+ 9 files changed, 391 insertions(+), 9 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index f0566e53e3e47da8617a8c96ab14994425a21e34..2755daa7224e2b17183a01ff06dc3094e5fa8c95 100644
+index 1f04607b3b09b2cf7c6e9a74c6dba3b1cdb89dbb..862879c50f1953bce31d549015a01dc6bf8fb81e 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3015,6 +3015,9 @@ fn needs_blend_input(error: &Error) -> bool {
+@@ -3551,6 +3551,9 @@ fn needs_blend_input(error: &Error) -> bool {
      else {
          return false;
      };
@@ -37,7 +36,7 @@ index f0566e53e3e47da8617a8c96ab14994425a21e34..2755daa7224e2b17183a01ff06dc3094
      u.feature == Feature::FramebufferFetch
          && u.needs
              == Needs::AnyOf(vec![
-@@ -3025,6 +3028,54 @@ fn needs_blend_input(error: &Error) -> bool {
+@@ -3561,6 +3564,54 @@ fn needs_blend_input(error: &Error) -> bool {
              ])
  }
  
@@ -90,13 +89,13 @@ index f0566e53e3e47da8617a8c96ab14994425a21e34..2755daa7224e2b17183a01ff06dc3094
 +}
 +
  impl RenderCompiled {
-     /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
-     /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
+     /// Whether a mesh draw of an indirect command buffer runs with it: a mesh state made with
+     /// `supportIndirectCommandBuffers`, whose functions read their command's record.
 diff --git a/crates/metal2vulkan-runtime/src/tests/extended_range.rs b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
-index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628376351ed 100644
+index 0381512496c3a761698bf8428c1dd03d8cd837e1..eb96bfa55388836c5d0942c21081b2953c72e765 100644
 --- a/crates/metal2vulkan-runtime/src/tests/extended_range.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/extended_range.rs
-@@ -2636,4 +2636,117 @@ pub(crate) mod on_device {
+@@ -2478,4 +2478,121 @@ pub(crate) mod on_device {
              drop((cb, queue, state, resolved, msaa, buffers));
          });
      }
@@ -105,16 +104,15 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628
 +    /// Check the raw blend destination and a fragment's own color input.
 +    #[test]
 +    fn xr_blends_with_multiple_outputs() {
-+        use crate::tests::draw::on_device::{pass, read, run, target};
++        use crate::tests::draw::on_device::{pass, read, target};
 +        use crate::{
 +            ClearColor, ColorAttachmentDescriptor, PrimitiveType, RenderPipelineDescriptor,
 +        };
 +        use metal2vulkan::metal::BlendFactor;
 +
-+        let Some(vertex) = library_at(&engine_dir().join("rt6_samples.ll")) else {
-+            return;
-+        };
-+        let air = metal2vulkan_devtools::llvm_assemble_text(r#"
++        let vertex = library_at(&engine_dir().join("rt6_samples.ll"));
++        let air = metal2vulkan_devtools::llvm_assemble_text(
++            r#"
 +target triple = "air64_v28-apple-macosx26.0.0"
 +define <{ <4 x float>, float }> @pair() {
 +  ret <{ <4 x float>, float }> <{ <4 x float> <float 0.5, float 0.0, float 0.25, float 1.0>, float 0.0 }>
@@ -139,12 +137,13 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628
 +!10 = !{!"air.render_target", i32 2, i32 0, !"air.arg_type_name", !"float"}
 +!11 = !{!12}
 +!12 = !{i32 0, !"air.render_target", i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"dst"}
-+"#).unwrap();
++"#,
++        );
 +        let fragment = Library::from_air(&air).unwrap();
 +        let function = |lib: &Library, name| {
 +            StageSource::Function(FunctionDescriptor::new(lib.function(name).unwrap()))
 +        };
-+        each_device(Label::ExtendedRangeTargetsMrt, |name, _, device| {
++        each_device(|name, _, device| {
 +            let core = device.core();
 +            if (!core.use_inputs(1) && !core.tile_reads(1))
 +                || core
@@ -154,6 +153,10 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628
 +                    .max_fragment_dual_src_attachments
 +                    > 1
 +            {
++                crate::tests::skips::skipped(
++                    name,
++                    "requires in-place reads and a dual-source limit of one",
++                );
 +                return;
 +            }
 +            for (entry, format, clear, expected) in [
@@ -205,7 +208,7 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628
 +                enc.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
 +                    .unwrap();
 +                enc.end_encoding();
-+                run(name, &cmd);
++                ran(name, &cmd);
 +                let pixel = stored(format, codes(format, expected));
 +                for actual in read(&xr, pixel.len()).chunks_exact(pixel.len()) {
 +                    assert_eq!(actual, pixel, "{name} {entry}");
@@ -214,47 +217,35 @@ index 9d16cb25f006c340dfd68048cfc1046847308cf5..fb2d75dea52a45bfb553e8eadad38628
 +        });
 +    }
  }
-diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 8108968095a21aecf63a74e19ebff3107021399c..c84b8ad8a58d924776a0cadffa808d2a5ab3a8d5 100644
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -564,6 +564,7 @@ labels! {
-     ExtendedRangeSrgbMany = "extended_range_srgb_many",
-     ExtendedRangeSrgbVariants = "extended_range_srgb_variants",
-     ExtendedRangeTargets = "extended_range_targets",
-+    ExtendedRangeTargetsMrt = "extended_range_targets_mrt",
-     ExtendedRangeViews = "extended_range_views",
-     FailedDeviceIdleWait = "failed_device_idle_wait",
-     FailedIdleWait = "failed_idle_wait",
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 42efc452248884dc0862630851df2f26e591aba3..af0b347304eecd329910ec2cda6377388e3627d1 100644
+index 3da6cdeab44f522cbe6d9c547c18dd44b7157aa1..baef627a0458ba989ea212e90bcac31c25732aeb 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2529;
-+pub const SEMANTICS_VERSION: u32 = 2530;
+-pub const SEMANTICS_VERSION: u32 = 2724;
++pub const SEMANTICS_VERSION: u32 = 2725;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2710;
-+pub const RUNTIME_VERSION: u32 = 2711;
+-pub const RUNTIME_VERSION: u32 = 2735;
++pub const RUNTIME_VERSION: u32 = 2736;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 1c677c455084df8374a755163b3134147b7a6703..0cd2e9cd3de35e35c280ab554feae5504c994bb1 100644
+index 2d35651214f422e59e5c3c8b23bb2e10ede7f3be..49310513f395bc314b31ba15a20a4897494c2c66 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-@@ -31,7 +31,8 @@
- //! (`lower::texture::extended_unorm::fetched`), each below code 947 after the sRGB encode, but
- //! the blend's result can reach code 1023 at the signed sRGB store.
+@@ -32,7 +32,8 @@
+ //! `BGRA10_XR_sRGB`'s both to the values of its own codes 0 and 1022. The blend's result can reach
+ //! code 1023 at the signed sRGB store.
  //!
 -//! A linear XR blend that needs a second output on a device without `dualSrcBlend` also
 +//! A linear XR blend that needs a second output on a device without `dualSrcBlend`
@@ -262,20 +253,20 @@ index 1c677c455084df8374a755163b3134147b7a6703..0cd2e9cd3de35e35c280ab554feae550
  //! blends in the function. Both linear formats also blend here for equations the
  //! device cannot express on the codes. The function writes the
  //! result as whole codes, clamping the alpha code to `384..=894`. Where it needs a
-@@ -139,6 +140,12 @@ pub(super) fn plan(
+@@ -143,6 +144,12 @@ pub(super) fn plan(
              };
              cx.families.stage_io.shader_blends.insert(color, planned);
              cx.precision.insert(PrecisionNote::ExtendedRangeBlend);
 +        } else if crate::pipeline::extended_blend::needs_second(e.pixel_format, &b) {
 +            // An explicit color fetch alone cannot replace the second source. Defer
 +            // fixed-function notes until replace_second knows the output count.
-+            if !cx.inputs.rotated_factors.contains_key(&color) {
++            if cx.inputs.held(color).factors.is_none() {
 +                return Err(Error::NeedsInput(RuntimeInput::ColorWrites));
 +            }
          } else if covered(e.pixel_format, &b) {
              cx.precision.extend(notes(e.pixel_format, &b));
          } else {
-@@ -160,6 +167,42 @@ pub(super) fn plan(
+@@ -164,6 +171,42 @@ pub(super) fn plan(
      }))
  }
  
@@ -287,7 +278,7 @@ index 1c677c455084df8374a755163b3134147b7a6703..0cd2e9cd3de35e35c280ab554feae550
 +    form: Form,
 +    over_limit: bool,
 +) -> Result<bool, Error> {
-+    let Some(&e) = cx.inputs.extended_unorm_colors.get(&color) else {
++    let Some(e) = cx.inputs.held(color).unorm() else {
 +        return Ok(false);
 +    };
 +    let Some(b) = e.blend else { return Ok(false) };
@@ -319,10 +310,10 @@ index 1c677c455084df8374a755163b3134147b7a6703..0cd2e9cd3de35e35c280ab554feae550
  /// docs): through a coherent tile image, through the attachment feedback loop where the profile enables it, which needs nothing
  /// more; else in place through the colour's input attachment, ordered within a draw, where the
 diff --git a/crates/metal2vulkan/src/lower/stage_io/plan.rs b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-index d1929187413b07337cd72467476dffb0874c6b06..80abfd2e98877fb42034875d1f1d1fcfdca838a9 100644
+index d4305138192b7ca546886d6106a85cee906aef20..7892cc27117eb33318c6c9117546b3712f2b9f99 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -2132,7 +2132,30 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
+@@ -2077,7 +2077,30 @@ pub fn entry(cx: &mut SelectCx<'_>) -> Result<(), Error> {
              });
          }
      }
@@ -354,18 +345,30 @@ index d1929187413b07337cd72467476dffb0874c6b06..80abfd2e98877fb42034875d1f1d1fcf
              .map_err(|e| e.at_attachment(Attachment::Color(attachment)))?;
          cx.families.stage_io.rotated_seconds.push(second);
 diff --git a/crates/metal2vulkan/src/pipeline/color_writes.rs b/crates/metal2vulkan/src/pipeline/color_writes.rs
-index 62706008056bf5b5fc8ea453778fca438b69415a..679b5140b3e3fcfc8836aa668b0132c9208b5441 100644
+index bc320634eb14cd133841f398811a628d2d75bd9c..3bf979dd53c0ce8eb8aec1732e1d25c213fdcc0f 100644
 --- a/crates/metal2vulkan/src/pipeline/color_writes.rs
 +++ b/crates/metal2vulkan/src/pipeline/color_writes.rs
-@@ -1040,10 +1040,26 @@ pub(crate) fn wanted_rotated_factors(
- ) -> BTreeMap<u32, [FactorLane; 4]> {
-     let written: BTreeSet<u32> = written(fragment).collect();
-     let mut out = rotated_factors(colors, p);
--    out.retain(|a, _| written.contains(a));
-+    out.retain(|a, _| {
-+        written.contains(a) && !xr_blend_over_limit(&fragment.interface, *a, written.len(), p)
-+    });
-     out
+@@ -168,6 +168,7 @@ pub(crate) fn wanted(
+         (fragment.interface.push.fields.iter())
+             .any(|f| matches!(f.field, PushField::FetchedColor { color: c, .. } if c == color))
+     };
++    let count = self::written(fragment).count();
+     (held_colors(colors, modes, p).into_iter())
+         .map(|(color, held)| {
+             let first = written(color, Some(0));
+@@ -191,7 +192,9 @@ pub(crate) fn wanted(
+                     Default::default()
+                 },
+                 form,
+-                factors: held.factors.filter(|_| first),
++                factors: held.factors.filter(|_| {
++                    first && !xr_blend_over_limit(&fragment.interface, color, count, p)
++                }),
+             };
+             (color, held)
+         })
+@@ -888,6 +891,20 @@ fn second_output_lanes(
+     }
  }
  
 +/// The XR blend reads its destination instead of synthesizing a second
@@ -378,18 +381,18 @@ index 62706008056bf5b5fc8ea453778fca438b69415a..679b5140b3e3fcfc8836aa668b0132c9
 +) -> bool {
 +    let limit = p.fields().limits.max_fragment_dual_src_attachments;
 +    (color >= limit || written > limit as usize)
-+        && f.io.extended_unorm_colors.contains_key(&color)
++        && f.io.held(color).unorm().is_some()
 +        && f.in_place_colors.contains(&color)
 +}
 +
- /// The attachments of `colors` held with their channels rotated whose blend is not exact by
- /// construction on `p` (`LoweringInputs::rotated_blends`, `rotated_blend::inexact`).
- pub(crate) fn rotated_blends(
+ /// The color attachments the fragment stage `fragment` writes through output variables of
+ /// dual-source index 0.
+ fn written(fragment: &FunctionArtifact) -> impl Iterator<Item = u32> + '_ {
 diff --git a/crates/metal2vulkan/src/pipeline/extended_blend.rs b/crates/metal2vulkan/src/pipeline/extended_blend.rs
-index 04f29c9fdfa14cf3a4c1a841ef212463e89feed0..a6d598232b3a7243619f276143369138d9beb66e 100644
+index 405ee6c390fca6daaf341d0e85bbf63154d8d563..916b34a2f922eefd2e8b784c1fcb43e6f41eb744 100644
 --- a/crates/metal2vulkan/src/pipeline/extended_blend.rs
 +++ b/crates/metal2vulkan/src/pipeline/extended_blend.rs
-@@ -296,6 +296,11 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
+@@ -299,6 +299,11 @@ pub(crate) fn covered(pf: PixelFormat, b: &ExtendedUnormBlend) -> bool {
      plane_multiply(pf, b) || reads(pf, b).is_some()
  }
  
@@ -402,10 +405,10 @@ index 04f29c9fdfa14cf3a4c1a841ef212463e89feed0..a6d598232b3a7243619f276143369138
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub(crate) enum ShaderBlend {
 diff --git a/crates/metal2vulkan/src/pipeline/link/graphics.rs b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-index e4ba3453348ed40bc559c0bc367d00049fd71757..067e977877a012c1edfc4d46d12588b0d56f7d7f 100644
+index 0ca9e8dda96c41023701b564e0e471953ae15f0a..6ce5fde1797f6582aa89d452ffeef83f703b7208 100644
 --- a/crates/metal2vulkan/src/pipeline/link/graphics.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/graphics.rs
-@@ -439,11 +439,22 @@ pub fn graphics_state(
+@@ -443,11 +443,22 @@ pub fn graphics_state(
                      if metal::format::extended_unorm(a.pixel_format) {
                          use vk::ColorComponentFlags as C;
                          let written_here = written.contains(&(index as u32));
@@ -434,10 +437,10 @@ index e4ba3453348ed40bc559c0bc367d00049fd71757..067e977877a012c1edfc4d46d12588b0
                          if blend.is_some() {
                              usages.insert(FormatUsage::ColorAttachmentBlend);
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index caa14412669004d69318c86badb9f000572efc3d..060ab7124cf4518697a9ffede0a6160ebada6b21 100644
+index cf8a010b893a3953862c405a347c7ba71ab95230..9117b111d91e5bf98f63961a8e9235af897f4e22 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -3171,3 +3171,119 @@ fn two_plane_multiply_at_color_slot_4_keeps_fixed_blend_on_mixed_profile() {
+@@ -3131,3 +3131,118 @@ fn two_plane_multiply_at_color_slot_4_keeps_fixed_blend_on_mixed_profile() {
      let w = relocate(&fetched, &linked.table).expect("relocate destination-over");
      check_words_valid(&w, &fetched.requirements, &mixed).expect("slot-4 destination-over L3");
  }
@@ -448,8 +451,8 @@ index caa14412669004d69318c86badb9f000572efc3d..060ab7124cf4518697a9ffede0a6160e
 +fn xr_blend_obeys_dual_source_attachment_count() {
 +    use crate::metal::BlendFactor;
 +    use crate::pipeline::PrecisionNote;
-+    let Some(bc) = fixture() else { return };
-+    let three = crate::pipeline::testing::llvm_assemble_text(
++    let bc = fixture();
++    let three = metal2vulkan_devtools::llvm_assemble_text(
 +        r#"
 +target triple = "air64_v28-apple-macosx26.0.0"
 +define <{ <4 x float>, <4 x float>, float }> @three() {
@@ -474,8 +477,7 @@ index caa14412669004d69318c86badb9f000572efc3d..060ab7124cf4518697a9ffede0a6160e
 +!9 = !{!10}
 +!10 = !{i32 0, !"air.render_target", i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"dst"}
 +"#,
-+    )
-+    .unwrap();
++    );
 +    let mut r = pipeline_of(PixelFormat::BGRA10XR, ColorWriteMask::ALL, true);
 +    let a = r.color_attachments[0].as_mut().unwrap();
 +    a.destination_rgb_blend_factor = BlendFactor::OneMinusSourceAlpha;
@@ -510,7 +512,7 @@ index caa14412669004d69318c86badb9f000572efc3d..060ab7124cf4518697a9ffede0a6160e
 +            let fetched = compile_with(&three, "fetch", p, &inputs).unwrap();
 +            link(&[&v, &fetched], &render(&r), p).unwrap();
 +            let mut missing = inputs.clone();
-+            missing.rotated_factors.remove(&0);
++            missing.held_colors.get_mut(&0).unwrap().factors = None;
 +            assert!(matches!(
 +                compile_with(&three, "fetch", p, &missing),
 +                Err(Error::NeedsInput(RuntimeInput::ColorWrites))
@@ -518,12 +520,12 @@ index caa14412669004d69318c86badb9f000572efc3d..060ab7124cf4518697a9ffede0a6160e
 +        }
 +        // The same descriptor with only one written output still fits.
 +        let single = compile_with(&bc, "rt6_fill_rgba32float", p, &inputs).unwrap();
-+        assert!(single.interface.io.rotated_factors.contains_key(&0));
++        assert!(single.interface.io.held(0).factors.is_some());
 +        link(&[&v, &single], &render(&r), p).unwrap();
 +        let f = compile_with(&three, "three", p, &inputs).unwrap();
 +        let linked = link(&[&v, &f], &render(&r), p).unwrap();
 +        assert_eq!(f.interface.in_place_colors.contains(&0), limit == 1);
-+        assert_eq!(f.interface.io.rotated_factors.contains_key(&0), limit == 3);
++        assert_eq!(f.interface.io.held(0).factors.is_some(), limit == 3);
 +        assert!(f.precision.contains(&PrecisionNote::ExtendedRangeBlend));
 +        assert_eq!(
 +            f.precision.contains(&PrecisionNote::ExtendedRangeFetch),

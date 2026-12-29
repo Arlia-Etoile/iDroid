@@ -20,54 +20,209 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: gru <109289031+sillygru@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxCommandObjects.mm  | 83 +++++++++++++++++++++++++
- guest/bundle/src/RgfxRotatedSurface.h   |  5 ++
- guest/bundle/src/RgfxRotatedSurface.mm  | 51 ++++++++++++++-
- guest/bundle/tests/protocol_members.txt |  4 +-
- 4 files changed, 138 insertions(+), 5 deletions(-)
+ guest/bundle/src/RgfxCommandObjects.mm       | 150 ++++++++++++++-----
+ guest/bundle/src/RgfxRotatedSurface.h        |  24 ++-
+ guest/bundle/src/RgfxRotatedSurface.mm       |  98 +++++++++---
+ guest/bundle/src/RgfxSeparateDepthStencil.h  |   2 +-
+ guest/bundle/src/RgfxSeparateDepthStencil.mm |  12 +-
+ guest/bundle/tests/protocol_members.txt      |   4 +-
+ guest/bundle/tests/shell_tests.mm            |   6 +-
+ 7 files changed, 228 insertions(+), 68 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index adc5e6547df7ac4f1a6528f9f11bb67949d1b40b..acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0 100644
+index 4b01cd8c7799914e4471aaaa2889869eb21db8c7..4aec90bde2eb9f64dcdde5612f6480d400ad5428 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -1916,6 +1916,9 @@ - (RgfxEncoderInfo *)rgfxNewEncoderInfo;
+@@ -610,21 +610,6 @@ uint64_t f64bits(double v)
+ 	return bits;
+ }
+ 
+-/// The colour attachments a render pass has.
+-constexpr uint32_t kRgfxPassColors = 8;
+-
+-/// The textures a render pass's descriptor holds, each read of it once: a getter's answer is
+-/// retained and let go again, and an app may make thousands of passes a second.
+-struct RgfxPassTextures {
+-	struct Attachment {
+-		id<MTLTexture> texture;
+-		id<MTLTexture> resolve;
+-	};
+-	Attachment colors[kRgfxPassColors];
+-	Attachment depth;
+-	Attachment stencil;
+-};
+-
+ /// Fills a colour attachment record from a Metal descriptor, whose textures are `t`.
+ void fillColor(RgfxRenderPassColorAttachment *c, MTLRenderPassColorAttachmentDescriptor *d,
+                const RgfxPassTextures::Attachment &t)
+@@ -778,7 +763,7 @@ bool openGLPass(MTLRenderPassDescriptor *d)
+ 
+ /// Translates pass `d` into the wire's pass descriptor `desc` (its size, depth and stencil) and its
+ /// colour attachments, `colors`, and answers how many those are: the highest set attachment's index
+-/// + 1, so a gap stays as an absent attachment. `textures` takes every texture the pass holds. Its
++/// + 1, so a gap stays as an absent attachment. `textures` holds its attachments. Its
+ /// supportColorAttachmentMapping (macOS 26) is not carried, so each fragment output lands in the attachment of its index: the device answers no
+ /// Apple family, and a colour attachment map the encoder is given is logged and dropped
+ /// (setColorAttachmentMap:). With it and no map, the M3 Max under macOS 27 draws so too, where
+@@ -786,24 +771,21 @@ bool openGLPass(MTLRenderPassDescriptor *d)
+ /// (measured), and Metal's docs say neither: the lane takes the M3's.
+ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+                         RgfxRenderPassColorAttachment (&colors)[kRgfxPassColors],
+-                        RgfxPassTextures *textures)
++                        const RgfxPassTextures &textures)
+ {
+ 	*desc = {};
+ 
+ 	uint32_t count = 0;
+ 	const auto attachments = RgfxEntriesOf(d.colorAttachments);
+ 	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
+-		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
+-		textures->colors[i].texture = attachment.texture;
+-		textures->colors[i].resolve = attachment.resolveTexture;
+-		if (rgfxId(textures->colors[i].texture) != 0) {
++		if (rgfxId(textures.colors[i].texture) != 0) {
+ 			count = i + 1;
+ 		}
+ 	}
+ 	for (uint32_t i = 0; i < count; i++) {
+ 		MTLRenderPassColorAttachmentDescriptor *attachment = attachments[i];
+ 		if (attachment != nil)
+-			fillColor(&colors[i], attachment, textures->colors[i]);
++			fillColor(&colors[i], attachment, textures.colors[i]);
+ 		else
+ 			colors[i] = {}; // a gap the app never made: no texture
+ 	}
+@@ -834,11 +816,9 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ 	desc->flags = flags;
+ 
+ 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
+-	textures->depth.texture = dep.texture;
+-	textures->depth.resolve = dep.resolveTexture;
+-	if (const uint64_t texture = rgfxId(textures->depth.texture); texture != 0) {
++	if (const uint64_t texture = rgfxId(textures.depth.texture); texture != 0) {
+ 		desc->depth.texture_obj_id = texture;
+-		desc->depth.resolve_texture_obj_id = rgfxId(textures->depth.resolve);
++		desc->depth.resolve_texture_obj_id = rgfxId(textures.depth.resolve);
+ 		desc->depth.clear_depth_bits = f64bits(dep.clearDepth);
+ 		desc->depth.load_action = static_cast<uint32_t>(dep.loadAction);
+ 		desc->depth.store_action = static_cast<uint32_t>(dep.storeAction);
+@@ -853,11 +833,9 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ 	}
+ 
+ 	MTLRenderPassStencilAttachmentDescriptor *st = d.stencilAttachment;
+-	textures->stencil.texture = st.texture;
+-	textures->stencil.resolve = st.resolveTexture;
+-	if (const uint64_t texture = rgfxId(textures->stencil.texture); texture != 0) {
++	if (const uint64_t texture = rgfxId(textures.stencil.texture); texture != 0) {
+ 		desc->stencil.texture_obj_id = texture;
+-		desc->stencil.resolve_texture_obj_id = rgfxId(textures->stencil.resolve);
++		desc->stencil.resolve_texture_obj_id = rgfxId(textures.stencil.resolve);
+ 		desc->stencil.load_action = static_cast<uint32_t>(st.loadAction);
+ 		desc->stencil.store_action = static_cast<uint32_t>(st.storeAction);
+ 		desc->stencil.store_action_options = static_cast<uint32_t>(st.storeActionOptions);
+@@ -878,21 +856,20 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ /// map; false, with nothing written, where `device` does not take its sample positions.
+ bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescriptor *__strong &d,
+                      id<RgfxTurnBuffer> cb, BOOL rotate, MTLRenderPassDescriptor *__strong &stores,
+-                     RgfxSeparateDepthStencil *__strong &dsStores)
++                     RgfxSeparateDepthStencil *__strong &dsStores, RgfxPassTextures &textures)
+ {
+ 	RgfxRenderPassSamplePositions positions;
+ 	const bool programmed = fillSamplePositions(d, &positions);
+ 	if (programmed && !rgfxTakesSamplePositions(device, positions))
+ 		return false;
+ 	if (rotate)
+-		d = rgfxRotatedPrepare(cb, d, &stores);
+-	d = rgfxSeparateDepthStencilPrepare(cb, d, &dsStores);
++		d = rgfxRotatedPrepare(cb, d, &stores, textures);
++	d = rgfxSeparateDepthStencilPrepare(cb, d, &dsStores, textures);
+ 	if (d == nil)
+ 		return false;
+ 	RgfxRenderPassDesc desc = {};
+ 	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
+-	RgfxPassTextures textures;
+-	uint32_t count = fillRenderPass(d, &desc, colors, &textures);
++	uint32_t count = fillRenderPass(d, &desc, colors, textures);
+ 	noteRenderPassWrites(enc, textures);
+ 	RgfxRenderPassVisibility visibility;
+ 	const bool visible = fillVisibility(enc, d, &visibility);
+@@ -2158,6 +2135,9 @@ - (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploa
  // command buffer vends them.
  @interface RgfxRenderCommandEncoder ()
  @property(nonatomic, strong) MTLRenderPassDescriptor *rgfxRotatedStores;
 +// The pass's multisampled colour attachments without a resolve texture, which the private
 +// setColorResolveTexture:...atIndex: can still give one.
-+- (void)rgfxNoteLateResolves:(MTLRenderPassDescriptor *)pass;
++- (void)rgfxNoteLateResolves:(MTLRenderPassDescriptor *)pass textures:(const RgfxPassTextures &)textures;
  @property(nonatomic, strong) RgfxSeparateDepthStencil *rgfxSeparateDepthStencil;
  // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
  // a draw calls it with no message.
-@@ -2369,6 +2372,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
- 	const bool programmed = fillSamplePositions(renderPassDescriptor, &positions);
- 	if (programmed && !rgfxTakesSamplePositions(self.device, positions))
- 		return nil;
-+	MTLRenderPassDescriptor *asked = renderPassDescriptor;
+@@ -2757,7 +2737,9 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
  	MTLRenderPassDescriptor *stores = nil;
- 	if (rotate)
- 		renderPassDescriptor = rgfxRotatedPrepare(self, renderPassDescriptor, &stores);
-@@ -2397,6 +2401,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ 	RgfxSeparateDepthStencil *dsStores = nil;
+-	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, rotate, stores, dsStores))
++	RgfxPassTextures textures(renderPassDescriptor);
++	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, rotate, stores, dsStores,
++	                     textures))
+ 		return nil;
+ 	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
+ 	                                                                          emitEnd:YES
+@@ -2768,6 +2750,7 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  		enc.rgfxRotatedStores = stores;
  	if (dsStores != nil)
  		enc.rgfxSeparateDepthStencil = dsStores;
-+	[enc rgfxNoteLateResolves:asked];
++	[enc rgfxNoteLateResolves:renderPassDescriptor textures:textures];
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
- 	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
- 	return enc;
-@@ -4658,6 +4663,10 @@ @implementation RgfxRenderCommandEncoder {
- 	// index:, where `_restartSet` (else their index type's all-ones index, as before any call).
- 	BOOL _restartSet;
+ 	const BOOL openGL = openGLPass(renderPassDescriptor);
+ 	[enc rgfxSetOpenGLPass:openGL];
+@@ -2891,7 +2874,9 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+ 	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
+ 	MTLRenderPassDescriptor *stores = nil;
+ 	RgfxSeparateDepthStencil *dsStores = nil;
+-	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, YES, stores, dsStores))
++	RgfxPassTextures textures(renderPassDescriptor);
++	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, YES, stores, dsStores,
++	                     textures))
+ 		return nil;
+ 	RgfxParallelRenderCommandEncoder *enc =
+ 	    [[RgfxParallelRenderCommandEncoder alloc] initWithEncoder:_encoder device:self.device];
+@@ -5141,11 +5126,23 @@ - (void)insertSplit
+ // =============================================================================
+ 
+ // A render pass's store actions, which a render encoder and a parallel pass each set.
+-#define RGFX_STORE_ACTIONS                                                                         \
++static MTLStoreAction storeForLateResolve(MTLRenderPassDescriptor *late, NSUInteger index,
++                                           MTLStoreAction action)
++{
++	if (index < 8 && late.colorAttachments[index].texture) {
++		late.colorAttachments[index].storeAction = action;
++		if (action == MTLStoreActionMultisampleResolve || action == MTLStoreActionStoreAndMultisampleResolve)
++			return MTLStoreActionStore;
++	}
++	return action;
++}
++
++#define RGFX_STORE_ACTIONS(late)                                                                   \
+ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex   \
+ {                                                                                                  \
+ 	if (_rgfxRotatedStores != nil && colorAttachmentIndex < 8)                                    \
+ 		_rgfxRotatedStores.colorAttachments[colorAttachmentIndex].storeAction = storeAction;      \
++	storeAction = storeForLateResolve(late, colorAttachmentIndex, storeAction);                    \
+ 	_enc->put(RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,                                               \
+ 	          RgfxOpSetColorStoreAction{.store_action = static_cast<uint64_t>(storeAction),        \
+ 	                                    .color_attachment_index = colorAttachmentIndex});          \
+@@ -5262,6 +5259,10 @@ @implementation RgfxRenderCommandEncoder {
+ 	// The restart the encoder's indexed draws have: the op last sent, or a new encoder's.
+ 	BOOL _restartEnabled;
  	NSUInteger _restartIndex;
 +	// The multisampled attachments a late resolve may name (rgfxNoteLateResolves:), with the
 +	// resolve and store each was given, and which resolves are y-inverted, by index.
 +	MTLRenderPassDescriptor *_lateResolves;
 +	uint8_t _lateYInvert;
- }
- 
- - (void)rgfxNoteDrawWrites
-@@ -4812,11 +4821,79 @@ - (void)endEncoding
+ 	// PASSES IN PARTS: the bytes of its buffer's stream from which a draw looks whether to cut the
+ 	// pass, the last value where none is to, and the surfaces the pass draws to, borrowed, as its
+ 	// buffer keeps their textures.
+@@ -5442,11 +5443,80 @@ - (void)endEncoding
  			[(RgfxCmdBuffer *)_commandBufferHold rgfxNoteAttachmentTransferFailure];
  		_rgfxSeparateDepthStencil = nil;
  	}
@@ -89,15 +244,16 @@ index adc5e6547df7ac4f1a6528f9f11bb67949d1b40b..acc5ba3393ce328fa9d66fbbb3c0a1ff
  	_commandBufferHold = nil;
  }
  
-+- (void)rgfxNoteLateResolves:(MTLRenderPassDescriptor *)pass
++- (void)rgfxNoteLateResolves:(MTLRenderPassDescriptor *)pass textures:(const RgfxPassTextures &)textures
 +{
 +	for (NSUInteger i = 0; i < 8; i++) {
-+		MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[i];
-+		if (a.texture.sampleCount <= 1 || a.resolveTexture != nil)
++		const auto &color = textures.colors[i];
++		if (color.texture.sampleCount <= 1 || color.resolve != nil)
 +			continue;
++		MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[i];
 +		if (_lateResolves == nil)
 +			_lateResolves = [MTLRenderPassDescriptor renderPassDescriptor];
-+		_lateResolves.colorAttachments[i].texture = a.texture;
++		_lateResolves.colorAttachments[i].texture = color.texture;
 +		_lateResolves.colorAttachments[i].slice = a.slice;
 +		_lateResolves.colorAttachments[i].level = a.level;
 +		_lateResolves.colorAttachments[i].depthPlane = a.depthPlane;
@@ -147,24 +303,55 @@ index adc5e6547df7ac4f1a6528f9f11bb67949d1b40b..acc5ba3393ce328fa9d66fbbb3c0a1ff
  // --- state -------------------------------------------------------------------
  
  - (void)rgfxApplyViewports
-@@ -4972,6 +5049,12 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
- {
- 	if (_rgfxRotatedStores != nil && colorAttachmentIndex < 8)
- 		_rgfxRotatedStores.colorAttachments[colorAttachmentIndex].storeAction = storeAction;
-+	if (colorAttachmentIndex < 8 && _lateResolves.colorAttachments[colorAttachmentIndex].texture) {
-+		_lateResolves.colorAttachments[colorAttachmentIndex].storeAction = storeAction;
-+		if (storeAction == MTLStoreActionMultisampleResolve ||
-+		    storeAction == MTLStoreActionStoreAndMultisampleResolve)
-+			storeAction = MTLStoreActionStore;
-+	}
- 	_enc->renderSetColorStoreAction(static_cast<uint64_t>(storeAction), colorAttachmentIndex);
+@@ -5612,7 +5682,7 @@ - (void)setVertexAmplificationCount:(NSUInteger)count
+ 
+ // --- store actions -----------------------------------------------------------
+ 
+-RGFX_STORE_ACTIONS
++RGFX_STORE_ACTIONS(_lateResolves)
+ 
+ // --- vertex bindings ---------------------------------------------------------
+ 
+@@ -7850,7 +7920,7 @@ - (void)endEncoding
+ 	_commandBufferHold = nil;
  }
- - (void)setDepthStoreAction:(MTLStoreAction)storeAction
+ 
+-RGFX_STORE_ACTIONS
++RGFX_STORE_ACTIONS(nil)
+ 
+ // --- MTLParallelRenderCommandEncoderSPI ---------------------------------------------------
+ // The members of Metal's parallel-encoder SPI that the AMD 5300M's and the Intel 630's encoders
 diff --git a/guest/bundle/src/RgfxRotatedSurface.h b/guest/bundle/src/RgfxRotatedSurface.h
-index 2ba29a2611d64be199ff30f7ef3c39bd3c25ae19..c86aea73e7d49f139b3c6ef26bf4c6fbcbf3b9d5 100644
+index 2ba29a2611d64be199ff30f7ef3c39bd3c25ae19..5f2287a63dcd6369bdf7eff9146341c7e6d78eb0 100644
 --- a/guest/bundle/src/RgfxRotatedSurface.h
 +++ b/guest/bundle/src/RgfxRotatedSurface.h
-@@ -51,6 +51,11 @@ MTLRenderPassDescriptor *rgfxRotatedPrepare(id<RgfxTurnBuffer> buffer, MTLRender
+@@ -43,14 +43,36 @@ id<MTLTexture> _Nullable rgfxNewRotatedSurfaceTexture(id<MTLDevice> device,
+                                             rotateTargets:(BOOL)rotate;
+ @end
+ 
++/// The colour attachments a render pass has.
++constexpr uint32_t kRgfxPassColors = 8;
++
++/// The textures a render pass's descriptor holds, each read of it once: a getter's answer is
++/// retained and let go again, and an app may make thousands of passes a second.
++struct RgfxPassTextures {
++	explicit RgfxPassTextures(MTLRenderPassDescriptor *pass);
++	struct Attachment {
++		id<MTLTexture> _Nullable texture;
++		id<MTLTexture> _Nullable resolve;
++	};
++	Attachment colors[kRgfxPassColors];
++	Attachment depth;
++	Attachment stencil;
++};
++
+ /// Returns `pass` unchanged unless it draws into a turned plane. Then returns a copy with the
+ /// drawing targets substituted, encodes their loads and keeps the original attachments for stores.
+ MTLRenderPassDescriptor *rgfxRotatedPrepare(id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *pass,
+-                                         MTLRenderPassDescriptor *_Nullable __strong *_Nonnull stores);
++                                         MTLRenderPassDescriptor *_Nullable __strong *_Nonnull stores,
++                                         RgfxPassTextures &textures);
+ 
  /// After the whole pass, including every parallel sub-encoder, has ended.
  void rgfxRotatedStore(id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *stores);
  
@@ -177,10 +364,25 @@ index 2ba29a2611d64be199ff30f7ef3c39bd3c25ae19..c86aea73e7d49f139b3c6ef26bf4c6fb
  
  #endif // RGFX_ROTATED_SURFACE_H_
 diff --git a/guest/bundle/src/RgfxRotatedSurface.mm b/guest/bundle/src/RgfxRotatedSurface.mm
-index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff85983d08c9a 100644
+index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..bb0877c734a9af4000d341fdf85be914f22f7844 100644
 --- a/guest/bundle/src/RgfxRotatedSurface.mm
 +++ b/guest/bundle/src/RgfxRotatedSurface.mm
-@@ -216,10 +216,13 @@ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
+@@ -3,6 +3,7 @@
+ 
+ #import "RgfxRotatedSurface.h"
+ #import "RgfxTexture.h"
++#import "RgfxDescriptorRead.h"
+ 
+ #if defined(RGFX_EMBED_TURN)
+ #include "RgfxTurn.inc"
+@@ -210,16 +211,19 @@ static void turn(id<RgfxTurnBuffer> buffer, RgfxTexture *surface, bool load)
+ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
+ {
+ 	static SEL sel = sel_registerName("yInvert");
+-	return a.texture != nil && [a respondsToSelector:sel] &&
++	return [a respondsToSelector:sel] &&
+ 	       ((BOOL (*)(id, SEL))objc_msgSend)(a, sel);
+ }
  
  // Private textures of `target`'s shape, made once each under one lock, so a texture once
  // attached is the one every later pass finds: the one an inverted pass draws in instead of
@@ -196,7 +398,7 @@ index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff859
  {
  	static std::mutex &lock = *new std::mutex();
  	std::lock_guard<std::mutex> hold(lock);
-@@ -227,7 +230,9 @@ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
+@@ -227,7 +231,9 @@ static bool yInverted(MTLRenderPassColorAttachmentDescriptor *a)
  	if (texture != nil)
  		return texture;
  	MTLTextureDescriptor *d =
@@ -207,7 +409,86 @@ index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff859
  	                                                       width:target.width
  	                                                      height:target.height
  	                                                   mipmapped:NO];
-@@ -350,3 +355,43 @@ void rgfxRotatedStore(id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *stores
+@@ -265,9 +271,8 @@ static bool readable(id<MTLTexture> texture)
+ // turn's pipeline, and for a Load of a texture made without ShaderRead, which has no readable
+ // binding on the host, the readable copy it is first copied into. Else the pass draws into the
+ // target as it was.
+-static bool invertedReady(MTLRenderPassColorAttachmentDescriptor *a)
++static bool invertedReady(MTLRenderPassColorAttachmentDescriptor *a, id<MTLTexture> target)
+ {
+-	id<MTLTexture> target = a.texture;
+ 	return invertedDrawn(target) != nil && turnPipeline(target.device, target.pixelFormat) != nil &&
+ 	       (a.loadAction != MTLLoadActionLoad || readable(target) ||
+ 	        invertedTexture(target, &kRgfxInvertedLoaded) != nil);
+@@ -287,21 +292,36 @@ static void loadInverted(id<RgfxTurnBuffer> buffer, id<MTLTexture> target, id<MT
+ 	turnInto(buffer, from, drawn, 4, @"RGFX load y-inverted target");
+ }
+ 
++RgfxPassTextures::RgfxPassTextures(MTLRenderPassDescriptor *pass)
++{
++	const auto attachments = RgfxEntriesOf(pass.colorAttachments);
++	for (uint32_t i = 0; i < kRgfxPassColors; i++) {
++		MTLRenderPassColorAttachmentDescriptor *a = attachments[i];
++		colors[i] = {a.texture, a.resolveTexture};
++	}
++	MTLRenderPassDepthAttachmentDescriptor *dep = pass.depthAttachment;
++	MTLRenderPassStencilAttachmentDescriptor *st = pass.stencilAttachment;
++	depth = {dep.texture, dep.resolveTexture};
++	stencil = {st.texture, st.resolveTexture};
++}
++
+ MTLRenderPassDescriptor *rgfxRotatedPrepare(id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *pass,
+-                                         MTLRenderPassDescriptor *__strong *stores)
++                                         MTLRenderPassDescriptor *__strong *stores,
++                                         RgfxPassTextures &textures)
+ {
+ 	const bool rotated = gRgfxRotatedMade.load(std::memory_order_acquire);
+ 	MTLRenderPassDescriptor *draw = nil;
+ 	for (NSUInteger i = 0; i < 8; i++) {
+-		MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[i];
+-		if (a.texture == nil && a.resolveTexture == nil)
++		auto &color = textures.colors[i];
++		if (color.texture == nil && color.resolve == nil)
+ 			continue;
+-		RgfxTexture *colour = rotated ? turned(a.texture) : nil;
+-		RgfxTexture *resolve = rotated ? turned(a.resolveTexture) : nil;
++		MTLRenderPassColorAttachmentDescriptor *a = pass.colorAttachments[i];
++		RgfxTexture *colour = rotated ? turned(color.texture) : nil;
++		RgfxTexture *resolve = rotated ? turned(color.resolve) : nil;
+ 		id<MTLTexture> inverted = nil;
+-		if (colour == nil && a.texture.textureType == MTLTextureType2D && a.level == 0 &&
+-		    yInverted(a) && invertedReady(a))
+-			inverted = a.texture;
++		if (colour == nil && color.texture.textureType == MTLTextureType2D && a.level == 0 &&
++		    yInverted(a) && invertedReady(a, color.texture))
++			inverted = color.texture;
+ 		if (colour == nil && resolve == nil && inverted == nil)
+ 			continue;
+ 		if (draw == nil) {
+@@ -317,15 +337,19 @@ static void loadInverted(id<RgfxTurnBuffer> buffer, id<MTLTexture> target, id<MT
+ 		if (colour != nil) {
+ 			if (a.loadAction == MTLLoadActionLoad)
+ 				turn(buffer, colour, true);
+-			draw.colorAttachments[i].texture = colour.rgfxRotatedTarget;
++			color.texture = colour.rgfxRotatedTarget;
++			draw.colorAttachments[i].texture = color.texture;
+ 		} else if (inverted != nil) {
+ 			id<MTLTexture> drawn = invertedDrawn(inverted);
+ 			if (a.loadAction == MTLLoadActionLoad)
+ 				loadInverted(buffer, inverted, drawn);
++			color.texture = drawn;
+ 			draw.colorAttachments[i].texture = drawn;
+ 		}
+-		if (resolve != nil)
+-			draw.colorAttachments[i].resolveTexture = resolve.rgfxRotatedTarget;
++		if (resolve != nil) {
++			color.resolve = resolve.rgfxRotatedTarget;
++			draw.colorAttachments[i].resolveTexture = color.resolve;
++		}
+ 	}
+ 	return draw ?: pass;
+ }
+@@ -350,3 +374,43 @@ void rgfxRotatedStore(id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *stores
  			turn(buffer, (RgfxTexture *)a.resolveTexture, false);
  	}
  }
@@ -251,11 +532,79 @@ index 600c3f4cd9b9cc61641eb6595971869b47fb0dc6..ff59a494ddae120a481b430c293ff859
 +	if (apart)
 +		turnInto(buffer, into, target, yInvert ? 4 : 0, @"RGFX store late resolve");
 +}
+diff --git a/guest/bundle/src/RgfxSeparateDepthStencil.h b/guest/bundle/src/RgfxSeparateDepthStencil.h
+index d612d2a12ae5d241b5461bbc61a90d50006973e6..63944edb728e7e848926cd8685346b1f490d831d 100644
+--- a/guest/bundle/src/RgfxSeparateDepthStencil.h
++++ b/guest/bundle/src/RgfxSeparateDepthStencil.h
+@@ -42,7 +42,7 @@ void rgfxUnifyDepthStencilFormats(MTLPixelFormat depth, MTLPixelFormat stencil,
+ /// Returns nil on a required allocation or Load failure: the encoder must not begin that pass.
+ MTLRenderPassDescriptor *_Nullable rgfxSeparateDepthStencilPrepare(
+     id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *pass,
+-    RgfxSeparateDepthStencil *_Nullable __strong *_Nonnull stores);
++    RgfxSeparateDepthStencil *_Nullable __strong *_Nonnull stores, RgfxPassTextures &textures);
+ 
+ /// Updates a deferred depth store action (`setDepthStoreAction:`) on a unified pass and returns
+ /// the store action to record on the underlying combined render encoder.
+diff --git a/guest/bundle/src/RgfxSeparateDepthStencil.mm b/guest/bundle/src/RgfxSeparateDepthStencil.mm
+index fe9ffc0f7e4c21dd252498e14d27882655c5b171..df5a3321a916c441e56c291307af48a073de23ce 100644
+--- a/guest/bundle/src/RgfxSeparateDepthStencil.mm
++++ b/guest/bundle/src/RgfxSeparateDepthStencil.mm
+@@ -884,13 +884,13 @@ bool resolveStencilPlane(id<RgfxTurnBuffer> buffer, id<MTLTexture> combined, NSU
+ 
+ MTLRenderPassDescriptor *rgfxSeparateDepthStencilPrepare(
+     id<RgfxTurnBuffer> buffer, MTLRenderPassDescriptor *pass,
+-    RgfxSeparateDepthStencil *__strong *stores)
++    RgfxSeparateDepthStencil *__strong *stores, RgfxPassTextures &textures)
+ {
+ 	if (pass == nil || buffer.device == nil)
+ 		return pass;
+ 	MTLRenderPassDepthAttachmentDescriptor *dep = pass.depthAttachment;
+ 	MTLRenderPassStencilAttachmentDescriptor *st = pass.stencilAttachment;
+-	id<MTLTexture> depTex = dep.texture, stTex = st.texture;
++	id<MTLTexture> depTex = textures.depth.texture, stTex = textures.stencil.texture;
+ 	if (depTex == nil || stTex == nil)
+ 		return pass;
+ 	if (depTex == stTex && dep.level == st.level && dep.slice == st.slice &&
+@@ -920,7 +920,7 @@ bool resolveStencilPlane(id<RgfxTurnBuffer> buffer, id<MTLTexture> combined, NSU
+ 	NSUInteger height = std::min(dh, sh);
+ 	for (NSUInteger i = 0; i < 8; i++) {
+ 		MTLRenderPassColorAttachmentDescriptor *ca = pass.colorAttachments[i];
+-		id<MTLTexture> ct = ca.texture;
++		id<MTLTexture> ct = textures.colors[i].texture;
+ 		if (ct == nil)
+ 			continue;
+ 		if (ca.level >= ct.mipmapLevelCount)
+@@ -996,7 +996,7 @@ bool resolveStencilPlane(id<RgfxTurnBuffer> buffer, id<MTLTexture> combined, NSU
+ 	record.depthTexture = depTex;
+ 	record.depthLevel = dep.level;
+ 	record.depthSlice = dep.slice;
+-	record.depthResolveTexture = dep.resolveTexture;
++	record.depthResolveTexture = textures.depth.resolve;
+ 	record.depthResolveLevel = dep.resolveLevel;
+ 	record.depthResolveSlice = dep.resolveSlice;
+ 	record.depthResolveFilter = dep.depthResolveFilter;
+@@ -1004,13 +1004,15 @@ bool resolveStencilPlane(id<RgfxTurnBuffer> buffer, id<MTLTexture> combined, NSU
+ 	record.stencilTexture = stTex;
+ 	record.stencilLevel = st.level;
+ 	record.stencilSlice = st.slice;
+-	record.stencilResolveTexture = st.resolveTexture;
++	record.stencilResolveTexture = textures.stencil.resolve;
+ 	record.stencilResolveLevel = st.resolveLevel;
+ 	record.stencilResolveSlice = st.resolveSlice;
+ 	record.stencilResolveFilter = st.stencilResolveFilter;
+ 	record.stencilStoreAction = st.storeAction;
+ 	*stores = record;
+ 
++	textures.depth = {combined, nil};
++	textures.stencil = {combined, nil};
+ 	MTLRenderPassDescriptor *draw = [pass copy];
+ 	draw.depthAttachment.texture = combined;
+ 	draw.depthAttachment.level = 0;
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index ce41d1db2b8e09a7cc7ebf2c4242d8dd122c2c14..27a524c7470092bf2f6df855e5ac026a981e1257 100644
+index 0ad267e28dd68f89d25b48a9e219fd18659f6e20..5e8ca6386946df088ee0c49042d3bfd87e85ee3b 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -1784,8 +1784,8 @@ isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRender
+@@ -1757,8 +1757,8 @@ isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRender
  resetTileCondition absent %spi-neither
  setAlphaTestReferenceValue: implemented
  setClipPlane:p2:p3:p4:atIndex: absent %spi-neither
@@ -266,3 +615,28 @@ index ce41d1db2b8e09a7cc7ebf2c4242d8dd122c2c14..27a524c7470092bf2f6df855e5ac026a
  setCommandDataCorruptModeSPI: absent %spi-neither
  setDepthCleared gap what Metal's encoder does with it is not established; this does nothing
  setDepthClipModeSPI: implemented
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index d22d0dd8b87c134eca8431ed018439bdf192f8e8..6fd72ec88c673d0aa90b5e3624e90d502e7213f1 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -30029,8 +30029,9 @@ void test_separate_depth_stencil_transfers()
+ 		rp.stencilAttachment.storeAction = MTLStoreActionStore;
+ 
+ 		RgfxSeparateDepthStencil *dsStores = nil;
++		RgfxPassTextures textures(rp);
+ 		MTLRenderPassDescriptor *prepared =
+-		    rgfxSeparateDepthStencilPrepare((id<RgfxTurnBuffer>)cb, rp, &dsStores);
++		    rgfxSeparateDepthStencilPrepare((id<RgfxTurnBuffer>)cb, rp, &dsStores, textures);
+ 		CHECK(prepared == rp && dsStores == nil);
+ 	}
+ }
+@@ -30181,7 +30182,8 @@ void test_separate_depth_stencil_failures()
+ 			RgfxSeparateDepthStencil *stores = nil;
+ 			id enc = nil;
+ 			if (path == 0) {
+-				CHECK(rgfxSeparateDepthStencilPrepare((id<RgfxTurnBuffer>)cb, rp, &stores) != nil &&
++				RgfxPassTextures textures(rp);
++				CHECK(rgfxSeparateDepthStencilPrepare((id<RgfxTurnBuffer>)cb, rp, &stores, textures) != nil &&
+ 				      stores != nil);
+ 			} else {
+ 				enc = path == 1 ? (id)[cb renderCommandEncoderWithDescriptor:rp]

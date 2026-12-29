@@ -26,6 +26,8 @@ def kernel_program(iokit):
     return (KERNEL_SETUP + function(GPU, 'gpulink::SwapResult swap_surface(') + KERNEL_END
             + function(iokit, 'bool front_lock(hostlink::Picture* out)')
             + function(iokit, 'void front_unlock()')
+            + function(iokit, 'void retire_front()')
+            + function(iokit, 'bool shared_front_lock(hostlink::Picture* out)')
             + function(iokit, 'bool present(uint32_t swap_id, uint32_t surface_id,')
             + KERNEL_TESTS)
 
@@ -86,8 +88,12 @@ struct SwapEvent{uint64_t name,value;};
 struct Swap { uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
 struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; bool retired=false,missed_scan=false; }g_front;
 std::atomic<bool> g_front_on_host{false};
+std::atomic<uint32_t> shared_front{0};
+auto* g_shared_front=&shared_front;
+static bool retire_while_mapping=false;
 thread_local uint32_t t_front_read=0;
 bool prepare_picture(uint32_t,uint32_t surface,hostlink::Picture* picture){
+ if(retire_while_mapping)shared_front=0;
  ++iosurface::holds[surface];picture->surface=surface;return true;
 }
 void wait_failed(uint32_t,const SwapEvent&){}
@@ -100,6 +106,7 @@ int main(){
  for(unsigned old:{0u,7u,8u}) for(unsigned kind=0;kind<3;++kind)
  for(bool producer_ok:{false,true}) for(bool hidden:{false,true}){
   g_front.id=old;g_front.picture.surface=old;g_front.retired=g_front.missed_scan=false;
+  shared_front=old;
   iosurface::holds.clear();if(old)iosurface::holds[old]=1;
   auto pinned=iosurface::holds;if(old!=7)++pinned[7];
   waits=hides=view_posts=scans=scanouts=0;
@@ -112,7 +119,7 @@ int main(){
     hostlink::Picture picture{};
     const bool exposed=front_lock(&picture);
     if(exposed)front_unlock();
-    assert(!exposed && !picture.surface && t_front_read==0 &&
+    assert(!exposed && !picture.surface && t_front_read==0 && shared_front==0 &&
            "front must be retired before every recovery RPC");
     assert(iosurface::holds==pinned && "source holds must remain live through recovery RPCs");
     assert(scans==0 && scanouts==0 && view_posts==0);
@@ -156,6 +163,33 @@ int main(){
  assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456,nullptr)==Result::Separate);
  assert(waits==0 && hides==0);
  assert(cases==36);
+ // A split panel maps its own copy of the front and drops that hold on
+ // unlock, including when the compositor retires it during the mapping.
+ retire_front();
+ hostlink::Picture picture{};
+ assert(!shared_front_lock(&picture));
+ present(17,9);
+ assert(shared_front==9 && iosurface::holds[9]==1);
+ assert(shared_front_lock(&picture) && picture.surface==9 && iosurface::holds[9]==2);
+ front_unlock();
+ assert(iosurface::holds[9]==1);
+ retire_while_mapping=true;
+ assert(!shared_front_lock(&picture) && !t_front_read && iosurface::holds[9]==1);
+ retire_while_mapping=false;
+ // A screenshot reader attaches after the GPU has already shown the frame.
+ // Its first read must work without the compositor sending a fallback frame.
+ for(auto result:{Result::Held,Result::Copied,Result::Released}){
+  Swap swap;
+  answer_status=0;answer_value=static_cast<uint64_t>(result);
+  const auto before=scans;
+  present(17,7,&swap,true,123456);
+  assert(g_front_on_host && scans==before && "direct display must not request an ordinary copy");
+  assert(shared_front_lock(&picture) && picture.surface==7 && "host-presented screenshot missing");
+  retire_front();
+  assert(iosurface::holds[7]==1 && "screenshot reader keeps its own mapping");
+  front_unlock();
+  assert(!shared_front_lock(&picture) && iosurface::holds[7]==0);
+ }
 }
 """
 HOST_SETUP = r"""

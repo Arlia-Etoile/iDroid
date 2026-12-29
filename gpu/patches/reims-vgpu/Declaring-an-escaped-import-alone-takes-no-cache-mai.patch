@@ -16,11 +16,11 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 13 insertions(+), 3 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 756c0dcddd71848222ecf0843425964404905541..efa293411f097aefb1f3541acf72c75b21015f58 100644
+index e7e52c05f40e0d1d8144449075cda3ce7a72872a..a6011bf1773adc406f073d0272f8acfa8b8c9b04 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -9750,9 +9750,9 @@ mod tests {
-         }
+@@ -11046,9 +11046,9 @@ mod tests {
+         assert_eq!(read(c.pages.wrapping_add(128), 64), [0x77; 64]);
      }
  
 -    /// A direct non-coherent host-pointer import whose buffer escapes (`escaped_copy`) is
@@ -32,7 +32,7 @@ index 756c0dcddd71848222ecf0843425964404905541..efa293411f097aefb1f3541acf72c75b
      #[test]
      fn an_escaped_non_coherent_import_is_declared_to_rt_at_commit_on_vulkan() {
          use super::super::copied::{COMMITS_CODES, DECLARATIONS_CODE, DECLARING_COMMITS_CODE};
-@@ -9795,6 +9795,11 @@ mod tests {
+@@ -11088,6 +11088,11 @@ mod tests {
          escapes.add(&escaped.expect("non-coherent import escaped handle"));
          let codes = [DECLARATIONS_CODE, DECLARING_COMMITS_CODE];
          let before_blit = codes.map(counted);
@@ -44,7 +44,7 @@ index 756c0dcddd71848222ecf0843425964404905541..efa293411f097aefb1f3541acf72c75b
          let fill = BlitCmd::FillBuffer {
              buffer: &private,
              range: NsRange::new(0, 64),
-@@ -9806,6 +9811,11 @@ mod tests {
+@@ -11099,6 +11104,11 @@ mod tests {
              before_blit,
              "a private fill reaches no escaped block"
          );

@@ -17,8 +17,8 @@ all attachments) and RenderPipelineState::used_color_attachments() query:
   across every attached target first, then drops trailing unused Memoryless
   attachments whose load action is not Load and whose store action is
   DontCare (retaining at least one attachment when depth/stencil are absent).
-- RenderCompiled shares compiled VkShaderModule sets (Arc<ModuleSet>) and
-  draw metadata (Arc<Draws>) so RenderPipelineState::for_pass trims unused
+- RenderCompiled shares compiled VkShaderModule sets (Arc<Modules>) and
+  draw metadata (Arc<SharedDraws>) so RenderPipelineState::for_pass trims unused
   trailing color attachments in place via RenderCompiled::trimmed_for()
   without re-lowering SPIR-V or writing duplicate shader records.
 - Persist observed pass color-attachment counts (m2vtrim2 under renders/)
@@ -36,19 +36,19 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/cache.rs      |  78 +++
- crates/metal2vulkan-runtime/src/pass.rs       | 163 +++++-
- crates/metal2vulkan-runtime/src/render.rs     | 548 ++++++++++++++++--
+ crates/metal2vulkan-runtime/src/pass.rs       | 165 ++++--
+ crates/metal2vulkan-runtime/src/render.rs     | 514 ++++++++++++++++--
  .../src/render_encoder.rs                     |   3 +
- .../metal2vulkan-runtime/src/tests/cache.rs   |  53 ++
+ .../metal2vulkan-runtime/src/tests/cache.rs   |  56 ++
  .../src/tests/memoryless.rs                   |  20 +
- crates/metal2vulkan/tests/api_signatures.tsv  |   2 +
- 7 files changed, 787 insertions(+), 80 deletions(-)
+ crates/metal2vulkan/tests/api_signatures.tsv  |   1 +
+ 7 files changed, 769 insertions(+), 68 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index 2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76..8d25c29314a399874cb8a93d34c7faab99326f16 100644
+index 2c72015b90ac46505c51871618f801215ec4bf1c..949760692435229ddeebdd34c0658fe19c00f324 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
-@@ -316,6 +316,14 @@ pub(crate) const TOPOLOGY_LINES: u8 = 1 << 0;
+@@ -231,6 +231,14 @@ pub(crate) const TOPOLOGY_LINES: u8 = 1 << 0;
  /// Observed secondary topology bit for `POINT_LIST` at default raster state.
  pub(crate) const TOPOLOGY_POINTS: u8 = 1 << 1;
  const TOPOLOGY_ALL: u8 = TOPOLOGY_LINES | TOPOLOGY_POINTS;
@@ -63,7 +63,7 @@ index 2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76..8d25c29314a399874cb8a93d34c7faab
  /// The directory, under a generation, the store writes each file in before it renames it into its
  /// own ([`write_through`]).
  pub(crate) const NEW: &str = "new";
-@@ -1417,6 +1425,40 @@ pub(crate) fn read_topologies(bytes: &[u8], digest: &Hash256) -> Option<u8> {
+@@ -1601,6 +1609,40 @@ pub(crate) fn read_topologies(bytes: &[u8], digest: &Hash256) -> Option<u8> {
      .then_some(mask)
  }
  
@@ -104,12 +104,12 @@ index 2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76..8d25c29314a399874cb8a93d34c7faab
  /// Where a cache hit came from: the per-device in-memory front-end or the on-disk store.
  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
  pub(crate) enum CacheHit<T> {
-@@ -1836,6 +1878,20 @@ pub(crate) fn keep_topologies(core: &Core, digest: &Hash256, mask: u8) {
+@@ -2220,6 +2262,20 @@ pub(crate) fn keep_topologies(core: &Core, digest: &Hash256, mask: u8) {
      );
  }
  
 +/// Hands the observed colour attachment counts bitmask for a render content of content digest
-+/// `digest` to the reaper to persist under `renders/`.
++/// `digest` to the cache thread to persist under `renders/`.
 +pub(crate) fn keep_trimmed(core: &Core, digest: &Hash256, mask: u16) {
 +    let mask = mask & TRIMMED_ALL;
 +    if mask == 0 {
@@ -122,10 +122,10 @@ index 2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76..8d25c29314a399874cb8a93d34c7faab
 +    );
 +}
 +
- /// Hands `bytes` to the reaper, to write as `file` in the store ([`keep_translation`]).
+ /// Hands `bytes` to the cache thread, to write as `file` in the store ([`keep_translation`]).
  fn keep(core: &Core, file: String, bytes: Vec<u8>) {
-     if core.caches.store.is_none() {
-@@ -2483,6 +2539,28 @@ impl Caches {
+     let Some(store) = &core.caches.store else {
+@@ -2911,6 +2967,28 @@ impl Caches {
              .unwrap_or(0)
      }
  
@@ -155,10 +155,10 @@ index 2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76..8d25c29314a399874cb8a93d34c7faab
      /// decode. A file that holds the translator's refusal, or its answer that the kernel observes
      /// its partition, is no lowering, and stays.
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd62d13072f 100644
+index 005f6c90524d0f7e8ad6ba3e64b77d3d2f435f33..a3e33b83a6dd58f7c8a326dfa0bbcf2de3eee1ce 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -490,6 +490,13 @@ pub struct RenderPassDescriptor {
+@@ -497,6 +497,13 @@ pub struct RenderPassDescriptor {
      /// `no_inputs` and upgrading mid-pass. Leaving this `false` is always safe; any in-place read
      /// upgrades on demand.
      pub prefer_own_inputs: bool,
@@ -172,19 +172,22 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
  }
  
  impl RenderPassDescriptor {
-@@ -2132,39 +2139,12 @@ impl Pass {
-         if two_planes {
-             self.planes = planes(&self.colors, d)?;
+@@ -2409,43 +2416,9 @@ impl Pass {
+                 return Err(gap(RenderPassKind::ColorAttachments { count }));
+             }
          }
 -        self.formats = Formats::of(&self.colors, &self.planes);
 -        self.boxes_draws = (self.colors.iter().flatten())
 -            .filter_map(|t| t.ycbcr.as_deref())
 -            .any(|y| y.converted.is_some() && y.load);
          self.layers = layers;
+         self.size = [d.render_target_width, d.render_target_height];
          self.resolving = any_resolve;
+-        self.hazards =
+-            (self.each_target()).fold(0, |all, t| all | 1 << (t.texture.hazard_id() % u64::BITS));
 -        let colors = self.colors.iter().flatten();
 -        let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
--            .filter_map(|t| t.resolve.as_ref().map(|r| r.attachment.linear));
+-            .filter_map(|t| t.resolve_in_rendering().map(|r| r.attachment.linear));
 -        // A two-plane RGB target renders its image of floats, an optimal image.
 -        let mixed = mixes_linear(
 -            colors.map(|t| t.ycbcr.is_none() && t.attachment.linear),
@@ -204,19 +207,16 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
 -                    let stand_in = StandIn::of(core, &t.texture, &t.attachment, load, store)?;
 -                    t.stand_in = Some(stand_in);
 -                }
--                if let Some(r) = t.resolve.as_deref_mut().filter(|r| r.attachment.linear) {
+-                let own = |r: &&mut Resolve| r.attachment.linear && r.behind.is_none();
+-                if let Some(r) = t.resolve.as_deref_mut().filter(own) {
 -                    r.stand_in = Some(StandIn::of(core, &r.texture, &r.attachment, false, true)?);
 -                }
 -            }
 -        }
-+        // Validate sample counts and compute Metal's render area and Vulkan's reach across all
-+        // attached targets before pruning any trailing unused Memoryless colour attachments, so
-+        // mismatched sample counts are still refused and a pruned smaller attachment cannot enlarge
-+        // the pass's area.
          // Vulkan renders one sample count into every attachment of a pass
          // (VUID-VkRenderingInfo-multisampledRenderToSingleSampled-06857).
          let mut samples = vk::SampleCountFlags::empty();
-@@ -2211,6 +2191,38 @@ impl Pass {
+@@ -2490,6 +2463,41 @@ impl Pass {
              self.area[axis] = area;
              self.reach[axis] = area.next_multiple_of(REACH).min(level[axis]);
          }
@@ -225,9 +225,11 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
 +        self.boxes_draws = (self.colors.iter().flatten())
 +            .filter_map(|t| t.ycbcr.as_deref())
 +            .any(|y| y.converted.is_some() && y.load);
++        self.hazards =
++            (self.each_target()).fold(0, |all, t| all | 1 << (t.texture.hazard_id() % u64::BITS));
 +        let colors = self.colors.iter().flatten();
 +        let resolves = (any_resolve.then(|| colors.clone()).into_iter().flatten())
-+            .filter_map(|t| t.resolve.as_ref().map(|r| r.attachment.linear));
++            .filter_map(|t| t.resolve_in_rendering().map(|r| r.attachment.linear));
 +        // A two-plane RGB target renders its image of floats, an optimal image.
 +        let mixed = mixes_linear(
 +            colors.map(|t| t.ycbcr.is_none() && t.attachment.linear),
@@ -247,7 +249,8 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
 +                    let stand_in = StandIn::of(core, &t.texture, &t.attachment, load, store)?;
 +                    t.stand_in = Some(stand_in);
 +                }
-+                if let Some(r) = t.resolve.as_deref_mut().filter(|r| r.attachment.linear) {
++                let own = |r: &&mut Resolve| r.attachment.linear && r.behind.is_none();
++                if let Some(r) = t.resolve.as_deref_mut().filter(own) {
 +                    r.stand_in = Some(StandIn::of(core, &r.texture, &r.attachment, false, true)?);
 +                }
 +            }
@@ -255,7 +258,7 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
          self.render_area = vk::Rect2D {
              offset: vk::Offset2D { x: 0, y: 0 },
              extent: vk::Extent2D {
-@@ -2301,6 +2313,39 @@ impl Pass {
+@@ -2597,6 +2605,39 @@ impl Pass {
          Ok(())
      }
  
@@ -292,10 +295,10 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
 +        self.colors.truncate(kept);
 +    }
 +
-     /// When using render pass input attachments (`render_pass_inputs` true), each colour
-     /// attachment below the bound whose view takes the input attachment usage renders in the
-     /// general layout, the one a colour and input attachment of one subpass takes, unless it is
-@@ -2812,6 +2857,37 @@ pub(crate) fn clear_color(
+     /// With render pass inputs, each colour attachment below the bound whose view
+     /// takes the input attachment usage renders in the general layout, the one a colour and input
+     /// attachment of one subpass takes, as its subpass's own input attachment in a pass of the own
+@@ -3186,6 +3227,37 @@ pub(crate) fn clear_color(
      }
  }
  
@@ -333,7 +336,7 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
  #[cfg(test)]
  mod render_area_tests {
      use super::*;
-@@ -2861,4 +2937,29 @@ mod render_area_tests {
+@@ -3235,4 +3307,29 @@ mod render_area_tests {
              [0, 0, 128, 128],
          );
      }
@@ -364,34 +367,51 @@ index d7c114992f94b7e497a87da19d48a340baba42ce..dd0c7e8fad7a1ae1425c9863eaf02bd6
 +    }
  }
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b6941153ecb68a 100644
+index 34f606db246e85f6f2f5afa8c370e3059f9152e3..ba567b85723219f9049c95e7c4a7bde742915d88 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -742,8 +742,9 @@ pub(crate) struct RenderCompiled {
-     /// [`cells`](Self::cells) are made against (`crate::render_pass`), held while they live; `None`
-     /// on a device with the loop, where they are made for dynamic rendering.
-     pass: Option<Arc<crate::render_pass::Object>>,
--    /// Each stage's module (its specialization constants fixed), entry point and stage.
--    stages: Vec<Module>,
-+    /// Each stage's module (its specialization constants fixed), entry point and stage, shared
-+    /// with any in-place trimmed variants derived from this content.
-+    stages: Arc<ModuleSet>,
-     /// The fixed-function state every `VkPipeline` of the content takes.
-     fixed: Fixed,
-     /// The content's `VkPipeline`s of [`stages`](Self::stages).
-@@ -787,7 +788,7 @@ pub(crate) struct RenderCompiled {
+@@ -777,6 +777,28 @@ pub(crate) struct Draws {
+     pub(crate) plain: bool,
+ }
+ 
++/// Trimmed contents share draw metadata and release its constant buffers exactly
++/// once, even if the last two contents are dropped by different threads.
++pub(crate) struct SharedDraws {
++    core: Arc<Core>,
++    draws: Draws,
++}
++
++impl std::ops::Deref for SharedDraws {
++    type Target = Draws;
++    fn deref(&self) -> &Draws {
++        &self.draws
++    }
++}
++
++impl Drop for SharedDraws {
++    fn drop(&mut self) {
++        for (_, constants) in &mut self.draws.constant_data {
++            constants.release(&self.core);
++        }
++    }
++}
++
+ impl Draws {
+     /// Whether every image its functions may read or write, but the pass's own attachments, is at a
+     /// slot of [`textures`](Self::textures), which they read alone, and no function writes memory:
+@@ -973,7 +995,7 @@ pub(crate) struct RenderCompiled {
      /// summed, taken from the translation (no module is kept for it).
      allocated_size: u64,
      /// What a draw supplies.
 -    pub(crate) draws: Draws,
-+    pub(crate) draws: Arc<Draws>,
-     /// The samplers a state numbers, the vertex function's then the fragment function's, each in
-     /// Metal's order, and each constexpr sampler a function samples through, by its place there,
-     /// with its use.
-@@ -831,6 +832,13 @@ pub(crate) struct RenderCompiled {
-     /// Observed secondary topologies (`cache::TOPOLOGY_LINES` / `cache::TOPOLOGY_POINTS`) drawn at
-     /// default raster state, persisted so later runs can pre-warm them in `finish`.
++    pub(crate) draws: Arc<SharedDraws>,
+     /// A pass whose barrier before a draw with it had the fragment stages alone wait came to a draw
+     /// that needs every stage to (`Draws::early`), for which its rendering ended: the next pass
+     /// such a draw begins waits with every stage from its start.
+@@ -1012,6 +1034,13 @@ pub(crate) struct RenderCompiled {
      observed_topologies: std::sync::atomic::AtomicU8,
+     /// Ordinary draw pipeline's record key. Avoid forcing the lazy pipeline content digest.
+     topology_key: Option<Hash256>,
 +    /// In-place trailing-trimmed variants of this content (`kept` in `0..MAX_COLOR_ATTACHMENTS`),
 +    /// sharing this content's shader modules and draw metadata without re-lowering SPIR-V.
 +    trimmed: [OnceLock<Arc<RenderCompiled>>; crate::pass::MAX_COLOR_ATTACHMENTS],
@@ -401,153 +421,59 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +    observed_color_counts: std::sync::atomic::AtomicU16,
  }
  
- /// What a render content is made for beside its descriptor ([`RenderCompiled`]'s `content`): the
-@@ -1114,12 +1122,42 @@ impl Parts {
-     }
- }
+ /// Metal's `maxTotalThreadgroupsPerMeshGrid` of a mesh descriptor that states 0, as an M3 Max
+@@ -1571,10 +1600,10 @@ impl FormSets {
  
-+/// Shared ownership of a set of compiled `vk::ShaderModule`s, handed to the reaper once every
-+/// `RenderCompiled` referencing them has dropped (after its `VkPipeline`s).
-+struct ModuleSet {
-+    core: Arc<Core>,
-+    modules: Vec<Module>,
-+}
-+
-+impl ModuleSet {
-+    fn new(core: &Arc<Core>, modules: Vec<Module>) -> Arc<ModuleSet> {
-+        Arc::new(ModuleSet {
-+            core: Arc::clone(core),
-+            modules,
-+        })
-+    }
-+}
-+
-+impl std::ops::Deref for ModuleSet {
-+    type Target = [Module];
-+
-+    fn deref(&self) -> &[Module] {
-+        &self.modules
-+    }
-+}
-+
-+impl Drop for ModuleSet {
-+    fn drop(&mut self) {
-+        release(&self.core, &self.modules);
-+    }
-+}
-+
- /// A render content's words twin: each stage's module specialized with
- /// `SpecKey::TexelBufferWords` true, whose `VkPipeline`s a draw that binds a texture buffer held
- /// as words where a function reaches it runs, each made in the same make as the plain one of its
- /// class and raster state, counted ([`Gauges::word_pipelines`](crate::Gauges::word_pipelines)).
- struct RenderWords {
--    stages: Vec<Module>,
-+    stages: Arc<ModuleSet>,
-     cells: Cells,
-     /// A stage reaches a texture buffer through a handle (an argument buffer's texture), which no
-     /// slot names.
-@@ -1138,7 +1176,7 @@ struct Bare {
-     pass: Arc<crate::render_pass::Object>,
-     /// The second translation's stage modules, and its words twin's where the content has one
-     /// (empty where it has none); `None` where the content's own modules serve.
--    modules: Option<(Vec<Module>, Vec<Module>)>,
-+    modules: Option<(Arc<ModuleSet>, Arc<ModuleSet>)>,
-     cells: Cells,
-     /// The words twin's `VkPipeline`s of this form, where the content has a words twin.
-     word_cells: Cells,
-@@ -1152,12 +1190,12 @@ impl Bare {
-     /// other slots, push fields or attachment reads than `own`, whose draws a draw of either form
-     /// supplies; as [`stage_module`].
-     fn modules(
--        core: &Core,
-+        core: &Arc<Core>,
-         bare: &RenderPipeline,
-         own: &Draws,
-         (window, twin): ((bool, u32), bool),
-         content: &Content,
--    ) -> Result<(Vec<Module>, Vec<Module>), Error> {
-+    ) -> Result<(Arc<ModuleSet>, Arc<ModuleSet>), Error> {
-         let mesh = content.mesh;
-         let occupancy = !core
-             .translator
-@@ -1195,7 +1233,7 @@ impl Bare {
-                 }
-             }
+     /// The sets of the same modules against `pass`, no `VkPipeline` of them made: the no inputs
+     /// form's, where the content's fragment function reads no input attachment.
+-    fn against(&self, pass: Arc<crate::render_pass::Object>) -> FormSets {
++    fn against(&self, pass: Option<Arc<crate::render_pass::Object>>) -> FormSets {
+         let again = |set: &Set| Set::of(Arc::clone(&set.modules));
+         FormSets {
+-            pass: Some(pass),
++            pass,
+             plain: again(&self.plain),
+             words: self.words.as_ref().map(again),
          }
--        Ok(made)
-+        Ok((ModuleSet::new(core, made.0), ModuleSet::new(core, made.1)))
-     }
- }
- 
-@@ -1519,6 +1557,7 @@ pub(crate) fn stage_infos<'a>(
+@@ -1940,6 +1969,7 @@ pub(crate) fn alpha_said(coverage: bool, one: bool) -> Option<[u8; 2]> {
  /// The fixed-function state of a content's `VkPipeline`s, as Vulkan takes it: the descriptor's
  /// vertex layout, attachments, blending, sample count and private sample mask, as the translator
  /// states them.
 +#[derive(Clone)]
  struct Fixed {
      bindings: Vec<vk::VertexInputBindingDescription>,
-     /// Whether a binding's stride is set per bind: every binding's stride is dynamic state
-@@ -3307,6 +3346,7 @@ impl RenderCompiled {
-             }
-             notes.extend(stage.precision_notes.iter().copied());
-         }
-+        let stages = ModuleSet::new(core, stages);
-         // The words twin's modules: each stage's specialized with the constant true.
-         let words = match handles {
-             Some(handles) => {
-@@ -3316,14 +3356,13 @@ impl RenderCompiled {
-                     match stage_module(core, stage, (samples, mesh), true) {
-                         Ok(module) => twin.push(module),
-                         Err(error) => {
--                            release(core, &stages);
-                             release(core, &twin);
-                             return Err(error);
-                         }
+     /// Each instance-rate binding's divisor other than 1, a per-instance step rate the translator
+@@ -3898,7 +3928,7 @@ impl RenderCompiled {
+                 let pass = passes.compat(core, &fixed.form(), false)?;
+                 let twin = own.words.is_some();
+                 no_inputs = Some(match (draws.inputs, bare) {
+-                    (false, _) => own.against(pass),
++                    (false, _) => own.against(Some(pass)),
+                     (true, Some(bare)) => {
+                         FormSets::bare(core, pass, (bare, &draws), (window, twin), &content)?
                      }
-                 }
-                 Some(Box::new(RenderWords {
--                    stages: twin,
-+                    stages: ModuleSet::new(core, twin),
-                     cells: Cells::default(),
-                     handles,
-                 }))
-@@ -3382,16 +3421,7 @@ impl RenderCompiled {
-             };
-             Ok((Some(pass), Some(Box::new(bare))))
-         })();
--        let (pass, bare) = match made {
--            Ok(made) => made,
--            Err(error) => {
--                release(core, &stages);
--                if let Some(twin) = &words {
--                    release(core, &twin.stages);
--                }
--                return Err(error);
--            }
--        };
-+        let (pass, bare) = made?;
-         core.counters.rise(Gauge::RenderContents);
-         if pipeline.graphics.interpolates_at_sample {
-             core.counters.count(Metric::SampleInterpolatingStates);
-@@ -3415,7 +3445,7 @@ impl RenderCompiled {
+@@ -3946,7 +3976,10 @@ impl RenderCompiled {
              allocated_size: (pipeline.stages.iter())
                  .map(|stage| size_of_val(&*stage.spirv) as u64)
                  .sum(),
 -            draws,
-+            draws: Arc::new(draws),
++            draws: Arc::new(SharedDraws {
++                core: Arc::clone(core),
++                draws,
++            }),
+             early_after: false.into(),
              numbered,
              constexprs,
-             imageblock_sample,
-@@ -3426,6 +3456,8 @@ impl RenderCompiled {
+@@ -3958,6 +3991,8 @@ impl RenderCompiled {
              content: content.made_for,
-             twins: Default::default(),
              observed_topologies: std::sync::atomic::AtomicU8::new(0),
+             topology_key: None,
 +            trimmed: Default::default(),
 +            observed_color_counts: std::sync::atomic::AtomicU16::new(0),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
              meeting: Meeting::default(),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -3614,6 +3646,209 @@ impl RenderCompiled {
+@@ -4138,6 +4173,207 @@ impl RenderCompiled {
          self.fixed.written
      }
  
@@ -640,66 +566,61 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +            fixed.blends.pop();
 +        }
 +        let core = &self.core;
-+        let (pass, bare) = if self.pass.is_some() {
-+            let passes = &core.render_passes;
-+            let form = fixed.form();
-+            let pass = passes.compat(core, &form, true)?;
-+            let bare = match &self.bare {
-+                Some(b) => Some(Box::new(Bare {
-+                    pass: passes.compat(core, &form, false)?,
-+                    modules: b.modules.clone(),
-+                    cells: Cells::default(),
-+                    word_cells: Cells::default(),
-+                })),
++        let against = |sets: &FormSets, inputs| -> Result<FormSets, Error> {
++            let pass = match &sets.pass {
++                Some(_) => Some(core.render_passes.compat(core, &fixed.form(), inputs)?),
 +                None => None,
 +            };
-+            (Some(pass), bare)
-+        } else {
-+            (None, None)
++            Ok(sets.against(pass))
 +        };
-+        let words = self.words.as_ref().map(|w| {
-+            Box::new(RenderWords {
-+                stages: Arc::clone(&w.stages),
-+                cells: Cells::default(),
-+                handles: w.handles,
-+            })
-+        });
++        let own = against(&self.own, true)?;
++        let bare = self
++            .bare
++            .as_ref()
++            .map(|sets| against(sets, false))
++            .transpose()?;
 +        let colors = trimmed_colors.map(|c| c.map(|c| c.pixel_format));
 +        let imageblock_sample = metal2vulkan::metal::format::imageblock_sample_length(&colors);
 +        core.counters.rise(Gauge::RenderContents);
 +        let made = Arc::new(RenderCompiled {
 +            core: Arc::clone(core),
-+            pass,
-+            stages: Arc::clone(&self.stages),
++            origin: Origin {
++                functions: self.origin.functions,
++                colors,
++                ..Origin::unnamed()
++            },
++            own,
++            bare,
 +            fixed,
-+            cells: Cells::default(),
 +            parts: Parts::default(),
 +            named: self.named,
-+            words,
-+            bare,
++            word_handles: self.word_handles,
++            past_slots: self.past_slots,
++            looks_again: self.looks_again,
 +            rasterizes_points: self.rasterizes_points,
 +            interpolates_at_sample: self.interpolates_at_sample,
++            usual: self.usual,
++            shows_vertex_order: self.shows_vertex_order,
 +            reads_position_depth: self.reads_position_depth,
 +            notes: self.notes.clone(),
-+            digest: self.digest,
++            digest: OnceLock::new(),
 +            allocated_size: self.allocated_size,
 +            draws: Arc::clone(&self.draws),
++            early_after: false.into(),
 +            numbered: self.numbered.clone(),
 +            constexprs: self.constexprs.clone(),
 +            imageblock_sample,
-+            samples: self.samples,
 +            indirect: self.indirect,
-+            mesh: self.mesh,
-+            id: CONTENT_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
++            mesh: None,
++            object_memory: None,
++            id: crate::pipeline::CONTENTS.fetch_add(1, Relaxed),
 +            content: self.content.clone(),
-+            twins: Default::default(),
++            topology_key: self.topology_key,
 +            observed_topologies: std::sync::atomic::AtomicU8::new(0),
 +            trimmed: Default::default(),
 +            observed_color_counts: std::sync::atomic::AtomicU16::new(0),
 +            #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 +            meeting: Meeting::default(),
-+            #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-+            handed: Mutex::default(),
 +            #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
 +            passes: Mutex::default(),
 +        });
@@ -746,22 +667,25 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +    }
 +
 +    fn persist_color_counts(&self, mem_mask: u16) {
-+        let on_disk = self.core.caches.trimmed(&self.digest);
++        let Some(key) = &self.topology_key else {
++            return;
++        };
++        let on_disk = self.core.caches.trimmed(key);
 +        let merged = mem_mask | on_disk;
 +        self.observed_color_counts.fetch_or(merged, Relaxed);
 +        if merged != on_disk {
-+            cache::keep_trimmed(&self.core, &self.digest, merged);
++            cache::keep_trimmed(&self.core, key, merged);
 +        }
 +    }
 +
      /// The `VkPipeline` of the content for draws of `topology`'s class, a point, line or triangle
      /// one, or for a post-tessellation vertex function's content the patch one, which the encoder
      /// draws alone with it, under `raster`, whose fill mode a line or point class does not take:
-@@ -4600,42 +4835,192 @@ impl RenderPipelineState {
+@@ -5275,42 +5511,60 @@ impl RenderPipelineState {
          };
-         let taken = Taken::Pass(lacked, arrays);
+         let taken = Taken::Pass(lacked, layered, placed);
          let found = lock(&self.inner.taken).find(|k| *k == taken);
-+        let kept = (lacked != 0 && arrays == 0)
++        let kept = (lacked != 0 && layered == Layered::NONE && !placed)
 +            .then(|| trailing_kept_count(&descriptor.color_attachments, lacked))
 +            .flatten();
          let state = match found {
@@ -777,7 +701,11 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
                  }
 -                let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
 -                // With the map of extended-range textures where the state's own content holds it.
--                let chroma = Chroma::own(self.extended());
+-                let made_for = MadeFor {
+-                    layered,
+-                    placed,
+-                    ..MadeFor::of(Chroma::own(self.extended()))
+-                };
 -                let asked = Asked {
 -                    encode: true,
 -                    ..Asked::default()
@@ -792,7 +720,11 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +                } else {
 +                    let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
 +                    // With the map of extended-range textures where the state's own content holds it.
-+                    let chroma = Chroma::own(self.extended());
++                    let made_for = MadeFor {
++                        layered,
++                        placed,
++                        ..MadeFor::of(Chroma::own(self.extended()))
++                    };
 +                    let asked = Asked {
 +                        encode: true,
 +                        ..Asked::default()
@@ -800,7 +732,7 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +                    render_pipeline_state(
 +                        &self.inner.compiled.core,
 +                        &trimmed_desc,
-+                        (arrays, 0, &Aliases::default(), chroma),
++                        made_for,
 +                        asked,
 +                        |samplers| match samplers == numbered.0.as_slice() {
 +                            true => Ok(numbered.1.clone()),
@@ -811,7 +743,7 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 -                let state = render_pipeline_state(
 -                    &self.inner.compiled.core,
 -                    &descriptor,
--                    (arrays, 0, &Aliases::default(), chroma),
+-                    made_for,
 -                    asked,
 -                    |samplers| match samplers == numbered.0.as_slice() {
 -                        true => Ok(numbered.1.clone()),
@@ -833,6 +765,9 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
              false => Err(refused()),
          }
      }
+@@ -5347,6 +5601,130 @@ impl RenderPipelineState {
+         Ok(state)
+     }
  
 +    /// Wraps an in-place trimmed `RenderCompiled` as a `RenderPipelineState` with this state's
 +    /// sampler numbering.
@@ -844,28 +779,15 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +    ) -> Result<RenderPipelineState, Error> {
 +        let parent = &self.inner.compiled;
 +        let ids = &self.inner.numbered.ids;
-+        let numbered = number_samplers(
++        state_of(
 +            &parent.core,
-+            compiled.numbered.clone(),
-+            &compiled.constexprs,
++            compiled,
++            (Some(descriptor), None),
 +            |samplers| match samplers == parent.numbered.as_slice() {
 +                true => Ok(ids.clone()),
 +                false => Err(refused()),
 +            },
-+            constexpr_unstated,
-+        )?;
-+        Ok(RenderPipelineState {
-+            inner: Arc::new(RenderInner {
-+                compiled,
-+                tag: AtomicU64::new(0),
-+                numbered,
-+                descriptor: Some(descriptor),
-+                mesh_linked: None,
-+                folded: Default::default(),
-+                taken: Mutex::default(),
-+                extended: Mutex::default(),
-+            }),
-+        })
++        )
 +    }
 +
 +    /// Pre-warms a single trailing-trimmed variant (`kept` leading colour attachments) of this
@@ -880,7 +802,7 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +            return Ok(());
 +        }
 +        let compiled = &self.inner.compiled;
-+        let taken = Taken::Pass(lacked, 0);
++        let taken = Taken::Pass(lacked, Layered::NONE, false);
 +        let refused = || {
 +            Error::Unsupported(Gap::Draw {
 +                kind: crate::DrawKind::AttachmentFormats,
@@ -905,7 +827,7 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +                    render_pipeline_state(
 +                        &compiled.core,
 +                        &trimmed_desc,
-+                        (0, 0, &Aliases::default(), chroma),
++                        MadeFor::of(chroma),
 +                        Asked::default(),
 +                        |samplers| match samplers == numbered.0.as_slice() {
 +                            true => Ok(numbered.1.clone()),
@@ -930,12 +852,17 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +            return compiled.finish();
 +        };
 +        let full_len = compiled.fixed.colors.len();
-+        let observed = if compiled.fixed.planes == 0 && full_len <= crate::pass::MAX_COLOR_ATTACHMENTS {
-+            let valid_bits = (1u16 << (full_len + 1)) - 1;
-+            compiled.core.caches.trimmed(&compiled.digest) & valid_bits
-+        } else {
-+            0
-+        };
++        let observed =
++            if compiled.fixed.planes == 0 && full_len <= crate::pass::MAX_COLOR_ATTACHMENTS {
++                let valid_bits = (1u16 << (full_len + 1)) - 1;
++                compiled
++                    .topology_key
++                    .as_ref()
++                    .map_or(0, |key| compiled.core.caches.trimmed(key))
++                    & valid_bits
++            } else {
++                0
++            };
 +        if observed != 0 {
 +            compiled.observed_color_counts.fetch_or(observed, Relaxed);
 +            let mut failed = None;
@@ -967,9 +894,9 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +    }
 +
      /// The state of this state's content for draws that need `fold`
-     /// (`RenderCommandEncoder::route`), its content's twin of it (`RenderCompiled::twin`).
-     ///
-@@ -4886,15 +5271,16 @@ impl RenderPipelineState {
+     /// (`RenderCommandEncoder::route`), its content's twin of it: the content lowered again for what
+     /// it is made for, with its vertex function folding what `fold` names.
+@@ -5669,15 +6047,16 @@ impl RenderPipelineState {
      /// still made: the failed one is not kept, the first draw that needs it makes it again, and
      /// that draw answers the driver's error where that make fails too.
      pub fn finish_pipeline(&self) -> Result<(), Error> {
@@ -988,7 +915,7 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
      }
  
      /// No Metal counterpart: the consumer's tag for the state, which a lost device's fault report
-@@ -5093,6 +5479,14 @@ impl RenderPipelineState {
+@@ -5991,6 +6370,14 @@ impl RenderPipelineState {
              || !draws.in_place_colors.is_empty()
      }
  
@@ -1003,38 +930,22 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
      /// `maxTotalThreadsPerObjectThreadgroup`: a mesh state's object stage's maximum by Metal's
      /// rule (the threads of the descriptor's required size, else its maximum, else the object
      /// function's `[[max_total_threads_per_threadgroup(n)]]`, else 1024, as an M3 recorded them;
-@@ -5222,13 +5616,11 @@ impl Drop for RenderCompiled {
-         for pipeline in self.cells.made() {
-             (self.core.reaper).give(Job::Free(Free::Pipeline(pipeline)));
-         }
--        release(&self.core, &self.stages);
-         if let Some(twin) = &mut self.words {
-             for pipeline in twin.cells.made() {
-                 self.core.counters.fall(Gauge::WordPipelines);
-                 (self.core.reaper).give(Job::Free(Free::Pipeline(pipeline)));
+@@ -6141,12 +6528,10 @@ impl Drop for RenderCompiled {
+                 (core.reaper).give(Job::Free(Free::Pipeline(pipeline)));
              }
--            release(&self.core, &twin.stages);
          }
-         if let Some(bare) = &mut self.bare {
-             for pipeline in bare.cells.made() {
-@@ -5238,14 +5630,11 @@ impl Drop for RenderCompiled {
-                 self.core.counters.fall(Gauge::WordPipelines);
-                 (self.core.reaper).give(Job::Free(Free::Pipeline(pipeline)));
-             }
--            if let Some((plain, twin)) = &bare.modules {
--                release(&self.core, plain);
--                release(&self.core, twin);
--            }
-         }
+-        for (_, constants) in &mut self.draws.constant_data {
+-            constants.release(&self.core);
+-        }
          // The libraries after every pipeline linked from them: the reaper frees in order
          // (Vulkan: "The application must maintain the lifetime of a pipeline library based on
 -        // the pipelines that link with it").
-+        // the pipelines that link with it"). Shared `ModuleSet` fields drop after this method,
++        // the pipelines that link with it"). Shared `Modules` fields drop after this method,
 +        // releasing shader modules to the reaper once the last content referencing them drops.
          for library in self.parts.made() {
              (self.core.reaper).give(Job::Free(Free::Library(library)));
          }
-@@ -5330,3 +5719,64 @@ pub(crate) fn variant_record_digest(
+@@ -6232,3 +6617,64 @@ pub(crate) fn variant_record_digest(
      hasher.update(kinds.raw().to_le_bytes());
      hasher.finalize().into()
  }
@@ -1100,13 +1011,13 @@ index 310dfff12d194ee20dc9c0580a989c56ee83794a..782a7b240a00dbacf9ebe5fec6b69411
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c..993ff58e277d4ea248b6a165cd20b2e85510b793 100644
+index 3672a793e2b31364e5bd576c61f2d3e069ed2b0f..7dd84330b012d990ad33deb73544183e7cb1dcb4 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -2515,6 +2515,9 @@ impl RenderCommandEncoder {
-         };
-         let arrays = compiled.arrayed_fetches(&self.pass);
-         let Some(lacked) = lacked.filter(|&lacked| lacked != 0 || arrays != 0) else {
+@@ -2836,6 +2836,9 @@ impl RenderCommandEncoder {
+         let placed = self.raster.positions && state.reads_placed_samples();
+         let own = |&lacked: &u8| lacked != 0 || layered != Layered::NONE || placed;
+         let Some(lacked) = lacked.filter(own) else {
 +            if self.renders_into {
 +                compiled.note_full_width_use();
 +            }
@@ -1114,11 +1025,11 @@ index cf31fda70ee58bb2ec2f2a092b0b6134dd9f6b4c..993ff58e277d4ea248b6a165cd20b2e8
              let lent = unsafe { self.building().lend_render_pipeline(state) };
              self.set_base(lent);
 diff --git a/crates/metal2vulkan-runtime/src/tests/cache.rs b/crates/metal2vulkan-runtime/src/tests/cache.rs
-index d3cde6fdb24e87277ba5e05f9adadd63c0a90203..8141f52005c40fce47296becbb0bebdc1e59a346 100644
+index 45f4d9391838d27a24ca0ef1c0169ab327e8cf8f..2cd6d56234364605aebacc3ccd6e87e8b100d5e7 100644
 --- a/crates/metal2vulkan-runtime/src/tests/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/cache.rs
-@@ -282,6 +282,59 @@ fn observed_topologies_round_trip_and_validate() {
-     assert_eq!(before_opens, after_opens, "listed store skips absent -topo file");
+@@ -290,6 +290,62 @@ fn observed_topologies_round_trip_and_validate() {
+     );
  }
  
 +#[test]
@@ -1171,17 +1082,20 @@ index d3cde6fdb24e87277ba5e05f9adadd63c0a90203..8141f52005c40fce47296becbb0bebdc
 +    let before_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
 +    assert_eq!(store.get(&missing, |b| read_trimmed(b, &digest(98))), None);
 +    let after_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
-+    assert_eq!(before_opens, after_opens, "listed store skips absent -trim file");
++    assert_eq!(
++        before_opens, after_opens,
++        "listed store skips absent -trim file"
++    );
 +}
 +
  #[test]
  fn a_hit_in_old_moves_into_young_and_outlives_the_next_generation() {
      let scratch = Scratch::new("store-old");
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 8205a7d5ea74bdcd762788b6d1c436fda0562461..cfee3ebc5e3ec98f6e40539f34467810852adaed 100644
+index 9de8e0d32a10845019006b28247270420c939fb4..780e9acf4e02ec314a7ec46ce8890b6501aa9803 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -499,6 +499,26 @@ mod on_device {
+@@ -493,6 +493,26 @@ mod on_device {
              let encoder = command.render_command_encoder(&pass).unwrap();
              assert!(encoder.stores_deferred());
              encoder.end_encoding();
@@ -1205,14 +1119,14 @@ index 8205a7d5ea74bdcd762788b6d1c436fda0562461..cfee3ebc5e3ec98f6e40539f34467810
 +            assert_eq!(kept.colors.len(), 2);
 +            assert_eq!(kept.discard.colors, 1 << 1);
 +            pass.used_color_attachments = None;
-             run(name, &command);
+             ran(name, &command);
          });
      }
 diff --git a/crates/metal2vulkan/tests/api_signatures.tsv b/crates/metal2vulkan/tests/api_signatures.tsv
-index 18e3947eea7face80390ec8efa618b8cddfafae7..32e0833a82afbec0dceca565ab02afe09cc6e83e 100644
+index f4677d044910c85a2af04c8ae7f95dc0c97718ab..d88dc419d597bae0c1ff6b8b98db18138ff0655c 100644
 --- a/crates/metal2vulkan/tests/api_signatures.tsv
 +++ b/crates/metal2vulkan/tests/api_signatures.tsv
-@@ -2068,6 +2068,7 @@ field	metal2vulkan-runtime::RenderPassDescriptor.render_target_height	pub render
+@@ -1605,6 +1605,7 @@ field	metal2vulkan-runtime::RenderPassDescriptor.render_target_height	pub render
  field	metal2vulkan-runtime::RenderPassDescriptor.render_target_width	pub render_target_width: u32
  field	metal2vulkan-runtime::RenderPassDescriptor.sample_positions	pub sample_positions: Vec<crate::SamplePosition>
  field	metal2vulkan-runtime::RenderPassDescriptor.stencil_attachment	pub stencil_attachment: RenderPassStencilAttachmentDescriptor
@@ -1220,11 +1134,3 @@ index 18e3947eea7face80390ec8efa618b8cddfafae7..32e0833a82afbec0dceca565ab02afe0
  field	metal2vulkan-runtime::RenderPassDescriptor.visibility_result_buffer	pub visibility_result_buffer: Option<Buffer>
  field	metal2vulkan-runtime::RenderPassDescriptor.visibility_result_type	pub visibility_result_type: VisibilityResultType
  field	metal2vulkan-runtime::RenderPassStencilAttachmentDescriptor.clear_stencil	pub clear_stencil: u32
-@@ -6661,6 +6662,7 @@ method	metal2vulkan-runtime::RenderPipelineState::support_indirect_command_buffe
- method	metal2vulkan-runtime::RenderPipelineState::tag	pub fn tag(&self) -> u64
- method	metal2vulkan-runtime::RenderPipelineState::texture_accesses	pub fn texture_accesses(&self, stage: Stage) -> Vec<(u32, BindingAccess)>
- method	metal2vulkan-runtime::RenderPipelineState::used_buffer_masks	pub fn used_buffer_masks(&self) -> (u32, u32)
-+method	metal2vulkan-runtime::RenderPipelineState::used_color_attachments	pub fn used_color_attachments(&self) -> u8
- method	metal2vulkan-runtime::RenderPipelineState::uses_own_inputs	pub fn uses_own_inputs(&self) -> bool
- method	metal2vulkan-runtime::RenderPipelineState::writable_buffer_masks	pub fn writable_buffer_masks(&self) -> (u32, u32)
- method	metal2vulkan-runtime::ResourceId::to_bits	pub fn to_bits(self) -> u64

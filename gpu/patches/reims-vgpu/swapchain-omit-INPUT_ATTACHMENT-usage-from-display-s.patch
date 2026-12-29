@@ -28,13 +28,13 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 14 insertions(+), 15 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/swapchain.rs b/crates/reims-vgpu-vulkan/src/swapchain.rs
-index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a7494658f 100644
+index f752a5a02e51ce1c3135c17f8b4ed214a11738ce..fbb15afc8838253e2a62d19ab8bd875f9257ea80 100644
 --- a/crates/reims-vgpu-vulkan/src/swapchain.rs
 +++ b/crates/reims-vgpu-vulkan/src/swapchain.rs
 @@ -17,9 +17,10 @@
- //! take the usages of [`USAGE`] that the surface
- //! lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no usage
- //! the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
+ //! window stays empty; the reason is logged. Its images take the usages of [`USAGE`] that the
+ //! surface lists (`supportedUsageFlags`), and no other ([`image_usage`]): Vulkan's create takes no
+ //! usage the surface does not list (`VUID-VkSwapchainCreateInfoKHR-presentMode-01427`). The input
 -//! attachment usage is one of them, taken on every surface that lists it, whatever the device:
 -//! with it rt can read a drawable as an input attachment of the pass that renders it, where the
 -//! device has no attachment feedback loop, rather than through an image of its own.
@@ -43,11 +43,11 @@ index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a
 +//! would put the drawable in `VK_IMAGE_LAYOUT_GENERAL` and force the own-inputs (two-subpass on
 +//! Adreno) render pass path on every display present.
  //!
- //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX
- //! where the surface offers it, with at least four images, so that taking an image rarely waits
-@@ -169,14 +170,12 @@ pub(crate) fn format_name(format: vk::Format) -> &'static str {
-     }
+ //! **Present mode.** Never one that tears, and never one that makes the guest wait: MAILBOX where
+ //! the surface offers it, else FIFO_LATEST_READY (`VK_KHR_present_mode_fifo_latest_ready`, or the
+@@ -294,14 +295,12 @@ pub(crate) fn format_of(offered: &[vk::SurfaceFormatKHR]) -> Option<vk::Format>
  }
+ 
  /// The usages a swapchain asks its images for, of those the surface supports ([`image_usage`]):
 -/// a colour attachment, transfers both ways, sampling, and an input attachment (the module doc,
 -/// "Making it").
@@ -62,7 +62,7 @@ index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a
  );
  
  /// The lock every call into the window system runs under (the module doc).
-@@ -495,8 +494,7 @@ pub(crate) fn present_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+@@ -870,8 +869,7 @@ pub(crate) fn images_for(caps: &vk::SurfaceCapabilitiesKHR, newest: bool, window
  }
  
  /// The usage of the images of a swapchain over a surface of `caps`: those of [`USAGE`] the
@@ -72,7 +72,7 @@ index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a
  pub(crate) fn image_usage(caps: &vk::SurfaceCapabilitiesKHR) -> vk::ImageUsageFlags {
      caps.supported_usage_flags & USAGE
  }
-@@ -604,10 +602,11 @@ mod tests {
+@@ -1030,10 +1028,11 @@ mod tests {
          assert_eq!(taken(&[]), None);
      }
  
@@ -87,7 +87,7 @@ index 46956dae0a6a1948bb3cec28a88a15b18f5b5af1..7d723e7929f52713b338085e7bbb265a
          use vk::ImageUsageFlags as U;
          // The usage taken of a surface listing `listed`, as bits: ash builds its flags without
          // `Debug`.
-@@ -621,11 +620,11 @@ mod tests {
+@@ -1047,11 +1046,11 @@ mod tests {
          let plain = U::COLOR_ATTACHMENT | U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED;
          let input = U::INPUT_ATTACHMENT;
          assert_eq!(taken(plain), plain.as_raw());

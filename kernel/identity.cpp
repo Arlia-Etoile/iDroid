@@ -74,7 +74,7 @@ const Identity& get() {
   return g_id;
 }
 
-unsigned display_scale() { return g_scale; }
+unsigned display_scale() { return vision() ? 2 : g_scale; }
 
 bool configure_device_model(const char* model) {
   if (!model || !ios()) return false;
@@ -178,6 +178,7 @@ bool tv() {
   return strncmp(g_root_machine, "AppleTV", 7) == 0 || homeview();
 }
 bool watch() { get(); return strncmp(g_root_machine, "Watch", 5) == 0; }
+bool vision() { get(); return strcmp(g_root_machine, "RealityDevice14,1") == 0; }
 bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }

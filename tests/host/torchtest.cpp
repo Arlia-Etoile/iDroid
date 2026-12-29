@@ -52,7 +52,11 @@ void logf(const char* fmt, ...) {
   fputc('\n', stderr);
   abort();
 }
+static std::atomic<bool> fail_panel_watch{false};
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*fn)(void*), void* arg) {
+  // Only the listener creates a thread without an argument. The brightness
+  // watcher starts on the main thread before the listener.
+  if (!arg && gettid() != getpid() && fail_panel_watch.exchange(false)) return EAGAIN;
   return pthread_create(t, attr, fn, arg);
 }
 namespace battery {
@@ -535,6 +539,53 @@ static bool test_lock_scanout(hostlink::Picture* pic) {
 
 static void test_unlock_scanout() { pthread_mutex_unlock(&g_scan_lock); }
 
+// The compositor has no input sink. Send real shared-memory notifications
+// across fork, with two clients on the input service's one panel socket.
+static void test_split_panel(int port) {
+  hostlink::init();
+  hostlink::init_brightness();
+  hostlink::share_scanout(test_lock_scanout, test_unlock_scanout);
+  pid_t publisher = fork_with_torch();
+  if (publisher == 0) {
+    failures = 0;
+    auto picture = [](int fd) {
+      uint32_t hdr[4];
+      uint8_t pixels[4 * 4 * 4];
+      return recv_exact_timeout(fd, hdr, sizeof hdr, 3500) && hdr[0] == 0x42464449u &&
+             hdr[1] == 4 && hdr[2] == 4 && recv_exact_timeout(fd, pixels, sizeof pixels, 1000);
+    };
+    int shot = connect_loopback(port), app = connect_loopback(port);
+    uint32_t hdr[4];
+    for (int fd : {shot, app}) {
+      check(fd >= 0 && recv_exact_timeout(fd, hdr, sizeof hdr, 1000) && hdr[0] == 0x57504449u &&
+                picture(fd), "panel client gets power and its initial scan");
+    }
+    if (failures) _exit(1);
+    // IDTS acknowledges that the preceding IDNP has reached the reader.
+    uint32_t request[10] = {0x504e4449u, 1, 0, 0, 0, 0x53544449u, 0, 0, 0, 0};
+    check(send(app, request, sizeof request, 0) == sizeof request &&
+              recv_exact_timeout(app, hdr, sizeof hdr, 1000) && hdr[0] == 0x53544449u,
+          "app opted out of host pictures");
+    hostlink::changed();
+    check(picture(shot) && picture(app), "watcher retry delivers a pending copied frame to both clients");
+    if (failures) _exit(1);
+    hostlink::changed(true);
+    check(picture(shot), "settled GPU picture reaches screenshot client");
+    pollfd pfd = {app, POLLIN, 0};
+    check(poll(&pfd, 1, 100) == 0, "IDNP suppresses GPU pictures for the app");
+    hostlink::changed();
+    check(picture(app), "IDNP still allows copied frames");
+    _exit(failures ? 1 : 0);
+  }
+  hostlink::set_input_sink([](const hostlink::Input&) {});
+  fail_panel_watch = true;
+  hostlink::start();
+  int status = 0;
+  check(waitpid(publisher, &status, 0) == publisher && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "split panel delivery");
+  check(!fail_panel_watch, "first panel watcher creation failed as requested");
+}
+
 // Covers panel cursor protocol compatibility ('IDCU' opt-in) and immediate timedwait wakeup
 // of cursor packets during the 30 Hz CPU scanout interval.
 static void test_panel_cursor_protocol() {
@@ -543,7 +594,7 @@ static void test_panel_cursor_protocol() {
   if (port <= 0) return;
 
   hostlink::g_port = port;
-  hostlink::set_scanout(test_lock_scanout, test_unlock_scanout);
+  test_split_panel(port);
   const uint8_t c_rgba[16] = {0x10, 0x20, 0x30, 0xff, 0x40, 0x50, 0x60, 0x80,
                               0x70, 0x80, 0x90, 0xff, 0xa0, 0xb0, 0xc0, 0x40};
   hostlink::cursor_image(2, 2, c_rgba);

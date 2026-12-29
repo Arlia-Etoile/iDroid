@@ -21,7 +21,7 @@ Raise MemoryClass::Private's allocation unit to 64 MiB (keeping Shared
 at 16 MiB), keep 2 wholly free Private reserve units while active
 (still reclaiming to 1 under Pass::Quiet / Pass::Short and 0 when no
 blocks are live), widen QUIET_NANOS to 10 s, bump replay
-CAPTURE_VERSION to 3, and update idle tests for per-class unit sizes.
+CAPTURE_VERSION to 5, and update idle tests for per-class unit sizes.
 Measured on Adreno 840 (120 Hz + 3x), >= 10 ms texture-create stalls
 drop from 22 to 2 (-91%) and ring-0 TEXTURE_CREATE stall time drops
 from 880 ms to 110 ms (-87%) with identical peak texture-block memory
@@ -30,19 +30,19 @@ from 880 ms to 110 ms (-87%) with identical peak texture-block memory
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/memory.rs     | 320 +++++++++++++-----
+ crates/metal2vulkan-runtime/src/memory.rs     | 307 ++++++++++++------
  crates/metal2vulkan-runtime/src/replay.rs     |   2 +-
  .../src/tests/allocation_retries.rs           |  11 +-
- .../src/tests/capture_replay.rs               |  12 +-
- crates/metal2vulkan-runtime/src/tests/idle.rs |  22 +-
- 5 files changed, 261 insertions(+), 106 deletions(-)
+ .../src/tests/capture_replay.rs               |  13 +-
+ crates/metal2vulkan-runtime/src/tests/idle.rs |  83 +++--
+ 5 files changed, 285 insertions(+), 131 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd5e48b85c 100644
+index 77fe63cf5cac15465fb79e62d17c876f7a6607fe..365f88dbe49d67fccbb1e1b783362ce96cd12b7d 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -43,11 +43,17 @@ use std::time::{Duration, Instant};
- /// once: the allocation it makes, a long allocation, serves later takes of that length.
+@@ -45,11 +45,17 @@ use std::time::{Duration, Instant};
+ /// that length.
  pub(crate) const ALLOCATION_LEN: u64 = 16 << 20;
  
 -/// The unit allocation length for `MemoryClass::Private`: 32 MiB, large enough that full-screen
@@ -64,7 +64,7 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
  
  /// A block's length, and its first byte's offset in its allocation, are multiples of this, or of
  /// the device's `bufferImageGranularity` where that is larger: no block shares a page of that
-@@ -95,23 +101,22 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+@@ -116,30 +122,29 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
  /// device becomes quiet.
  pub(crate) const IDLE_EVENTS: u64 = 4096;
  
@@ -99,8 +99,16 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +pub(crate) const QUIET_NANOS: u64 = 10_000_000_000;
  
  /// The long bound: the bytes a class's idle long allocations, each made for a take longer than
- /// [`ALLOCATION_LEN`], hold at most while the device is in use. Past it the idle rule frees the
-@@ -349,13 +354,14 @@ impl MemoryClass {
+ /// [`MemoryClass::block_len`], hold at most while the device is in use. Past it the idle rule frees the
+ /// oldest of them but the newest, whatever its age, once the work committed before it went idle
+ /// retired ([`Cause::OverBound`]), one a pass; the newest goes only as the rule frees any, so a
+ /// program that takes one long length again each frame keeps it whatever its length. 256 MiB,
+-/// sixteen Shared or eight Private units.
++/// sixteen Shared or four Private units.
+ pub(crate) const IDLE_LONG_BYTES: u64 = 256 << 20;
+ 
+ /// How soon the block-maker thread reads again a sparse bind that an imported block given back
+@@ -325,13 +330,14 @@ impl MemoryClass {
      const ALL: [MemoryClass; 2] = [MemoryClass::Private, MemoryClass::Shared];
  
      /// No Metal counterpart: the length of the allocations the device makes for the class ahead
@@ -120,10 +128,10 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
      pub const fn block_len(self) -> u64 {
          match self {
              MemoryClass::Private => PRIVATE_ALLOCATION_LEN,
-@@ -1555,6 +1561,10 @@ struct State {
-     /// rule weighs and each idle preprocess region and ring block, whatever its age.
-     free_asked: u64,
-     free_answered: u64,
+@@ -1847,6 +1853,10 @@ struct State {
+     /// retry ([`Pool::await_frees`]). At most one a thread.
+     freeing: Vec<u64>,
+     free_next: u64,
 +    /// Active inline out-of-memory recovery attempts ([`allocate_retried`]): while non-zero, the
 +    /// block-maker thread suppresses speculative unit replenishment so it does not consume memory
 +    /// that [`free_idle_inline`] just reclaimed before the foreground retry runs.
@@ -131,64 +139,67 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
      /// The internals asked of the block-maker thread and not yet taken up, by [`Internal::index`]:
      /// the zero source and the ring's first block from the device's making, and each later ring
      /// block a take asks for.
-@@ -1791,6 +1801,7 @@ impl Pool {
+@@ -2113,6 +2123,7 @@ impl Pool {
+                 freed: Default::default(),
+                 freeing: Vec::new(),
                  free_next: 0,
-                 free_asked: 0,
-                 free_answered: 0,
 +                inline_short: 0,
                  // The device's fixed-size internals: the block-maker thread's first work.
                  asked: [true; INTERNALS],
-                 making: None,
-@@ -3488,21 +3499,27 @@ impl State {
-         }
+                 replays: 0,
+@@ -3699,22 +3710,25 @@ impl State {
+         self.replays > 0 || self.replayed_at == Some(events)
      }
  
--    /// Whether the class holds a wholly free unit: a unit allocation of [`ALLOCATION_LEN`], not
--    /// retiring, that no block holds, so a take of up to a whole unit has a free range with no
--    /// Vulkan call. The block-maker thread makes the class's next allocation while it holds none
--    /// ([`run`]), and the idle rule keeps the last such unit in the order made, the reserve
--    /// ([`aging`](Self::aging)): once the class's other idle allocations are due ([`idle_due`]),
--    /// it holds that one wholly free unit and no other, and so it does through a quiet second
--    /// ([`QUIET_NANOS`]) while it holds a block; a class that holds no block holds none once the
+-    /// Whether the store holds a wholly free unit: a unit allocation of [`MemoryClass::block_len`], not
+-    /// retiring, that no block holds and that never held a depth or stencil image
+-    /// ([`Allocation::spare`]), so any other take of up to a whole unit has a free range with no
+-    /// Vulkan call. An idle unit that did hold one serves the takes that fit it and is weighed as
+-    /// any idle allocation. The block-maker thread makes the store's next allocation while it holds
+-    /// none ([`run`]), and the idle rule keeps the last such unit in the order made, the reserve
+-    /// ([`aging`](Self::aging)): once the store's other idle allocations are due ([`idle_due`]), it
+-    /// holds that one wholly free unit and no other, and so it does through a quiet second
+-    /// ([`QUIET_NANOS`]) while it holds a block; a store that holds no block holds none once the
 -    /// device is quiet, until the device's next event. The trade: a small take that breaks the
--    /// class's last whole unit sets off an allocation beside the consumer's next calls, where a
--    /// rule on the class's free bytes would wait until they ran low; in return a take of up to a
--    /// unit, the 16 MiB ones among them, lands in memory made ahead once the block-maker thread
--    /// has made it, the take that ends a quiet second among them.
-+    /// Active reserve unit target for `class`: `Private` keeps [`PRIVATE_RESERVE_UNITS`] wholly
-+    /// free units while it holds live blocks (and 1 unit while empty), while `Shared` keeps 1.
-+    fn reserve_units(&self, class: MemoryClass) -> usize {
-+        match class {
-+            MemoryClass::Private if self.shares[class.index()].in_use > 0 => PRIVATE_RESERVE_UNITS,
-+            _ => 1,
+-    /// store's last whole unit sets off an allocation beside the consumer's next calls, where a
+-    /// rule on the store's free bytes would wait until they ran low; in return a take of up to a
+-    /// unit, the 16 MiB ones among them, lands in memory made ahead once the block-maker thread has
+-    /// made it, the take that ends a quiet second among them.
++    /// The extra reserve serves Private image bursts. A separate buffer-only
++    /// store still needs just one unit.
++    fn reserve_units(&self, store: Store) -> usize {
++        if store == Store::Private && self.shares[store.index()].in_use > 0 {
++            PRIVATE_RESERVE_UNITS
++        } else {
++            1
 +        }
 +    }
 +
-+    /// Whether the class holds enough wholly free unit allocations of `class.block_len()` (not
-+    /// retiring, with no live blocks) to meet [`Self::reserve_units`]. The block-maker thread
-+    /// replenishes while this is false (except when quiet, replaying, or servicing a
-+    /// [`Pass::Short`] memory-pressure reclaim), and [`aging`](Self::aging) preserves those reserve
-+    /// units during normal active passes while reclaiming back to 1 under [`Pass::Quiet`] /
-+    /// [`Pass::Short`] (or 0 when quiet with no live blocks).
-     fn whole(&self, class: MemoryClass) -> bool {
-+        let want = self.reserve_units(class);
-         (self.allocations[class.index()].iter())
--            .any(|allocation| allocation.unit() && !allocation.retiring && allocation.live == 0)
-+            .filter(|allocation| allocation.unit() && !allocation.retiring && allocation.live == 0)
-+            .count()
-+            >= want
++    /// Whether the reserve can take whole units, excluding those whose depth
++    /// or stencil sides were used (Allocation::spare).
+     fn whole(&self, store: Store) -> bool {
+-        (self.allocations[store.index()].iter()).any(Allocation::spare)
++        let want = self.reserve_units(store);
++        self.allocations[store.index()]
++            .iter()
++            .filter(|allocation| allocation.spare())
++            .nth(want - 1)
++            .is_some()
      }
  
-     /// Whether the block-maker thread is making a unit of `class`, or is about to begin a pass,
-@@ -3616,33 +3633,68 @@ impl State {
+     /// Whether the block-maker thread is making a unit of `store`, or is about to begin a pass,
+@@ -3801,13 +3815,13 @@ impl State {
+         Some(carve)
      }
  
-     /// The oldest idle allocation the idle rule weighs, as when it became idle and its memory,
--    /// and the bytes of the class's reserve. The last idle unit allocation, of
--    /// [`ALLOCATION_LEN`], in the order the allocations were made is the reserve, the class's
--    /// wholly free unit ([`whole`](Self::whole)): while the device is in use the rule neither
+-    /// The oldest idle allocation the idle rule weighs, as when it became idle and its memory, and
+-    /// the bytes of the store's reserve. The last idle unit allocation, of [`MemoryClass::block_len`], in
+-    /// the order the allocations were made is the reserve, the store's wholly free unit
+-    /// ([`whole`](Self::whole)); where no device-local unit is one, as each that is idle held a
+-    /// depth or stencil image, the last of those: while the device is in use the rule neither
 -    /// weighs nor frees it. Takes land in the first allocation with room, so the last is the one
--    /// they reach last, and a class whose takes come and go within a unit's bytes keeps its reserve
+-    /// they reach last, and a store whose takes come and go within a unit's bytes keeps its reserve
++    /// The oldest idle allocation the idle rule weighs, as when it became idle and its memory,
 +    /// and the bytes of the class's reserve. The last idle unit allocations, of
 +    /// [`MemoryClass::block_len`], in the order the allocations were made form the reserve, the
 +    /// class's wholly free units ([`whole`](Self::whole)) — `PRIVATE_RESERVE_UNITS` for an active
@@ -198,59 +209,38 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
      /// with no allocation made or freed. A long allocation, which a take longer than the unit made
      /// for itself, is never the reserve: the rule frees it once it is due, so it is not held for
      /// the device's life. Nor is a spilled unit, made ahead of need while the device was full and
-     /// holding no block since, while another unit is idle: the rule weighs it as any other, so the
-     /// class's takes go back to device-local memory; but a `pass` for a call short of memory
--    /// ([`Pass::Short`]) frees the device-local unit and keeps that one, as device memory is what
--    /// the call wants. In a quiet `pass` ([`Pass::Quiet`]) a class that holds a block keeps its
--    /// reserve, so the take that ends the quiet lands in memory made ahead, and a class that holds
--    /// none has no reserve, and the rule weighs every idle allocation of it.
-+    /// ([`Pass::Short`]) frees device-local units past the one kept reserve, keeping a spilled
-+    /// unit as that reserve since device memory is what the call wants. In a quiet `pass`
-+    /// ([`Pass::Quiet`]) a class that holds a block keeps one reserve unit, so the take that ends
-+    /// the quiet lands in memory made ahead, and a class that holds none has no reserve, and the
-+    /// rule weighs every idle allocation of it.
-     fn aging(&self, class: MemoryClass, pass: Pass) -> (Option<(Stamp, vk::DeviceMemory)>, u64) {
-         let index = class.index();
+@@ -3822,24 +3836,39 @@ impl State {
          let idle = (self.allocations[index].iter())
              .filter(|allocation| allocation.live == 0 && !allocation.retiring);
          let in_use = self.shares[index].in_use > 0;
 -        let mut units = idle.clone().filter(|allocation| allocation.unit());
--        let own = (units.clone()).rfind(|allocation| !allocation.spilled || pass == Pass::Short);
--        let reserve = (own.or_else(|| units.next_back())).filter(|_| pass != Pass::Quiet || in_use);
+-        let last = |open: bool| {
+-            (units.clone())
+-                .filter(|allocation| !open || allocation.spare())
+-                .rfind(|allocation| !allocation.spilled || pass == Pass::Short)
 +        let want = match pass {
 +            Pass::Quiet if !in_use => 0,
 +            Pass::Quiet | Pass::Short => 1,
-+            Pass::At(_) => self.reserve_units(class),
-+        };
++            Pass::At(_) => self.reserve_units(store),
+         };
+-        let own = last(true).or_else(|| last(false));
+-        let reserve = (own.or_else(|| units.next_back())).filter(|_| pass != Pass::Quiet || in_use);
++        // Preserve the upstream preference for open, device-local units. Only
++        // keep a unit with restricted sides or a spill when no better unit fits.
++        let units = idle.clone().rev().filter(|allocation| allocation.unit());
++        let local = units.clone().filter(|a| !a.spilled || pass == Pass::Short);
++        let preferred = local.clone().filter(|a| a.spare());
 +        let mut reserved = [vk::DeviceMemory::null(); PRIVATE_RESERVE_UNITS];
-+        let mut reserved_count = 0usize;
-+        let mut reserved_bytes = 0u64;
-+        if want > 0 {
-+            let units = idle.clone().filter(|allocation| allocation.unit());
-+            for allocation in units
-+                .clone()
-+                .rev()
-+                .filter(|allocation| !allocation.spilled || pass == Pass::Short)
-+            {
-+                if reserved_count >= want {
-+                    break;
-+                }
++        let mut reserved_count = 0;
++        let mut reserved_bytes = 0;
++        for allocation in preferred.chain(local).chain(units) {
++            if reserved_count == want {
++                break;
++            }
++            if !reserved[..reserved_count].contains(&allocation.memory) {
 +                reserved[reserved_count] = allocation.memory;
 +                reserved_count += 1;
 +                reserved_bytes += allocation.len;
-+            }
-+            if reserved_count < want {
-+                for allocation in units.rev() {
-+                    if reserved_count >= want {
-+                        break;
-+                    }
-+                    if reserved[..reserved_count].contains(&allocation.memory) {
-+                        continue;
-+                    }
-+                    reserved[reserved_count] = allocation.memory;
-+                    reserved_count += 1;
-+                    reserved_bytes += allocation.len;
-+                }
 +            }
 +        }
          let oldest = idle
@@ -263,41 +253,25 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
      }
  
      /// Whether an allocation of the pool holds a block: the device holds a block of the pool (a
-@@ -4015,20 +4067,24 @@ pub(crate) fn run(core: Arc<Core>) {
-             }
-             false
-         };
--        // Quiet, the device keeps nothing ahead of need until its next event; and while its
--        // consumer replays it makes nothing, which could land at the addresses a replay asks for. A
--        // class whose last make the consumer's host-memory limit refused waits for the charge to
--        // fall below what that make met.
-+        // Quiet, the device keeps nothing ahead of need until its next event; while its consumer
-+        // replays it makes nothing, which could land at the addresses a replay asks for; and while
-+        // a short-memory reclaim (`free_idle_now` or inline `allocate_retried`) is active,
-+        // speculative replenishment is suppressed so the worker does not reallocate the extra
-+        // Private reserve unit that `Pass::Short` just freed before the caller's retry or request
-+        // completes. A class whose last make the consumer's host-memory limit refused waits for
-+        // the charge to fall below what that make met.
-+        let short = asked > state.free_answered || state.inline_short > 0;
+     /// block the consumer took, a texture block, or one of the runtime's own), which keeps the
+-    /// first staging region through a quiet second
++    /// first staging region through the quiet time
+     /// ([`Work::idle_region`](crate::submit::Work::idle_region)).
+     fn holds_blocks(&self) -> bool {
+         self.shares.iter().any(|share| share.in_use > 0)
+@@ -4161,7 +4190,10 @@ pub(crate) fn run(core: Arc<Core>) {
+         // store whose last make the consumer's host-memory limit refused waits for the charge to
+         // fall below what that make met.
          let charge = core.counters.live(Gauge::HostBytes);
--        let wanted =
--            (MemoryClass::ALL.into_iter()).find(|&class| !still && state.owes(class, charge));
-+        let wanted = (MemoryClass::ALL.into_iter())
-+            .find(|&class| !still && !short && state.owes(class, charge));
-         if let Some(class) = wanted {
-             state = make_unit(&core, state, class);
+-        let wanted = (pool.stores()).find(|&store| !still && state.owes(store, charge));
++        let suppress = still || state.inline_short != 0;
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        let suppress = suppress || state.short_asked;
++        let wanted = (pool.stores()).find(|&store| !suppress && state.owes(store, charge));
+         if let Some(store) = wanted {
+             state = make_unit(&core, state, store);
              continue;
-         }
--        // The idle rule. Quiet, everything idle is due but the reserve of a class that holds a
--        // block; asked to free them now, every idle one but the reserves.
--        let pass = match (quiet, asked > state.free_answered) {
-+        // The idle rule. Quiet, everything idle is due but one reserve unit of a class that holds
-+        // a block; asked to free them now, every idle one past one reserve unit per class.
-+        let pass = match (quiet, short) {
-             (true, _) => Pass::Quiet,
-             (false, true) => Pass::Short,
-             (false, false) => Pass::At(Stamp { at: clock, events }),
-@@ -4443,6 +4499,27 @@ impl Drop for Freeing<'_> {
+@@ -4600,6 +4632,27 @@ impl Drop for Freeing<'_> {
      }
  }
  
@@ -322,18 +296,18 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +    }
 +}
 +
- /// The pass of an allocation that failed for want of memory ([`allocate_retried`]), on its own
- /// thread: a take's or an execution's preprocess region's on the consumer's thread, the block-maker thread's for its makes and each
- /// class's first allocation in the device's making. It frees here, at once, what a pass of the
-@@ -4554,6 +4631,7 @@ pub(crate) fn allocate_retried(
+ /// What a look at the oldest imported or exported block given back did ([`given_step`]).
+ enum Look {
+     /// It freed it: an import's release, still to run, after which the caller counts one release
+@@ -4878,6 +4931,7 @@ fn retried<T>(
      // The device tests' gate between the failure and the pass, where they set one.
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-     meet(&core.pool.failed);
+     core.pool.meet(|at| matches!(at, GateAt::Failed));
 +    let _inline_short = core.pool.enter_inline_short();
-     free_idle_inline(core);
+     pass(core);
      if !core.pool.await_frees(done) {
          return result;
-@@ -5939,49 +6017,105 @@ mod dmabuf_fit_tests {
+@@ -6127,47 +6181,89 @@ mod dmabuf_fit_tests {
      }
  
      #[test]
@@ -349,7 +323,7 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
          let mut state = pool.lock();
 -        let private_unit = Allocation {
 -            id: AllocationId(10),
--            class: MemoryClass::Private,
+-            store: Store::Private,
 -            memory: vk::DeviceMemory::from_raw(10),
 -            buffer: vk::Buffer::from_raw(10),
 -            address: 10 * PRIVATE_ALLOCATION_LEN,
@@ -361,12 +335,14 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 -            memory_type: 0,
 -            exported_dmabuf: false,
 -            spilled: false,
+-            charged: 0,
+-            sides: Sides::new(PRIVATE_ALLOCATION_LEN),
 -            free: Ranges::new(PRIVATE_ALLOCATION_LEN),
 -            live: 0,
 -            placed: 0,
 -            texture: false,
 -            idle_since: Stamp::default(),
--            wait: Wait::Progress(0),
+-            wait: Wait::default(),
 -            made: (0, 0),
 -            retiring: false,
 -            reused: false,
@@ -382,7 +358,7 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +            };
 +            Allocation {
 +                id: AllocationId(n),
-+                class: MemoryClass::Private,
++                store: Store::Private,
 +                memory: vk::DeviceMemory::from_raw(n),
 +                buffer: vk::Buffer::from_raw(n),
 +                address: n * PRIVATE_ALLOCATION_LEN,
@@ -394,12 +370,14 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +                memory_type: 0,
 +                exported_dmabuf: false,
 +                spilled: false,
++                charged: 0,
++                sides: Sides::new(PRIVATE_ALLOCATION_LEN),
 +                free,
 +                live,
 +                placed,
 +                texture: false,
 +                idle_since: Stamp::default(),
-+                wait: Wait::Progress(0),
++                wait: Wait::default(),
 +                made: (0, 0),
 +                retiring: false,
 +                reused: false,
@@ -414,29 +392,32 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +        assert!(u1.unit());
 +        // With no live Private blocks, 1 wholly free unit satisfies the reserve.
 +        state.push(u1);
-         assert!(state.whole(MemoryClass::Private));
-+        assert_eq!(state.aging(MemoryClass::Private, Pass::Short).0, None);
+         assert!(state.whole(Store::Private));
++        assert_eq!(state.aging(Store::Private, Pass::Short).0, None);
  
 -        // 23.25 MiB (1170x2550 64-bpp HDR render target) carves from the 32 MiB Private unit
 -        // with remaining room for smaller textures.
 +        // Once Private holds a live block, active reserve grows to PRIVATE_RESERVE_UNITS (2).
 +        state.push(live_alloc);
-+        assert!(!state.whole(MemoryClass::Private));
++        assert!(!state.whole(Store::Private));
 +        state.push(u2);
-+        assert!(state.whole(MemoryClass::Private));
++        assert!(state.whole(Store::Private));
 +        assert_eq!(
-+            state.aging(MemoryClass::Private, Pass::At(Stamp::default())),
++            state.aging(Store::Private, Pass::At(Stamp::default())),
 +            (None, 2 * PRIVATE_ALLOCATION_LEN)
 +        );
 +
 +        // Pass::Short reclaims the second idle unit (keeping 1 reserve), after which Pass::Short
 +        // finds nothing else to free and pending short-pass suppression avoids re-replenishing.
-+        let (reclaim, kept_bytes) = state.aging(MemoryClass::Private, Pass::Short);
-+        assert_eq!(reclaim.map(|(_, m)| m), Some(vk::DeviceMemory::from_raw(10)));
-+        assert_eq!(kept_bytes, PRIVATE_ALLOCATION_LEN);
-+        state.take_out(MemoryClass::Private, vk::DeviceMemory::from_raw(10));
++        let (reclaim, kept_bytes) = state.aging(Store::Private, Pass::Short);
 +        assert_eq!(
-+            state.aging(MemoryClass::Private, Pass::Short),
++            reclaim.map(|(_, m)| m),
++            Some(vk::DeviceMemory::from_raw(10))
++        );
++        assert_eq!(kept_bytes, PRIVATE_ALLOCATION_LEN);
++        state.take_out(Store::Private, vk::DeviceMemory::from_raw(10));
++        assert_eq!(
++            state.aging(Store::Private, Pass::Short),
 +            (None, PRIVATE_ALLOCATION_LEN)
 +        );
 +
@@ -446,7 +427,13 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 -        let (carve, _, long, _) = state
 +        let blur_len = 38_285_312_u64.next_multiple_of(64 << 10);
 +        let (carve_hdr, _, long_hdr, _) = state
-             .fit(MemoryClass::Private, hdr_len, 2 << 20, true, false)
+             .fit(
+                 Store::Private,
+                 Want {
+@@ -6177,9 +6273,34 @@ mod dmabuf_fit_tests {
+                     need_dmabuf: false,
+                 },
+             )
 -            .expect("23.25 MiB Private texture should carve from 32 MiB unit");
 -        assert_eq!(carve.allocation, AllocationId(10));
 -        assert!(!long);
@@ -454,11 +441,19 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
 +        assert!(!long_hdr);
 +        assert_eq!(carve_hdr.allocation, AllocationId(11));
 +        let (carve_blur, _, long_blur, _) = state
-+            .fit(MemoryClass::Private, blur_len, 2 << 20, true, false)
++            .fit(
++                Store::Private,
++                Want {
++                    len: blur_len,
++                    align: 2 << 20,
++                    holds: Holds::Anything,
++                    need_dmabuf: false,
++                },
++            )
 +            .expect("36.5 MiB Private blur texture should carve from 64 MiB unit");
 +        assert!(!long_blur);
 +        assert_eq!(carve_blur.allocation, AllocationId(11));
-         assert!(!state.whole(MemoryClass::Private));
+         assert!(!state.whole(Store::Private));
 +
 +        // Concurrent inline recovery guards track nesting accurately and restore zero on drop.
 +        drop(state);
@@ -474,25 +469,25 @@ index c81803e220891ea00f95bb95ee4d84f0500c2254..257913d9d9bb7945b64b54f46d8217dd
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/replay.rs b/crates/metal2vulkan-runtime/src/replay.rs
-index 1eb17f9cc7c1d1fe6c556ab72819ce3dcdb1ec51..ae976c3b467ec3dc8809491e20fdd8626299effa 100644
+index d41544ac7a5b4f1d41e9a3462cebda3ce2c5b472..96f443f8a59eec28d7fcadbb9d31bb2ca62e221f 100644
 --- a/crates/metal2vulkan-runtime/src/replay.rs
 +++ b/crates/metal2vulkan-runtime/src/replay.rs
-@@ -30,7 +30,7 @@ use crate::memory::BlockCaptureInfo;
+@@ -32,7 +32,7 @@ use crate::memory::BlockCaptureInfo;
  /// (`metal2vulkan::bind::function_table_header`). Bump it with any of them, and with nothing else:
  /// a test pins them beside it (`crate::tests::capture_replay`). No other version of the runtime's
  /// is in the identity.
--pub(crate) const CAPTURE_VERSION: u32 = 2;
-+pub(crate) const CAPTURE_VERSION: u32 = 3;
+-pub(crate) const CAPTURE_VERSION: u32 = 4;
++pub(crate) const CAPTURE_VERSION: u32 = 5;
  
  /// The flags of the pool's `VkBuffer`s on a device with capture and replay.
  pub(crate) const POOL_BUFFER: vk::BufferCreateFlags =
 diff --git a/crates/metal2vulkan-runtime/src/tests/allocation_retries.rs b/crates/metal2vulkan-runtime/src/tests/allocation_retries.rs
-index c0f279d01e4d2296c38e5be89468d091e9bcafbd..6cb197a4897aad03bff5b7ff67cbcd4648875c20 100644
+index adb47a393b888376482f7483e533bcd91ae21305..3260737fedbac3495c55d7b07dd381bddbf3b9e9 100644
 --- a/crates/metal2vulkan-runtime/src/tests/allocation_retries.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/allocation_retries.rs
-@@ -420,15 +420,18 @@ fn an_allocation_at_the_device_s_count_goes_once_an_idle_one_is_freed() {
+@@ -435,15 +435,18 @@ fn an_allocation_at_the_device_s_count_goes_once_an_idle_one_is_freed() {
  fn the_block_maker_s_make_out_of_memory_frees_an_idle_one_in_its_own_pass() {
-     each_device(Label::AllocationRetryMaker, |name, _, device| {
+     each_device(|name, _, device| {
          let core = device.core();
 -        let _clock = stocked(core).clock;
 +        let held = stocked(core);
@@ -510,9 +505,9 @@ index c0f279d01e4d2296c38e5be89468d091e9bcafbd..6cb197a4897aad03bff5b7ff67cbcd46
          let allocation = idle(name, &device, MemoryClass::Private, 2 * unit);
 +        drop(ahead);
          let before = device.counters().metrics();
-         core.fail_private.store(1, Relaxed);
+         core.stands.fail_private.store(1, Relaxed);
          let taken = device.take_block(MemoryClass::Private, unit);
-@@ -452,7 +455,7 @@ fn the_block_maker_s_make_out_of_memory_frees_an_idle_one_in_its_own_pass() {
+@@ -467,7 +470,7 @@ fn the_block_maker_s_make_out_of_memory_frees_an_idle_one_in_its_own_pass() {
                  after.take_makes.count - before.take_makes.count,
                  after.maker_makes.count - before.maker_makes.count,
              ),
@@ -522,40 +517,177 @@ index c0f279d01e4d2296c38e5be89468d091e9bcafbd..6cb197a4897aad03bff5b7ff67cbcd46
          );
          assert!(
 diff --git a/crates/metal2vulkan-runtime/src/tests/capture_replay.rs b/crates/metal2vulkan-runtime/src/tests/capture_replay.rs
-index c64d5e56bf9750062dfd39472e7a90380301d7cb..6b8e4a9db74a27ce90ecc9c9a9f6c38e74b43d51 100644
+index e225e08e3ddd561adc4b86eb4dad8a5346ffe6ba..45c4dcb18540c223c9edbbd04285b345898f4c78 100644
 --- a/crates/metal2vulkan-runtime/src/tests/capture_replay.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/capture_replay.rs
-@@ -96,7 +96,7 @@ fn an_identity_names_the_part_that_differs() {
+@@ -97,7 +97,7 @@ fn an_identity_names_the_part_that_differs() {
  /// a capture, and what a replay makes from them that the fields do not say. A change of any of it
  /// is another version: add a line, and never edit one a build was released with.
  #[cfg(unix)]
--const MEANT: [(u32, &str); 2] = [
-+const MEANT: [(u32, &str); 3] = [
+-const MEANT: [(u32, &str); 4] = [
++const MEANT: [(u32, &str); 5] = [
      (
-         1,
-         "BlockCaptureInfo { class: Private, alloc_len: 1, offset: 2, len: 3, gpu_address: 4, \
-@@ -116,6 +116,16 @@ const MEANT: [(u32, &str); 2] = [
-          at 0x2c, 0x40, zeros 0x10000 less 0x80000000; table [1, 3], entries from 0x8 by 0x4, \
-          null 0",
+     1,
+     "BlockCaptureInfo { class: Private, alloc_len: 1, offset: 2, len: 3, gpu_address: 4, \
+@@ -140,6 +140,17 @@ const MEANT: [(u32, &str); 4] = [
+      patches at 0x10, 0x18, 0x20 scaled at 0x28, strides at 0x8 before 0x10 of 0x58, zeros 0x10000 less 0x80000000; dispatches [3, 1, 0, 80, b, 0, b, 0], slots at 0x0, counts at 0x8, \
+      0x18, regions at 0x28, 0x48, 0x68; table [1, 3], entries from 0x8 by 0x4, null 0",
      ),
++    // Private units hold 64 MiB.
 +    (
-+        3,
-+        "BlockCaptureInfo { class: Private, alloc_len: 1, offset: 2, len: 3, gpu_address: 4, \
-+         opaque_buffer_address: 5, opaque_memory_address: 6, imported: true }; unit \
-+         0x1000000/0x4000000, granule 0x10000; pool buffer 0x201ff flags 0x10, memory flags 0x6; \
-+         import buffer 0x201ff flags 0x11; types 0 and 2, 1 and 3; commands [3, 1, 1, 50, a, 0, \
-+         b, 0] 0x20, command [c, 0, c, 0, a, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], draws \
-+         at 0x2c, 0x40, zeros 0x10000 less 0x80000000; table [1, 3], entries from 0x8 by 0x4, \
-+         null 0",
++    5,
++    "BlockCaptureInfo { class: Private, alloc_len: 1, offset: 2, len: 3, gpu_address: 4, \
++     opaque_buffer_address: 5, opaque_memory_address: 6, imported: true }; unit 0x1000000/0x4000000, granule \
++     0x10000; pool buffer 0x201ff flags 0x10, memory flags 0x6; import buffer 0x201ff flags 0x11; \
++     types 0 and 2, 1 and 3; commands [3, 1, 1, 50, a, 0, b, 0] 0x20, command [c, 0, c, 0, a, 0, 0, \
++     1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], draws at 0x2c, 0x40 typed at [90, 94, 118, 98, 11c], \
++     patches at 0x10, 0x18, 0x20 scaled at 0x28, strides at 0x8 before 0x10 of 0x58, zeros 0x10000 less 0x80000000; dispatches [3, 1, 0, 80, b, 0, b, 0], slots at 0x0, counts at 0x8, \
++     0x18, regions at 0x28, 0x48, 0x68; table [1, 3], entries from 0x8 by 0x4, null 0",
 +    ),
  ];
  
  /// [`CAPTURE_VERSION`] moves with what a capture means and with nothing else: the last line of
 diff --git a/crates/metal2vulkan-runtime/src/tests/idle.rs b/crates/metal2vulkan-runtime/src/tests/idle.rs
-index c253ca61c4bf0858eba74ae121f9b89e53ca2143..09bdbd36e545bdd6a781ca197810cc7408397616 100644
+index 36e6db3c22829a6c4f763954393ba147fb4341e1..3bfcfa880eb4c7a194707f17e25e671006409d6c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/idle.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/idle.rs
-@@ -660,14 +660,15 @@ mod on_device {
+@@ -9,9 +9,9 @@
+ //! everything idle, each class's reserve and the staging region included, then makes the reserves
+ //! again at its next event; and the quiet time runs from the device's last event, however late the
+ //! block-maker thread first looks at it, a read through the staging region, which wakes no one,
+-//! among them. A class that holds a block keeps its reserve through a quiet second, one unit and no
++//! among them. A class that holds a block keeps its reserve through the quiet time, one unit and no
+ //! more, so the take that ends the quiet makes nothing on its thread, and gives it back once it
+-//! holds none; and the first staging region stays through a quiet second while the device holds a
++//! holds none; and the first staging region stays through the quiet time while the device holds a
+ //! block of the pool, so the copy that ends the quiet makes no region.
+ 
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+@@ -142,20 +142,21 @@ mod on_device {
+         });
+     }
+ 
+-    /// Distinct long lengths in rotation keep their allocations: eight Private lengths past the
+-    /// unit, each given back and taken again every eighth slow frame, so each is idle for eight
+-    /// frames of [`FRAME`] but taken again within the idle events, make eight long allocations
+-    /// and free none over five rotations. A rule of the idle age alone frees each before its
+-    /// turn comes again.
++    /// Rotate distinct Private lengths above the unit, but below the long bound
++    /// together. Each is taken again past the idle age but within the idle events.
++    /// A rule of age alone would free each before its turn comes again.
+     #[test]
+-    fn every_device_keeps_eight_long_lengths_taken_again_in_rotation() {
++    fn every_device_keeps_long_lengths_in_rotation_within_the_bound() {
++        // Three lengths past the 64 MiB unit fit the 256 MiB bound, four do not.
++        const LENGTHS: u64 = 3;
++        assert!((0..LENGTHS).map(|k| LONG + k * MIB).sum::<u64>() <= 256 * MIB);
+         each_device(|name, _, device| {
+             let core = device.core();
+             let counters = device.counters();
+             let clock = core.pool.hold_idle_clock();
+             let before = counters.metrics();
+             for _ in 0..5 {
+-                for k in 0..8 {
++                for k in 0..LENGTHS {
+                     take_and_give_back(name, &device, LONG + k * MIB);
+                     clock.advance(FRAME);
+                 }
+@@ -163,8 +164,8 @@ mod on_device {
+             let after = counters.metrics();
+             assert_eq!(
+                 made_and_freed(&before, &after),
+-                (8, 0),
+-                "{name}: long makes and frees over five rotations of eight lengths; {}",
++                (LENGTHS, 0),
++                "{name}: long makes and frees over five rotations of {LENGTHS} lengths; {}",
+                 causes(&before, &after)
+             );
+             drop(clock);
+@@ -173,8 +174,8 @@ mod on_device {
+ 
+     /// Idle long allocations of a class hold at most the long bound (`IDLE_LONG_BYTES`): with the
+     /// idle clock held and no commit, so nothing is due by the idle age or the events, twenty
+-    /// Private blocks of lengths from 17 MiB up by 1% each, about 374 MiB in all, each an
+-    /// allocation of its own length, are taken and given back in turn. After each give-back's
++    /// Private blocks from one MiB past the unit up by 1% each, each an allocation of its own
++    /// length, are taken and given back in turn. After each give-back's
+     /// pass the class's idle long bytes are at most the bound; every free is counted over the
+     /// bound; the lengths kept are the newest, so the frees took the oldest first; and the
+     /// newest is never freed. Without the bound nothing is freed. None of the lengths' makes counts
+@@ -253,8 +254,8 @@ mod on_device {
+         });
+     }
+ 
+-    /// A drag that goes back over its lengths: forty Private lengths from 17 MiB up by 1% each, 854
+-    /// MiB together, are taken and given back in turn, and then in the opposite order and in the
++    /// A drag back over forty long Private lengths, from one MiB past the unit up by 1% each.
++    /// Each is taken and given back in turn, then in the opposite order and in the
+     /// first again, with the idle clock held. However often each was taken, the idle long bytes stay
+     /// under 256 MiB, a number of this test's own: a wider bound turns it red. The newest is kept
+     /// throughout, and all go once the idle events and the idle age have passed.
+@@ -265,9 +266,10 @@ mod on_device {
+             let pool = &device.core().pool;
+             let clock = pool.hold_idle_clock();
+             let next = |len: &u64| Some((len + len / 100).next_multiple_of(64 << 10));
+-            let lens: Vec<u64> = std::iter::successors(Some(17 * MIB), next)
+-                .take(40)
+-                .collect();
++            let lens: Vec<u64> =
++                std::iter::successors(Some(MemoryClass::Private.block_len() + MIB), next)
++                    .take(40)
++                    .collect();
+             let all: u64 = lens.iter().sum();
+             let turn = |len: u64| {
+                 take_and_give_back(name, &device, len);
+@@ -308,6 +310,9 @@ mod on_device {
+             let core = device.core();
+             let counters = device.counters();
+             let clock = core.pool.hold_idle_clock();
++            // A spare made during the take has its own idle age and event count.
++            // Isolate the allocation whose exact expiry this test observes.
++            let _reserve = core.pool.hold_ahead();
+             let before = counters.metrics();
+             take_and_give_back(name, &device, LONG);
+             pass_events(&device, 2 * IDLE_EVENTS);
+@@ -349,6 +354,9 @@ mod on_device {
+             let queue = device.new_command_queue(1).expect("a queue");
+             let event = shared_event(&device);
+             let clock = core.pool.hold_idle_clock();
++            // A spare made during the take has its own idle age and event count.
++            // Isolate the allocation whose exact expiry this test observes.
++            let _reserve = core.pool.hold_ahead();
+             let before = counters.metrics();
+             take_and_give_back(name, &device, LONG);
+             let since = core.pool.events();
+@@ -408,7 +416,7 @@ mod on_device {
+     /// makes nothing. The next event, a command buffer committed, has the block-maker thread make
+     /// each class's reserve again before any take, on its own thread.
+     #[test]
+-    fn every_device_quiet_for_a_second_gives_back_everything_idle() {
++    fn every_device_gives_back_everything_idle_at_the_quiet_time() {
+         each_device(|name, _, device| {
+             let core = device.core();
+             let counters = device.counters();
+@@ -448,6 +456,9 @@ mod on_device {
+                     && gauges.private_placed_bytes == 0
+                     && core.pool.in_flight() == 0
+             });
++            // A live Private block can start another reserve allocation. Wait for
++            // that make to land before comparing the idle gauges.
++            core.pool.await_pass();
+             let before = counters.metrics();
+             let idle = counters.gauges();
+             assert!(
+@@ -692,7 +703,7 @@ mod on_device {
+         });
+     }
+ 
+-    /// A class that holds a block keeps its reserve through a quiet second, so the take that ends
++    /// A class that holds a block keeps its reserve through the quiet time, so the take that ends
+     /// the quiet lands in memory made ahead and makes nothing on its thread: with a Shared and a
+     /// Private block of a MiB held, each class's wholly free unit made after them, the
+     /// block-maker thread's makes held (a make that has not ended) and the device quiet, each
+@@ -706,14 +717,15 @@ mod on_device {
              let core = device.core();
              let pool = &core.pool;
              let counters = device.counters();
@@ -573,7 +705,7 @@ index c253ca61c4bf0858eba74ae121f9b89e53ca2143..09bdbd36e545bdd6a781ca197810cc74
              let after = counters.metrics();
              let sites = |m: &Metrics| {
                  (
-@@ -687,7 +688,7 @@ mod on_device {
+@@ -733,7 +745,7 @@ mod on_device {
                      after.consumer_allocations - before.consumer_allocations,
                      whole.each_ref().map(|block| block.offset),
                  ),
@@ -582,7 +714,23 @@ index c253ca61c4bf0858eba74ae121f9b89e53ca2143..09bdbd36e545bdd6a781ca197810cc74
                  "{name}: the reserves once quiet with a block of each class held, and the takes \
                   of a whole unit that end the quiet: the takes that made their allocation, those \
                   counted at each class's take site, the allocations made on this thread, and the \
-@@ -724,14 +725,15 @@ mod on_device {
+@@ -748,13 +760,13 @@ mod on_device {
+                 "{name}: gauges after teardown"
+             );
+             println!(
+-                "idle: {name}: each class's reserve kept through a quiet second with a block held; \
++                "idle: {name}: each class's reserve kept through the quiet time with a block held; \
+                  the takes that ended the quiet made nothing"
+             );
+         });
+     }
+ 
+-    /// The reserve kept through a quiet second is one unit a class, however many units the class
++    /// The reserve kept through the quiet time is one unit a class, however many units the class
+     /// gave back, and none once the class holds no block: with a MiB block of each class held, six
+     /// blocks of a whole unit of each, each taken once the block-maker thread made its unit
+     /// ahead, are given back, which leaves seven wholly free units a class. Quiet, the device frees
+@@ -771,14 +783,15 @@ mod on_device {
              let core = device.core();
              let pool = &core.pool;
              let counters = device.counters();
@@ -600,7 +748,7 @@ index c253ca61c4bf0858eba74ae121f9b89e53ca2143..09bdbd36e545bdd6a781ca197810cc74
                  }
              }
              within("each class's reserve made after its takes", || {
-@@ -744,6 +746,7 @@ mod on_device {
+@@ -791,6 +804,7 @@ mod on_device {
              clock.advance(QUIET_NANOS);
              assert!(pool.is_quiet(), "{name}: quiet at the quiet time");
              let whole = |class: MemoryClass| {
@@ -608,26 +756,49 @@ index c253ca61c4bf0858eba74ae121f9b89e53ca2143..09bdbd36e545bdd6a781ca197810cc74
                  (pool.allocations(class).into_iter())
                      .filter(|&(_, len, live, free)| len == unit && live == 0 && free == len)
                      .count()
-@@ -757,7 +760,12 @@ mod on_device {
+@@ -805,7 +819,12 @@ mod on_device {
                      (gauges.shared_idle_bytes, gauges.private_idle_bytes),
                      (gauges.shared_reserve_bytes, gauges.private_reserve_bytes),
                  ),
--                ([(2, 1); 2], 12, (unit, unit), (unit, unit)),
+-                ([(2, 1); 2], 12 + beside, (unit, unit), (unit, unit)),
 +                (
 +                    [(2, 1); 2],
-+                    13,
++                    13 + beside,
 +                    (shared_unit, private_unit),
 +                    (shared_unit, private_unit)
 +                ),
                  "{name}: once quiet with a block of each class held, each class's allocations and \
                   wholly free units, the allocations freed quiet, and the idle and reserve bytes"
              );
-@@ -772,7 +780,7 @@ mod on_device {
+@@ -820,7 +839,7 @@ mod on_device {
                      ),
                      quiet_frees() - before,
                  ),
--                ((0, 0), 16),
-+                ((0, 0), 17),
+-                ((0, 0), 16 + beside),
++                ((0, 0), 17 + beside),
                  "{name}: quiet with no block held: the allocation bytes and the allocations freed \
                   quiet"
              );
+@@ -831,11 +850,11 @@ mod on_device {
+                 Gauges::default(),
+                 "{name}: gauges after teardown"
+             );
+-            println!("idle: {name}: one unit a class kept through a quiet second, none once idle");
++            println!("idle: {name}: one unit a class kept through the quiet time, none once idle");
+         });
+     }
+ 
+-    /// The first staging region stays through a quiet second while the device holds a block of
++    /// The first staging region stays through the quiet time while the device holds a block of
+     /// the pool, so the copy that ends the quiet makes no region on its thread: with a Private
+     /// block of a MiB held, a copy into a Shared texture through the staging region, its upload
+     /// seen complete, and the device quiet, the staging bytes are still the region's, and a
+@@ -907,7 +926,7 @@ mod on_device {
+                 "{name}: gauges after teardown"
+             );
+             println!(
+-                "idle: {name}: the first staging region kept through a quiet second with a block \
++                "idle: {name}: the first staging region kept through the quiet time with a block \
+                  held, given back with none"
+             );
+         });

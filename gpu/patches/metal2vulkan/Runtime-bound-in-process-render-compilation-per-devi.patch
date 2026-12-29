@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 09:33:58 +0800
+Subject: [PATCH] Runtime: bound in-process render compilation per device
+
+Let a host limit the weight of render stages it compiles in process. Serialize the Vulkan creates only on that budget. A stage above the limit now reports StageSize before driver allocation, advancing RUNTIME_VERSION to 2747.
+
+Upstream-Status: Pending
+Signed-off-by: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/device.rs | 16 ++++++++++++++++
+ crates/metal2vulkan-runtime/src/render.rs |  9 +++++++--
+ crates/metal2vulkan/src/cache/mod.rs      |  2 +-
+ 3 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
+index 8d00f7ce31cf7f2f305abe62ba960f36080092bc..65e5492dfdef1f2e13a262f9ed341a1e14622c37 100644
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -517,6 +517,10 @@ pub(crate) struct Core {
+     pub(crate) caches: Caches,
+     /// [`DeviceOptions::stage_memory_ceiling`], kept with a memory breach and compared at a make.
+     pub(crate) stage_memory_ceiling: u64,
++    /// Render stages run through the in-process compiler. A tight host budget
++    /// also limits concurrent driver calls creating graphics pipelines.
++    pub(crate) render_stage_weight: u64,
++    pub(crate) render_compile: Option<Mutex<()>>,
+     /// [`DeviceOptions::host_memory_limit`], which each allocation that holds host memory is
+     /// compared with ([`memory::allocate_spilling`]); the most a `u64` holds where it is `None`.
+     pub(crate) host_memory_limit: u64,
+@@ -613,6 +617,10 @@ pub struct DeviceOptions {
+     /// breach entry that holds no ceiling counts as kept under 0, the default, so on a device
+     /// given 0 every memory breach refuses.
+     pub stage_memory_ceiling: u64,
++    /// A lower entry-weight ceiling for in-process render compilation. A host
++    /// reserving a smaller budget gets one driver compile at a time per device.
++    /// None keeps the runtime limit and its usual parallel compilation.
++    pub render_stage_weight: Option<u64>,
+     /// No Metal counterpart: the most bytes the runtime holds in host memory at once for the
+     /// pool's Shared allocations and for Private memory, a block's allocation or a texture's own,
+     /// where the device's memory is the host's ([`Device::has_unified_memory`]) or where it
+@@ -1323,6 +1331,14 @@ impl Device {
+             translator,
+             caches,
+             stage_memory_ceiling: options.stage_memory_ceiling,
++            render_stage_weight: options
++                .render_stage_weight
++                .unwrap_or(u64::MAX)
++                .min(crate::stage::RENDER_STAGE_WEIGHT),
++            render_compile: options
++                .render_stage_weight
++                .filter(|weight| *weight < crate::stage::RENDER_STAGE_WEIGHT)
++                .map(|_| Mutex::new(())),
+             host_memory_limit: options.host_memory_limit.unwrap_or(u64::MAX),
+             stage_life: crate::stage::life(),
+             unwritten: crate::stage::Unwritten::default(),
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 640ce6ffb910e41d9e54162b14fdda2f7f4b6d3c..2cb5e404cc49578f55dc3be7e1591e391abdfe45 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -3847,8 +3847,7 @@ impl RenderCompiled {
+         if let Some(weight) = heaviest.filter(|&weight| weight > crate::stage::bound()) {
+             core.counters.render_past_kernel_bound(weight);
+         }
+-        if let Some(weight) = heaviest.filter(|&weight| weight > crate::stage::RENDER_STAGE_WEIGHT)
+-        {
++        if let Some(weight) = heaviest.filter(|&weight| weight > core.render_stage_weight) {
+             return Err(Error::Unsupported(Gap::StageSize {
+                 weight,
+                 cause: StageGap::RenderStage,
+@@ -5271,6 +5270,12 @@ impl RenderCompiled {
+         if kept {
+             eprintln!("metal2vulkan: pipeline: {}", described());
+         }
++        // Keep independent graphics compilers from saturating a phone's mapping table.
++        // Serialize only the driver's create, never the wait for another form's result.
++        let _create = core
++            .render_compile
++            .as_ref()
++            .map(|lock| lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+         let made = if subset.is_empty() {
+             made_through_cache(core, &self.origin, key, CREATE, |cache, feedback| {
+                 let info = info.push_next(feedback);
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index b60aeb97c7e51dde272b2ad9ec9bba0a3d7916df..48af5b504343d61ecbf93584de1183b2d3b9ca38 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2746;
++pub const RUNTIME_VERSION: u32 = 2747;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

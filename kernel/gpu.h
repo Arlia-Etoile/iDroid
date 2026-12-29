@@ -87,11 +87,11 @@ int32_t trap(uint32_t type, uint32_t index, const uint64_t* args);
 
 // ---- shared events across processes (with a host) ------------------------------------------------
 //
-// reims-vgpu's kext hands a process's shared event to another through a port: a connection of
-// type 'RGSE' on the accelerator, which the process that opened it makes name its event
-// (selector 10) and of which any process that holds it makes an event of its own (selector
-// 11). Here the port is a kernel object every process reads the same, its datum
-// kEventPortTag | the name the host gave it (kernel/gpu_link.h).
+// The Metal bundle uses an IOSurface as the event's token. The surface holds the host's
+// name (kernel/gpu_link.h) until its last reference, including any Mach ports, goes away.
+// Older bundles use a connection of type 'RGSE' whose datum is kEventPortTag | the name.
+// These two selectors are the old connection's export and import calls.
+inline constexpr uint32_t kEventExport = 10, kEventImport = 11;
 inline constexpr uint32_t kEventClient = 0x52475345;
 inline constexpr uint64_t kEventPortTag = 1ull << 63;
 

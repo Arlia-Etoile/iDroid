@@ -26,14 +26,14 @@ Upstream-Status: Pending
 Signed-off-by: Alan Heverton <alanheverton7@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/copied.rs                 | 170 +++++++++++++++++-
- 1 file changed, 166 insertions(+), 4 deletions(-)
+ .../src/rt_platform/copied.rs                 | 183 +++++++++++++++++-
+ 1 file changed, 178 insertions(+), 5 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a1153a75e99f 100644
+index 5e1d981e2dcfa6e1204f2efb2300738343df2fca..3e34b0de59e39f1292c2907306ed9ebd9b084819 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -258,7 +258,7 @@ use std::iter::Peekable;
+@@ -266,7 +266,7 @@ use std::iter::Peekable;
  use std::ops::Range;
  use std::ptr::NonNull;
  use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -42,7 +42,7 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
  
  use metal2vulkan_runtime as rt;
  
-@@ -683,6 +683,117 @@ impl std::fmt::Display for Uncopied {
+@@ -638,6 +638,117 @@ impl std::fmt::Display for Uncopied {
      }
  }
  
@@ -160,18 +160,26 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
  /// A copy of the `len` bytes of whole pages at `pages`, made on `device` (the module's docs), of
  /// `kind`, at the GPU address `again` says where given (`super::buffer`'s docs, "An address taken
  /// again"): its block, the pages' first byte at its start, the GPU's writes to it dropped at each
-@@ -720,6 +831,10 @@ pub(super) unsafe fn import(
-     // holds.
-     let copied = unsafe { Copied::new(pages, len.to_usize(), kind, (copy, cap, Some(block))) };
-     let mut copied = copied.ok_or(Uncopied::NoMemory)?;
+@@ -744,13 +855,17 @@ pub(super) unsafe fn import_runs(
+ 
+ /// Registers a freshly constructed [`Copied`] in [`COPIES`], counting its kind and live bytes.
+ fn register_copied(
+-    copied: Copied,
++    mut copied: Copied,
+     id: rt::BlockId,
+     taken: rt::Block,
+     len: u64,
+     kind: Kind,
+     release: NoCopyDeallocator,
+ ) -> Result<rt::Block, Uncopied> {
 +    if kind == Kind::Merges {
-+        // SAFETY: `copy` is mapped readable for `cap` bytes while `copied` holds its block.
-+        copied.shadow_reads = unsafe { shared_reads_slow(copy, cap) };
++        // SAFETY: both contiguous and scattered imports hold this mapped block.
++        copied.shadow_reads = unsafe { shared_reads_slow(copied.copy, taken.len.to_usize()) };
 +    }
-     if kind == Kind::Drops {
-         copied.why = crate::core::platform::values::pages_why();
-     }
-@@ -1882,6 +1997,9 @@ pub struct Copied {
+     let code = match kind {
+         Kind::Merges => None,
+         Kind::Drops => Some(READ_ONLY_KIB_CODE),
+@@ -2133,6 +2248,9 @@ pub struct Copied {
      /// For [`Kind::Drops`]: how many committed command buffers with a writing use are still in
      /// flight over this copy.
      writers_in_flight: AtomicUsize,
@@ -181,7 +189,7 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
  }
  
  // SAFETY: the pointers are to the pages, which stay mapped until the copy's release runs, and to
-@@ -1968,6 +2086,7 @@ impl Copied {
+@@ -2254,6 +2372,7 @@ impl Copied {
              release: Mutex::new(None),
              gpu_dirty: AtomicBool::new(false),
              writers_in_flight: AtomicUsize::new(0),
@@ -189,7 +197,17 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
          })
      }
  
-@@ -1999,10 +2118,11 @@ impl Copied {
+@@ -2278,6 +2397,9 @@ impl Copied {
+             Kind::Unchanging { .. } => return (0, 0),
+         }
+         let mut base = self.base.lock();
++        // Only writers require a baseline. With no spare memory a reader can
++        // still compare against the device copy.
++        let cache_reads = self.shadow_reads && base.room();
+         let none = Ranges::EMPTY;
+         let mut writes = writes.map(|(set, Room(()))| set.chunks(&none, self.len).peekable());
+         let mut now = [0_u64; WORDS];
+@@ -2286,10 +2408,11 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
@@ -200,11 +218,11 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
 -            let give =
 -                !base.is_given(chunk) && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
 +            let give = !base.is_given(chunk)
-+                && (self.shadow_reads || writes.as_mut().is_some_and(|runs| reaches(runs, chunk)));
++                && (cache_reads || writes.as_mut().is_some_and(|runs| reaches(runs, chunk)));
              // SAFETY: the chunk lies in the pages and in their copy, both live for the sync.
-             let home = unsafe { self.home.as_ptr().add(at) };
+             let home = unsafe { self.home.chunk_ptr(chunk) };
              let copy = unsafe { self.copy.as_ptr().add(at) };
-@@ -4116,4 +4236,46 @@ mod tests {
+@@ -4625,4 +4748,54 @@ mod tests {
          );
          Ok(())
      }
@@ -218,7 +236,14 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
 +        copied.shadow_reads = true;
 +        let both = || std::iter::once(0..2);
 +
-+        // First read-only sync populates CPU-cached `base` for touched chunks.
++        // A read still succeeds when the optional baseline cannot be allocated.
++        NO_MEMORY.set(true);
++        let without = copied.copy_in(both());
++        NO_MEMORY.set(false);
++        assert_eq!(without, (0, (2 * CHUNK).to_u64()));
++        assert_eq!(copied.base_bytes(), 0);
++
++        // First read-only sync with room populates the baseline.
 +        assert_eq!(copied.copy_in(both()), (0, (2 * CHUNK).to_u64()));
 +        assert_eq!(copied.base_bytes(), (2 * CHUNK).to_u64());
 +
@@ -241,7 +266,8 @@ index 15f3009072a44608ffdad27c4f7d73e3ac1c9fad..a06a33cfe845b1d672b85f5d0f74a115
 +        // A later GPU write + merge_back uses the already-populated `base` seamlessly.
 +        let mut writes = Ranges::EMPTY;
 +        writes.add_chunks(1..2);
-+        assert_eq!(copied.copy_in_use(both(), Some(&writes)).0, 0);
++        let room = copied.room().expect("memory");
++        assert_eq!(copied.copy_in_use(both(), Some((&writes, room))).0, 0);
 +        // SAFETY: simulate a GPU write to byte 0 of chunk 1 in `copied.copy`.
 +        unsafe { copied.copy.as_ptr().add(CHUNK).write(0x7e) };
 +        let (merged, scanned) = copied.merge_back(std::iter::once(1..2));

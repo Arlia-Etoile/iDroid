@@ -52,7 +52,7 @@ final class PanelLink {
     private static final int GAMEPAD_COLOR = 0x43474449;  // 'IDGC'
     private static final int GAMEPAD_ENABLE = 0x45474449; // 'IDGE'
 
-    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
+    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3, HOVER = 4;
     static final int STYLUS_HOVER_ENTER = 0, STYLUS_HOVER_MOVE = 1, STYLUS_HOVER_EXIT = 2,
             STYLUS_DOWN = 3, STYLUS_MOVE = 4, STYLUS_UP = 5, STYLUS_CANCEL = 6,
             /** The Apple Pencil's double-tap, at no contact. */
@@ -351,6 +351,19 @@ final class PanelLink {
         if (socket == null) return;
         send(devicePacket(KEYBOARD, slot, device == null ? 0 : device.getVendorId(),
                 device == null ? 0 : device.getProductId(), flags, uuid, device == null ? null : device.getName()));
+    }
+
+    synchronized void screenKeyboard(int slot, String uuid) {
+        // IDKB: present and left Shift. No Android device or indicator LEDs.
+        send(devicePacket(KEYBOARD, slot, 0, 0, 1 | (1 << 9), uuid, "iDroid Keyboard"));
+    }
+
+    // Hold the writer lock across the chord so a reconnect cannot keep a modifier down.
+    synchronized void screenKey(int slot, int usage, boolean shifted) {
+        if (shifted) keyboardKey(0, slot, PAGE_KEYBOARD, MacKeyMap.HID_LSHIFT, true);
+        keyboardKey(0, slot, PAGE_KEYBOARD, usage, true);
+        keyboardKey(0, slot, PAGE_KEYBOARD, usage, false);
+        if (shifted) keyboardKey(0, slot, PAGE_KEYBOARD, MacKeyMap.HID_LSHIFT, false);
     }
 
     synchronized void mouseDevice(int slot, MouseState.Device device) {

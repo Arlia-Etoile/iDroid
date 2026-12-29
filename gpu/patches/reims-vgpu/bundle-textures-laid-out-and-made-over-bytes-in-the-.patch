@@ -24,21 +24,21 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  guest/bundle/src/RgfxTexture.h                |  14 ++
  guest/bundle/src/RgfxTexture.mm               | 195 ++++++++++++++++++
  guest/bundle/tests/protocol_members.txt       |   4 +-
- 5 files changed, 303 insertions(+), 5 deletions(-)
+ 5 files changed, 304 insertions(+), 4 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxMetalDevice+Resources.mm b/guest/bundle/src/RgfxMetalDevice+Resources.mm
-index 5d1818f90e67a543f095a84fa2dde893cdaec900..5cd6d9a7406c8b3b40db92119098fe5ba540308a 100644
+index 185d0778be5797a5c092f35474685cc4ea4c1e3c..a8a484b29a3c816399dc464ce08cb3f379948d7b 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Resources.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Resources.mm
-@@ -25,6 +25,7 @@
- #include "RgfxSerializer.hpp"
+@@ -26,6 +26,7 @@
  
  #import <objc/message.h>
+ #include "RgfxGLCaller.hpp"
 +#import <objc/runtime.h>
  
  #include <cstdio>
  #include <mutex>
-@@ -120,6 +121,38 @@ void noteNil(const char *creator, const char *cause, const std::string &asked)
+@@ -131,6 +132,38 @@ void letDrawCopy(RgfxMetalDevice *device, id<MTLBuffer> buffer, MTLResourceOptio
  
  } // namespace
  
@@ -77,7 +77,7 @@ index 5d1818f90e67a543f095a84fa2dde893cdaec900..5cd6d9a7406c8b3b40db92119098fe5b
  @implementation RgfxMetalDevice (Resources)
  
  // --- buffers -----------------------------------------------------------------
-@@ -400,6 +433,61 @@ @implementation RgfxMetalDevice (Resources)
+@@ -413,6 +446,61 @@ @implementation RgfxMetalDevice (Resources)
  	                                bytesPerRow:bytesPerRow];
  }
  
@@ -140,10 +140,10 @@ index 5d1818f90e67a543f095a84fa2dde893cdaec900..5cd6d9a7406c8b3b40db92119098fe5b
  
  // An equal descriptor's sampler where the device holds it, as Metal's (RgfxStateCache.h); none
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 6ebc5036e612e4abd44f2b6c07d308d5aee7a4ed..e2790ed76759cfbb97a2007a4a527515528a203d 100644
+index 14145b640cfbf40e809731528fc51a3e41aab420..a8e7e150a9da4d513aeef9ab448bcac06229198d 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2918,13 +2918,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
+@@ -2405,11 +2405,14 @@ - (id)newResourceGroupFromResources:(const id<MTLResource> _Nonnull *)resources
  	return nil;
  }
  
@@ -153,19 +153,18 @@ index 6ebc5036e612e4abd44f2b6c07d308d5aee7a4ed..e2790ed76759cfbb97a2007a4a527515
  - (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)descriptor
                  isHeapOrBufferBacked:(BOOL)isHeapOrBufferBacked
  {
--	(void)descriptor;
- 	(void)isHeapOrBufferBacked;
 -	RGFX_UNSUPPORTED("texture layouts");
 -	return nil;
++	(void)isHeapOrBufferBacked;
 +	return rgfxNewTextureLayout(descriptor);
  }
  
  // Shader profiling's sample buffers: none.
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index 911448329979be8d9dd949973446fbfacc89d041..42995c26b9e2f23a900d9af852b744baf62e21f8 100644
+index 3ba91bbe6eeb4b89105aa48337b216b9a7d5ac6d..5240d0b48abca3c577ddb908edec1ec9f36d4a4c 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
-@@ -286,6 +286,20 @@ bool rgfxAnswersGpuCoreCount(id<MTLDevice> _Nullable device);
+@@ -297,6 +297,20 @@ bool rgfxAnswersGpuCoreCount(id<MTLDevice> _Nullable device);
  /// the storage (rgfxEndAtInvalidTextureDescriptor). It returns for any other texture.
  void rgfxEndAtLinearDepthStencil(MTLTextureDescriptor *descriptor, id<MTLDevice> _Nullable device);
  
@@ -187,10 +186,10 @@ index 911448329979be8d9dd949973446fbfacc89d041..42995c26b9e2f23a900d9af852b744ba
  /// (rgfxAppleGPU) PVRTC, EAC, ETC2 and ASTC too.
  bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index f3222afd6c95c7988d5ba1e078b97c26471f03f7..a5fd50ed75998e6dc261e38b508df65a952faa97 100644
+index abaa70bed0ddf98d5b389fcb0f59f6479147a591..3cd0fe8d717ac4465c589d71a26d417d5012a4b1 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -267,6 +267,201 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture
+@@ -269,6 +269,201 @@ void rgfxNoteCopyRefused(std::atomic<bool> &logged, NSString *what, RgfxTexture
  
  } // namespace
  
@@ -393,17 +392,17 @@ index f3222afd6c95c7988d5ba1e078b97c26471f03f7..a5fd50ed75998e6dc261e38b508df65a
  // lock of the bundle's own, never the device object's: an app may hold @synchronized(device)
  // while it waits for a CPU copy another thread makes (AN APP'S LOCKS, tests/queue_tests.mm). A
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index da770e8604329deb9537b737bcb7a5c093faa4c0..d10535f001f8aa70b60e450ba585eed4c2d772ca 100644
+index c89fe8d8768300751e35990d63f443c41345c6ca..e1fcd4009583cad78febddd38b1c95f77ba4a827 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -733,9 +733,9 @@ newSharedTextureWithHandle:withResourceIndex: unsupported shared textures at a r
+@@ -722,9 +722,9 @@ newSharedTextureWithHandle:withResourceIndex: unsupported shared textures at a r
  newStructTypeWithSerializedData: base %base-creator
  newTensorWithDescriptor:attachments:error: unsupported tensors
  newTensorWithDescriptor:error: unsupported tensors
 -newTextureLayoutWithDescriptor:isHeapOrBufferBacked: unsupported texture layouts
 +newTextureLayoutWithDescriptor:isHeapOrBufferBacked: implemented
  newTextureViewPoolWithDescriptor:error: unsupported the Metal 4 API
--newTextureWithBytesNoCopy:length:descriptor:deallocator: absent the M3 answers it and raises (the effort's selector-sweep.md row 47); the AMD and Intel devices do not answer it (measured, respondsToSelector:)
+-newTextureWithBytesNoCopy:length:descriptor:deallocator: absent the M3 answers it and raises; the AMD and Intel devices do not answer it (measured, respondsToSelector:)
 +newTextureWithBytesNoCopy:length:descriptor:deallocator: implemented
  newTextureWithDescriptor: implemented
  newTextureWithDescriptor:iosurface:plane: implemented

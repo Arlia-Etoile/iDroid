@@ -42,6 +42,9 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
+constexpr int32_t kIOReturnExclusiveAccess = static_cast<int32_t>(0xe00002c5);
+constexpr int32_t kIOReturnNotReady = static_cast<int32_t>(0xe00002d8);
 
 constexpr int kMaxSurfaces = 4096;
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
@@ -79,6 +82,9 @@ struct Surface {
   uint64_t ram_at, ram_len;
   Registration* unconfirmed = nullptr;
   uint64_t poller = 0;  // host pid:tid, zero while unclaimed
+  bool texture_token = false;  // gpu-host may have a texture named by this surface
+  uint64_t event = 0;  // the host's name for a shared Metal event, reserved during export
+  bool named = false;  // the host accepted the export
   bool crowded = false;  // it had a holder more than cells: a cell may not say all a process has
 };
 
@@ -330,7 +336,8 @@ struct KvEntry {
 // Handles both single-key OSArray [value, key] (IOSurfaceSetValue) and bulk OSDictionary
 // {key: value, ...} (IOSurfaceSetValues) in OSSerializeBinary format, resolving any
 // internal object references so each stored value blob is self-contained.
-bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& updates) {
+bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& updates,
+                         bool creation = false) {
   updates.clear();
   if (len < 12) return false;
   uint32_t magic = 0;
@@ -341,7 +348,7 @@ bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& u
   OssVal root;
   bool root_end = false;
   if (!oss_decode_one(buf, len, off, 0, state, root, &root_end)) return false;
-  if (root.type == 2 && root.items.size() == 2) {  // [value, key]
+  if (!creation && root.type == 2 && root.items.size() == 2) {  // [value, key]
     std::string key;
     if (!oss_as_key(root.items[1], key)) return false;
     updates.push_back({std::move(key), oss_serialize_standalone(root.items[0])});
@@ -357,8 +364,11 @@ bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& u
     for (size_t i = 0; i + 1 < dict->items.size(); i += 2) {
       std::string key;
       if (!oss_as_key(dict->items[i], key)) return false;
+      if (creation && key != "kMetalRegistryID") continue;
       updates.push_back({std::move(key), oss_serialize_standalone(dict->items[i + 1])});
     }
+    if (creation && !updates.empty())
+      updates.push_back({"CreationProperties", oss_serialize_standalone(*dict)});
     return !updates.empty();
   }
   return false;
@@ -990,8 +1000,8 @@ void return_uses(uint32_t id, bool in_ram, uint64_t ram_at, uint64_t uses) {
 // Lets go of one reference; `counted`: one that count_holder counted.
 void drop_global(uint32_t id, bool counted = false) {
   shm::QuiesceGuard quiesce;
-  bool gone = false, in_ram = false;
-  uint64_t uses = 0, ram_at = 0;
+  bool gone = false, in_ram = false, texture = false;
+  uint64_t uses = 0, ram_at = 0, event = 0;
   uint32_t released_gpu = 0;
   {
     shm::Hold h(g->lock);
@@ -1006,9 +1016,12 @@ void drop_global(uint32_t id, bool counted = false) {
       --s->refs;
     } else if (s) {
       gone = true;
+      event = std::exchange(s->event, 0);
+      s->named = false;
       if (s->crowded)  // cells that stayed for their uses, which go with the surface
         for (auto& h : g->holders[s - g->s]) h.store(0, std::memory_order_relaxed);
       in_ram = s->in_ram;
+      texture = s->texture_token;
       if (in_ram) {
         // Publish before trying to open the backing fd. The last port can
         // be dropped by a process without any local mapping or spare fd.
@@ -1024,6 +1037,10 @@ void drop_global(uint32_t id, bool counted = false) {
     return drop_global(id, true);
   }
   if (!gone) return;
+  // The Metal handle owns a small token, usually with no in-place RAM
+  // block. Its last port may be released by a different process.
+  if (texture) gpu::surface_gone(id);
+  if (event) gpu::event_port_gone(event);
   {
     char aux[path::kMax + 64];
     kv_file_of(id, aux, sizeof aux);
@@ -1392,6 +1409,48 @@ bool layout(Props& p) {
 
 void port_gone(uint32_t id) { drop_global(id); }
 
+uint64_t event_name(uint32_t id) {
+  shm::Hold h(g->lock);
+  const Surface* s = find(id);
+  return s && s->named ? s->event : 0;
+}
+
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out) {
+  // The token must belong to this process. Keep it alive across the host call, with
+  // neither the local mapping lock nor the shared table lock held while we wait.
+  SurfacePin pin(id, Access::Read);
+  if (!pin.local_pinned) return kIOReturnNotFound;
+  if (!exporting) {
+    const uint64_t name = event_name(id);
+    return name ? gpu::event_method(name, gpu::kEventImport, in, out) : kIOReturnNotReady;
+  }
+
+  // Reserve the token before posting to the host. A concurrent export must not replace
+  // the first name, and imports and display swaps must not see it until the host agrees.
+  const uint64_t name = gpu::event_port_open();
+  if (!name) return kIOReturnNoResources;
+  Surface* token;
+  {
+    shm::Hold h(g->lock);
+    token = find(id);  // pinned until this call returns
+    if (token && !token->event) token->event = name;
+    else token = nullptr;
+  }
+  if (!token) {
+    gpu::event_port_gone(name);
+    return kIOReturnExclusiveAccess;
+  }
+  const int32_t result = gpu::event_method(name, gpu::kEventExport, in, out);
+  const bool named = !result && out[0] == 0;  // RGFX_STATUS_OK
+  {
+    shm::Hold h(g->lock);
+    if (named) token->named = true;
+    else token->event = 0;
+  }
+  if (!named) gpu::event_port_gone(name);
+  return result;
+}
+
 void process_gone(int32_t pid) {
   if (!g) return;
   const uint32_t slots = __atomic_load_n(&g->slots_used, __ATOMIC_RELAXED);
@@ -1597,6 +1656,28 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
       word(l, kStSeed)->store(1);
+      // reims-vgpu's rgfxNewShareToken stores the device registry ID in
+      // the creation dictionary. MTLSharedTextureHandle reads both forms.
+      // Do not create an attachment file for ordinary pixel surfaces.
+      if (struct_in.find("kMetalRegistryID") != std::string::npos) {
+        std::vector<KvEntry> entries;
+        if (oss_parse_set_value(reinterpret_cast<const uint8_t*>(struct_in.data()), struct_in.size(),
+                                entries, true)) {
+          SurfacePin pin(id);
+          bool saved = false;
+          if (pin.state_addr) {
+            shm::Hold kh(kv_lock_for(id));
+            std::vector<uint8_t> blob;
+            oss_build_dict(entries, blob);
+            saved = kv_save(id, entries);
+            if (saved) pin.bump_attach_state(static_cast<uint32_t>(blob.size()));
+          }
+          if (!saved) {
+            if (detach(id)) drop_global(id, true);
+            return kIOReturnNoMemory;
+          }
+        }
+      }
       reply(p, id, l, struct_out);
       ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
            (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
@@ -1917,6 +1998,20 @@ bool keep(uint32_t id) {
 }
 
 void let_go(uint32_t id) { drop_global(id); }
+
+bool retain_texture_token(uint32_t id, bool exporting) {
+  Local l;
+  if (!local(id, &l)) return false;
+  shm::Hold h(g->lock);
+  Surface* s = find(id);
+  if (!s) return false;
+  ++s->refs;
+  count_holder(*s, 1);
+  if (exporting) s->texture_token = true;
+  return true;
+}
+
+void release_texture_token(uint32_t id) { drop_global(id, true); }
 
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length,
                    bool* may_defer) {

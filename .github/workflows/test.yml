@@ -206,6 +206,7 @@ jobs:
           mkdir -p build/host/java-classes
           javac --release 8 -encoding UTF-8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/PhoneDisplay.java tests/android/PhoneDisplayTest.java \
+            app/src/dev/idroid/panel/DeviceTier.java tests/android/DeviceTierTest.java \
             app/src/dev/idroid/panel/AudioCatchUp.java tests/android/AudioCatchUpTest.java \
             app/src/dev/idroid/panel/AudioIdlePolicy.java app/tests/AudioIdlePolicyTest.java \
             app/src/dev/idroid/panel/AlarmPair.java app/tests/AlarmPairTest.java \
@@ -247,6 +248,7 @@ jobs:
             app/src/dev/idroid/panel/VolumeKeys.java tests/android/VolumeKeysTest.java \
             app/src/dev/idroid/panel/RimTouch.java tests/android/RimTouchTest.java \
             app/src/dev/idroid/panel/TouchSlots.java tests/android/TouchSlotsTest.java \
+            app/src/dev/idroid/panel/VisionPointer.java tests/android/VisionPointerTest.java \
             app/src/dev/idroid/panel/OrientationLockSyncState.java tests/host/OrientationLockSyncTest.java \
             app/src/dev/idroid/panel/IosFileTree.java tests/host/IosFileTreeTest.java \
             app/src/dev/idroid/panel/SendToAndroidState.java tests/host/SendToAndroidStateTest.java \
@@ -275,14 +277,14 @@ jobs:
             app/src/dev/idroid/panel/LockScreen.java tests/android/LockScreenTest.java \
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java
-          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest AudioCatchUpTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
+          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      AudioIdlePolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
                      GamepadRumbleTest GamepadTouchTest \
                      InstallJobsTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
-                     VolumeKeysTest RimTouchTest TouchSlotsTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
+                     VolumeKeysTest RimTouchTest TouchSlotsTest VisionPointerTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \

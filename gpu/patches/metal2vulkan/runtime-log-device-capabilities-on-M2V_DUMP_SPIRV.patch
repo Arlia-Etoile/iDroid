@@ -10,35 +10,35 @@ Signed-off-by: ApplicationCoding <76902392+ApplicationCoding@users.noreply.githu
 Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/device.rs      | 13 +++++++++++++
- .../metal2vulkan-runtime/src/tests/one_path.rs | 18 ++++++++++++++++++
- 2 files changed, 31 insertions(+)
+ crates/metal2vulkan-runtime/src/device.rs     | 13 +++++++++++++
+ .../src/tests/one_path.rs                     | 19 +++++++++++++++++++
+ 2 files changed, 32 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index e56880ecacc37cdcea8a88c16e8796fa1683ee2a..c51a5695ee82e5cda99282fc9274e49752875aea 100644
+index cec5245bde3e434f8314bfa799ef4a33c6423f79..5c103b9928d7bbc87f0830f9d08653ba0c19a8c5 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1170,6 +1170,7 @@ impl Device {
-             properties.properties = queried.properties;
-         }
-         answer(&mut properties.properties.limits);
-+        let driver_version = properties.properties.driver_version;
-         let max_allocations = properties.properties.limits.max_memory_allocation_count;
-         let max_color_attachments = properties.properties.limits.max_color_attachments;
-         let granularity = properties.properties.limits.buffer_image_granularity;
-@@ -1348,6 +1349,7 @@ impl Device {
-             max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
-             max_vertex_stride: limits.max_vertex_input_binding_stride,
+@@ -873,6 +873,7 @@ impl Device {
+         let max_color_attachments = properties.limits.max_color_attachments;
+         let granularity = properties.limits.buffer_image_granularity;
+         let atom = properties.limits.non_coherent_atom_size;
++        let driver_version = properties.driver_version;
+         let render_passes = crate::render_pass::RenderPasses::new();
+         let counters = Counters::new();
+         let caches = Caches::new(
+@@ -1069,6 +1070,7 @@ impl Device {
+                 .map(|axis| axis.min(options.group_count_cap.unwrap_or(u32::MAX))),
+             ..limits
          };
 +        let driver_id = vulkan12.driver_id.as_raw();
          // On aarch64 Android with ARM's proprietary Mali driver, data caches are architecturally
          // PIPT (ARMv8-A/v9-A DDI 0487, D4.4) so cache maintenance to Point of Coherency covers
          // all virtual aliases of the same physical page (including cross-process memfd mappings),
-@@ -1399,6 +1401,17 @@ impl Device {
-             .contains(&DriverBug::InputAttachmentReads);
-         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-         let separate_input_stores = separate_input_stores || options.separate_input_stores;
-+        if std::env::var_os("M2V_DUMP_SPIRV").is_some() {
+@@ -1116,6 +1118,17 @@ impl Device {
+                 false => 0,
+             },
+         );
++        if crate::render::spirv_dump_dir().is_some() {
 +            eprintln!(
 +                "metal2vulkan: device: driver_id={} driver_version=0x{:08x} feedback_loop={} tile_image_color_read={} raster_order={} adreno_two_subpasses={}",
 +                driver_id,
@@ -46,27 +46,28 @@ index e56880ecacc37cdcea8a88c16e8796fa1683ee2a..c51a5695ee82e5cda99282fc9274e497
 +                capabilities.feedback_loop,
 +                capabilities.tile_image_color_read,
 +                capabilities.raster_order,
-+                separate_input_stores
++                capabilities.driver_bugs.contains(&DriverBug::InputAttachmentReads)
 +            );
 +        }
-         let drawless_resolve = capabilities
-             .driver_bugs
-             .contains(&DriverBug::DrawlessResolve);
+         let core = Arc::new(Core {
+             instance,
+             physical: raw,
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index 08d158f6232a5f4201db36fca281295645e74b40..c0bd0d1535737518209466222baad9ae2f1ca82b 100644
+index 7c2327578a39eb8d9a4b6933123b5ff1be77d642..87b39120f5da7c6d9acefaea6b92505229aa0fe1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-@@ -94,6 +94,24 @@ const ALLOWED: &[(&str, &str)] = &[
+@@ -94,6 +94,25 @@ const ALLOWED: &[(&str, &str)] = &[
          "metal2vulkan-runtime/src/device.rs",
-         "properties.properties.device_type,",
+         "properties.device_type,",
      ),
++    // Diagnostics only, independent of the rendering path.
 +    (
-+        "metal2vulkan-runtime/src/device.rs",
-+        "if std::env::var_os(\"M2V_DUMP_SPIRV\").is_some() {",
++        "metal2vulkan-runtime/src/render.rs",
++        "std::env::var_os(\"M2V_DUMP_SPIRV\")",
 +    ),
 +    (
 +        "metal2vulkan-runtime/src/device.rs",
-+        "let driver_version = properties.properties.driver_version;",
++        "let driver_version = properties.driver_version;",
 +    ),
 +    (
 +        "metal2vulkan-runtime/src/device.rs",

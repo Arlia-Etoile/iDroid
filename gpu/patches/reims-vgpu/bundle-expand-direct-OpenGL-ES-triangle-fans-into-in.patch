@@ -12,10 +12,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 58 insertions(+)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index f7bd686385b152a2754b72566ccac0974ec399c6..1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67 100644
+index 5503a2d238ca95ace4333958b6b38497f4277ecd..7e10ef809acbec0d5fa24336b27d29f3b5c92807 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -52,6 +52,7 @@
+@@ -35,6 +35,7 @@
   * and are logged (RgfxUnsupported.h).
   */
  
@@ -23,7 +23,7 @@ index f7bd686385b152a2754b72566ccac0974ec399c6..1ecc9d17bc4be709b9a4befe6cbc0c1c
  #import "RgfxCommandObjects.h"
  #include "RgfxLogOnce.hpp"
  #import "RgfxBuffer.h"
-@@ -5249,10 +5250,55 @@ - (void)setTessellationFactorScale:(float)scale
+@@ -5666,10 +5667,55 @@ - (void)setTessellationFactorScale:(float)scale
  
  // --- draws -------------------------------------------------------------------
  
@@ -77,9 +77,9 @@ index f7bd686385b152a2754b72566ccac0974ec399c6..1ecc9d17bc4be709b9a4befe6cbc0c1c
 +	}
 +#endif
  	[self rgfxNoteDrawWrites];
- 	_enc->renderDrawPrimitives(static_cast<uint64_t>(primitiveType), vertexStart, vertexCount);
- }
-@@ -5261,6 +5307,12 @@ - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
+ 	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES,
+ 	          RgfxOpDrawPrimitives{.primitive_type = static_cast<uint64_t>(primitiveType),
+@@ -5680,6 +5726,12 @@ - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
             vertexCount:(NSUInteger)vertexCount
           instanceCount:(NSUInteger)instanceCount
  {
@@ -90,9 +90,9 @@ index f7bd686385b152a2754b72566ccac0974ec399c6..1ecc9d17bc4be709b9a4befe6cbc0c1c
 +	}
 +#endif
  	[self rgfxNoteDrawWrites];
- 	_enc->renderDrawPrimitivesInstances(static_cast<uint64_t>(primitiveType), vertexStart,
- 	                                    vertexCount, instanceCount);
-@@ -5271,6 +5323,12 @@ - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
+ 	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES_INSTANCES,
+ 	          RgfxOpDrawPrimitivesInstances{.primitive_type = static_cast<uint64_t>(primitiveType),
+@@ -5693,6 +5745,12 @@ - (void)drawPrimitives:(MTLPrimitiveType)primitiveType
           instanceCount:(NSUInteger)instanceCount
            baseInstance:(NSUInteger)baseInstance
  {
@@ -103,5 +103,5 @@ index f7bd686385b152a2754b72566ccac0974ec399c6..1ecc9d17bc4be709b9a4befe6cbc0c1c
 +	}
 +#endif
  	[self rgfxNoteDrawWrites];
- 	_enc->renderDrawPrimitivesBase(static_cast<uint64_t>(primitiveType), vertexStart, vertexCount,
- 	                               instanceCount, baseInstance);
+ 	_enc->put(RGFX_OP_RENDER_DRAW_PRIMITIVES_BASE,
+ 	          RgfxOpDrawPrimitivesBase{.primitive_type = static_cast<uint64_t>(primitiveType),

@@ -70,6 +70,9 @@ final class Kernel {
 
     /** The last boot needed a working GPU host. Setup checks the device separately. */
     private static volatile boolean gpuRequired;
+    private static volatile boolean visionPrepFailed;
+
+    static boolean visionPreparationFailed() { return visionPrepFailed; }
 
     static boolean gpuRequired() {
         return gpuRequired;
@@ -148,6 +151,7 @@ final class Kernel {
             return State.RUNNING;
         }
         gpuRequired = false;
+        visionPrepFailed = false;
         ExitReport.finish();
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c, Device.current(c));
@@ -218,29 +222,37 @@ final class Kernel {
         if (device.wifiBridge()) {
             cmd.add("--wifi-socket");
             cmd.add(WifiLink.socketPath(c).getPath());
+        }
+        if (device.wifiBridge() || device == Device.VISION) {
             Keyboard.bootArguments(cmd);
-            MouseState.bootArguments(cmd, Mouse.devices());
-            Gamepad.bootArguments(cmd);
+            if (device != Device.VISION) {
+                MouseState.bootArguments(cmd, Mouse.devices());
+                Gamepad.bootArguments(cmd);
+            }
         }
         // Read once so a change during startup takes effect on the next boot.
         File root = new File(home, "root");
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
-        boolean camera = device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true);
+        boolean camera = device != Device.VISION
+                && (device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true));
         // Keep --packages enabled on non-safe iOS/tvOS boots so first-time online bootstrap
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
         boolean packages = !safe && (device.ios() || device == Device.TV);
         PhoneDisplay display = null, lighter = null;
+        boolean autoQuality = false;
         String macPanelSpec = null;
         if (device == Device.PHONE) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
-            int quality = prefs.getInt(PhoneDisplay.SCALE, 3);
-            int points = prefs.getInt(PhoneDisplay.WIDTH, 390);
+            int quality = prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE);
+            int points = prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
+            autoQuality = quality == PhoneDisplay.AUTO
+                    && !PhoneDisplay.overrides(extra) && !PhoneDisplay.panel(extra);
             try {
                 display = Device.phoneDisplay(c, points, quality).effective(extra);
-                // Drawn on the CPU, every pixel is the processor's to draw and the link's to
-                // carry: the same layout at 2x has 4/9 of 3x's. --phone-display in
+                // Drawn on the CPU (or on a small-floor/adapter GPU fallback when quality is Auto),
+                // every pixel is lighter: the same layout at 2x has 4/9 of 3x's. --phone-display in
                 // ikernel.args still decides either.
                 lighter = Device.phoneDisplay(c, points, 2).effective(extra);
             } catch (IllegalArgumentException e) {
@@ -265,12 +277,19 @@ final class Kernel {
             // passcode the user may not be able to type.
             boolean lockScreen = device == Device.PHONE && !safe
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
-            GuestFiles.install(c, root, camera, packages, islandFill, lockScreen);
+            if (device != Device.VISION)
+                GuestFiles.install(c, root, camera, packages, islandFill, lockScreen);
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
         };
         Gpu.Launch graphics;
-        if (safe) {
+        if (device == Device.VISION && !GuestFiles.prepareVision(c, root)) {
+            visionPrepFailed = true;
+            synchronized (boot) { boot.failed = true; }
+            Log.e(TAG, "visionOS preparation failed (see " + home + "/fwprep-{job,registry}.log)");
+            return State.FAILED;
+        }
+        if (safe && device != Device.VISION) {
             guestPrep.run();
             graphics = Gpu.Launch.NONE;
         } else {
@@ -278,7 +297,7 @@ final class Kernel {
             prepThread.start();
             Runnable awaitPrep = () -> BootWait.joinUninterruptibly(prepThread);
             try {
-                graphics = Gpu.start(c, home, display, lighter, camera, awaitPrep);
+                graphics = Gpu.start(c, home, display, lighter, autoQuality, camera, awaitPrep);
             } finally {
                 awaitPrep.run();
             }
@@ -288,6 +307,15 @@ final class Kernel {
         boolean displayReady = CarPlay.enabled(c);
         boolean enableIap = regularPhone && (carPlay == BootStats.CarPlayMode.BLUETOOTH || displayReady);
         if (enableIap) cmd.add(displayReady ? "--carplay" : "--carplay-bluetooth");
+        // Preserve the old per-phone package opt-in independently of the tweak switch.
+        if (packages && device == Device.PHONE
+                && panelPrefs.getBoolean(PackageBootstrap.ENABLED + device.model, false)) {
+            try {
+                DaemonClient.adoptLegacyBootstrap(root);
+            } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+                Log.w(TAG, "Cannot register the existing Irisin installation", e);
+            }
+        }
         boolean tweaks = packages
                 && panelPrefs.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false)
                 && DaemonClient.readLocalBootstrap(root) != null;
@@ -296,12 +324,14 @@ final class Kernel {
         if (device == Device.MAC) {
             cmd.add("--panel");
             cmd.add(macPanelSpec);
+        }
+        if (device == Device.MAC || device == Device.VISION) {
             cmd.add("--touch-rotate");
             cmd.add("0");
         }
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
-        if (cpuDisplay && !safe && program.isEmpty() && !Gpu.cpuAllowed(c, home)
-                && !BootStats.requestsGpu(withProgram(extra))) {
+        if (cpuDisplay && program.isEmpty() && (device == Device.VISION
+                || (!safe && !Gpu.cpuAllowed(c, home) && !BootStats.requestsGpu(withProgram(extra))))) {
             // No boot drawn on the CPU that was not chosen (Gpu.cpuAllowed): the app says why
             // iOS did not start, and opens the guide's GPU step, where it can be. Not an
             // exit to report: nothing was started.
@@ -312,11 +342,12 @@ final class Kernel {
         }
         cmd.addAll(gpu);
         if (device == Device.PHONE) {
-            // The picture drawn on the CPU is the lighter one (Gpu.start gave a host for the
-            // wallpapers the same). Use the resolved scale, including Battery Saver and
-            // command-line overrides. A pre-upgrade installation may have an untracked cache
-            // at either scale.
+            // The picture drawn on the CPU (or on a small-floor/adapter fallback under Auto
+            // quality) is the lighter one (Gpu.start passed the same mode to gpu-host). Use the
+            // resolved scale, including Battery Saver and command-line overrides. A pre-upgrade
+            // installation may have an untracked cache at either scale.
             if (cpuDisplay) display = lighter;
+            else if (graphics.display != null) display = graphics.display;
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int scale = display == null ? 3 : display.scale;
             int previous = prefs.getInt("boot-scale", 0);
@@ -1355,6 +1386,7 @@ final class Kernel {
         if (persisted != null) return persisted;
         Device d = Device.current(c);
         if (d == Device.HOMEVIEW) return "H0MEV1EWJ490";
+        if (d == Device.VISION) return "F2LXJ0NNN301";
         if (d == Device.TV) return "F2LXJ0NNJ255";
         if (d == Device.PAD) return DEFAULT_PAD_SERIAL;
         if (d == Device.MAC) return DEFAULT_MAC_SERIAL;

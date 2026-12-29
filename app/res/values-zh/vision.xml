@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="vision_gpu_required">visionOS 需要能绘制完整画面的 Vulkan 驱动。可在设置中切换 GPU 驱动，暂不支持 CPU 渲染。</string>
+    <string name="vision_intro">实验性单屏模式，分辨率 1920 × 1080。轻点或单击选中，拖动滚动，双指缩放和平移画面。右侧按钮依次为主屏幕、放大或还原、旋转、小键盘。</string>
+    <string name="vision_prepare_failed">无法准备 visionOS 27.2.1（24N124）。请检查固件和准备日志。</string>
+    <string name="vision_home">主屏幕</string>
+    <string name="vision_home_hint">首次绘制主屏幕需要一点时间，图标出现后即可点按。</string>
+    <string name="vision_zoom">放大或还原画面</string>
+    <string name="vision_rotate">旋转安卓画面</string>
+    <string name="vision_keys">显示小键盘</string>
+    <string name="vision_hide_keys">收起小键盘</string>
+    <string name="vision_space">空格</string>
+    <string name="vision_keys_busy">暂时无法连接小键盘。请等画面连接后重试，或断开一台外接键盘。</string>
+    <string name="vision_wait">正在等待 visionOS 画面</string>
+    <string name="vision_wait_detail">首次启动可能需要几分钟。若一直没有画面，请查看启动日志和 GPU 日志。</string>
+</resources>

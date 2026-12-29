@@ -27,7 +27,9 @@ void collect();
 
 // Keep an open file description for a Mach fileport, or return 0 with errno set.
 uint64_t keep(int fd);
-int copy(uint64_t key, bool* duplicated = nullptr);
+// During single-threaded SETEXEC, receive queued regular files directly
+// into the already vacated slot to preserve POSIX record locks.
+int copy(uint64_t key, bool* duplicated = nullptr, int exec_slot = -1);
 void port_gone(uint64_t key);
 
 }  // namespace idroid::fileport

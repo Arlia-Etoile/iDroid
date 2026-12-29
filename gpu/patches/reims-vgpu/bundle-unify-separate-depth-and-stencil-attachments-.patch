@@ -30,22 +30,22 @@ iDroid: 6e7719b5088172b8726642206788ff8093b5eced (FengQiuFQ/MapleDroid-Next#263)
 Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxCommandObjects.mm       |   49 +
+ guest/bundle/src/RgfxCommandObjects.mm       |   51 +-
  guest/bundle/src/RgfxRenderPipelineState.mm  |   11 +-
  guest/bundle/src/RgfxSeparateDepthStencil.h  |   67 ++
  guest/bundle/src/RgfxSeparateDepthStencil.mm | 1105 ++++++++++++++++++
  guest/bundle/src/RgfxTexture.h               |    4 +
- guest/bundle/src/RgfxTexture.mm              |   62 +-
+ guest/bundle/src/RgfxTexture.mm              |   60 +-
  guest/bundle/tests/shell_tests.mm            |  736 ++++++++++++
- 7 files changed, 2022 insertions(+), 12 deletions(-)
+ 7 files changed, 2017 insertions(+), 17 deletions(-)
  create mode 100644 guest/bundle/src/RgfxSeparateDepthStencil.h
  create mode 100644 guest/bundle/src/RgfxSeparateDepthStencil.mm
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9dfff8da50 100644
+index de5d20a2513c46e5309869dfcafecd38aa6221a4..18cdff08e0b16117f630cb12eb984bb0ee57d134 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -68,6 +68,7 @@
+@@ -52,6 +52,7 @@
  #import "RgfxResidencySet.h"
  #import "RgfxRotatedSurface.h"
  #import "RgfxPvrtc.h"
@@ -53,7 +53,29 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -1899,6 +1900,7 @@ - (void)rgfxPostScheduledAsk;
+@@ -868,14 +869,18 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ /// Opens `d`'s pass on `enc`, with its programmable sample positions, visibility buffer and rate
+ /// map; false, with nothing written, where `device` does not take its sample positions.
+ bool beginRenderPass(RgfxEncoder *enc, id<MTLDevice> device, MTLRenderPassDescriptor *__strong &d,
+-                     id<RgfxTurnBuffer> turn, MTLRenderPassDescriptor *__strong &stores)
++                     id<RgfxTurnBuffer> cb, BOOL rotate, MTLRenderPassDescriptor *__strong &stores,
++                     RgfxSeparateDepthStencil *__strong &dsStores)
+ {
+ 	RgfxRenderPassSamplePositions positions;
+ 	const bool programmed = fillSamplePositions(d, &positions);
+ 	if (programmed && !rgfxTakesSamplePositions(device, positions))
+ 		return false;
+-	if (turn != nil)
+-		d = rgfxRotatedPrepare(turn, d, &stores);
++	if (rotate)
++		d = rgfxRotatedPrepare(cb, d, &stores);
++	d = rgfxSeparateDepthStencilPrepare(cb, d, &dsStores);
++	if (d == nil)
++		return false;
+ 	RgfxRenderPassDesc desc = {};
+ 	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
+ 	RgfxPassTextures textures;
+@@ -2122,6 +2127,7 @@ - (void)rgfxPostScheduledAsk;
  - (void)rgfxWaitFor:(dispatch_group_t)group reached:(const std::atomic<bool> *)reached;
  - (void)rgfxWaitSubmittedInKext;
  - (void)rgfxFailUnposted:(NSInteger)code;
@@ -61,7 +83,7 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  - (void)rgfxLetRegionWorkGo;
  - (void)rgfxTakeStopped;
  // A new encoder's entry in the buffer's error, or nil where its descriptor did not ask for them.
-@@ -1909,6 +1911,7 @@ - (RgfxEncoderInfo *)rgfxNewEncoderInfo;
+@@ -2141,6 +2147,7 @@ - (void)rgfxGoesOnIn:(RgfxEncoder *)enc uploads:(const std::shared_ptr<RgfxUploa
  // command buffer vends them.
  @interface RgfxRenderCommandEncoder ()
  @property(nonatomic, strong) MTLRenderPassDescriptor *rgfxRotatedStores;
@@ -69,15 +91,15 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  // At a draw: each stage's bound textures over IOSurfaces its function writes, as written. Direct:
  // a draw calls it with no message.
  - (void)rgfxNoteDrawWrites __attribute__((objc_direct));
-@@ -1944,6 +1947,7 @@ - (void)rgfxSetBarrierSlot:(const RgfxBarrierSlot &)slot;
+@@ -2169,6 +2176,7 @@ - (void)rgfxSetDispatchType:(MTLDispatchType)dispatchType;
  @end
  @interface RgfxParallelRenderCommandEncoder ()
  @property(nonatomic, strong) MTLRenderPassDescriptor *rgfxRotatedStores;
 +@property(nonatomic, strong) RgfxSeparateDepthStencil *rgfxSeparateDepthStencil;
- // The command buffer that made it (commandBuffer).
- - (void)rgfxSetCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
  - (void)rgfxSetUploads:(std::shared_ptr<RgfxUploadArena>)uploads;
-@@ -2091,6 +2095,7 @@ @implementation RgfxCmdBuffer {
+ - (void)rgfxSetTileWidth:(NSUInteger)width height:(NSUInteger)height;
+ // The pass's descriptor, a copy of which gives the size of its target, the default viewport and
+@@ -2312,6 +2320,7 @@ @implementation RgfxCmdBuffer {
  	std::atomic<CFTimeInterval> _gpuStart;
  	std::atomic<CFTimeInterval> _gpuEnd;
  	NSError *_cbError;
@@ -85,7 +107,7 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  	// The handlers, added until the commit, which `_handlersLock` orders them against: once
  	// committed, the lists are only read, by the thread that delivers.
  	std::mutex _handlersLock;
-@@ -2258,6 +2263,7 @@ + (instancetype)commandBufferForQueue:(RgfxCommandQueue *)queue
+@@ -2508,6 +2517,7 @@ + (instancetype)commandBufferForQueue:(RgfxCommandQueue *)queue
  		cb->_retained = retained;
  		cb->_ring = ring;
  		cb->_status.store(MTLCommandBufferStatusNotEnqueued);
@@ -93,38 +115,36 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  		cb->_stageTimes[kRgfxStageCreation].store(mach_absolute_time());
  		// It profiles from its start where its queue does, as Metal's buffer takes the switch.
  		cb->_profilingEnabled.store([queue isProfilingEnabled]);
-@@ -2359,6 +2365,10 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+@@ -2733,7 +2743,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ {
+ 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
  	MTLRenderPassDescriptor *stores = nil;
- 	if (rotate)
- 		renderPassDescriptor = rgfxRotatedPrepare(self, renderPassDescriptor, &stores);
+-	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, rotate ? self : nil, stores))
 +	RgfxSeparateDepthStencil *dsStores = nil;
-+	renderPassDescriptor = rgfxSeparateDepthStencilPrepare(self, renderPassDescriptor, &dsStores);
-+	if (renderPassDescriptor == nil)
-+		return nil;
- 	RgfxRenderPassDesc desc = {};
- 	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
- 	RgfxPassTextures textures;
-@@ -2378,6 +2388,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
++	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, rotate, stores, dsStores))
+ 		return nil;
+ 	RgfxRenderCommandEncoder *enc = [[RgfxRenderCommandEncoder alloc] initWithEncoder:_encoder
+ 	                                                                          emitEnd:YES
+@@ -2742,6 +2753,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
  	[enc rgfxSetUploads:_uploads];
  	if (stores != nil)
  		enc.rgfxRotatedStores = stores;
 +	if (dsStores != nil)
 +		enc.rgfxSeparateDepthStencil = dsStores;
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
- 	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
- 	return enc;
-@@ -2500,6 +2512,10 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
- 		return nil;
+ 	const BOOL openGL = openGLPass(renderPassDescriptor);
+ 	[enc rgfxSetOpenGLPass:openGL];
+@@ -2864,7 +2877,8 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+ {
+ 	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
  	MTLRenderPassDescriptor *stores = nil;
- 	renderPassDescriptor = rgfxRotatedPrepare(self, renderPassDescriptor, &stores);
+-	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, stores))
 +	RgfxSeparateDepthStencil *dsStores = nil;
-+	renderPassDescriptor = rgfxSeparateDepthStencilPrepare(self, renderPassDescriptor, &dsStores);
-+	if (renderPassDescriptor == nil)
-+		return nil;
- 	RgfxRenderPassDesc desc = {};
- 	RgfxRenderPassColorAttachment colors[kRgfxPassColors];
- 	RgfxPassTextures textures;
-@@ -2518,6 +2534,8 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
++	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, YES, stores, dsStores))
+ 		return nil;
+ 	RgfxParallelRenderCommandEncoder *enc =
+ 	    [[RgfxParallelRenderCommandEncoder alloc] initWithEncoder:_encoder device:self.device];
+@@ -2872,6 +2886,8 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
  	[enc rgfxSetUploads:_uploads];
  	if (stores != nil)
  		enc.rgfxRotatedStores = stores;
@@ -132,8 +152,8 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
 +		enc.rgfxSeparateDepthStencil = dsStores;
  	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
  	[enc rgfxSetPass:renderPassDescriptor];
- 	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot]];
-@@ -3400,6 +3418,10 @@ - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg
+ 	return enc;
+@@ -3899,6 +3915,10 @@ - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg
  			            @"device's memory; it fails as out of memory");
  		_cbError = [self rgfxNamingEncoders:rgfxCommandBufferError(MTLCommandBufferErrorOutOfMemory)];
  		_status.store(MTLCommandBufferStatusError);
@@ -144,7 +164,7 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  	} else if (msg->status == RGFX_CB_OK) {
  		_status.store(MTLCommandBufferStatusCompleted);
  	} else {
-@@ -3857,6 +3879,11 @@ - (MTLCommandBufferStatus)status
+@@ -4359,6 +4379,11 @@ - (MTLCommandBufferStatus)status
  		return MTLCommandBufferStatusScheduled;
  	return status;
  }
@@ -153,10 +173,26 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
 +	_attachmentTransferFailed.store(true, std::memory_order_release);
 +}
 +
- - (NSError *)error
- {
- 	return _cbError;
-@@ -4745,6 +4772,12 @@ - (void)endEncoding
+ RGFX_ANSWERS(NSError *, error, _cbError)
+ RGFX_ANSWERS(MTLCommandBufferErrorOption, errorOptions, _errorOptions)
+ - (void)rgfxSetErrorOptions:(MTLCommandBufferErrorOption)options
+@@ -5089,11 +5114,15 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
+ }                                                                                                  \
+ - (void)setDepthStoreAction:(MTLStoreAction)storeAction                                            \
+ {                                                                                                  \
++	if (_rgfxSeparateDepthStencil != nil)                                                          \
++		storeAction = rgfxSeparateDepthStencilSetDepthStore(_rgfxSeparateDepthStencil, storeAction); \
+ 	_enc->put(RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION,                                               \
+ 	          RgfxOpSetStoreAction{.store_action = static_cast<uint64_t>(storeAction)});           \
+ }                                                                                                  \
+ - (void)setStencilStoreAction:(MTLStoreAction)storeAction                                          \
+ {                                                                                                  \
++	if (_rgfxSeparateDepthStencil != nil)                                                          \
++		storeAction = rgfxSeparateDepthStencilSetStencilStore(_rgfxSeparateDepthStencil, storeAction); \
+ 	_enc->put(RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,                                             \
+ 	          RgfxOpSetStoreAction{.store_action = static_cast<uint64_t>(storeAction)});           \
+ }                                                                                                  \
+@@ -5367,6 +5396,12 @@ - (void)endEncoding
  		rgfxRotatedStore((RgfxCmdBuffer *)_commandBufferHold, _rgfxRotatedStores);
  		_rgfxRotatedStores = nil;
  	}
@@ -169,23 +205,7 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  	// Last: the buffer may go with it, and its RgfxEncoder with it.
  	_commandBuffer = nil;
  	_commandBufferHold = nil;
-@@ -4870,10 +4903,15 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
- }
- - (void)setDepthStoreAction:(MTLStoreAction)storeAction
- {
-+	if (_rgfxSeparateDepthStencil != nil)
-+		storeAction = rgfxSeparateDepthStencilSetDepthStore(_rgfxSeparateDepthStencil, storeAction);
- 	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));
- }
- - (void)setStencilStoreAction:(MTLStoreAction)storeAction
- {
-+	if (_rgfxSeparateDepthStencil != nil)
-+		storeAction =
-+		    rgfxSeparateDepthStencilSetStencilStore(_rgfxSeparateDepthStencil, storeAction);
- 	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));
- }
- - (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
-@@ -7648,6 +7686,12 @@ - (void)endEncoding
+@@ -7662,6 +7697,12 @@ - (void)endEncoding
  			rgfxRotatedStore((RgfxCmdBuffer *)_commandBufferHold, _rgfxRotatedStores);
  			_rgfxRotatedStores = nil;
  		}
@@ -198,55 +218,39 @@ index 82570cd1481059ac66191a6d57707154252da574..6e7b249ebb0a5167e78265680b539b9d
  	}
  	// Last: the buffer may go with it, and its RgfxEncoder with it.
  	_commandBuffer = nil;
-@@ -7662,10 +7706,15 @@ - (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colo
- }
- - (void)setDepthStoreAction:(MTLStoreAction)storeAction
- {
-+	if (_rgfxSeparateDepthStencil != nil)
-+		storeAction = rgfxSeparateDepthStencilSetDepthStore(_rgfxSeparateDepthStencil, storeAction);
- 	_enc->renderSetDepthStoreAction(static_cast<uint64_t>(storeAction));
- }
- - (void)setStencilStoreAction:(MTLStoreAction)storeAction
- {
-+	if (_rgfxSeparateDepthStencil != nil)
-+		storeAction =
-+		    rgfxSeparateDepthStencilSetStencilStore(_rgfxSeparateDepthStencil, storeAction);
- 	_enc->renderSetStencilStoreAction(static_cast<uint64_t>(storeAction));
- }
- - (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
 diff --git a/guest/bundle/src/RgfxRenderPipelineState.mm b/guest/bundle/src/RgfxRenderPipelineState.mm
-index eb6ec458a5944cc7b12352d96ce8c2d91b2f7754..645d793488c896eb9aa207f35bd1b85ad7a21bfb 100644
+index 8ae6d813be572fbed94b0bcc8fb52a0b9b3dd790..abfc38304cb59da2dc66c984ae9d67de94145e32 100644
 --- a/guest/bundle/src/RgfxRenderPipelineState.mm
 +++ b/guest/bundle/src/RgfxRenderPipelineState.mm
-@@ -14,6 +14,7 @@
- 
+@@ -19,6 +19,7 @@
  #import "RgfxFunction.h"
+ #import "RgfxGLFunction.h"
  #import "RgfxMetalError.h"
 +#import "RgfxSeparateDepthStencil.h"
  #import "RgfxTexture.h" // rgfxAppleGPU
  
  #include "RgfxKnownPipelines.hpp"
-@@ -394,8 +395,9 @@ + (instancetype)renderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *
+@@ -401,8 +402,9 @@ + (instancetype)renderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *
  
- 	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
+ 	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
  
--	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
--	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
+-	p.msg.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
+-	p.msg.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 +	rgfxUnifyDepthStencilFormats(descriptor.depthAttachmentPixelFormat,
-+	                             descriptor.stencilAttachmentPixelFormat, &p.depth_pixel_format,
-+	                             &p.stencil_pixel_format);
++	                             descriptor.stencilAttachmentPixelFormat, &p.msg.depth_pixel_format,
++	                             &p.msg.stencil_pixel_format);
  
  	uint32_t flags = 0;
  	if (descriptor.isAlphaToCoverageEnabled)
-@@ -635,8 +637,9 @@ + (instancetype)meshRenderPipelineStateWithDescriptor:(MTLMeshRenderPipelineDesc
+@@ -618,8 +620,9 @@ + (instancetype)meshRenderPipelineStateWithDescriptor:(MTLMeshRenderPipelineDesc
  
- 	p.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
- 	p.color_attachment_count = fillColors(descriptor.colorAttachments, p.colors);
--	p.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
--	p.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
+ 	p.msg.raster_sample_count = rgfxRasterSamples(static_cast<uint32_t>(descriptor.rasterSampleCount));
+ 	p.msg.color_attachment_count = fillColors(descriptor.colorAttachments, p.msg.colors);
+-	p.msg.depth_pixel_format = static_cast<uint32_t>(descriptor.depthAttachmentPixelFormat);
+-	p.msg.stencil_pixel_format = static_cast<uint32_t>(descriptor.stencilAttachmentPixelFormat);
 +	rgfxUnifyDepthStencilFormats(descriptor.depthAttachmentPixelFormat,
-+	                             descriptor.stencilAttachmentPixelFormat, &p.depth_pixel_format,
-+	                             &p.stencil_pixel_format);
++	                             descriptor.stencilAttachmentPixelFormat, &p.msg.depth_pixel_format,
++	                             &p.msg.stencil_pixel_format);
  
  	uint32_t flags = 0;
  	if (descriptor.isAlphaToCoverageEnabled)
@@ -1435,10 +1439,10 @@ index 0000000000000000000000000000000000000000..fe9ffc0f7e4c21dd252498e14d278826
 +	return ok;
 +}
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index 5e7b37069efcd35dbb628cf748f2f1667d4c836b..28d8e279432908524c993a0169ed1ebe3f53874a 100644
+index 6284a48191fe171332ee1929b7840624523ea46c..d31eac2365375f45601d882c5982dd40640fddb2 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
-@@ -259,6 +259,10 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
+@@ -264,6 +264,10 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
  /// A turned framebuffer and its views name the physical plane on the host. Only as render
  /// attachments do they name this other texture of the client's shape (RgfxRotatedSurface.h).
  @property(nonatomic, strong, readonly, nullable) RgfxTexture *rgfxRotatedTarget;
@@ -1450,10 +1454,10 @@ index 5e7b37069efcd35dbb628cf748f2f1667d4c836b..28d8e279432908524c993a0169ed1ebe
  - (void)rgfxSetRotatedTarget:(RgfxTexture *)target
                      rotation:(NSUInteger)rotation
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0cdb11b786 100644
+index 88ba61a9a05af96ac27ce81514a397406ce5b1e4..328746fc0e4f7450f61ff3ddd3bb18c0a105dcd3 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
-@@ -1549,6 +1549,24 @@ @implementation RgfxTexture {
+@@ -1569,6 +1569,24 @@ @implementation RgfxTexture {
  // The last uniqueIdentifier a texture took: every texture, a view among them, takes the next as
  // it is made.
  std::atomic<uint64_t> g_lastTextureNumber{0};
@@ -1477,8 +1481,8 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
 +}
  } // namespace
  
- + (instancetype)managedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
-@@ -1872,6 +1890,8 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+ bool rgfxShadersReadBorders(void)
+@@ -1897,6 +1915,8 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
  	RgfxTextureDescriptor wire = desc;
  	id<MTLBuffer> blocks = nil;
  	const uint64_t bytes = rgfxTextureBytes(desc);
@@ -1487,21 +1491,19 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
  	if (rgfxPvrtc(descriptor.pixelFormat)) {
  		if (heap != RGFX_OBJ_NONE || descriptor.depth != 1 || descriptor.sampleCount != 1 ||
  		    (descriptor.textureType != MTLTextureType2D && descriptor.textureType != MTLTextureType2DArray &&
-@@ -1891,13 +1911,31 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+@@ -1916,13 +1936,29 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
  		wire.swizzle = kRgfxDefaultSwizzle;
  		wire.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView;
  	}
 -	RgfxCreated created = serializer->createTexture(wire, heap, heapOffset,
 -	                                                RgfxSerializer::kDefaultAddressAlign, bytes);
 -	if (created.resource_id == 0) {
--		return nil; // no resource id left: no texture, as Metal answers one it cannot make
+-		return nil; // no resource id left, or the host had no memory: Metal's answer to both
 +	if (rgfxPromoteMsaaDepthStencilRead(descriptor, desc)) {
 +		wire.usage |= static_cast<uint32_t>(MTLTextureUsageShaderRead);
 +		created = serializer->createTexture(wire, heap, heapOffset,
 +		                                    RgfxSerializer::kDefaultAddressAlign, bytes);
-+		if (created.resource_id == 0)
-+			return nil;
-+		if (!serializer->refused(created)) {
++		if (created.resource_id != 0 && !serializer->refused(created)) {
 +			promotedRead = YES;
 +		} else if (heap != RGFX_OBJ_NONE) {
 +			created = serializer->createTexture(desc, heap, heapOffset,
@@ -1525,7 +1527,7 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
  	// The writable image must have identity channels. Only the sampled view gets
  	// the descriptor's mapping, so subsequent writes through any view stay raw.
  	const bool swizzled = wire.swizzle != desc.swizzle;
-@@ -1911,6 +1949,7 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+@@ -1936,6 +1972,7 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
  	if (!t)
  		return nil;
  	t->_rgfxPvrtcBlocks = blocks;
@@ -1533,20 +1535,20 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
  	if (swizzled) {
  		const NSUInteger slices = rgfxSlicesOf(descriptor.textureType, descriptor.arrayLength);
  		t = (RgfxTexture *)[t newTextureViewWithPixelFormat:descriptor.pixelFormat
-@@ -1936,7 +1975,11 @@ + (instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+@@ -1961,7 +1998,11 @@ + (instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
  	    descriptor.storageMode != MTLStorageModePrivate)
  		return nil;
  	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
--	RgfxCreated created = serializer->createSharedTexture(desc);
+-	RgfxCreated created = serializer->createSharedTexture(desc, rgfxTextureBytes(desc));
 +	RgfxTextureDescriptor wireDesc = desc;
 +	const BOOL promotedRead = rgfxPromoteMsaaDepthStencilRead(descriptor, desc) ? YES : NO;
 +	if (promotedRead)
 +		wireDesc.usage |= static_cast<uint32_t>(MTLTextureUsageShaderRead);
-+	RgfxCreated created = serializer->createSharedTexture(wireDesc);
++	RgfxCreated created = serializer->createSharedTexture(wireDesc, rgfxTextureBytes(wireDesc));
  	if (created.resource_id == 0)
- 		return nil; // no resource id left
+ 		return nil; // no resource id left, or the host had no memory
  	if (serializer->refused(created))
-@@ -1948,8 +1991,10 @@ + (instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
+@@ -1973,8 +2014,10 @@ + (instancetype)sharedTextureWithDescriptor:(MTLTextureDescriptor *)descriptor
  	                                            device:device
  	                                        serializer:serializer];
  	[t rgfxTakeDescriptor:descriptor];
@@ -1558,7 +1560,7 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
  	return t;
  }
  
-@@ -2403,6 +2448,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+@@ -2440,6 +2483,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
  		view->_allowGPUOptimizedContents = _allowGPUOptimizedContents;
  		view->_compressionType = _compressionType;
  		view->_framebufferOnly = _framebufferOnly;
@@ -1567,18 +1569,18 @@ index 8aad81af290379ab4c26f692762ddbded07d55fb..7c5979803c5968a35037195612e9eb0c
  		view->_isDrawable = _isDrawable;
  		// A view keeps the turn too (measured on the M4). Mirror its format and range on
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add55028c3c05fb 100644
+index 848f0ffd11661b5ec6bcef0ebc83780a45a94e19..5e2fca1058ac1eb0aef0e9abb2d6c8eeb0239a41 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -57,6 +57,7 @@
- #import "RgfxUnverifiedQueries.h"
+@@ -56,6 +56,7 @@
+ #import "RgfxPipelineReflection.h"
  #import "RgfxRasterizationRateMap.h"
  #import "RgfxRenderPipelineState.h"
 +#import "RgfxSeparateDepthStencil.h"
  #include <set>
  #include <vector>
  #import "RgfxCommandObjects.h"
-@@ -512,6 +513,123 @@ - (BOOL)supportsFamily:(MTLGPUFamily)family
+@@ -520,6 +521,123 @@ - (BOOL)supportsFamily:(MTLGPUFamily)family
  // The copy reserve's death (tests/pool_less_tests.mm), which dies_case runs.
  int rgfxPoolLessDies(const char *name);
  
@@ -1702,7 +1704,7 @@ index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add5502
  namespace {
  
  // A ring + id space + serialiser over a plain-buffer region, the fixture every
-@@ -6310,6 +6428,36 @@ void test_render_pipeline_routing()
+@@ -6216,6 +6334,36 @@ void test_render_pipeline_routing()
  	CHECK(va.format == static_cast<uint32_t>(MTLVertexFormatFloat3));
  	CHECK(va.buffer_index == 0);
  
@@ -1739,7 +1741,7 @@ index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add5502
  	// Reflection getters are documented placeholders until the reply reader lands.
  	CHECK([ps maxTotalThreadsPerThreadgroup] == 1024);
  	CHECK(ps.gpuResourceID._impl == 0);
-@@ -27429,6 +27577,592 @@ void test_block_call()
+@@ -29299,6 +29447,592 @@ void test_block_call()
  #endif
  }
  
@@ -1935,12 +1937,12 @@ index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add5502
 +					sawPartialResolveLoad = true;
 +				}
 +			} else if (tag == RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE) {
-+				RgfxOpSetFragmentTexture ft = {};
++				RgfxOpSetTexture ft = {};
 +				std::memcpy(&ft, body, sizeof(ft));
 +				if (currentRenderDepthTarget == combinedId && ft.texture_obj_id == msDepth.rgfxObjId)
 +					sawDepthLoadFromMs = true;
 +			} else if (tag == RGFX_OP_RENDER_SET_SCISSOR_RECT) {
-+				RgfxOpSetScissorRect sc = {};
++				RgfxOpScissorRect sc = {};
 +				std::memcpy(&sc, body, sizeof(sc));
 +				if (currentRenderDepthTarget == resDepth.rgfxObjId && sc.width == 64 &&
 +				    sc.height == 64)
@@ -1948,10 +1950,10 @@ index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add5502
 +			} else if (tag == RGFX_OP_ENCODER_BEGIN_COMPUTE) {
 +				computeOutputBuffer = 0;
 +			} else if (tag == RGFX_OP_COMPUTE_SET_BUFFERS) {
-+				RgfxComputeOpSetBuffers buffers = {};
++				RgfxOpBindRange buffers = {};
 +				std::memcpy(&buffers, body, sizeof(buffers));
 +				if (buffers.location <= 1 && buffers.location + buffers.length > 1) {
-+					RgfxComputeBufferBinding output = {};
++					RgfxBufferBinding output = {};
 +					std::memcpy(&output, body + sizeof(buffers) +
 +					                            (1 - buffers.location) * sizeof(output), sizeof(output));
 +					computeOutputBuffer = output.buffer_obj_id;
@@ -2332,8 +2334,8 @@ index 55131ce52454c1c8aa831292052904d199c9fb8a..0fc11a747a2988f4b2a218031add5502
  int main(int argc, char **argv)
  {
  	g_self = argv[0];
-@@ -27714,6 +28448,8 @@ int main(int argc, char **argv)
- 		test_no_copy_shadows_lie_in_slabs();
+@@ -29603,6 +30337,8 @@ int main(int argc, char **argv)
+ 			test_no_copy_shadows_lie_in_slabs();
  		test_binds_note_shadow_writes();
  		test_block_call();
 +		test_separate_depth_stencil_transfers();

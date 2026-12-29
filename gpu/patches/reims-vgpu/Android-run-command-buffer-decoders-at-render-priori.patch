@@ -13,10 +13,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 9 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-index 813af02ad2bb8ba098daaa0243a344f408669a73..dee4c74f0e5666aeddc35509c429fe0820005a5d 100644
+index 81b75396a13f771269ce25ef6c60af30d70ede79..f177a98f77ad64d7edb78aeca49f5e99d322a2c5 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
 +++ b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-@@ -98,6 +98,15 @@ impl Threads for LinuxThreads {
+@@ -86,6 +86,15 @@ impl Threads for LinuxThreads {
      /// start.
      fn give_walk_hints(&self) {
          super::hints::hint_walk_thread();

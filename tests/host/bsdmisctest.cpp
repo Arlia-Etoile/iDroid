@@ -127,7 +127,7 @@ void fd_received(int) {}
 namespace fileport {
 uint64_t keep(int) { return 0; }
 void port_gone(uint64_t) {}
-int copy(uint64_t, bool* duplicated) {
+int copy(uint64_t, bool* duplicated, int) {
   if (duplicated) *duplicated = false;
   return -1;
 }

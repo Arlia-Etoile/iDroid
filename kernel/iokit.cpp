@@ -2733,6 +2733,9 @@ struct FrontBuffer {
   bool missed_scan = false;
 };
 FrontBuffer g_front;
+// With separate HID and display processes the front's mapping is private to
+// the compositor. The panel can map its own view for fallback and screenshots.
+std::atomic<uint32_t>* g_shared_front = nullptr;
 // The surface a thread of the link reads: held for the read, so its pages stay.
 thread_local uint32_t t_front_read = 0;
 
@@ -2765,6 +2768,7 @@ void front_unlock() {
 }
 
 void retire_front() {
+  if (g_shared_front) g_shared_front->store(0);
   uint32_t old = 0;
   {
     std::lock_guard<std::mutex> hold(g_front.lock);
@@ -3147,6 +3151,19 @@ bool prepare_picture(uint32_t swap_id, uint32_t surface_id, hostlink::Picture* p
   return true;
 }
 
+bool shared_front_lock(hostlink::Picture* out) {
+  uint32_t id = g_shared_front->load();
+  if (!id || !prepare_picture(0, id, out)) return false;
+  // The compositor can replace or retire its front while we map it here.
+  if (g_shared_front->load() != id) {
+    iosurface::unhold(id);
+    return false;
+  }
+  t_front_read = id;
+  iosurface::cpu_reads(id);
+  return true;
+}
+
 void wait_failed(uint32_t id, const SwapEvent& e) {
   ILOG(kMissing, "framebuffer: swap %u is shown before its event %llu reached %llu", id,
        (unsigned long long)e.name, (unsigned long long)e.value);
@@ -3171,6 +3188,7 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
     result = gpu::swap_surface(surface_id, swap->queued_ns, period_ns, w.name, w.value, kSwapWaitMs, s.name, s.value,
                                swap_id, not_before_ns, hidden);
     if (result == Result::Unconfirmed) {
+      if (g_shared_front) g_shared_front->store(0);
       // The source may be writable again, even if it has the same id as the
       // previous front. Retire both holds without publishing or scanning it.
       // Keep the release pending until the next swap, as for a held surface.
@@ -3205,6 +3223,9 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
       if (!gpu::event_wait(e.name, e.value, kSwapWaitMs)) wait_failed(swap_id, e);
   }
   if (!valid) return false;
+  // Both presentation paths have a readable front. Publish it while the new
+  // surface is pinned, before releasing the old one. IDNP is per client.
+  if (g_shared_front) g_shared_front->store(surface_id);
   bool notify_missed = false;
   if (changed) {
     uint32_t old;
@@ -3445,6 +3466,7 @@ void* show_swaps(void*) {
           swap_replaces_frame(g_swaps.front());
     }
     if (swap.blank) {
+      if (g_shared_front) g_shared_front->store(0);
       // The GPU's host shows the surface no longer, so the compositor may let go of it
       // and any pending release signals from the previous swap can fire immediately.
       last_present_ms = 0;
@@ -3583,8 +3605,11 @@ void swaps_blank() {
 // The event a port of the caller's names in a swap's state: 0 where it is none of the GPU's.
 uint64_t swap_event_name(uint32_t port) {
   uint64_t data = 0;
-  if (!port || ipc::kobject_of(port, &data) != Kobj::kIoConnect || !(data & gpu::kEventPortTag)) return 0;
-  return data & ~gpu::kEventPortTag;
+  if (!port) return 0;
+  const Kobj kind = ipc::kobject_of(port, &data);
+  if (kind == Kobj::kIoSurface) return iosurface::event_name(static_cast<uint32_t>(data));
+  if (kind == Kobj::kIoConnect && (data & gpu::kEventPortTag)) return data & ~gpu::kEventPortTag;
+  return 0;
 }
 
 void swap_end(Swap swap) {
@@ -4016,21 +4041,26 @@ bool is_indirect_touchpad(int node) {
 // DisplayIntegrated=false), omit kOptDisplayIntegrated and kFromEdgeTip so backboardd/UIKit
 // classifies contacts as indirect touches driving native focus parallax and momentum.
 void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
-  if (finger >= carplay::kMaxTouchSlots || phase > 3) return;
+  if (finger >= carplay::kMaxTouchSlots || phase > 4) return;
   const bool car = g_nodes[d.node].car_touch;
+  const bool hover = phase == 4;
+  if (hover && (car || finger != 0 || !identity::vision() || g_fingers[0].down)) return;
   const bool touchpad = !car && is_indirect_touchpad(d.node);
   auto* fingers = car ? g_car_fingers : g_fingers;
-  auto& f = fingers[finger];
-  if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
+  // A hovering finger reports range and position for RealitySimulation,
+  // but does not own a contact or participate in touch scheduling.
+  auto sample = fingers[finger];
+  auto& f = hover ? sample : fingers[finger];
+  if (!hover && (phase == 0) == f.down) return;  // a second down, or a move or up with no contact
   if (!car && !finger && phase == 0) home_cores::begin();
-  if (!car && !finger && phase >= 2) home_cores::end();
+  if (!hover && !car && !finger && phase >= 2) home_cores::end();
   f.x = x < 0 ? 0 : x > 1 ? 1 : x;
   f.y = y < 0 ? 0 : y > 1 ? 1 : y;
   f.down = phase < 2;
   enum : uint32_t { kRange = 1, kTouch = 2, kPosition = 4, kCancel = 1u << 7, kFromEdgeTip = 1u << 11 };  // kIOHIDDigitizerEvent*
   constexpr uint32_t kOptRange = 1u << 16, kOptTouch = 1u << 17, kOptDisplayIntegrated = 1u << 19;
   constexpr uint32_t kDigitizer = 11, kHand = 3, kFinger = 2;
-  uint32_t change = phase == 1 ? kPosition : (kRange | kTouch);
+  uint32_t change = hover ? (kRange | kPosition) : phase == 1 ? kPosition : (kRange | kTouch);
   // A contact that begins at the rim of the sensor is a finger coming in over the edge
   // of the glass; the sensor says so, and edge swipes (Home, Control Center, back) are
   // only recognized for touches that began that way. 2 mm of the panel count as the rim.
@@ -4040,7 +4070,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // begins (the Home gesture from the bottom edge) fails on moves without it.
   if (phase == 0) f.from_edge = !car && !touchpad && (f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY);
   if (phase == 3) change |= kCancel;
-  if (f.from_edge) change |= kFromEdgeTip;
+  if (!hover && f.from_edge) change |= kFromEdgeTip;
   const bool mac = identity::mac();
   const bool collection = mac || touchpad;
 
@@ -4068,8 +4098,9 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   double sum_x = 0, sum_y = 0;
   uint32_t n = 1;
   for (uint32_t k = 0; k < 5; ++k) {
-    auto& g = fingers[k];
     bool changed = k == finger;
+    auto& g = changed ? f : fingers[k];
+    if (hover && !changed) continue;
     if (!g.down && !changed) continue;
     if (g.down) {
       ++active;
@@ -4081,7 +4112,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     HidDigitizerEventData e{};
     e.size = sizeof e;
     e.type = kDigitizer;
-    e.options = kHidOptAbsolute | (g.down ? kOptRange | kOptTouch : 0);
+    e.options = kHidOptAbsolute | (hover ? kOptRange : g.down ? kOptRange | kOptTouch : 0);
     e.depth = 1;
     e.x = g.x;
     e.y = g.y;
@@ -4097,7 +4128,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     q[n].h.options = e.options;
     q[n++].e = e;
   }
-  head.options = kHidOptAbsolute | (active ? kOptRange | kOptTouch : 0);
+  head.options = kHidOptAbsolute | (hover ? kOptRange : active ? kOptRange | kOptTouch : 0);
   hand.options = head.options | (touchpad ? kOptCollection : (kOptDisplayIntegrated | (mac ? kOptCollection : 0)));
   hand.x = collection && active ? sum_x / active : f.x;
   hand.y = collection && active ? sum_y / active : f.y;
@@ -5651,6 +5682,10 @@ void input_from_host(const hostlink::Input& in) {
     if (d) {
       if (!d->queue || !d->notify_port || in.a >= 5) return;
       auto& f = g_fingers[in.a];
+      if (in.b == 4) {
+        touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+        return;
+      }
       if (in.b == 0) {
         // A new panel may already be taking input while the old connection is closing.
         if (f.down) touch_from_host(*d, in.a, 3, f.x, f.y, in.time_ns);
@@ -8285,6 +8320,11 @@ void init() {
   g_acm = shm::make<AcmState>();
   g_latest_motion = shm::make<LatestMotion>();
   g_latest_compass_motion = shm::make<LatestCompassMotion>();
+  // On visionOS backboardd serves input while wakeboardd swaps the display.
+  if (identity::vision()) {
+    g_shared_front = new (shm::alloc(sizeof(std::atomic<uint32_t>))) std::atomic<uint32_t>(0);
+    hostlink::share_scanout(shared_front_lock, front_unlock);
+  }
 }
 
 }  // namespace idroid::iokit

@@ -15,7 +15,7 @@ Gate Shared DMA_BUF exporting behind Device::enable_shared_dmabuf() so
 hosts that disable the Shared pool (e.g. --no-pool) retain the original
 non-exported Shared allocation behavior. When opted in, Shared pool
 allocations chain VkExternalMemoryBufferCreateInfo(DMA_BUF_EXT) and
-VkExportMemoryAllocateInfo(DMA_BUF_EXT) using memory::payload_flags(),
+VkExportMemoryAllocateInfo(DMA_BUF_EXT) with DEVICE_ADDRESS flags,
 track their actual memory type and exported flag on Allocation/Memory,
 and expose the fd via Block::dmabuf().
 
@@ -23,18 +23,18 @@ To satisfy VUID-vkBindImageMemory-memory-02728, heap textures over an
 exported Shared block take the separate-image Source::HeapOwn path and
 buffer-backed textures over an exported Shared block use the separate-
 image copy path (Ground::of reports OverCause::Dedicated and the actual
-memory type). Advance RUNTIME_VERSION from 2717 to 2718.
+memory type). Advance RUNTIME_VERSION for the changed behavior.
 
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/block.rs   |   9 +
  crates/metal2vulkan-runtime/src/device.rs  |  26 ++-
- crates/metal2vulkan-runtime/src/export.rs  | 189 +++++++++++++++-
- crates/metal2vulkan-runtime/src/memory.rs  | 238 ++++++++++++++++++---
- crates/metal2vulkan-runtime/src/texture.rs |  28 ++-
+ crates/metal2vulkan-runtime/src/export.rs  | 189 +++++++++++++++++++-
+ crates/metal2vulkan-runtime/src/memory.rs  | 191 ++++++++++++++++++++-
+ crates/metal2vulkan-runtime/src/texture.rs |  29 +++-
  crates/metal2vulkan/src/cache/mod.rs       |   2 +-
- 6 files changed, 449 insertions(+), 43 deletions(-)
+ 6 files changed, 422 insertions(+), 24 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/block.rs b/crates/metal2vulkan-runtime/src/block.rs
 index 16f84a5123bc573a52e55cbb49ab1358877f0cad..425b981e895744afec269691629ec929ce37e24e 100644
@@ -57,11 +57,11 @@ index 16f84a5123bc573a52e55cbb49ab1358877f0cad..425b981e895744afec269691629ec929
      pub(crate) fn is_of(&self, core: &Arc<Core>) -> bool {
          Weak::as_ptr(&self.claim.core) == Arc::as_ptr(core)
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 23e45e040530da2ff4a548ecf863768db74cc83e..915bfbc9795b0eb15e0ac984d9deff1acaaf339d 100644
+index 9011e8027e14127f6a2e921a726e0c979fbeff80..204fd950964a193ffad2ca53b09bad36e2ecb411 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1369,8 +1369,20 @@ impl Device {
-         );
+@@ -1047,8 +1047,20 @@ impl Device {
+             imports.with_sparse(&device, properties.limits.sparse_address_space_size, sparse);
          #[cfg(not(unix))]
          let mut imports = imports;
 +        let shared_coherent = capabilities.memory.memory_types[memory_types.shared as usize]
@@ -82,8 +82,8 @@ index 23e45e040530da2ff4a548ecf863768db74cc83e..915bfbc9795b0eb15e0ac984d9deff1a
          let fault = (capabilities
              .extensions
              .contains(&ash::ext::device_fault::NAME))
-@@ -1796,6 +1808,18 @@ impl Device {
-         self.shared.core.unified_memory
+@@ -1405,6 +1417,18 @@ impl Device {
+         self.shared.core.render_area_granularity
      }
  
 +    /// Whether `MemoryClass::Shared` pool allocations can export a coherent, CPU-mappable `DMA_BUF` fd
@@ -102,18 +102,18 @@ index 23e45e040530da2ff4a548ecf863768db74cc83e..915bfbc9795b0eb15e0ac984d9deff1a
      /// vote word a kernel's partial-threadgroups variant may take beside its threadgroup memory,
      /// rounded down to 16, and at most Metal's 32 KiB. A kernel whose threadgroup memory, its own
 diff --git a/crates/metal2vulkan-runtime/src/export.rs b/crates/metal2vulkan-runtime/src/export.rs
-index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d8659690def889 100644
+index 665f3450c344eb0e44ada6a7678c24dc6d17d39b..3b0a0960dd1f4c3c023cb5f6f887b2c75bf1c21e 100644
 --- a/crates/metal2vulkan-runtime/src/export.rs
 +++ b/crates/metal2vulkan-runtime/src/export.rs
-@@ -18,6 +18,7 @@ use crate::handed::{Aliases, Handed};
- use crate::memory::{self, Own};
+@@ -17,6 +17,7 @@ use crate::handed::Handed;
+ use crate::memory;
  use ash::vk;
  use std::ffi::CStr;
 +use std::sync::atomic::{AtomicBool, Ordering};
  use std::sync::Arc;
  
  /// No Metal counterpart: the handle an export gives ([`Device::new_exported_block`]).
-@@ -99,6 +100,16 @@ pub struct Export {
+@@ -100,6 +101,16 @@ pub struct Export {
  pub(crate) struct Exports {
      /// Whether the device exports each handle, by its place in [`ExportHandle::ALL`].
      offered: [bool; 3],
@@ -130,7 +130,7 @@ index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d86596
      /// Whether `VK_EXT_queue_family_foreign` is enabled, which a dma-buf's export needs.
      pub(crate) foreign: bool,
      /// Whether `VK_EXT_image_drm_format_modifier` is enabled, which a dma-buf's surface in place
-@@ -135,9 +146,11 @@ impl Exports {
+@@ -130,9 +141,11 @@ impl Exports {
          physical: vk::PhysicalDevice,
          device: &ash::Device,
          extensions: &[&CStr],
@@ -143,7 +143,7 @@ index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d86596
              let info = vk::PhysicalDeviceExternalBufferInfo::default()
                  .usage(floor::BUFFER_USAGE)
                  .handle_type(handle.vk());
-@@ -150,9 +163,9 @@ impl Exports {
+@@ -145,9 +158,9 @@ impl Exports {
                      &mut properties,
                  )
              };
@@ -155,7 +155,7 @@ index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d86596
          };
          let host = |handle: ExportHandle| match handle {
              ExportHandle::OpaqueFd | ExportHandle::DmaBuf => cfg!(unix),
-@@ -161,15 +174,44 @@ impl Exports {
+@@ -156,15 +169,44 @@ impl Exports {
          let offered = ExportHandle::ALL.map(|handle| {
              host(handle)
                  && handle.extensions().iter().all(|&name| enabled(name))
@@ -203,7 +203,7 @@ index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d86596
              #[cfg(unix)]
              drm: enabled(ash::ext::image_drm_format_modifier::NAME)
                  .then(|| ash::ext::image_drm_format_modifier::Device::new(instance, device)),
-@@ -202,6 +244,141 @@ impl Exports {
+@@ -179,6 +221,141 @@ impl Exports {
          let at = ExportHandle::ALL.iter().position(|&h| h == handle);
          at.is_some_and(|at| self.offered[at])
      }
@@ -346,10 +346,10 @@ index efdc5e51f240a6132298523ee95cbdfc5d3506e4..ef0005978c01920b30f5d1ef26d86596
  
  impl Device {
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3865d41b2 100644
+index a1cc678be991613b1c219a4b98c3f6b8167e588e..88514cd4041cba73ee9781b3fb3286892d13c50d 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -614,6 +614,11 @@ pub(crate) struct Memory {
+@@ -658,6 +658,11 @@ pub(crate) struct Memory {
      pub(crate) mapping: Option<Mapping>,
      /// Its memory type is device-local.
      device_local: bool,
@@ -360,8 +360,8 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +    exported_dmabuf: bool,
      /// A Private block in another memory type than the Private one, which was out of memory.
      spilled: bool,
-     /// An import's block ([`import`]) or an export's ([`export`]): an allocation of its own,
-@@ -689,6 +694,16 @@ impl Memory {
+     /// A texture block's: how far images of each kind ever reached into its allocation, which it
+@@ -725,6 +730,16 @@ impl Memory {
          self.base
      }
  
@@ -378,7 +378,16 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
      /// The `VkBuffer` that commands reach the block's byte `offset` through, and that byte's offset
      /// in it: the allocation's buffer, which spans the allocation, at the block's base plus
      /// `offset`.
-@@ -1050,7 +1065,14 @@ struct Allocation {
+@@ -765,6 +780,8 @@ impl Memory {
+             address: 0,
+             mapping: None,
+             device_local: core.device_local & (1 << index) != 0,
++            memory_type: index,
++            exported_dmabuf: false,
+             spilled: false,
+             sides: Sides::new(len),
+             own: Some(own),
+@@ -1189,7 +1206,14 @@ struct Allocation {
      opaque: Opaque,
      len: u64,
      mapping: Option<Mapping>,
@@ -391,98 +400,75 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +    memory_type: u32,
 +    exported_dmabuf: bool,
      spilled: bool,
-     /// Bytes no block holds.
-     free: Ranges,
-@@ -1701,6 +1723,8 @@ struct Carve {
+     /// The host charge its making took ([`allocate_spilling`]), which its free gives back.
+     charged: u64,
+@@ -1241,7 +1265,21 @@ impl Allocation {
+     /// where the image it is taken for has its place on its kind's side, and any other block only
+     /// before every byte a depth or stencil image ever held ([`Sides`]).
+     fn take(&mut self, want: Want) -> Option<u64> {
+-        let Want { len, align, holds } = want;
++        let Want {
++            len,
++            align,
++            holds,
++            need_dmabuf,
++        } = want;
++        if need_dmabuf {
++            if !self.exported_dmabuf {
++                return None;
++            }
++            #[cfg(unix)]
++            if self.dmabuf.is_none() {
++                return None;
++            }
++        }
+         if self.retiring || !(self.unit() || self.len == len) {
+             return None;
+         }
+@@ -1284,6 +1322,7 @@ struct Want {
+     len: u64,
+     align: u64,
+     holds: Holds,
++    need_dmabuf: bool,
+ }
+ 
+ /// What a block is taken for.
+@@ -1969,6 +2008,8 @@ struct Carve {
      base: u64,
      mapping: Option<Mapping>,
      device_local: bool,
 +    memory_type: u32,
 +    exported_dmabuf: bool,
      spilled: bool,
+     sides: Sides,
  }
- 
-@@ -1718,6 +1742,8 @@ impl Carve {
+@@ -1989,6 +2030,8 @@ impl Carve {
              address: self.address,
              mapping: self.mapping,
              device_local: self.device_local,
 +            memory_type: self.memory_type,
 +            exported_dmabuf: self.exported_dmabuf,
              spilled: self.spilled,
+             sides: self.sides,
              own: None,
-         }
-@@ -2484,11 +2510,15 @@ impl Pool {
-     ) -> Result<Memory, Error> {
+@@ -2700,7 +2743,14 @@ impl Pool {
+         let store = self.store(class, holds.buffers_only());
          let started = crate::host_time();
          let (len, align) = self.shape(len, max)?;
--        let make = match self.land(class, len, align, site, started)? {
+-        let want = Want { len, align, holds };
 +        let need_dmabuf =
 +            class == MemoryClass::Shared && core.exports.shared_dmabuf_memory_type().is_some();
-+        let make = match self.land(class, len, align, site, started, need_dmabuf)? {
++        let want = Want {
++            len,
++            align,
++            holds,
++            need_dmabuf,
++        };
+         let missed = match self.land(store, want, site, started)? {
              Ok(memory) => return Ok(memory),
-             Err(make) => make,
-         };
--        if let Some(memory) = self.await_unit(core, class, (len, align), &make, site, started)? {
-+        if let Some(memory) =
-+            self.await_unit(core, class, (len, align), &make, site, started, need_dmabuf)?
-+        {
-             return Ok(memory);
-         }
-         let memory = self.own(core, class, len, align, make, site)?;
-@@ -2519,6 +2549,7 @@ impl Pool {
-         align: u64,
-         site: Site,
-         started: u64,
-+        need_dmabuf: bool,
-     ) -> Result<Result<Memory, Make>, Error> {
-         let index = class.index();
-         let mut state = self.lock();
-@@ -2541,7 +2572,7 @@ impl Pool {
-         let due = events >= self.due_events.load(Ordering::SeqCst);
-         let quiet = self.quiet.swap(false, Ordering::SeqCst);
-         let texture = matches!(site, Site::TextureBlock);
--        let mut fit = state.fit(class, len, align, texture);
-+        let mut fit = state.fit(class, len, align, texture, need_dmabuf);
-         let mut make_started = started;
-         if fit.is_none() {
-             let wakes = state.wakes;
-@@ -2561,7 +2592,7 @@ impl Pool {
-                 && state.shares[index].idle >= len
-                 && (len <= ALLOCATION_LEN || state.wakes != wakes)
-             {
--                fit = state.fit(class, len, align, texture);
-+                fit = state.fit(class, len, align, texture, need_dmabuf);
-             }
-         }
-         if let Some(fit) = fit {
-@@ -2630,6 +2661,7 @@ impl Pool {
-         make: &Make,
-         site: Site,
-         started: u64,
-+        need_dmabuf: bool,
-     ) -> Result<Option<Memory>, Error> {
-         if len > ALLOCATION_LEN || on_maker() {
-             return Ok(None);
-@@ -2639,7 +2671,7 @@ impl Pool {
-         // The unit may have joined the pool since the take found no range ([`land`](Self::land)),
-         // with the thread asleep again.
-         if !state.stop {
--            if let Some(fit) = state.fit(class, len, align, texture) {
-+            if let Some(fit) = state.fit(class, len, align, texture, need_dmabuf) {
-                 let block = self.landed(state, class, fit, (make.block, len), site, false);
-                 return Ok(Some(self.took(class, block, started, false)));
-             }
-@@ -2658,7 +2690,7 @@ impl Pool {
-             if state.stop {
-                 break Err(Error::Quiesced);
-             }
--            if let Some(fit) = state.fit(class, len, align, texture) {
-+            if let Some(fit) = state.fit(class, len, align, texture, need_dmabuf) {
-                 break Ok(Some(fit));
-             }
-             if !state.makes(class) {
-@@ -2677,6 +2709,20 @@ impl Pool {
-         Ok(Some(self.took(class, block, started, false)))
+             Err(missed) => missed,
+@@ -2863,6 +2913,20 @@ impl Pool {
+         Ok(Some(self.took(block, started, false)))
      }
  
 +    /// Looks up the exported `DMA_BUF` fd and byte offset of `memory`'s allocation, if any.
@@ -492,7 +478,7 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +            return None;
 +        }
 +        let state = self.lock();
-+        let alloc = state.allocations[memory.class.index()]
++        let alloc = state.allocations[self.store_of(memory).index()]
 +            .iter()
 +            .find(|a| a.id == memory.allocation)?;
 +        let fd = alloc.dmabuf.as_ref().map(Arc::clone)?;
@@ -500,71 +486,43 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +    }
 +
      /// For the instruction budget's tests: a take of `len` bytes of `class` that lands in the
-     /// allocations the pool holds ([`land`](Self::land)), with no device; `None` where none fits.
-     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -2686,7 +2732,7 @@ impl Pool {
-             MemoryClass::Shared => Site::SharedTake,
-             MemoryClass::Private => Site::PrivateTake,
+     /// allocations the pool holds ([`land`](Self::land)), a texture block for `image`, with no
+     /// device; `None` where none fits.
+@@ -2880,7 +2944,12 @@ impl Pool {
+             (MemoryClass::Private, Some(_)) => Site::TextureBlock,
          };
--        self.land(class, len, align, site, crate::host_time())
-+        self.land(class, len, align, site, crate::host_time(), false)
+         let holds = image.map_or(Holds::Anything, Holds::Images);
+-        let want = Want { len, align, holds };
++        let want = Want {
++            len,
++            align,
++            holds,
++            need_dmabuf: false,
++        };
+         self.land(self.store(class, false), want, site, crate::host_time())
              .ok()?
              .ok()
-     }
-@@ -2709,7 +2755,11 @@ impl Pool {
+@@ -2928,6 +2997,10 @@ impl Pool {
                  opaque: Opaque::default(),
                  len: ALLOCATION_LEN,
                  mapping: None,
 +                #[cfg(unix)]
 +                dmabuf: None,
-                 device_local: true,
 +                memory_type: 0,
 +                exported_dmabuf: false,
-                 spilled: false,
-                 free: Ranges::new(ALLOCATION_LEN),
-                 live: 0,
-@@ -3482,10 +3532,29 @@ impl State {
-     /// range, when the allocation became idle where it was, whether it is a long allocation, and
-     /// whether it is the first take to land in a unit the block-maker thread made ahead
-     /// ([`Allocation::ahead`]).
--    fn fit(&mut self, class: MemoryClass, len: u64, align: u64, texture: bool) -> Option<Fit> {
-+    fn fit(
-+        &mut self,
-+        class: MemoryClass,
-+        len: u64,
-+        align: u64,
-+        texture: bool,
-+        need_dmabuf: bool,
-+    ) -> Option<Fit> {
-         let index = class.index();
-         let (allocation, base) = (self.allocations[index].iter_mut())
--            .filter(|allocation| allocation.serves(len))
-+            .filter(|allocation| {
-+                allocation.serves(len)
-+                    && (!need_dmabuf || {
-+                        #[cfg(unix)]
-+                        {
-+                            allocation.exported_dmabuf && allocation.dmabuf.is_some()
-+                        }
-+                        #[cfg(not(unix))]
-+                        {
-+                            allocation.exported_dmabuf
-+                        }
-+                    })
-+            })
-             .find_map(|allocation| {
-                 let base = allocation.free.take(len, align)?;
-                 Some((allocation, base))
-@@ -3621,6 +3690,8 @@ impl Allocation {
+                 device_local: !spilled,
+                 spilled,
+                 charged: 0,
+@@ -3808,6 +3881,8 @@ impl Allocation {
                  .mapping
                  .map(|mapping| Mapping(unsafe { mapping.at(base) })),
              device_local: self.device_local,
 +            memory_type: self.memory_type,
 +            exported_dmabuf: self.exported_dmabuf,
              spilled: self.spilled,
+             sides: self.sides,
          }
-     }
-@@ -4626,10 +4697,20 @@ fn make_allocation(
+@@ -4968,10 +5043,20 @@ fn make_allocation(
          vk::BufferOpaqueCaptureAddressCreateInfo::default().opaque_capture_address(asked.buffer);
      let mut memory_at =
          vk::MemoryOpaqueCaptureAddressAllocateInfo::default().opaque_capture_address(asked.memory);
@@ -586,7 +544,7 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
      let mut info = vk::BufferCreateInfo::default()
          .flags(create)
          .size(len)
-@@ -4638,6 +4719,9 @@ fn make_allocation(
+@@ -4980,15 +5065,19 @@ fn make_allocation(
      if replay.is_some() {
          info = info.push_next(&mut buffer_at);
      }
@@ -596,73 +554,41 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
      // SAFETY: the device is live, and the create info valid: `len` is at most its
      // `maxBufferSize`.
      let buffer =
-@@ -4646,25 +4730,36 @@ fn make_allocation(
+         unsafe { device.create_buffer(&info, None) }.map_err(Error::vulkan("vkCreateBuffer"))?;
+     // SAFETY: the buffer is the device's.
      let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-     let mut flags = vk::MemoryAllocateFlagsInfo::default()
-         .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS | allocate);
--    let mut allocate_info = vk::MemoryAllocateInfo::default()
--        .allocation_size(requirements.size.max(len))
--        .memory_type_index(core.memory_type(class))
--        .push_next(&mut flags);
--    if replay.is_some() {
--        allocate_info = allocate_info.push_next(&mut memory_at);
--    }
-+    let mut export_flags = payload_flags();
-+    let memory_type_index = export_dmabuf_mt.unwrap_or_else(|| core.memory_type(class));
+-    let mut flags = vk::MemoryAllocateFlagsInfo::default()
+-        .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS | allocate);
+-    let index = core.store_type(store);
++    let mut flags = payload_flags();
++    // Capture flags are empty for external allocations.
++    flags.flags |= allocate;
++    let index = export_dmabuf_mt.unwrap_or_else(|| core.store_type(store));
+     let mut allocate_info = vk::MemoryAllocateInfo::default()
+         .allocation_size(requirements.size.max(len))
+         .memory_type_index(index)
+@@ -4996,6 +5085,9 @@ fn make_allocation(
+     if replay.is_some() {
+         allocate_info = allocate_info.push_next(&mut memory_at);
+     }
++    if export_dmabuf {
++        allocate_info = allocate_info.push_next(&mut export_mem);
++    }
      let bits = requirements.memory_type_bits;
      // SAFETY: the floor chose the memory type for buffers of this usage on this device, and
      // `bufferDeviceAddress` is enabled; a spill takes a type the buffer's requirements allow.
--    let (memory, spilled) =
--        match unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) } {
--            Ok(made) => made,
--            Err(error) => {
--                // SAFETY: the buffer is unused.
--                unsafe { device.destroy_buffer(buffer, None) };
--                return Err(error);
--            }
--        };
-+    let alloc_result = if export_dmabuf {
-+        let allocate_info = vk::MemoryAllocateInfo::default()
-+            .allocation_size(requirements.size.max(len))
-+            .memory_type_index(memory_type_index)
-+            .push_next(&mut export_flags)
-+            .push_next(&mut export_mem);
-+        unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) }
-+    } else {
-+        let mut allocate_info = vk::MemoryAllocateInfo::default()
-+            .allocation_size(requirements.size.max(len))
-+            .memory_type_index(memory_type_index)
-+            .push_next(&mut flags);
-+        if replay.is_some() {
-+            allocate_info = allocate_info.push_next(&mut memory_at);
-+        }
-+        unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) }
-+    };
-+    let (memory, spilled) = match alloc_result {
-+        Ok(made) => made,
-+        Err(error) => {
-+            // SAFETY: the buffer is unused.
-+            unsafe { device.destroy_buffer(buffer, None) };
-+            return Err(error);
-+        }
-+    };
-     let mut allocation = Allocation {
-         id,
-         class,
-@@ -4674,7 +4769,11 @@ fn make_allocation(
+@@ -5017,6 +5109,10 @@ fn make_allocation(
          opaque: Opaque::default(),
          len,
          mapping: None,
--        device_local: !spilled && core.device_local & (1 << core.memory_type(class)) != 0,
 +        #[cfg(unix)]
 +        dmabuf: None,
-+        device_local: !spilled && core.device_local & (1 << memory_type_index) != 0,
-+        memory_type: memory_type_index,
++        memory_type: index,
 +        exported_dmabuf: export_dmabuf,
-         spilled,
-         free: Ranges::new(len),
-         live: 0,
-@@ -4715,7 +4814,7 @@ fn make_allocation(
+         device_local: !took.spilled && core.device_local & (1 << index) != 0,
+         spilled: took.spilled,
+         charged: took.charged,
+@@ -5063,7 +5159,7 @@ fn make_allocation(
      {
          allocation.address += core.placed_past;
      }
@@ -671,7 +597,7 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
          let from = vk::DeviceMemoryOpaqueCaptureAddressInfo::default().memory(memory);
          // SAFETY: `bufferDeviceAddress` (the floor's) and `bufferDeviceAddressCaptureReplay`
          // (`Core::capture_replay`) are enabled, the device has one physical device, the buffer is
-@@ -4762,6 +4861,19 @@ fn make_allocation(
+@@ -5110,6 +5206,19 @@ fn make_allocation(
                  });
              }
          }
@@ -691,64 +617,10 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
      }
      Ok(allocation)
  }
-@@ -4927,6 +5039,8 @@ pub(crate) unsafe fn import(
-         address,
-         mapping,
-         device_local: core.device_local & (1 << info.memory_type_index) != 0,
-+        memory_type: info.memory_type_index,
-+        exported_dmabuf: false,
-         spilled: false,
-         own: Some(own),
-     })
-@@ -5073,6 +5187,8 @@ pub(crate) fn bound_block(core: &Arc<Core>, parts: SparseParts, release: Option<
-         address: unsafe { address_of(core, buffer) },
-         mapping: None,
-         device_local: core.device_local & (1 << index) != 0,
-+        memory_type: index,
-+        exported_dmabuf: false,
-         spilled: false,
-         own: Some(Own::Import {
-             handle: crate::ImportHandle::DmaBuf,
-@@ -5119,6 +5235,8 @@ pub(crate) fn sparse_block(
-             address,
-             mapping: None,
-             device_local,
-+            memory_type: index,
-+            exported_dmabuf: false,
-             spilled: false,
-             own: Some(own),
-         };
-@@ -5268,6 +5386,8 @@ pub(crate) unsafe fn export(
-         address,
-         mapping: None,
-         device_local: core.device_local & (1 << index) != 0,
-+        memory_type: index,
-+        exported_dmabuf: false,
-         spilled: false,
-         own: Some(Own::Export {
-             handle,
-@@ -5335,6 +5455,8 @@ pub(crate) unsafe fn export_surface(
-         address: 0,
-         mapping: None,
-         device_local: core.device_local & (1 << index) != 0,
-+        memory_type: index,
-+        exported_dmabuf: false,
-         spilled: false,
-         own: Some(Own::Export { handle, bytes: len }),
-     })
-@@ -5420,6 +5542,8 @@ pub(crate) unsafe fn surface_view(
-         address,
-         mapping: None,
-         device_local: under.memory.device_local,
-+        memory_type: index,
-+        exported_dmabuf: false,
-         spilled: false,
-         own: Some(Own::Surface {
-             import: false,
-@@ -5743,3 +5867,61 @@ pub(crate) fn free_all(core: &mut Core) {
- #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
- #[path = "tests/retirement.rs"]
- mod retirement_tests;
+@@ -5937,3 +6046,69 @@ pub(crate) fn free_all(core: &mut Core) {
+         free_allocation(core, allocation);
+     }
+ }
 +
 +#[cfg(all(test, unix))]
 +mod dmabuf_fit_tests {
@@ -759,7 +631,7 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +    fn dummy_alloc(id: u64, exported_dmabuf: bool, dmabuf: Option<Arc<OwnedFd>>) -> Allocation {
 +        Allocation {
 +            id: AllocationId(id),
-+            class: MemoryClass::Shared,
++            store: Store::Shared,
 +            memory: vk::DeviceMemory::from_raw(id),
 +            buffer: vk::Buffer::from_raw(id),
 +            address: id * ALLOCATION_LEN,
@@ -771,12 +643,14 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +            memory_type: 4,
 +            exported_dmabuf,
 +            spilled: false,
++            charged: 0,
++            sides: Sides::new(ALLOCATION_LEN),
 +            free: Ranges::new(ALLOCATION_LEN),
 +            live: 0,
 +            placed: 0,
 +            texture: false,
 +            idle_since: Stamp::default(),
-+            wait: Wait::Progress(0),
++            wait: Wait::default(),
 +            made: (0, 0),
 +            retiring: false,
 +            reused: false,
@@ -788,12 +662,18 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +    fn need_dmabuf_fit_skips_allocations_without_exported_fd() {
 +        let pool = Pool::new(None, Counters::new(), 64 << 10, 64 << 10);
 +        let mut state = pool.lock();
++        let want = Want {
++            len: 64 << 10,
++            align: 64 << 10,
++            holds: Holds::Buffers,
++            need_dmabuf: true,
++        };
 +        // Allocation 1: non-exported Shared allocation.
 +        state.push(dummy_alloc(1, false, None));
 +        // Allocation 2: flagged exported_dmabuf but missing its fd (transient export failure).
 +        state.push(dummy_alloc(2, true, None));
 +        // Neither can serve a need_dmabuf take.
-+        assert!(state.fit(MemoryClass::Shared, 64 << 10, 64 << 10, false, true).is_none());
++        assert!(state.fit(Store::Shared, want).is_none());
 +
 +        // Allocation 3: valid exported dma-buf fd.
 +        let file = std::fs::File::open("/dev/null").expect("open /dev/null");
@@ -801,17 +681,17 @@ index c472fae4a04dfebfb95ff83e0284c44b1206930e..16c8ba86e077f474d4f69a4d91d373f3
 +        state.push(dummy_alloc(3, true, Some(fd)));
 +
 +        let (carve, ..) = state
-+            .fit(MemoryClass::Shared, 64 << 10, 64 << 10, false, true)
++            .fit(Store::Shared, want)
 +            .expect("allocation with live dmabuf fd should fit");
 +        assert_eq!(carve.allocation, AllocationId(3));
 +        assert!(carve.exported_dmabuf);
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index b6895e103c8f404e372da956954fce6e5ed5d841..bee930ee11b4e94eeede600127158392f7a6f355 100644
+index e8a2ce7e95cb755b4eb15f78be597124ba4a82a8..29782ab06bb04461b8517888c9c1f1d06ae776f6 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2763,13 +2763,20 @@ impl Device {
+@@ -3446,13 +3446,20 @@ impl Device {
          let private = MemoryClass::Private;
          // Unified memory need not mean a common memory type. Only query again
          // where the size query's Private type differs from the pooled Shared
@@ -834,7 +714,7 @@ index b6895e103c8f404e372da956954fce6e5ed5d841..bee930ee11b4e94eeede600127158392
                  let fit = heap_fit(core, descriptor, private, &requirements, dedicated)?;
                  heap_place(heap, offset, fit, block.memory.base(), block.memory.len)?;
                  return Ok(Source::HeapOwn(block, heap));
-@@ -4712,19 +4719,26 @@ impl Ground {
+@@ -5479,15 +5486,21 @@ impl Ground {
      /// Of `buffer`, in the bytes shaders reach: a Managed buffer's device copy where it has one.
      fn of(core: &Core, buffer: &Buffer) -> Ground {
          let (block, copy) = buffer.held();
@@ -848,7 +728,8 @@ index b6895e103c8f404e372da956954fce6e5ed5d841..bee930ee11b4e94eeede600127158392
          let own = block.memory.own.filter(|_| copy.is_none());
          let memory_type = match own {
              Some(Own::Import { memory_type, .. }) => memory_type,
--            _ => core.memory_type(class),
+-            Some(_) => core.memory_type(class),
+-            None => core.store_type(core.pool.store_of(memory)),
 +            _ => memory.memory_type(),
 +        };
 +        let kind = match own {
@@ -858,24 +739,27 @@ index b6895e103c8f404e372da956954fce6e5ed5d841..bee930ee11b4e94eeede600127158392
 +            None if memory.is_exported_dmabuf() => Err(OverCause::Dedicated),
 +            None => Ok(Laid::Own),
          };
-         let (range, _) = memory.range(at);
+         let range = memory.range(at);
+         // In a dma-buf's import beneath the block, its first byte is wherever the block lies there.
+@@ -5504,7 +5517,7 @@ impl Ground {
+         let import = beneath.map(|(import, _)| import);
          Ground {
              length: buffer.length(),
 -            kind: own.map_or(Ok(Laid::Own), |own| own_laid(core, own)),
 +            kind,
              spilled: copy.is_none() && memory.spilled(),
-             memory: memory.device_memory(),
-             buffer: range,
+             compressible: core.compresses_under(memory, buffer.object().heap().is_some()),
+             memory: allocated,
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index ea157c169faf6c3ea61ee4613ac9788d04843482..0043d530c4c9cce444d78f2e888492f77833940a 100644
+index 4d0afd6a858061ad30fc5675b3e09004003e5266..27c8a3cfb40da0413d16d86decfe5a2a1f429591 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2717;
-+pub const RUNTIME_VERSION: u32 = 2718;
+-pub const RUNTIME_VERSION: u32 = 2741;
++pub const RUNTIME_VERSION: u32 = 2742;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

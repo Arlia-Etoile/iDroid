@@ -20,6 +20,8 @@ const phoneModel = "iPhone14,7"
 
 // The built-in panels, in pixels and pixels an inch, by model (Apple's published sizes).
 var panels = map[string][3]int{
+	// Monocular guest display, not the resolution of either physical panel.
+	visionDevice:        {1920, 1080, 264},
 	"HomeAccessory17,1": {1088, 1088, 220},
 	"AppleTV14,1":       {3840, 2160, 160},
 	"Watch7,1":          {352, 430, 326}, "Watch7,3": {352, 430, 326}, // Series 9, 41 mm
@@ -47,6 +49,8 @@ func writeIdentity(dir string, dt *dtNode) error {
 	lines := []string{"machine=" + model, "board=" + cstr(c), "target_type=" + cstr(t)}
 	if strings.HasPrefix(model, "Watch") {
 		lines = append(lines, "hostname=Apple-Watch")
+	} else if model == visionDevice {
+		lines = append(lines, "hostname=Apple-Vision-Pro")
 	} else if model == "HomeAccessory17,1" {
 		lines = append(lines, "hostname=HomeView")
 	} else if strings.HasPrefix(model, "AppleTV") {

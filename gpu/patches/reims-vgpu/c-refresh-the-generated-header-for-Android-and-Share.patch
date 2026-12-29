@@ -1,0 +1,317 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 01:43:09 +0800
+Subject: [PATCH] c: refresh the generated header for Android and Shared pool
+ callbacks
+
+Generate the declarations of the Android window and direct AHB sink
+and the Shared pool callbacks with the same cbindgen as the rest of
+the C API. This keeps cargo xtask header --check reproducible and the
+order of fields identical to the Rust callback table.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h | 215 +++++++++++++----------
+ crates/reims-vgpu-c/tests/c/harness.c    |   5 +
+ crates/reims-vgpu-c/tests/c_harness.rs   |   2 +-
+ 3 files changed, 124 insertions(+), 98 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index 415c69bacab1491222b941dc8617b394d2c54c21..e82beacd26b45e5320ed1b456bd83676aeaa0402 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -221,6 +221,47 @@ typedef struct RvgStation RvgStation;
+ // A function's result: RVG_OK or one of RVG_ERR_*.
+ typedef uint32_t RvgStatus;
+ 
++// Callback invoked by the host when a presented Android `AHardwareBuffer` has been released
++// (or dropped/disconnected), transferring `release_fence` (`SYNC_FD` or `-1`). When
++// `abandoned` is true (e.g. socket disconnect while frames are still outstanding on the
++// compositor), the slot must be quarantined rather than returned to the free ring.
++typedef void (*RvgAndroidAhbReleaseFn)(void *ctx, int32_t release_fence, bool abandoned);
++
++// Callback invoked by the library to hand a rendered `AHardwareBuffer` and its `acquire_fence`
++// (`SYNC_FD` or `-1`) directly to the host display link.
++typedef void (*RvgAndroidAhbPresentFn)(void *ctx,
++                                       const void *ring_token,
++                                       void *ahb,
++                                       int32_t acquire_fence,
++                                       int64_t queued_ns,
++                                       RvgAndroidAhbReleaseFn release_cb,
++                                       void *release_ctx);
++
++// Optional callback invoked when a direct AHB ring is destroyed so the host can release any
++// per-ring state (such as Android 11 fallback buffer IDs).
++typedef void (*RvgAndroidAhbRetireRingFn)(void *ctx, const void *ring_token);
++
++// Host callback table for direct Android `AHardwareBuffer` + `SYNC_FD` presentation
++// (`rvg_android_set_ahb_sink`).
++typedef struct {
++  // `sizeof(RvgAndroidAhbSink)` as the host was compiled.
++  uint32_t struct_size;
++  // Opaque context pointer passed to `present` and `retire_ring`.
++  void *ctx;
++  // Display width in pixels.
++  uint32_t width;
++  // Display height in pixels.
++  uint32_t height;
++  // `AHardwareBuffer` usage flags (`AHARDWAREBUFFER_USAGE_*`).
++  uint64_t usage;
++  // Number of buffers in the ring (clamped to `[4, 16]`).
++  uint32_t max_images;
++  // Present callback; NULL disables the direct AHB sink.
++  RvgAndroidAhbPresentFn present;
++  // Ring teardown callback; optional (NULL skips teardown notification).
++  RvgAndroidAhbRetireRingFn retire_ring;
++} RvgAndroidAhbSink;
++
+ // `wake(ctx)`: events for the guest wait where none did, or frames where none did, or there is room
+ // again for the frame rvg_awdl_send last had none for; the host calls rvg_awdl_next_event and
+ // rvg_awdl_receive until each gives none, and rvg_awdl_send again, once the VM runs. On any
+@@ -468,28 +509,6 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
+                                      void *host_address,
+                                      uint64_t length);
+ 
+-// `pool_add_fd(ctx, physical_address, host_address, length, dmabuf_fd, fd_offset)`: like
+-// `pool_add`, also passing the exported `DMA_BUF` fd (`>= 0`, borrowed for the call; dup if kept)
+-// and byte offset within it. When set beside `pool_remove` without `pool_add`, the Shared pool is
+-// enabled only if the GPU exports Shared allocations as coherent, CPU-mappable `DMA_BUF` fds.
+-typedef void (*RvgGraphicsPoolAddFdFn)(void *ctx,
+-                                       uint64_t physical_address,
+-                                       void *host_address,
+-                                       uint64_t length,
+-                                       int32_t dmabuf_fd,
+-                                       uint64_t fd_offset);
+-
+-// `pool_watch_sync(ctx, physical_address, page_mask, word_count, out_dirty_runs, max_runs)`:
+-// checks guest write-protection bitmaps for watched 4 KiB pages of the Shared pool block at
+-// `physical_address` and writes coalesced `[start_byte, end_byte)` pairs into `out_dirty_runs`
+-// (2 `uint64_t`s per run, up to `max_runs` runs). Returns the number of runs written.
+-typedef uint32_t (*RvgGraphicsPoolWatchSyncFn)(void *ctx,
+-                                               uint64_t physical_address,
+-                                               const uint64_t *page_mask,
+-                                               uint32_t word_count,
+-                                               uint64_t *out_dirty_runs,
+-                                               uint32_t max_runs);
+-
+ // `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
+ // `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
+ // `physical_address` once it is out of the guest's address space and no thread of the host's
+@@ -554,6 +573,30 @@ typedef bool (*RvgGraphicsScanoutWrittenFn)(void *ctx,
+ // the guest is told of the time all the same.
+ typedef void (*RvgGraphicsGuestSetsClockFn)(void *ctx, bool sets);
+ 
++// `pool_add_fd(ctx, physical_address, host_address, length, dmabuf_fd, fd_offset)`: like
++// `pool_add`, for a host that maps the piece into guest processes from an exported dma-buf
++// descriptor rather than from `host_address`. `dmabuf_fd` is borrowed for the duration of the
++// call; the host must duplicate it if it needs the descriptor past return. `fd_offset` is the
++// piece's byte offset inside `dmabuf_fd`.
++//
++// Thread and rules: as `pool_add`.
++typedef void (*RvgGraphicsPoolAddFdFn)(void *ctx,
++                                       uint64_t physical_address,
++                                       void *host_address,
++                                       uint64_t length,
++                                       int32_t dmabuf_fd,
++                                       uint64_t fd_offset);
++
++// `pool_watch_sync(ctx, physical_address, page_mask, word_count, out_dirty_runs, max_runs)`:
++// checks guest write-protection bitmaps for the watched 4 KiB pages of the Shared pool block at
++// `physical_address` and writes coalesced `[start_byte, end_byte)` pairs into `out_dirty_runs`.
++typedef uint32_t (*RvgGraphicsPoolWatchSyncFn)(void *ctx,
++                                               uint64_t physical_address,
++                                               const uint64_t *page_mask,
++                                               uint32_t word_count,
++                                               uint64_t *out_dirty_runs,
++                                               uint32_t max_runs);
++
+ // The graphics device's callbacks.
+ //
+ // The cursor's three tell the host the guest's cursor on each of the device's displays, which
+@@ -593,11 +636,10 @@ typedef struct {
+   RvgGraphicsScanoutWrittenFn scanout_written;
+   // Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+   RvgGraphicsGuestSetsClockFn guest_sets_clock;
+-  // `DMA_BUF`-aware variant of `pool_add` for hosts that forward Shared pool blocks across
+-  // processes via `SCM_RIGHTS`. A host built before it, whose `struct_size` ends before it, gives
+-  // none.
++  // Maps a piece of the guest's Shared pool using an exported dma-buf descriptor instead of a
++  // host pointer. A host built before it, whose `struct_size` ends before it, gives none.
+   RvgGraphicsPoolAddFdFn pool_add_fd;
+-  // Guest write-protection sync callback for Shared `DMA_BUF` pool blocks. A host built before it,
++  // Guest write-protection sync callback for Shared dma-buf pool blocks. A host built before it,
+   // whose `struct_size` ends before it, gives none.
+   RvgGraphicsPoolWatchSyncFn pool_watch_sync;
+ } RvgGraphicsCallbacks;
+@@ -976,6 +1018,56 @@ extern "C" {
+ // library does not define. Any thread, inside any callback.
+ const char *rvg_status_message(RvgStatus status);
+ 
++// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
++// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
++// as AHardwareBuffers, or a Surface's), or NULL for none. Android has no window system the library
++// opens a window through, so the window of a device made with RvgGraphicsDeviceConfig's `window`
++// is this one: the host calls it before rvg_graphics_device_create. The library takes a reference
++// of its own to the window (ANativeWindow_acquire). The device's display 0 takes the window at the
++// create, and what the display shows (its scanout, or the surface a PRESENT_SURFACE shows) is
++// drawn into a Vulkan swapchain over it (VK_KHR_android_surface) on the GPU, by the library's
++// thread reims-vgpu.window: one draw for the presents shown since its last, and, while the display
++// shows a scanout the guest set, one at each of its refreshes; a surface shown is not drawn again
++// until the next present. Its images are R8G8B8A8_UNORM where the window's surface offers no
++// B8G8R8A8_UNORM, presented FIFO, each the size of the window (ANativeWindow_getWidth and
++// ANativeWindow_getHeight), which is also the mode the display offers its guest, its width rounded
++// down to a multiple of 16 and its height to even. That thread makes every call into the window
++// but the reads of its size, inside the Vulkan driver (its buffers' dequeue and queue): no one
++// else may be the window's producer while the device lives. A draw waits for a buffer of the
++// window for up to 33 ms at a time, and is tried again until one comes: a consumer that gives none
++// back holds up that thread alone, never the guest's presents. The library lets its reference go
++// (ANativeWindow_release) on that thread once the device is released and its swapchain and surface
++// are destroyed, soon after rvg_graphics_device_release returns, which waits for neither; the host
++// keeps what the window is of (its AImageReader) alive until the release has returned. A device
++// made later needs a window given again. A window given that no device took is let go at the next
++// call. The window takes no input: no function of RvgWindowCallbacks is called. Where none was
++// given, the device of a `window` opens none, and says so once on stderr (`reims-vgpu: no window:
++// ...`).
++//
++// On any other OS it does nothing. Calls back: never.
++//
++// # Safety
++// `a_native_window` is NULL or a live ANativeWindow.
++void rvg_android_set_native_window(void *a_native_window);
++
++// Replaces the active Android display's native window on its render thread. A true
++// result means the old swapchain and Vulkan surface are gone. The host keeps the
++// new reader alive while in use. On other hosts or without an active display,
++// returns false.
++//
++// # Safety
++// `a_native_window` is NULL (refused) or a live ANativeWindow on Android. Call on a host thread
++// outside the renderer.
++bool rvg_android_replace_native_window(void *a_native_window);
++
++// Registers (or clears, if NULL or `present == NULL`) the direct Android `AHardwareBuffer`
++// presentation sink for the next display window. On non-Android hosts it does nothing.
++//
++// # Safety
++// `sink` is NULL or points to a valid `RvgAndroidAhbSink` whose `ctx`, `present`, and
++// `retire_ring` remain live for the lifetime of the graphics device.
++void rvg_android_set_ahb_sink(const RvgAndroidAhbSink *sink);
++
+ // A new AWDL, which the guest has not turned on yet. The radio's service may be away: it is asked
+ // for each time the guest turns AWDL on, and the guest is told where there is none. It is asked
+ // once here for what the guest is to plan for (rvg_awdl_channels, rvg_awdl_capabilities), and
+@@ -1061,77 +1153,6 @@ size_t rvg_awdl_receive(RvgAwdl *awdl, uint8_t *buf, size_t cap);
+ // A new Bluetooth device, as the controller comes out of power-on. Refusals:
+ // RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, an address of all zeros, an identity that
+ // is neither all zeros nor a static random address). Calls back: never.
+-
+-// On Android, gives the library the window the device's display is drawn into: `a_native_window`,
+-// an ANativeWindow* (android/native_window.h: an AImageReader's, whose images then reach the host
+-// as AHardwareBuffers, or a Surface's), or NULL for none. Android has no window system the library
+-// opens a window through, so the window of a device made with RvgGraphicsDeviceConfig's `window`
+-// is this one: the host calls it before rvg_graphics_device_create. The library takes a reference
+-// of its own to the window (ANativeWindow_acquire). The device's display 0 takes the window at the
+-// create, and what the display shows (its scanout, or the surface a PRESENT_SURFACE shows) is
+-// drawn into a Vulkan swapchain over it (VK_KHR_android_surface) on the GPU, by the library's
+-// thread reims-vgpu.window: one draw for the presents shown since its last, and, while the display
+-// shows a scanout the guest set, one at each of its refreshes; a surface shown is not drawn again
+-// until the next present. Its images are R8G8B8A8_UNORM where the window's surface offers no
+-// B8G8R8A8_UNORM, presented FIFO, each the size of the window (ANativeWindow_getWidth and
+-// ANativeWindow_getHeight), which is also the mode the display offers its guest, its width rounded
+-// down to a multiple of 16 and its height to even. That thread makes every call into the window
+-// but the reads of its size, inside the Vulkan driver (its buffers' dequeue and queue): no one
+-// else may be the window's producer while the device lives. A draw waits for a buffer of the
+-// window for up to 33 ms at a time, and is tried again until one comes: a consumer that gives none
+-// back holds up that thread alone, never the guest's presents. The library lets its reference go
+-// (ANativeWindow_release) on that thread once the device is released and its swapchain and surface
+-// are destroyed, soon after rvg_graphics_device_release returns, which waits for neither; the host
+-// keeps what the window is of (its AImageReader) alive until the release has returned. A device
+-// made later needs a window given again. A window given that no device took is let go at the next
+-// call. The window takes no input: no function of RvgWindowCallbacks is called. Where none was
+-// given, the device of a `window` opens none, and says so once on stderr (`reims-vgpu: no window:
+-// ...`).
+-//
+-// On any other OS it does nothing. Calls back: never.
+-//
+-// # Safety
+-// `a_native_window` is NULL or a live ANativeWindow.
+-void rvg_android_set_native_window(void *a_native_window);
+-
+-/* Switch the active Android display to a live ANativeWindow of the same size.
+- * Call outside the render thread. True means the old swapchain and Vulkan surface
+- * have been destroyed and the old reader may be deleted. Keep the new reader
+- * alive while the display uses it. False means the display did not take the window. */
+-bool rvg_android_replace_native_window(void *a_native_window);
+-
+-/* Direct Android AHardwareBuffer + SYNC_FD presentation sink, bypassing AImageReader
+- * and VK_KHR_swapchain when the Vulkan driver supports AHB external memory and SYNC_FD
+- * semaphores. Falls back automatically to rvg_android_set_native_window otherwise. */
+-typedef void (*RvgAndroidAhbReleaseFn)(void *ctx, int32_t release_fence, bool abandoned);
+-typedef void (*RvgAndroidAhbPresentFn)(void *ctx,
+-                                       const void *ring_token,
+-                                       void *ahb,
+-                                       int32_t acquire_fence,
+-                                       int64_t queued_ns,
+-                                       RvgAndroidAhbReleaseFn release_cb,
+-                                       void *release_ctx);
+-typedef void (*RvgAndroidAhbRetireRingFn)(void *ctx, const void *ring_token);
+-
+-typedef struct RvgAndroidAhbSink {
+-    uint32_t struct_size;
+-    void *ctx;
+-    uint32_t width;
+-    uint32_t height;
+-    uint64_t usage;
+-    uint32_t max_images;
+-    RvgAndroidAhbPresentFn present;
+-    RvgAndroidAhbRetireRingFn retire_ring;
+-} RvgAndroidAhbSink;
+-
+-void rvg_android_set_ahb_sink(const RvgAndroidAhbSink *sink);
+-
+-// A new Bluetooth device, as the controller comes out of power-on, linked to the Bluetooth
+-// sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
+-// callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
+-// and a later refusal runs it. Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer,
+-// an address of all zeros, an identity that is neither all zeros nor a static random address),
+-// RVG_ERR_UNSUPPORTED. Calls back: never, but a refusal's destroy.
+ //
+ // # Safety
+ // `config` is NULL or a live config; `device` is NULL or writable.
+diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
+index e77a9faea5a22989bd44c7eb60bea5c923a675c9..56482f38e02cc13c281639c136568eac7d54534f 100644
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -90,6 +90,9 @@ static int ring(Doorbell bell) {
+ #endif
+ 
+ static void check_status(void) {
++    rvg_android_set_native_window(NULL);
++    CHECK(!rvg_android_replace_native_window(NULL));
++    rvg_android_set_ahb_sink(NULL);
+     CHECK(strcmp(rvg_status_message(RVG_OK), "success") == 0);
+     CHECK(strcmp(rvg_status_message(RVG_ERR_HOST_RESOURCES), "unknown status") != 0);
+     CHECK(strcmp(rvg_status_message(RVG_ERR_HOST_RESOURCES + 1), "unknown status") == 0);
+@@ -138,6 +141,8 @@ static void check_graphics(void) {
+     RvgGraphicsDevice *d = NULL;
+     graphics_raised = 0;
+     graphics_moved = 0;
++    CHECK_STATUS(rvg_graphics_device_heap_texture_size(NULL, NULL, 0, NULL, 0),
++                 RVG_ERR_INVALID_ARGUMENT);
+     CHECK_STATUS(rvg_graphics_device_create(NULL, &d), RVG_ERR_INVALID_ARGUMENT);
+     CHECK(d == NULL);
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+diff --git a/crates/reims-vgpu-c/tests/c_harness.rs b/crates/reims-vgpu-c/tests/c_harness.rs
+index 89aef083fcd84a524f955c9d7a85bb7f9726b034..9e343ed3ce5589b46b47b6a43c05e861ac9d428b 100644
+--- a/crates/reims-vgpu-c/tests/c_harness.rs
++++ b/crates/reims-vgpu-c/tests/c_harness.rs
+@@ -311,7 +311,7 @@ fn c_harness_calls_every_function() {
+     // A function with a form of each OS's (Windows's under `#if defined(_WIN32)`, the others'
+     // under `#if !defined(_WIN32)`) is declared once per form, one after the other.
+     declared.dedup();
+-    assert_eq!(declared.len(), 56, "{declared:?}");
++    assert_eq!(declared.len(), 60, "{declared:?}");
+     let missing: Vec<&str> = declared
+         .iter()
+         .copied()

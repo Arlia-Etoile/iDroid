@@ -74,10 +74,14 @@ constexpr uint32_t kRgfxSelDoorbell = 0;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelSubmitBatch = 5;
 constexpr uint32_t kRgfxSelTakeAnswers = 7;
+constexpr uint32_t kRgfxSelSurfaceBlockRelease = 8;
 constexpr uint32_t kRgfxSelSurfaceRetire = 9;
 constexpr uint32_t kRgfxSelPoolTake = 16;
 constexpr uint32_t kRgfxSelPoolGive = 17;
+constexpr uint32_t kRgfxSelSharedEventTokenExport = 28;
+constexpr uint32_t kRgfxSelSharedEventTokenImport = 29;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
+constexpr uint32_t kRgfxSelAlloc = 0x101;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelQueueCreate = 0x103;
 constexpr uint32_t kRgfxSelQueueDestroy = 0x104;
@@ -85,11 +89,15 @@ constexpr uint32_t kRgfxSelSubmit = 0x105;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
 constexpr uint32_t kRgfxSelSurfaceBlock = 0x109;
 constexpr uint32_t kRgfxSelDeviceInfo = 0x10b;
+// RgfxUserClientABI.hpp: the last scalar names an IOSurface token.
+constexpr uint32_t kRgfxSelSharedTextureExport = 23;
+constexpr uint32_t kRgfxSelSharedTextureImport = 24;
 constexpr uint32_t kRgfxSubmitBatchBytes = 4096;
 constexpr uint32_t kRgfxControlRingId = 0;
 constexpr uint32_t kRgfxCmdObjectDestroy = 513;
 constexpr uint32_t kRgfxCmdBufferAtOffset = 518;
 constexpr uint32_t kRgfxCmdTextureFromBuffer = 520;
+constexpr uint32_t kRgfxCmdTextureFromIOSurface = 521;
 constexpr uint32_t kRgfxCmdLibraryCreate = 524;
 constexpr uint32_t kRgfxCmdRenderPipelineCreate = 525;
 constexpr uint32_t kRgfxCmdComputePipelineCreate = 526;
@@ -111,7 +119,7 @@ constexpr uint32_t kRgfxContextObjIdShift = 40;
 constexpr uint64_t kRgfxContextVaBase = 1ull << 46;
 constexpr uint64_t kRgfxContextVaSpan = 1ull << 41;
 // The feature bits the host acts on as it offers them; from bit 3 a bit holds only where
-// the guest's driver took it, and this one takes none.
+// the guest's driver took it, as recorded by gpu-host.
 constexpr uint64_t kRgfxFeaturesUnasked = 7;
 // Contexts whose bundle takes no span from the kext hold kRgfxContextVaSpan each of the
 // guest's GPU addresses, [1 << 46, 1 << 47): 32 of them.
@@ -124,7 +132,7 @@ struct Record {
   uint32_t wire_version;
   uint64_t region_size;
   uint64_t features;  // as the host offers them
-  uint64_t taken;     // as it read back from a driver that took none
+  uint64_t taken;     // as read back after driver negotiation
   uint32_t features_ext;
   uint32_t device_info_size;
   uint32_t video_caps_size;
@@ -1313,13 +1321,18 @@ void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 
 bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string& struct_in) {
   if (op == gpulink::kEventExport || op == gpulink::kEventImport) return true;
+  // Calls that may wait on gpu-host/reims-vgpu for GPU work or block release must not hold
+  // g_ordered_lock: reims-vgpu's BLOCK_RELEASE waits for published queue buffers to drain
+  // (drain_context_after_published), which needs concurrent Doorbell calls on g_ordered_lock.
   if (selector == kRgfxSelTakeAnswers || selector == kRgfxSelSurfaceBlock ||
-      selector == kRgfxSelPoolTake)
+      selector == kRgfxSelSurfaceBlockRelease || selector == kRgfxSelPoolTake ||
+      selector == kRgfxSelAlloc || selector == kRgfxSelFree)
     return true;
   if (selector == kRgfxSelSubmit && struct_in.size() >= sizeof(uint32_t)) {
     uint32_t type = 0;
     memcpy(&type, struct_in.data(), sizeof type);
     switch (type) {
+      case kRgfxCmdTextureFromIOSurface:
       case kRgfxCmdLibraryCreate:
       case kRgfxCmdRenderPipelineCreate:
       case kRgfxCmdComputePipelineCreate:
@@ -1564,11 +1577,26 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
                         struct_in.size() > gpulink::kStructMax;
   const bool need_surface_prep =
       !bad_args && selector == kRgfxSelSurfaceBlock && in.size() == 6 && op == gpulink::kMethod;
-  if (require_open && (bad_args || need_surface_prep)) {
+  const bool texture = op == gpulink::kMethod &&
+      (selector == kRgfxSelSharedTextureExport || selector == kRgfxSelSharedTextureImport);
+  if (require_open && (bad_args || need_surface_prep || texture)) {
     std::lock_guard<std::mutex> hold(g_lock);
     if (g_opens == 0) return kIOReturnNotOpen;
   }
   if (bad_args) return kIOReturnBadArgument;
+  struct TokenHold {
+    uint32_t id = 0;
+    ~TokenHold() { if (id) iosurface::release_texture_token(id); }
+  } token;
+  if (texture) {
+    const bool exporting = selector == kRgfxSelSharedTextureExport;
+    if (in.size() != (exporting ? 3u : 4u) || out.size() != 1 || !struct_in.empty() ||
+        !in.back() || in.back() > UINT32_MAX)
+      return kIOReturnBadArgument;
+    const auto id = static_cast<uint32_t>(in.back());
+    if (!iosurface::retain_texture_token(id, exporting)) return kIOReturnNotFound;
+    token.id = id;
+  }
   if (need_surface_prep) {
     // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host
     // hears where the surface's pixels lie in the surface RAM. One that lies in none is copied.
@@ -1577,6 +1605,9 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
     bool may_defer = false;
     if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length, &may_defer))
       return kIOReturnUnsupported;
+    // The bundle passes 1 for cacheable or 2 to offer a list of resident pages.
+    // gpu-host can check the shared RAM directly. Both offers mean cacheable
+    // here and only pages_for_gpu can authorize deferral on our link.
     const uint64_t cache_flags =
         in[5] ? (uint64_t{1} | (may_defer ? gpulink::kSurfaceBlockDefer : 0)) : 0;
     const uint64_t more[] = {in[0], in[1], in[2], in[3], in[4], cache_flags, at, length};
@@ -2421,6 +2452,13 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
   }
 
   if (!g_host.empty()) {
+    if (selector == kRgfxSelSharedEventTokenExport || selector == kRgfxSelSharedEventTokenImport) {
+      const bool exporting = selector == kRgfxSelSharedEventTokenExport;
+      if (in.size() != 4 || in[3] > UINT32_MAX || out.size() != (exporting ? 1u : 2u) ||
+          !struct_in.empty() || struct_out_max)
+        return kIOReturnBadArgument;
+      return iosurface::event_token(static_cast<uint32_t>(in[3]), exporting, in.first(3), out);
+    }
     if (!log_on(Log::kFrames) || selector == kRgfxSelWaitCompletions)
       return host_method(selector, in, struct_in, struct_out_max, out, struct_out, gpulink::kMethod,
                          true);
@@ -2454,9 +2492,8 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
     case kRgfxSelOpenContext: {
       // The context's number, its object-id and GPU-address bases, and its window: the
       // range of this process where its parts of the region lie, nothing of it mapped yet.
-      // Five outputs: a client that asks for the span or a doorbell page reads a kext
-      // feature this one does not offer.
-      if (!in.empty() || out.size() != 5) return kIOReturnBadArgument;
+      // The bundle asks for the span and a doorbell page even on a recorded device.
+      if (!in.empty() || out.size() < 5 || out.size() > 7) return kIOReturnBadArgument;
       std::lock_guard<std::mutex> hold(g_lock);
       if (g_slot >= 0) return kIOReturnExclusiveAccess;
       int slot = -1;
@@ -2482,6 +2519,8 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
       out[2] = kRgfxContextVaBase + static_cast<uint64_t>(slot) * kRgfxContextVaSpan;
       out[3] = g_window;
       out[4] = g_record.region_size;
+      if (out.size() >= 6) out[5] = kRgfxContextVaSpan;
+      if (out.size() == 7) out[6] = 0;
       return 0;
     }
     case kRgfxSelWaitCompletions: {
@@ -2522,10 +2561,9 @@ int32_t event_method(uint64_t name, uint32_t selector, std::span<const uint64_t>
   // reims-vgpu's kRgfxSharedEventMethodExport and kRgfxSharedEventMethodImport: the context,
   // the event's id and its listen queue's in; the device's status out, and the value for an
   // import.
-  constexpr uint32_t kExport = 10, kImport = 11;
   if (g_host.empty()) return kIOReturnUnsupported;
-  const bool exporting = selector == kExport;
-  if ((!exporting && selector != kImport) || in.size() != 3 || out.size() != (exporting ? 1u : 2u))
+  const bool exporting = selector == kEventExport;
+  if ((!exporting && selector != kEventImport) || in.size() != 3 || out.size() != (exporting ? 1u : 2u))
     return kIOReturnUnsupported;
   {
     // The caller's context is its client's, which it has open.

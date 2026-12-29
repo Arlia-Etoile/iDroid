@@ -14,15 +14,29 @@ Upstream-Status: Inappropriate [test fixtures for iDroid render pass patches]
 Signed-off-by: Everett <everettjf@live.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/tests/queue_tests.mm | 2 ++
- guest/bundle/tests/shell_tests.mm | 2 ++
- 2 files changed, 4 insertions(+)
+ guest/bundle/tests/draw_copy_tests.mm | 2 ++
+ guest/bundle/tests/queue_tests.mm     | 2 ++
+ guest/bundle/tests/shell_tests.mm     | 2 ++
+ 3 files changed, 6 insertions(+)
 
+diff --git a/guest/bundle/tests/draw_copy_tests.mm b/guest/bundle/tests/draw_copy_tests.mm
+index 51f41a3054a52884eddca0cae2423e009064a18f..008a697cc148608619792bdfdc5417a74fc8d082 100644
+--- a/guest/bundle/tests/draw_copy_tests.mm
++++ b/guest/bundle/tests/draw_copy_tests.mm
+@@ -74,6 +74,8 @@ @interface DrawCopyTexture : RgfxResource <MTLTexture>
+ @end
+ 
+ @implementation DrawCopyTexture
++- (MTLTextureType)textureType { return MTLTextureType2D; }
++- (NSUInteger)sampleCount { return 1; }
+ @end
+ 
+ namespace {
 diff --git a/guest/bundle/tests/queue_tests.mm b/guest/bundle/tests/queue_tests.mm
-index 85e32c3902b17e4f7ae6c9b7fcb56d3ed5ba4c7e..00bd09eaadb8f133f4520432837ebe2297a4741a 100644
+index 7b9f3caed38fabcc8f07bddc0edccc889a6a5205..03e0a5168df68882b314eea2b6ee89295d068c3e 100644
 --- a/guest/bundle/tests/queue_tests.mm
 +++ b/guest/bundle/tests/queue_tests.mm
-@@ -69,6 +69,8 @@ - (dispatch_queue_t)completionQueue;
+@@ -70,6 +70,8 @@ - (dispatch_queue_t)completionQueue;
  @end
  
  @implementation QueueTestHandle
@@ -32,10 +46,10 @@ index 85e32c3902b17e4f7ae6c9b7fcb56d3ed5ba4c7e..00bd09eaadb8f133f4520432837ebe22
  
  // A handle that answers its pixel format, as a fill from a color asks the texture's.
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 8e34db8a2a9431b0416d65c6713d4e7ad8514d06..057ec8104a459e54faaf8b1325b58ac3a0f5fa95 100644
+index 6fd72ec88c673d0aa90b5e3624e90d502e7213f1..1cc4597ced4c1a187a9196e71ffa0fe994570fb9 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -129,6 +129,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
+@@ -131,6 +131,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
  
  @implementation TestHandle
  - (MTLPixelFormat)pixelFormat { return MTLPixelFormatBGRA8Unorm; }

@@ -154,7 +154,11 @@ struct SurfaceBlock {
   SurfaceWrites::List writes;
 };
 
+uint64_t rgfxSharedTextureUnnameMessage(uint64_t name) { return name; }
+
 struct Host {
+  struct SharedTextureToken { uint64_t name; bool exporting; };
+  std::unordered_map<uint32_t, SharedTextureToken> shared_textures_;
   struct BlockReturn {
     Client* owner;
     uint64_t seqno, offset, bytes;

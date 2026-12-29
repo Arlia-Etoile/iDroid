@@ -20,12 +20,12 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/Cargo.toml           |  2 ++
  crates/reims-vgpu-vulkan/src/rt_platform.rs   |  2 +-
- .../src/rt_platform/command.rs                | 11 +++++-
- .../src/rt_platform/device.rs                 | 36 +++++++++++++++++--
- 4 files changed, 47 insertions(+), 4 deletions(-)
+ .../src/rt_platform/command.rs                | 11 +++++++++-
+ .../src/rt_platform/device.rs                 | 22 ++++++++++++++++++-
+ 4 files changed, 34 insertions(+), 3 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/Cargo.toml b/crates/reims-vgpu-vulkan/Cargo.toml
-index fe6d5455ffeddcbca63931afc6dfb7e0288ee55c..2eb83dbd3a654f9e2fc05116d41b5fd01b926b88 100644
+index 4529ab008eb4e348236451640bb3524bce667c8e..bd0ebc0bdff297d971ec69bd8502de8595016571 100644
 --- a/crates/reims-vgpu-vulkan/Cargo.toml
 +++ b/crates/reims-vgpu-vulkan/Cargo.toml
 @@ -10,6 +10,8 @@ license.workspace = true
@@ -38,10 +38,10 @@ index fe6d5455ffeddcbca63931afc6dfb7e0288ee55c..2eb83dbd3a654f9e2fc05116d41b5fd0
  [dependencies]
  # core (`core`): its locks (`core::sync`), and the guest's physical ranges as bytes (`core::host`).
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 73251fb0e243e0d9c3d67faec79110430577b1f9..3cd2121172fb32cbb9e4db739ba8856680c5df40 100644
+index 7663867c8b69d35f19c03201bcfa36f78845c7c1..46da75e3902426700410531344adb7fd2bd3f230 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -803,7 +803,7 @@ mod tests {
+@@ -822,7 +822,7 @@ mod tests {
          }
          let metrics = lines("rtmetrics");
          assert!(!metrics.is_empty(), "{text}");
@@ -51,10 +51,10 @@ index 73251fb0e243e0d9c3d67faec79110430577b1f9..3cd2121172fb32cbb9e4db739ba88566
          assert_eq!(counts.len(), metrics.len(), "{text}");
          assert!(
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index cc340e3987b437f0f1806ab17c457cc6404ab7de..d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75 100644
+index 5222a0fa24c4353cffce809be71bf49429103e03..a7a41ac34e99606953a52a600eee65e98bee7c86 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -344,7 +344,9 @@ fn trace_metrics(now: u64) {
+@@ -366,7 +366,9 @@ fn trace_metrics(now: u64) {
      // of them that waited first for a `vkQueueSubmit2` call inside the driver; the states' main
      // pipelines their finishes made and the finishes' nanoseconds; and the first-use waits for a
      // main pipeline no finish had made, their nanoseconds and the longest. A value added goes at
@@ -65,7 +65,7 @@ index cc340e3987b437f0f1806ab17c457cc6404ab7de..d1bab935cc6f6e320ea8d500c3a6b878
      trace::event_at(
          now,
          "rtmetrics",
-@@ -367,6 +369,13 @@ fn trace_metrics(now: u64) {
+@@ -389,6 +391,13 @@ fn trace_metrics(now: u64) {
              m.first_use_unfinished_waits,
              m.first_use_unfinished_wait_nanos,
              m.first_use_unfinished_wait_max_nanos,
@@ -80,57 +80,33 @@ index cc340e3987b437f0f1806ab17c457cc6404ab7de..d1bab935cc6f6e320ea8d500c3a6b878
      );
      trace::event_at(now, "rtcounts", &counts(&m));
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 8a7b321ccf946438ec75b3276992d7798e16c45d..6da6d327e5434ae083d0ada70a3d2929737f5086 100644
+index 16b999abcfc2786bb163482b9e7058e161ea8613..cd009b8acb34bb936b6418f299d1da4cc304b168 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1110,6 +1110,12 @@ pub const SHARED_INVALIDATED_BYTES_CODE: &str = "rt-shared-invalidated-bytes";
- /// work goes on as after a success.
- pub const SHARED_COHERENCE_FAILURES_CODE: &str = "rt-shared-coherence-failures";
- 
-+/// Wall-clock nanoseconds inside rt's mapped-memory flush calls, including driver waits.
-+pub const SHARED_FLUSH_NS_CODE: &str = "rt-shared-flush-ns";
-+
-+/// Wall-clock nanoseconds inside rt's mapped-memory invalidate calls, including driver waits.
-+pub const SHARED_INVALIDATE_NS_CODE: &str = "rt-shared-invalidate-ns";
-+
- /// The code of rt's makes of a texture in place over host memory that copied the bytes under it
- /// out and back, each counted once its wait returned (`Metrics::restoring_makes`), an amount on
- /// the counts line ([`fold_metrics`]; the module's docs, "Its restoring makes' waits").
-@@ -1603,8 +1609,8 @@ const UNKEPT_KIND_METRICS: usize = 16;
- /// during frees and their time, the tiled textures' fills and their bytes, the over-copies of the
- /// copy-ins and those draws took for rows, the rows' contents, their time, those no dispatch
- /// runs and the dispatches that reached rows, and the imports held and rt's submissions that
--/// settled them.
--const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 144;
-+/// settled them, and the coherence calls' wall time.
-+const FOLDED_METRICS: usize = OVER_COPY_METRICS + UNKEPT_KIND_METRICS + 146;
- 
- /// The metrics the counts line carries at their highest ([`highest_metrics`]): rt's maxima since
- /// a device was made.
-@@ -2295,6 +2301,8 @@ fn folded_counts(m: &rt::Metrics) -> [(&'static str, u64); FOLDED_METRICS] {
-         (SHARED_INVALIDATES_CODE, m.shared_invalidates),
-         (SHARED_INVALIDATED_BYTES_CODE, m.shared_invalidated_bytes),
-         (SHARED_COHERENCE_FAILURES_CODE, m.shared_coherence_failures),
-+        (SHARED_FLUSH_NS_CODE, m.shared_flush_nanos),
-+        (SHARED_INVALIDATE_NS_CODE, m.shared_invalidate_nanos),
-         (RESTORING_MAKES_CODE, m.restoring_makes),
-         (RESTORING_MAKE_DRAIN_NS_CODE, m.restoring_make_drain_nanos),
-         (RESTORING_MAKE_WAIT_NS_CODE, m.restoring_make_wait_nanos),
-@@ -5471,6 +5479,30 @@ mod tests {
-         assert_eq!(count() - before, 6_800_000);
+@@ -235,8 +235,11 @@ counts! {
+     // One each 5 s in which work was in flight and none of it completed: a stall that long, which
+     // on NVIDIA's driver may be a loss it tells nobody about.
+     "rt-loss-asks" loss_asks, degrades;
+-    // These five stay 0 where the Shared memory type is host-coherent, as on every GPU this
++    // These seven stay 0 where the Shared memory type is host-coherent, as on every GPU this
+     // project's tests and boots run on.
++    // Wall clock time including driver waits.
++    "rt-shared-flush-ns" shared_flush_nanos;
++    "rt-shared-invalidate-ns" shared_invalidate_nanos;
+     "rt-shared-flushes" shared_flushes;
+     "rt-shared-flushed-bytes" shared_flushed_bytes;
+     "rt-shared-invalidates" shared_invalidates;
+@@ -3301,6 +3304,23 @@ mod tests {
+         assert_eq!(folded, now);
      }
  
 +    /// Coherence call durations are cumulative wall time, folded once per rise.
 +    #[test]
 +    fn coherence_call_nanos_fold_by_their_rise() {
-+        let codes = [SHARED_FLUSH_NS_CODE, SHARED_INVALIDATE_NS_CODE];
-+        let counts = || {
-+            let all = crate::answer::degradation_counts();
-+            codes.map(|code| all.iter().find(|(c, _)| c == code).map_or(0, |&(_, n)| n))
-+        };
-+        let before = counts();
++        let codes = ["rt-shared-flush-ns", "rt-shared-invalidate-ns"];
++        let before = counted(codes);
++        let mut folded = Vec::new();
 +        let mut m = rt::Metrics::default();
-+        let mut folded = [0; FOLDED_METRICS];
 +        m.shared_flush_nanos = 7_000;
 +        m.shared_invalidate_nanos = 11_000;
 +        fold(&mut folded, folded_counts(&m));
@@ -138,12 +114,9 @@ index 8a7b321ccf946438ec75b3276992d7798e16c45d..6da6d327e5434ae083d0ada70a3d2929
 +        m.shared_flush_nanos += 3_000;
 +        m.shared_invalidate_nanos += 2_000;
 +        fold(&mut folded, folded_counts(&m));
-+        assert_eq!(
-+            std::array::from_fn::<_, 2, _>(|i| counts()[i] - before[i]),
-+            [10_000, 13_000]
-+        );
++        assert_eq!(rises(counted(codes), before), [10_000, 13_000]);
 +    }
 +
-     /// The longest first-use wait goes to the counts at its longest over the process's devices
-     /// ([`note_highest_metrics`]), as the heaviest render stage does: counted by its rise over the
-     /// longest counted, so a device whose longest is shorter leaves the count as it was.
+     /// rt's maxima and its gauges go to the counts at their highest over the process's devices
+     /// ([`note_highest_metrics`], [`note_gauges`]): each counted by its rise over the highest a
+     /// look saw, never by the sum, so one that falls, or a second device's smaller one, leaves the

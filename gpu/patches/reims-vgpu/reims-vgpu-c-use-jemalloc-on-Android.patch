@@ -26,10 +26,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 130 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
-index bfafc1d6ede776e839ff2a1a66b484842102c5e1..3609082e5155b7f08ed4c1f8c7debeb13e8b3e12 100644
+index 441d575bf4306de5617d5b3e57ae37b02678b0e2..5b3d5bba8b200fba1d4d33defd44f2000b1f956e 100644
 --- a/crates/reims-vgpu-c/Cargo.toml
 +++ b/crates/reims-vgpu-c/Cargo.toml
-@@ -36,10 +36,14 @@ reims-vgpu-wireless.workspace = true
+@@ -32,10 +32,14 @@ reims-vgpu-wireless.workspace = true
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
  
@@ -47,10 +47,10 @@ index bfafc1d6ede776e839ff2a1a66b484842102c5e1..3609082e5155b7f08ed4c1f8c7debeb1
  # `exception::catch` around every call of a host function (`ffi::host_call`, `ffi/catch/macos.rs`).
  objc2.workspace = true
 diff --git a/crates/reims-vgpu-c/build.rs b/crates/reims-vgpu-c/build.rs
-index 9373a88cdcddcd9899cb1e60eee0ea5d0065bade..d156458ae54a3475125313566ac0d01e3de33bd1 100644
+index 9ae16bb533f4dbf27b5af066ab733edc62b93a49..e19f089bf082db8c534e596b3f6f046f209ac329 100644
 --- a/crates/reims-vgpu-c/build.rs
 +++ b/crates/reims-vgpu-c/build.rs
-@@ -28,12 +28,123 @@ const SOURCES: [&str; 8] = [
+@@ -27,12 +27,123 @@ const SOURCES: [&str; 8] = [
      "crates/reims-vgpu-wireless",
  ];
  
@@ -176,10 +176,10 @@ index 9373a88cdcddcd9899cb1e60eee0ea5d0065bade..d156458ae54a3475125313566ac0d01e
  
  /// Stamps the library with the commit its tree is at (`src/build_stamp.rs`), as
 diff --git a/crates/reims-vgpu-c/src/lib.rs b/crates/reims-vgpu-c/src/lib.rs
-index 1763d51f06c826a2122bcda4ae6aaab6367069f0..859423416c0312a55454720ee459462b188d7bc4 100644
+index b73a564ea2c6b6b3e85285e3a898ca51ea27736a..da797c5f3ea2654687e84a648fd17dfa25a0398e 100644
 --- a/crates/reims-vgpu-c/src/lib.rs
 +++ b/crates/reims-vgpu-c/src/lib.rs
-@@ -43,15 +43,19 @@ mod table;
+@@ -44,15 +44,19 @@ mod table;
  
  pub use status::RvgStatus;
  

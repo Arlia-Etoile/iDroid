@@ -18,11 +18,11 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 72 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f079c992f7 100644
+index e4e5aba5b62a420ec8f8d0e12d73ea8aab574518..a0fb6c2c4ac93be3d6215314449faeefaee74d57 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -478,7 +478,8 @@ pub struct RenderPassDescriptor {
-     pub sample_positions: Vec<crate::SamplePosition>,
+@@ -485,7 +485,8 @@ pub struct RenderPassDescriptor {
+     pub open_gl_mode_enabled: bool,
      /// No Metal counterpart: optional Vulkan `renderArea` hint (`[x, y, width, height]`) when the
      /// caller knows every draw in the pass is clipped within this rectangle. Applied only when
 -    /// load/store semantics preserve pixels outside the rectangle (every color attachment loads,
@@ -31,7 +31,7 @@ index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f0
      /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
      /// stand-in copies). `None` renders the full pass reach.
      pub render_area_hint: Option<[u32; 4]>,
-@@ -1232,6 +1233,8 @@ pub(crate) struct Pass {
+@@ -1314,6 +1315,8 @@ pub(crate) struct Pass {
      /// (aligned up to the driver's granularity, clamped to `reach`). Full `(0, 0, reach)` unless
      /// narrowed by [`RenderPassDescriptor::render_area_hint`].
      pub(crate) render_area: vk::Rect2D,
@@ -40,15 +40,15 @@ index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f0
      /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
      pub(crate) samples: vk::SampleCountFlags,
      /// The layers every attachment and resolve renders from its own slice:
-@@ -1279,6 +1282,7 @@ impl Default for Pass {
-             area: [0; 2],
+@@ -1370,6 +1373,7 @@ impl Default for Pass {
+             size: [0; 2],
              reach: [0; 2],
              render_area: vk::Rect2D::default(),
 +            discard: DiscardMask::EMPTY,
              samples: vk::SampleCountFlags::empty(),
              layers: 1,
              resolving: false,
-@@ -1559,6 +1563,23 @@ impl Pass {
+@@ -1749,6 +1753,23 @@ impl Pass {
              .rasterization_samples(self.samples)
      }
  
@@ -72,16 +72,16 @@ index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f0
      /// Begin dynamic rendering. Only the final store of an uninterrupted pass
      /// recorded in a secondary can omit memoryless stores.
      ///
-@@ -1613,7 +1634,7 @@ impl Pass {
-         let depth = self.depth.as_ref().map(|t| info(t, discard.depth));
-         let stencil = self.stencil.as_ref().map(|t| info(t, discard.stencil));
+@@ -1794,7 +1815,7 @@ impl Pass {
+             .as_ref()
+             .map(|t| info(t, discard.stencil, resumed || apart));
          let area = align_render_area(
 -            self.render_area,
 +            self.dynamic_area(discard),
              vk::Extent2D {
                  width: REACH,
                  height: REACH,
-@@ -2192,15 +2213,31 @@ impl Pass {
+@@ -2472,15 +2493,31 @@ impl Pass {
                  height: self.reach[1],
              },
          };
@@ -94,7 +94,7 @@ index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f0
 +                // Only dynamic rendering can recheck the selected store ops
 +                // below. A nonempty discard mask already excludes extra planes,
 +                // layered targets, copies and visibility queries.
-+                let scratch = core.feedback_loop
++                let scratch = core.capabilities.feedback_loop
 +                    && self.samples == vk::SampleCountFlags::TYPE_1
 +                    && self.depth.is_none()
 +                    && self.stencil.is_none();
@@ -116,10 +116,10 @@ index 9fed44c661c63bbe7e42c52f8e157492e488df80..a3e8b484ac5cd78f0586238fc34995f0
                          safe = false;
                          break;
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index ea0d148e06634483e439785f988d20191fcd00bd..5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e 100644
+index c68e638261d4bab55709b283cecc29e4ac9b7e11..9349e0b09800ecebabfd360bc57044ac098347ba 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -898,7 +898,7 @@ pub(crate) fn discarded(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask
+@@ -861,7 +861,7 @@ pub(crate) fn discarded(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask
              stencil: pass.stencil.is_some(),
          };
      }
@@ -129,14 +129,14 @@ index ea0d148e06634483e439785f988d20191fcd00bd..5e90beb8f1a1db4bba9d1593d90b47dc
      // the only stores at stake belong to depth and stencil.
      if mask.colors == 0 && pass.objects.as_ref().is_some_and(|o| o.deferred_inputs) {
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 0aacfbf553ce895c48566a26e2a079f3e74afc9b..8d50d75bd30bd1c273f928a19162ec187db54980 100644
+index 4357e93100100b99d495c0a814e8c6efe75f1d07..88c3511a568714ab5d4106d49221876ff57dc224 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -138,6 +138,36 @@ mod on_device {
+@@ -136,6 +136,36 @@ mod on_device {
              pass.color_attachments[0].texture = Some(output.clone());
              pass.color_attachments[1].texture = Some(scratch);
              pass.color_attachments[1].store_action = StoreAction::DontCare;
-+            if device.core().feedback_loop {
++            if device.core().capabilities.feedback_loop {
 +                let mut clipped = pass.clone();
 +                clipped.render_area_hint = Some([1, 2, 3, 4]);
 +                clipped.color_attachments[0].load_action = LoadAction::Load;

@@ -20,34 +20,21 @@ Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/core/platform/descriptor.rs           |   4 +
  .../src/core/platform/resource.rs             |   5 +
- .../src/rt_platform/descriptor.rs             |   8 +
+ .../src/core/platform/values.rs               |   3 +
+ .../src/rt_platform/descriptor.rs             |   1 +
  .../src/rt_platform/render_pipeline.rs        |   4 +
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 171 +++++++++++++++---
- .../reims-vgpu/src/graphics/decode/render.rs  |  51 ++++--
- 6 files changed, 194 insertions(+), 49 deletions(-)
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 169 +++++++++++++++---
+ .../reims-vgpu/src/graphics/decode/render.rs  |  47 +++--
+ 6 files changed, 182 insertions(+), 47 deletions(-)
 
-diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index aa180b8b09063cd3d40449dfd237f3fea6fc9d73..13929aedef807f8bbbf4c073e9306acca7e03136 100644
---- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-+++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -70,4 +70,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
-     /// Vulkan hint: every draw in this pass is clipped to `[x, y, width, height]`, so a Vulkan
-     /// backend may narrow its render area when load/store semantics preserve pixels outside it.
-     fn set_render_area_hint(&self, _hint: [u32; 4]) {}
-+    /// Vulkan hint: at least one draw in this pass reads a colour attachment in place
-+    /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
-+    /// directly in its own-inputs form without a mid-pass upgrade.
-+    fn set_prefer_own_inputs(&self, _prefer: bool) {}
- }
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index b683b66741a85a24883b0df9c7d317ebd3054dbd..cc82d0f95e2df7e9c1efc38a749956786a5ed10b 100644
+index d2c46da154f77abfcf3482a15c11e39296c820f8..24dbb384665408ef31118a89de20dca2cc9acadd 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -737,6 +737,11 @@ pub trait RenderPipeline: Handle {
-     fn texture_slot_writes(&self, _function: RenderFunction, _index: u64) -> Option<bool> {
-         None
+@@ -688,6 +688,11 @@ pub trait RenderPipeline: Handle {
+     fn kept_addresses(&self, _function: RenderFunction) -> u32 {
+         u32::MAX
      }
 +    /// No Metal counterpart: whether draws with this pipeline statically read a colour attachment
 +    /// in place (framebuffer fetch / own-pixel colour input).
@@ -57,52 +44,45 @@ index b683b66741a85a24883b0df9c7d317ebd3054dbd..cc82d0f95e2df7e9c1efc38a74995678
      /// No Metal counterpart: the second step of the state's make, as
      /// [`ComputePipeline::finish`] is a compute state's, run once on the thread that made it
      /// before the state is stored for the guest's draws, or kept for the display's
-diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 8d88bbe6e9ad01b74915103f3bc96ec74550b8ce..07adf40bb67d51a840f6269fe1a1103cade17912 100644
---- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-+++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -369,6 +369,8 @@ struct Pass {
-     visibility_result_type: u64,
-     /// Optional Vulkan `renderArea` hint `[x, y, width, height]` derived from draw scissor bounds.
-     render_area_hint: Option<[u32; 4]>,
-+    /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
-+    prefer_own_inputs: bool,
- }
- 
- impl Default for Pass {
-@@ -397,6 +399,7 @@ impl Default for Pass {
-             visibility_result_buffer: None,
-             visibility_result_type: VISIBILITY_RESET,
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/values.rs b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+index 3ddb7a158cdb752408c1e3af9b97f37cc305c944..f24f87ea56f89450a0c403a9359e8e118a77c9ca 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/values.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+@@ -1051,6 +1051,8 @@ pub const COLOR_ATTACHMENTS: usize = 8;
+ pub struct RenderPassDesc<'a, P: Platform> {
+     /// Bounds of all draw scissors as [x, y, width, height] for Vulkan's render area.
+     pub render_area_hint: Option<[u32; 4]>,
++    /// A draw reads a colour attachment in place.
++    pub prefer_own_inputs: bool,
+     /// Each names a texture; an attachment of none is none.
+     pub colors: [Option<AttachmentDesc<'a, P, ClearColor>>; COLOR_ATTACHMENTS],
+     pub depth: Option<AttachmentDesc<'a, P, f64>>,
+@@ -1077,6 +1079,7 @@ impl<P: Platform> Default for RenderPassDesc<'_, P> {
+     fn default() -> Self {
+         RenderPassDesc {
              render_area_hint: None,
 +            prefer_own_inputs: false,
-         }
-     }
- }
-@@ -492,6 +495,7 @@ impl PassFields {
+             colors: [const { None }; COLOR_ATTACHMENTS],
+             depth: None,
+             stencil: None,
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+index fe9b57fd2e55059e32b421b54a4f4c17958e473a..944030d271e1147244eaa5f563e2943a8193cefd 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+@@ -296,6 +296,7 @@ impl RenderPassDesc<'_, RtPlatform> {
              raw => return Err(format!("the visibility result type {raw}")),
          };
-         out.render_area_hint = pass.render_area_hint;
-+        out.prefer_own_inputs = pass.prefer_own_inputs;
+         out.render_area_hint = self.render_area_hint;
++        out.prefer_own_inputs = self.prefer_own_inputs;
          Ok(out)
      }
  
-@@ -752,6 +756,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
-     fn set_render_area_hint(&self, hint: [u32; 4]) {
-         self.lock().render_area_hint = Some(hint);
-     }
-+
-+    fn set_prefer_own_inputs(&self, prefer: bool) {
-+        self.lock().prefer_own_inputs = prefer;
-+    }
- }
- 
- /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 62ecc3954de801e02a71d60df679e5f502ea27d9..caab381f7f80fd11476d9771b85cb6b9a99ed71c 100644
+index b8df330f7424e90c5c149258b9c9ef8f87ac4c02..88acf3c2ce009114250c16ef767d17f24362f9fe 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -860,6 +860,10 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
-         Some(writes(written, index))
+@@ -910,6 +910,10 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
+         })
      }
  
 +    fn uses_own_inputs(&self) -> bool {
@@ -113,14 +93,14 @@ index 62ecc3954de801e02a71d60df679e5f502ea27d9..caab381f7f80fd11476d9771b85cb6b9
      /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
      /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8887d26d5 100644
+index 96b20ba0f26e07621bf4868fefdeb1cba8986fc6..f0056a73046802437382d889dac8dbfc8eb0856e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4884,9 +4884,19 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5103,7 +5103,15 @@ impl<P: Platform> GraphicsDecoder<P> {
                      }
                      built => built?,
                  };
--                if let Some(hint) = render_scissor_bounds(rest) {
+-                pass.render_area_hint = render_scissor_bounds(rest);
 +                let hints = render_pass_hints(rest, |id| {
 +                    use reims_vgpu_vulkan::core::platform::resource::RenderPipeline as _;
 +                    self.get_render_pipeline(id)
@@ -128,16 +108,12 @@ index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8
 +                        .flatten()
 +                        .is_some_and(|p| p.uses_own_inputs())
 +                });
-+                if let Some(hint) = hints.render_area {
-                     pass.set_render_area_hint(hint);
-                 }
-+                if hints.prefer_own_inputs {
-+                    pass.set_prefer_own_inputs(true);
-+                }
++                pass.render_area_hint = hints.render_area;
++                pass.prefer_own_inputs = hints.prefer_own_inputs;
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
-                 *encoder = Some(match cb.render_encoder(ON, &pass)? {
+                 *encoder = Some(match cb.render_encoder(&pass) {
                      Some(enc) => {
-@@ -5297,21 +5307,48 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -5517,21 +5525,48 @@ fn unknown_op(tag: u16) -> Raise {
      op_fault(format_args!("unknown op {tag:#06x}"))
  }
  
@@ -198,7 +174,7 @@ index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8
          }
          if matches!(
              tag,
-@@ -5326,28 +5363,59 @@ fn render_scissor_bounds(mut ops: &[u8]) -> Option<[u32; 4]> {
+@@ -5546,28 +5581,59 @@ fn render_scissor_bounds(mut ops: &[u8]) -> Option<[u32; 4]> {
              continue;
          }
          if op_group(tag) != RGFX_OP_GROUP_RENDER {
@@ -274,7 +250,7 @@ index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8
  }
  
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
-@@ -18058,5 +18126,50 @@ mod tests {
+@@ -19333,5 +19399,50 @@ pub(super) mod tests {
              .concat();
              assert_eq!(render_scissor_bounds(&ops), None, "tag {tag:#x}");
          }
@@ -284,7 +260,7 @@ index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8
 +        let set_pipe = |id| {
 +            op(
 +                RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
-+                RgfxOpSetRenderPipelineState {
++                RgfxOpSetPipelineState {
 +                    pipeline_obj_id: id,
 +                }
 +                .as_bytes(),
@@ -326,11 +302,11 @@ index cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4..0eb4eae6b90036e2da1960ee83c9bff8
      }
  }
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index 5f46fb254c676fbd6a1df3190ec5a033e8b316c2..3f33706343e8422151003c8019e81c19dfa01fd7 100644
+index 650af9ed8cd2bf43aba698ceec2a5eb62d391557..69224d2f444f74b3d4ab5eba50eb3b4431f8184a 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
-@@ -145,21 +145,26 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
-     }
+@@ -272,21 +272,26 @@ tailed! {
+     RgfxOpUseResourcesStages: [RgfxResourceBinding; count],
  }
  
 -/// Classification of one render op for pre-pass scissor bounding-box scanning.
@@ -364,10 +340,10 @@ index 5f46fb254c676fbd6a1df3190ec5a033e8b316c2..3f33706343e8422151003c8019e81c19
      let rect_bounds = |x: u64, y: u64, w: u64, h: u64| -> Option<[u32; 4]> {
          if w == 0 || h == 0 {
              return None;
-@@ -173,40 +178,46 @@ pub(super) fn classify_scissor_op(tag: u16, payload: &[u8]) -> ScissorOp {
+@@ -300,28 +305,34 @@ pub(super) fn classify_scissor_op(tag: u16, payload: &[u8]) -> ScissorOp {
      match tag {
          RGFX_OP_RENDER_SET_SCISSOR_RECT => {
-             let Ok((m, _)) = RgfxOpSetScissorRect::read_from_prefix(payload) else {
+             let Ok(m) = body::<RgfxOpScissorRect>(tag, payload) else {
 -                return ScissorOp::Unbounded;
 +                return PassOp::Unbounded;
              };
@@ -375,21 +351,12 @@ index 5f46fb254c676fbd6a1df3190ec5a033e8b316c2..3f33706343e8422151003c8019e81c19
 +            PassOp::SetScissor(rect_bounds(m.x, m.y, m.width, m.height))
          }
          RGFX_OP_RENDER_SET_SCISSOR_RECTS => {
-             let Ok((m, _)) = RgfxOpSetScissorRects::read_from_prefix(payload) else {
+             let Ok((_, rects)) = body_and_tail::<RgfxOpSetScissorRects>(tag, payload) else {
 -                return ScissorOp::Unbounded;
 +                return PassOp::Unbounded;
              };
-             // Only a single scissor rect is guaranteed accepted on every device (devices without
-             // multiViewport refuse count > 1 and keep the previous scissor).
-             if m.count != 1 {
--                return ScissorOp::Unbounded;
-+                return PassOp::Unbounded;
-             }
-             let Some(tail) = payload.get(size_of::<RgfxOpSetScissorRects>()..) else {
--                return ScissorOp::Unbounded;
-+                return PassOp::Unbounded;
-             };
-             let Ok((e, _)) = RgfxScissorRectElem::read_from_prefix(tail) else {
+             // A device without multiViewport can keep the previous scissor.
+             let (Some(e), 1) = (rects.iter().next(), rects.len()) else {
 -                return ScissorOp::Unbounded;
 +                return PassOp::Unbounded;
              };
@@ -397,22 +364,17 @@ index 5f46fb254c676fbd6a1df3190ec5a033e8b316c2..3f33706343e8422151003c8019e81c19
 +            PassOp::SetScissor(rect_bounds(e.x, e.y, e.width, e.height))
 +        }
 +        RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE => {
-+            let Ok((m, _)) = RgfxOpSetRenderPipelineState::read_from_prefix(payload) else {
++            let Ok(m) = body::<RgfxOpSetPipelineState>(tag, payload) else {
 +                return PassOp::Other;
 +            };
 +            PassOp::SetPipeline(m.pipeline_obj_id)
          }
          RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
-         | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
-         | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX
          | RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
 -        | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
--        | RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE
+-        | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
 +        | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT => PassOp::UnboundedDraw,
-+        RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE
-         | RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE
-         | RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE
-         | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
++        RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
          | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION
 -        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION => ScissorOp::Unbounded,
 -        tag if draws(tag) => ScissorOp::Draw,

@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 02:46:12 +0800
+Subject: [PATCH] Extract the cluster lane for SIMD-group matrix addresses
+
+On a 64-lane Adreno 840 (Qualcomm 512.842.3) the two-cluster GPU
+check left all 128 output words untouched. Replacing the low-five-bit
+mask on stores alone wrote zeros. Extracting the same bits of
+SubgroupLocalInvocationId for both load and store addresses returned
+all 128 expected words. The 32-thread emulated path already passed.
+
+Use the equivalent unsigned bit-field extract just for Cluster32
+matrix addresses, keeping the lane ordering Vulkan guarantees. Check
+the emitted pair on wave64. Bump SEMANTICS_VERSION for the new words.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan/src/cache/mod.rs             |  2 +-
+ crates/metal2vulkan/src/lower/simd/matrix.rs     | 16 +++++++++++++---
+ .../metal2vulkan/src/tests/engine_simd_matrix.rs | 16 +++++++++++++++-
+ 3 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 7c9c1978d0c0c4efac958121e522e34a07ad3e2d..8b74444db86aa7349d84dbe4423b2a9ca6ca396a 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -58,7 +58,7 @@ mod tests;
+ /// unchanged version, and its bless records the version. Independent of the crate's version and of
+ /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
+ /// history.
+-pub const SEMANTICS_VERSION: u32 = 2727;
++pub const SEMANTICS_VERSION: u32 = 2728;
+ 
+ /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
+ /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
+diff --git a/crates/metal2vulkan/src/lower/simd/matrix.rs b/crates/metal2vulkan/src/lower/simd/matrix.rs
+index cf554c549c68ebb53a56e6f1dc6d9aa7620a119a..c5cccba885030199310b6d67377214c146c5c217 100644
+--- a/crates/metal2vulkan/src/lower/simd/matrix.rs
++++ b/crates/metal2vulkan/src/lower/simd/matrix.rs
+@@ -64,7 +64,7 @@ use crate::air::intrinsics::{Fp8, MatElem, SimdMatrix};
+ use crate::air::ir::{Call, InstId, Value, ValueId};
+ use crate::air::Entry;
+ use crate::budget::Meter;
+-use crate::device::subgroup::OpBits;
++use crate::device::subgroup::{OpBits, Tier};
+ use crate::error::{Error, Feature, Unsupported};
+ use crate::lower::access::copy::{self, Delta, Endpoint};
+ use crate::lower::access::AccessPlan;
+@@ -83,7 +83,7 @@ use crate::spirv::error::BResult;
+ use crate::spirv::ids::Value as SValue;
+ use crate::spirv::ir::{BinOp, ConvOp, GlslOp, MemAccess};
+ 
+-use super::group::{bin_k, lane, shuffle, Lane, Live};
++use super::group::{bin_k, lane, shuffle, Lane, Live, SIMD_WIDTH};
+ use super::{arg, check_operands, value_id};
+ 
+ /// The lanes of an 8x8 matrix value.
+@@ -942,7 +942,17 @@ fn displacements(
+     ln: &Lane,
+     b: &Block,
+ ) -> BResult<[Delta; 2]> {
+-    let own = ln.metal(fb)?;
++    // A cluster's matrix addresses use the low five bits of the subgroup lane. With an
++    // AND by 31 here, Adreno 840 (512.842.3) drops every store in the two-cluster matrix
++    // check. Extract the same bits for both loads and stores. LocalInvocationIndex is not
++    // interchangeable with the subgroup lane, even for full subgroups.
++    let own = if cx.plan.simd.1 == Tier::Cluster32 {
++        let zero = fb.u32_value(0)?;
++        let width = fb.u32_value(SIMD_WIDTH.ilog2())?;
++        fb.bit_field_extract(false, ln.l, zero, width)?
++    } else {
++        ln.metal(fb)?
++    };
+     let r = row(fb, own)?;
+     let c = col(fb, own)?;
+     match b.addr {
+diff --git a/crates/metal2vulkan/src/tests/engine_simd_matrix.rs b/crates/metal2vulkan/src/tests/engine_simd_matrix.rs
+index d288682a846b87e61acc85f33ac3742058048791..831f1222fc9df675714bfa380c4bd91f8ad41838 100644
+--- a/crates/metal2vulkan/src/tests/engine_simd_matrix.rs
++++ b/crates/metal2vulkan/src/tests/engine_simd_matrix.rs
+@@ -48,7 +48,7 @@ use crate::pipeline::testing::{
+ };
+ use crate::spirv::interp::{run, Buffer, Config, Order, Resources, SubgroupSize};
+ use crate::spirv::ir::TypedModule;
+-use crate::spirv::testing::committed_profiles;
++use crate::spirv::testing::{committed_profiles, spirv_dis};
+ 
+ use super::engine_identity_contain::accesses;
+ use super::engine_word_phases::ZERO_UNMAPPED;
+@@ -958,6 +958,20 @@ fn products_record_their_precision() {
+     assert!(!a.precision.contains(&PrecisionNote::F16FmaDoubleRounding));
+ }
+ 
++/// Both the load and the store use a field extract for the cluster lane. Checking the
++/// interpreter's answers alone cannot distinguish the mask that lost stores on Adreno.
++#[test]
++fn clustered_matrix_addresses_extract_the_low_lane_bits() {
++    let name = "runtime_descriptors";
++    let bc = llvm_assemble_text(&runtime_descriptor_kernel(name));
++    let p = wave64();
++    let a = compile(&bc, name, &p).expect("compile");
++    let (_, words) = link_and_validate(&a, &p).expect("L3");
++    let text = spirv_dis(&words);
++    assert!(text.contains("BuiltIn SubgroupLocalInvocationId"));
++    assert_eq!(text.matches("OpBitFieldUExtract").count(), 2);
++}
++
+ /// Every matrix kernel compiles, links, relocates, and passes L3 on every committed profile
+ /// exactly where its cross-lane class (a shuffle with a product, the lane alone for blocks) has
+ /// a compute tier, and elsewhere is refused as that tier is (`matrix_mixed`'s five buffers fit

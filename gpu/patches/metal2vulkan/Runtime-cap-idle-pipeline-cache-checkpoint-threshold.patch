@@ -4,7 +4,7 @@ Date: Mon, 28 Dec 2026 17:28:08 +0800
 Subject: [PATCH] Runtime: cap idle pipeline-cache checkpoint threshold at
  MIN_WRITE_DELTA
 
-Caches::should_write() previously gated the one-shot idle checkpoint on
+Caches::write_due() previously gated the one-shot idle checkpoint on
 delta >= written / 8. On a large warm driver cache (~37 MiB on Adreno 840),
 written / 8 is ~4.7 MiB, so adding ~150 new VkPipelines (~0.7 MiB) never
 armed the 10 s idle write; when Android stopped or killed the host without a
@@ -18,37 +18,24 @@ cache instance.
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/cache.rs | 49 +++++++++++++++++++-----
- 1 file changed, 40 insertions(+), 9 deletions(-)
+ crates/metal2vulkan-runtime/src/cache.rs | 41 ++++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index cdd368e38e3eca3e4f1648d4195972b7aca6f959..2f5b25a454a2c2b0a3cd9d1383a200f611a5ad76 100644
+index 52d14839fded36b34817efeb07cec87ec2e555c3..2c72015b90ac46505c51871618f801215ec4bf1c 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
-@@ -26,14 +26,14 @@
- //! and at least [`MIN_WRITE_DELTA`] bytes; and on a seeded cache where it grew by at least a
- //! quarter ([`SEEDED_WRITE_GROWTH_QUARTERS`]). Ordinary writes after any previous write on the
- //! same cache are spaced by at least [`MIN_WRITE_INTERVAL_NANOS`] (earlier qualifying growth is
--//! deferred until the interval elapses). Once per cache instance, smaller growth of at least an
--//! eighth can be saved after a long idle interval ([`IDLE_NANOS`]). This preserves progress on a
--//! warm cache (or small additions after the initial write) if Android kills the process without a
--//! quiesce. The reaper's end, at a quiesce or at the device's teardown, writes it once more where
--//! the size changed at all, so a process that ends after a quiesce, with no drop, keeps what it
--//! made: where a creation still runs, it waits for it until the quiesce's deadline, past which it
--//! is skipped and counted (`Metrics::pipeline_cache_writes_skipped`). The device's drop writes it
--//! where it changed since. Where the cache stays within its bound, ordinary writes total at most
-+//! deferred until the interval elapses). Once per cache instance, smaller growth of at least
-+//! `min(written / 8, MIN_WRITE_DELTA)` can be saved after a long idle interval ([`IDLE_NANOS`]).
-+//! This preserves progress on a warm cache (or small additions after the initial write) if Android
-+//! kills the process without a quiesce. The reaper's end, at a quiesce or at the device's
-+//! teardown, writes it once more where the size changed at all, so a process that ends after a
-+//! quiesce, with no drop, keeps what it made: where a creation still runs, it waits for it until
-+//! the quiesce's deadline, past which it is skipped and counted
-+//! (`Metrics::pipeline_cache_writes_skipped`). The device's drop writes it where it changed since. Where the cache stays within its bound, ordinary writes total at most
- //! three times the last size on a cold-started cache (each at most two thirds of the next) and at
- //! most five times the last size on a seeded cache (each at most four fifths of the next). The
- //! idle and final writes add at most one cache each, for at most five times the final size on a
-@@ -2818,7 +2818,8 @@ impl Caches {
+@@ -24,7 +24,8 @@
+ //! creation, and writes what grew at all: a late write, of one part. Otherwise the first growth
+ //! of an empty part is written, then half its size and at least [`MIN_WRITE_DELTA`] of growth,
+ //! or a quarter if seeded. Ordinary writes wait [`MIN_WRITE_INTERVAL_NANOS`] after the last write.
+-//! One idle checkpoint per open part saves growth of at least an eighth after [`LATE_NANOS`].
++//! One idle checkpoint per open part saves growth of at least
++//! `min(written / 8, MIN_WRITE_DELTA)` after [`LATE_NANOS`].
+ //!
+ //! **Reads exclude creations.** Every creation holds a lock shared ([`Caches::creations`]) from
+ //! before it takes a cache until it ends, and the cache thread's look holds it exclusive around its
+@@ -3394,7 +3395,8 @@ impl Caches {
              }
              return true;
          }
@@ -58,7 +45,7 @@ index cdd368e38e3eca3e4f1648d4195972b7aca6f959..2f5b25a454a2c2b0a3cd9d1383a200f6
              return false;
          }
          if !idle {
-@@ -3073,6 +3074,36 @@ fn seeded_cache_persists_two_growth_bursts_across_idle_checkpoint() {
+@@ -3798,6 +3800,41 @@ fn seeded_cache_persists_two_growth_bursts_across_idle_checkpoint() {
      assert!(!pipelines.idle_used);
  }
  
@@ -67,29 +54,34 @@ index cdd368e38e3eca3e4f1648d4195972b7aca6f959..2f5b25a454a2c2b0a3cd9d1383a200f6
 +    let c = Caches::new(None, 1000, &Counters::new());
 +    let mib = 1024 * 1024;
 +    let seed_size = 36 * mib;
-+    lock(&c.pipelines).install_seeded(vk::PipelineCache::null(), seed_size);
++    c.created.store(0, Relaxed);
++    {
++        let mut pipelines = lock(&c.pipelines);
++        pipelines.persistence = Persistence::Seeded;
++        pipelines.written = seed_size;
++    }
 +
 +    // Growth below MIN_WRITE_DELTA does not arm the idle checkpoint.
-+    assert!(!c.should_write(seed_size + MIN_WRITE_DELTA - 1, seed_size, false, 0));
++    assert!(!c.write_due(seed_size + MIN_WRITE_DELTA - 1, seed_size, false, 0));
 +    assert_eq!(c.look_in(0), None);
 +
 +    // Growth of >= MIN_WRITE_DELTA (well below 12.5% of 36 MiB) arms the one-shot idle write.
 +    let grown_size = seed_size + 512 * 1024;
-+    assert!(!c.should_write(grown_size, seed_size, false, 0));
-+    assert_eq!(c.look_in(0), Some(Duration::from_nanos(IDLE_NANOS)));
++    assert!(!c.write_due(grown_size, seed_size, false, 0));
++    assert_eq!(c.look_in(0), Some(Duration::from_nanos(LATE_NANOS)));
 +    c.idle_pending.store(false, Relaxed);
-+    assert!(c.should_write(grown_size, seed_size, true, IDLE_NANOS));
++    assert!(c.write_due(grown_size, seed_size, true, LATE_NANOS));
 +    assert!(lock(&c.pipelines).idle_used);
-+    lock(&c.pipelines).record_write(grown_size, IDLE_NANOS);
++    lock(&c.pipelines).record_write(grown_size, LATE_NANOS);
 +
 +    // Further sub-25% growth does not re-arm the one-shot idle checkpoint.
-+    assert!(!c.should_write(
++    assert!(!c.write_due(
 +        grown_size + 512 * 1024,
 +        grown_size,
 +        false,
-+        IDLE_NANOS + MIN_WRITE_INTERVAL_NANOS,
++        LATE_NANOS + MIN_WRITE_INTERVAL_NANOS,
 +    ));
-+    assert_eq!(c.look_in(IDLE_NANOS + MIN_WRITE_INTERVAL_NANOS), None);
++    assert_eq!(c.look_in(LATE_NANOS + MIN_WRITE_INTERVAL_NANOS), None);
 +}
 +
  #[test]

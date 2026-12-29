@@ -72,6 +72,7 @@ bool watch() { return false; }
 bool tv() { return false; }
 bool homeview() { return false; }
 bool mac() { return false; }
+bool vision() { return false; }
 }  // namespace idroid::identity
 
 namespace idroid {

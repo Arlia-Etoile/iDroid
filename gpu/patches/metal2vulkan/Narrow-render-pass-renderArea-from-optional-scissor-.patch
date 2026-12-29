@@ -28,20 +28,19 @@ Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/pass.rs       | 133 +++++++++-
+ crates/metal2vulkan-runtime/src/pass.rs       | 138 ++++++++++-
  .../metal2vulkan-runtime/src/render_pass.rs   |  11 +-
- .../metal2vulkan-runtime/src/tests/labels.rs  |   2 +
- .../metal2vulkan-runtime/src/tests/layouts.rs | 227 ++++++++++++++++++
- 4 files changed, 363 insertions(+), 10 deletions(-)
+ .../metal2vulkan-runtime/src/tests/layouts.rs | 229 +++++++++++++++++-
+ 3 files changed, 366 insertions(+), 12 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74ca7ff0ad 100644
+index 846502ffe7d4d8a280489e1d6c817ed602ff552e..18a4e70130b873feabad6f36ebe854586a31f444 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -475,6 +475,12 @@ pub struct RenderPassDescriptor {
-     /// device does not offer, or in a pass with a depth attachment. A draw whose fragment function interpolates at a sample in such a
-     /// pass is not built either ([`DrawKind::SamplePositions`](crate::DrawKind::SamplePositions)).
-     pub sample_positions: Vec<crate::SamplePosition>,
+@@ -482,6 +482,12 @@ pub struct RenderPassDescriptor {
+     /// ([`RenderPassKind::OpenGlMode`]) on a device that does not answer
+     /// [`Device::supports_open_gl_depth_mode`](crate::Device::supports_open_gl_depth_mode).
+     pub open_gl_mode_enabled: bool,
 +    /// No Metal counterpart: optional Vulkan `renderArea` hint (`[x, y, width, height]`) when the
 +    /// caller knows every draw in the pass is clipped within this rectangle. Applied only when
 +    /// load/store semantics preserve pixels outside the rectangle (every color attachment loads,
@@ -51,10 +50,10 @@ index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74
  }
  
  impl RenderPassDescriptor {
-@@ -1113,6 +1119,10 @@ pub(crate) struct Pass {
-     /// The Vulkan render area, where the load, store and resolve operations act: `area` rounded up
-     /// to [`REACH`] pixels a side, cut to the smallest attachment's level.
+@@ -1195,6 +1201,10 @@ pub(crate) struct Pass {
      pub(crate) reach: [u32; 2],
+     /// `renderTargetWidth` and `renderTargetHeight` as its descriptor sets them.
+     size: [u32; 2],
 +    /// The `VkRect2D` passed as `renderArea` to `vkCmdBeginRendering` / `vkCmdBeginRenderPass2`
 +    /// (aligned up to the driver's granularity, clamped to `reach`). Full `(0, 0, reach)` unless
 +    /// narrowed by [`RenderPassDescriptor::render_area_hint`].
@@ -62,18 +61,30 @@ index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74
      /// Every attachment's samples, one bit: the pass refuses attachments of two counts.
      pub(crate) samples: vk::SampleCountFlags,
      /// The layers every attachment and resolve renders from its own slice:
-@@ -1159,6 +1169,7 @@ impl Default for Pass {
-             stencil: None,
+@@ -1250,6 +1260,7 @@ impl Default for Pass {
              area: [0; 2],
+             size: [0; 2],
              reach: [0; 2],
 +            render_area: vk::Rect2D::default(),
              samples: vk::SampleCountFlags::empty(),
              layers: 1,
              resolving: false,
-@@ -1437,12 +1448,16 @@ impl Pass {
-         };
-         let depth = self.depth.as_ref().map(|t| t.info(resumed));
-         let stencil = self.stencil.as_ref().map(|t| t.info(resumed));
+@@ -1297,7 +1308,10 @@ impl Pass {
+             .chain(&self.depth)
+             .chain(&self.stencil)
+             .peekable();
+-        !self.resolving
++        // A subsequent encoder may draw outside the first one's scissor hint.
++        self.render_area.extent.width == self.reach[0]
++            && self.render_area.extent.height == self.reach[1]
++            && !self.resolving
+             && !self.stands_in
+             && self.planes.is_empty()
+             && self.still == 0
+@@ -1609,12 +1623,16 @@ impl Pass {
+         }
+         let depth = self.depth.as_ref().map(|t| t.info(resumed || apart));
+         let stencil = self.stencil.as_ref().map(|t| t.info(resumed || apart));
 -        let [width, height] = self.reach;
 +        let area = align_render_area(
 +            self.render_area,
@@ -90,9 +101,9 @@ index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74
 -            })
 +            .render_area(area)
              .layer_count(self.layers)
-             .color_attachments(colors);
+             .color_attachments(&colors[..count]);
          if let Some(depth) = &depth {
-@@ -2005,6 +2020,71 @@ impl Pass {
+@@ -2276,6 +2294,71 @@ impl Pass {
              self.area[axis] = area;
              self.reach[axis] = area.next_multiple_of(REACH).min(level[axis]);
          }
@@ -161,10 +172,10 @@ index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74
 +                }
 +            }
 +        }
-         self.positions = crate::positions::check(
-             core.sample_locations.as_ref(),
-             &d.sample_positions,
-@@ -2323,6 +2403,49 @@ fn still_in(
+         // A depth attachment's image is rendered at positions of the pass's own where it was made
+         // for them, and no command of a dynamic rendering names the ones a resolve of it reads.
+         let depth = self.depth.as_ref().is_some_and(|t| {
+@@ -2682,6 +2765,49 @@ fn still_in(
      }
  }
  
@@ -215,10 +226,10 @@ index 239be2fcb57292f87cead6b56968a41f4c827c51..afc5c660ee0feaa8f9e044c7031ebe74
  /// clear value and its resolve.
  ///
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index e2cfa958e3604d2dfd1c51b66d63b5984d6f3faa..02c7c0eff48436585eaa7b55baaab99227580be2 100644
+index 7835195d59c9ed2bfa3374acce7bcf1358e6d924..9b20e95d6981c0d219283ad28807fd056681ee9f 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -419,12 +419,15 @@ impl Shape {
+@@ -422,12 +422,15 @@ impl Shape {
          // is by region in framebuffer-space stages, on the same or an earlier subpass.
          let pass = unsafe { core.device.create_render_pass2(&info, None) }
              .map_err(Error::vulkan("vkCreateRenderPass2"))?;
@@ -234,7 +245,7 @@ index e2cfa958e3604d2dfd1c51b66d63b5984d6f3faa..02c7c0eff48436585eaa7b55baaab992
          }))
      }
  }
-@@ -442,6 +445,7 @@ pub(crate) struct Object {
+@@ -445,6 +448,7 @@ pub(crate) struct Object {
      /// made against it that reads input attachments takes the blend flag that orders its reads
      /// (`RenderCompiled::create`), and one that reads none takes none.
      pub(crate) ordered: bool,
@@ -242,7 +253,7 @@ index e2cfa958e3604d2dfd1c51b66d63b5984d6f3faa..02c7c0eff48436585eaa7b55baaab992
  }
  
  impl Object {
-@@ -1086,14 +1090,11 @@ impl Begun {
+@@ -1047,14 +1051,11 @@ impl Begun {
          contents: vk::SubpassContents,
      ) {
          let held = &self.held;
@@ -259,24 +270,20 @@ index e2cfa958e3604d2dfd1c51b66d63b5984d6f3faa..02c7c0eff48436585eaa7b55baaab992
              .clear_values(&self.clears);
          let contents = vk::SubpassBeginInfo::default().contents(contents);
          // SAFETY: as the caller states; the framebuffer was made with the pass's own object, which
-diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 203f001ea0dd31743a9d3151940468d0865fd909..6fe2545dd44e7f7f024c529988dbfb8070519dac 100644
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -825,6 +825,8 @@ labels! {
-     LayerReads = "layer_reads",
-     LayerView = "layer_view",
-     Layered = "layered",
-+    RenderAreaHintDepthStencil = "render_area_hint_depth_stencil",
-+    RenderAreaHintAndClearUndefined = "render_area_hint_and_clear_undefined",
-     Layouts = "layouts",
-     LineBytes = "line_bytes",
-     LineBytesHeap = "line_bytes_heap",
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index b806564726ccec3da582bff91757a5d03683679d..4f33685b68fe54d5d15c27b77086459b3a58cb4f 100644
+index d9ecf1e8f0852117361b0439eeb30804d0b756bb..778e10a087dd1b74a425ecabb72876395bf83318 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-@@ -2930,4 +2930,231 @@ mod on_device {
+@@ -2197,7 +2197,7 @@ mod on_device {
+         barriers, feedback_moves, forget, home_moves, moves, named, submit_thread_barriers,
+         submitted, Ordered, Recording, COPY_IN,
+     };
+-    use crate::tests::command::on_device::{each_device, ran};
++    use crate::tests::command::on_device::{each_device, finished, ran};
+     use crate::tests::draw::on_device::{put, texels_of};
+     use crate::tests::skips::skipped;
+     use crate::texture::TextureObject;
+@@ -3006,4 +3006,231 @@ mod on_device {
              drop((texture, queue));
          });
      }
@@ -328,7 +335,7 @@ index b806564726ccec3da582bff91757a5d03683679d..4f33685b68fe54d5d15c27b77086459b
 +    fn render_area_hint_narrows_clear_dontcare_depth_stencil_and_guards_store() {
 +        const W: u32 = 128;
 +        const H: u32 = 128;
-+        each_device(Label::RenderAreaHintDepthStencil, |name, _, device| {
++        each_device(|name, _, device| {
 +            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
 +            let mut color_desc =
@@ -417,7 +424,7 @@ index b806564726ccec3da582bff91757a5d03683679d..4f33685b68fe54d5d15c27b77086459b
 +        const W: u32 = 128;
 +        const H: u32 = 128;
 +        const ROW: u64 = W as u64 * 4;
-+        each_device(Label::RenderAreaHintAndClearUndefined, |name, _, device| {
++        each_device(|name, _, device| {
 +            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
 +            let queue = device.new_command_queue(4).expect("a queue");
@@ -443,7 +450,7 @@ index b806564726ccec3da582bff91757a5d03683679d..4f33685b68fe54d5d15c27b77086459b
 +                    pattern[i + 3] = 0xff;
 +                }
 +            }
-+            (target.replace_region(whole, 0, 0, HostBytes::from(&pattern[..]), ROW, 0))
++            (target.replace_region(whole, 0, 0, crate::HostBytes::from(&pattern[..]), ROW, 0))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
 +
 +            // 1. Load + Store with narrowed render_area_hint preserves every pixel.

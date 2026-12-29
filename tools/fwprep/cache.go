@@ -940,9 +940,73 @@ var macCodePatches = []codePatch{
 	{addr: 0x18DEB6E6C, sum: "8827bb009e0a8b6285424166efa0775023ce98505b067fdfddf8131cb9ad65ca", words: []uint32{0xF9416E68, 0xFD401101}},
 }
 
+// visionOS 27.2.1 (24N124, N301AP). Display compatibility and simulated input
+// sites adapted from Dennis Aleynikov, tiann/iDroid#3576, f04eb4f3 (GPL-3.0-or-later).
+// In particular no pointing events are delivered by the physical headset driver.
+var visionCodePatches = []codePatch{
+	// No Bora MSG frame clock. Use the non-MSG scheduling path.
+	{addr: 0x25A636204, sum: "59f6578039ee28cd7c0a6ddd95b2f110cb87461440d24b9fbaa903076d112d45", words: []uint32{0x52800000, 0xD65F03C0}},
+	{addr: 0x25A636280, sum: "fab6546beb41e1491b7057f2f410fd469df582e4eb1aa8ca183e796b6493689d", words: []uint32{0x52800000, 0xD65F03C0}},
+	{addr: 0x25A5EBE18, sum: "028031523364a1d7f4d2782ab1e913ccbb5ffd34e5bda5551aff36d87d300d9f", words: []uint32{branch(0x25A5EBE18, 0x25A5EBE30)}},
+	// CVCalibration can return no result for a virtual panel. Let the
+	// display mode manager consume the empty calibration value.
+	{addr: 0x1D70EF03C, sum: "c74aa1994ee5892bb5c765a9a733bc01705b903ad946923b3cbc6a8dfbdb4afb", words: []uint32{branch(0x1D70EF03C, 0x1D70EF028)}},
+	// There is no depth-camera stream. Return an empty depth processor
+	// to RealitySimulation instead of constructing FusedDepth's tracker.
+	{addr: 0x1D439E130, sum: "c8e79cf1c9b3b14c65f6448d72a9a83e0fa02ae02687ca9d78e548462a5256e2", words: []uint32{0xA9007F1F, branch(0x1D439E134, 0x1D439E1D4)}},
+	// The second FusedDepth factory (CoreRE+0x11c6448) returns the
+	// same empty result using the caller's indirect result register.
+	{addr: 0x1D4298448, sum: "833815e35c3412aa91317bcf4c98e683f6c8d43e2838dac4a7754ca0c32abf66", words: []uint32{0xA9007D1F, 0xD65F03C0}},
+	// With no SLAM pose stream, use ARKit's fixed head pose fallback.
+	{addr: 0x2B662850C, sum: "9fdfc341010f45bc45c782f0fa83155c3e4fb94f8ededa30cb00cc1f51cc12c8", words: []uint32{0xD65F03C0, 0xD503201F}},
+	{addr: 0x2B666E6A4, sum: "0ccd411a49940b4907ebf7e898344c18249e8141f3766668e69b316f234ffc19", words: []uint32{0xB98A5108, 0x8B080008, 0xD503201F}},
+	{addr: 0x2B675D03C, sum: "30a4cfbd71e1295e9de30262d31a73729ef05b60be0e1f995c17bfe841db328d", words: []uint32{0xB98A5108, 0x8B080000, 0xD503201F}},
+	{addr: 0x2B675D04C, sum: "dbf84fc27104df11499083d5cab9e45e0da6ebeb4768f481ace61a7bea229f96", words: []uint32{0x52800000, 0xD65F03C0}},
+	// RealitySimulation's simulated headset, digitizer-to-gaze and
+	// digitizer-to-hand converters, pointer, placement and tracking.
+	{addr: 0x25F250AE4, sum: "6568438e8eece4365e147df5e56d4529e4bbeb49fa2baba9145b279084ed6968", words: []uint32{0x52800000}},
+	{addr: 0x25F250B44, sum: "f28386d59dbb578364587337e41d7164b9db371180265f0cf8fbdae2c555d563", words: []uint32{0x52800000}},
+	{addr: 0x25F1AF718, sum: "69d15241a7d75b5ef8bd850e56dfac47a7139c839973161e74efd785d1c2bce6", words: []uint32{0x52800000}},
+	{addr: 0x25F1AF8B0, sum: "9a78119cd8af1470f3221b5a63f30f9538f3ffc5fa8070dd97f31d42b71be3f9", words: []uint32{0x52800000}},
+	{addr: 0x25F17855C, sum: "db08609fc595dc6acfba75e2bb1c616a305594de5664cecad6d95d2829f08347", words: []uint32{0x52800000}},
+	{addr: 0x25F1E4540, sum: "baee52f3dcb0f4453a6a9cce822783fb5df301ecc604b1b97f9d440a32b87d36", words: []uint32{0x52800000}},
+	{addr: 0x25F1E4884, sum: "9e94266486469b545ef32b41e721f92740f0fe6dfaa2f7edb96a24db0dfd62a2", words: []uint32{0x52800000}},
+	{addr: 0x25F251CA8, sum: "5e0378017f6834e1d266c1ca195b3032f1f4df1e06245c7a3dec6df9dbc34637", words: []uint32{0x52800000}},
+	{addr: 0x25F26A338, sum: "1e31da8262d864f5bd6ec90b2f3d0a26de9ccb89e050dcbd49fd2e232df0909e", words: []uint32{0x52800000}},
+	{addr: 0x25F1FAA38, sum: "c85681e495f2c9f592fca4f88b1c32f77e19491bb10d07d2257cb47e5178bcd8", words: []uint32{0x52800000}},
+	{addr: 0x25F17D97C, sum: "122e8ab0cd4d2e28ecd619a8d0325f439f402887d6bc042a3445cc78479fb962", words: []uint32{0x52800000}},
+	{addr: 0x25F198D98, sum: "3c6769fb0e0ee6d5dd4ceb37921f32823f5f6661a02ebca549ee2425e41082dd", words: []uint32{0x52800000}},
+	{addr: 0x25F2618B8, sum: "984a678f8a651ade0963c6bd1020dd065757ba65fa14369a24e890c6dc2cab43", words: []uint32{0x52800000}},
+	{addr: 0x25F2618E8, sum: "05bf4a12bafc0953c50e4da5c14b2f7a6f03544a71acab8ff5d362d0ea54f468", words: []uint32{0x52800000}},
+	{addr: 0x25F1DDA34, sum: "826222abd630f7722827ed4fc96e41ef7f0137e4caa4800b04b95206ba3aca64", words: []uint32{0x52800000}},
+	{addr: 0x25F1E2CC4, sum: "417a5965559a67b36b1835824124c53fd3cd78381377070d8e51dd560daaab80", words: []uint32{0x52800000}},
+	{addr: 0x25F26D194, sum: "a91528ddb976ec9cd4931bd8208fa53372051681d3278649c077cd3b71ccaded", words: []uint32{0x52800000}},
+	{addr: 0x25F26D1A8, sum: "c2b399d8c53cbfcb56affd34e7ec37fe8f164feb01b3fcb655cb853471682355", words: []uint32{0x52800000}},
+	{addr: 0x25F2780F8, sum: "e0b0a24f1b0ae66ae962019a58f19d894979e07b0b40fb8863d169470a43e519", words: []uint32{0x52800000}},
+	{addr: 0x25F2789F0, sum: "c456e20eb2c5f8abad93a4b10fd78fdd15c23ec9813a467f8ad155048c83c898", words: []uint32{0x52800000}},
+	{addr: 0x25F25C1C4, sum: "8d35b3e080ae717046fb25614c0435ce2d37e0ff0e95e72107530ee11eb40024", words: []uint32{0x52800000}},
+	{addr: 0x25F207804, sum: "c228f47b03fb579ca19a3e6db88bd2343c51629361c2b97fe5638f93b8225c31", words: []uint32{0x52800000}},
+	{addr: 0x25F20A8D4, sum: "fecbf9c923c767728875eb546fd88662b06ab8b88cd6cbb3ea7e1a4b97b604a9", words: []uint32{0x52800000}},
+	{addr: 0x25F20C4A8, sum: "0abfe97e20b43917647b1e9a81ecdec1fb84246640077eb062cd365bf3fdf0d0", words: []uint32{0x52800000}},
+}
+
+// Offsets relative to wakeboardd, validated separately in vision.go.
+var visionDisplayPatches = []codePatch{
+	// V201 framebuffer compositor.
+	{addr: 0xBEE28, sum: "57f59729ec761b27934f79b4ec04d51eb969da15f15bd013a76daaab091ca91d", words: []uint32{0x52800040, 0xD65F03C0}},
+	// RgfxSharedEvent implementation of MTLSharedEvent.
+	{addr: 0xB8704, sum: "c82508a3d3a77a42ed4e99076c2da524dd3d7e48eceff2502d064747b2132e69", words: []uint32{0xAA1403E0, 0x9400574C, 0xAA0003F6, 0x1400000B}},
+	{addr: 0xB8798, sum: "6ed887985167b15ce87d0c50c5f2458d7ea4e59b092166211148bba3f7ce69f1", words: []uint32{0xF9400400, 0xD0000348, 0xF9405101, 0x14005B49, 0xD503201F, 0xD503201F}},
+	{addr: 0xB87B0, sum: "8fbdf4d554dcb0f6a5289f481c5f8ab9cc3a48d6ce9c9c0acbd6bcda902ecff1", words: []uint32{0xAA0103E2, 0xF9400400, 0xD0000348, 0xF9405501, 0x14005B42, 0xD503201F, 0xD503201F}},
+	// Monocular layer opacity and selection.
+	{addr: 0x47830, sum: "c454da75a8e3a8e3d58bab829d455ecd608c77c94c8f125464a0d2a9ff6397ba", words: []uint32{0x1E2E1000}},
+	{addr: 0x4F5D8, sum: "88a4402565d28731f595555b13acca71f700c72f80ddc1a67693e38f68ddaac1", words: []uint32{0x2A1A03E8, 0xD503201F, 0xD503201F}},
+}
+
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
+	visionCacheUUID: visionCodePatches,
 	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
@@ -967,6 +1031,7 @@ func selectCodePatches(dir string) {
 	}
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
+	replaced.pending = nil
 	replaced.Unlock()
 	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
 	if err != nil {
@@ -995,6 +1060,14 @@ func selectCodePatches(dir string) {
 				macBluetoothAudio = addrs[0]
 			}
 		}
+		if id == visionCacheUUID {
+			replaced.Lock()
+			replaced.pending = make(map[uint64]bool, len(p))
+			for _, site := range p {
+				replaced.pending[site.addr] = true
+			}
+			replaced.Unlock()
+		}
 		if restoreForGPUByCache[id] {
 			replaced.Lock()
 			replaced.uuid = id
@@ -1017,8 +1090,9 @@ const restoreFile = "idroid-restore"
 
 var replaced struct {
 	sync.Mutex
-	uuid  string // "" where the cache has no list of its own: nothing is kept
-	words map[uint64]uint32
+	uuid    string // "" where the cache has no list of its own: nothing is kept
+	words   map[uint64]uint32
+	pending map[uint64]bool // mandatory visionOS sites, including already applied ones
 }
 
 // saveReplaced adds what this run's patches replaced to dir's restoreFile. A word the file
@@ -1108,6 +1182,11 @@ func saveAppsRestore(dir string) error {
 // saveRestoreFiles writes both files for the cache in dir, after its patches were made: a
 // fresh preparation and a later run of the patches alone leave the same two.
 func saveRestoreFiles(dir string) error {
+	// A truncated set of subcaches can have a valid main UUID. Do not
+	// acknowledge the display and input update unless every site was found.
+	for addr := range replaced.pending { // all cache workers have joined
+		return fmt.Errorf("missing visionOS shared cache mapping at %#x", addr)
+	}
 	if err := saveCPUOverlay(dir); err != nil {
 		return err
 	}
@@ -1314,7 +1393,7 @@ func applyCodePatches(b []byte) (int, error) {
 				continue
 			}
 			off := m.foff + p.addr - m.addr
-			if uint64(len(b))-off < uint64(max(len(p.words), len(p.expect)))*4 {
+			if off > uint64(len(b)) || uint64(len(b))-off < uint64(max(len(p.words), len(p.expect)))*4 {
 				return 0, fmt.Errorf("patch at %#x is out of range", p.addr)
 			}
 			same := true
@@ -1333,6 +1412,9 @@ func applyCodePatches(b []byte) (int, error) {
 				todo = append(todo, located{p, off})
 			}
 			done++
+			replaced.Lock()
+			delete(replaced.pending, p.addr)
+			replaced.Unlock()
 			break
 		}
 	}
@@ -1625,12 +1707,18 @@ func refreshCachePatches(root string) error {
 		return nil // refreshMacCachePatches
 	}
 	version := phoneCachePatchVersion
+	dirs := []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld", iosCacheDir}
 	if isWatch(root) {
 		version = watchCachePatchVersion
+	} else if isVision(root) {
+		if err := checkVisionRoot(root); err != nil {
+			return err
+		}
+		version = "vision-4\n"
+		dirs = []string{iosCacheDir}
 	}
 	dir := ""
-	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
-		"System/Library/Caches/com.apple.dyld"} {
+	for _, rel := range dirs {
 		d := filepath.Join(root, rel)
 		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
 			dir = d

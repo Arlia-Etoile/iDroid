@@ -9,70 +9,55 @@ NSInvalidArgumentException in a crash loop (~3 s black-screen cycle in
 Camera) because only the 2-arg setPrimitiveRestartEnabled:index: selector
 was exposed.
 
-The Vulkan host keeps Metal's default all-ones primitive restart enabled
-and refuses enabled=false (rt_platform/render.rs). Forward enabled=YES
-with kRgfxRestartAtAllOnes, and log enabled=NO at the encoder instead of
-losing the command buffer while clearing any prior custom restart index.
-Update protocol_members.txt and cover respondsToSelector:, unsupported
-logging, and wire serialization in test_command_graph().
+Use the existing indexed selector with the all-ones index. It tracks
+the current state and chooses the correct restart policy for GL and
+ordinary Metal passes. Exercise both settings in the command graph.
 
 Upstream-Status: Pending
 Signed-off-by: Ronald Baker <38157959+johnson020202@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxCommandObjects.mm  | 19 +++++++++++++++++++
+ guest/bundle/src/RgfxCommandObjects.mm  |  7 +++++++
  guest/bundle/tests/protocol_members.txt |  2 +-
  guest/bundle/tests/shell_tests.mm       | 14 ++++++++++++++
- 3 files changed, 34 insertions(+), 1 deletion(-)
+ 3 files changed, 22 insertions(+), 1 deletion(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 9cee90c4725cdfa4625c0adb6ce6dace9649d4ea..f7bd686385b152a2754b72566ccac0974ec399c6 100644
+index 8a10743df64ec3f93e284e72b7b9a0eee9de5583..5503a2d238ca95ace4333958b6b38497f4277ecd 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -6244,6 +6244,25 @@ - (void)setLineWidth:(float)width
+@@ -6542,6 +6542,13 @@ - (void)setLineWidth:(float)width
  
  // --- what the GL renderer (AppleMetalOpenGLRenderer) sends a render encoder beyond its protocol
  
-+// AppleMetalGLRenderer (cameracaptured on iOS) sends this 1-arg SPI.
-+// Metal strips always restart at the all-ones index on the Vulkan host, which
-+// accepts enabled=YES only (sending NO refuses the command buffer). Forward
-+// enabled=YES at the default all-ones index, and log enabled=NO at the encoder
-+// while clearing any prior custom restart index override.
++// AppleMetalGLRenderer (cameracaptured on iOS) sends the one-argument SPI.
++// Let the regular setter pick the disabled state for Metal versus OpenGL passes.
 +- (void)setPrimitiveRestartEnabled:(BOOL)enabled
 +{
-+	if (enabled) {
-+		_enc->renderSetPrimitiveRestartEnabled(kRgfxRestartAtAllOnes, true);
-+		_restartSet = NO;
-+	} else {
-+		if (_restartSet) {
-+			_enc->renderSetPrimitiveRestartEnabled(kRgfxRestartAtAllOnes, true);
-+			_restartSet = NO;
-+		}
-+		RGFX_UNSUPPORTED("disabling primitive restart");
-+	}
++	[self setPrimitiveRestartEnabled:enabled index:kRgfxRestartAtAllOnes];
 +}
 +
  // The index the encoder's indexed line and triangle strips restart at, as the Intel UHD 630's
  // encoder answers it (measured, macOS 26.7.1; the AMD Radeon Pro 5300M's answers neither this nor
  // setProvokingVertexMode:). Enabled, a strip drawn after it restarts at `index` alone, 16- and
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index 66ed913ba7e2397a8cc6d582fbb12b44e81315be..10181096b822ea2b712b84e5975397168f754750 100644
+index dfe984fb8c3ca7e2c333c2ff660d0d74f536186e..d6e8426e1e389c5339651a798fed40468ab86d8d 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -1805,7 +1805,7 @@ setObjectIntersectionFunctionTables:withBufferRange: partial ray tracing
+@@ -1778,7 +1778,7 @@ setObjectIntersectionFunctionTables:withBufferRange: partial ray tracing
  setObjectVisibleFunctionTable:atBufferIndex: partial function pointers
  setObjectVisibleFunctionTables:withBufferRange: partial function pointers
  setPointSize: absent %spi-neither
 -setPrimitiveRestartEnabled: absent %spi-neither
-+setPrimitiveRestartEnabled: partial disabling primitive restart
++setPrimitiveRestartEnabled: implemented
  setPrimitiveRestartEnabled:index: implemented
  setProvokingVertexMode: implemented
  setStencilCleared gap what Metal's encoder does with it is not established; this does nothing
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index de56843c98f4a3159e53a74511e2aea21acc05f2..30186e90c07a6dea2c3914161ef0adb7d3731cf2 100644
+index 96d0312bb4934ac9f269c5df444237b6f42ac3b5..0d36b9ddfbbd3272500b7e5ac4a92c7838327fc3 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -13036,6 +13036,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -13267,6 +13267,12 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	auto setAlphaTest = (void (*)(id, SEL, float))objc_msgSend;
  	setAlphaTest(renc, alphaTest, 0.25f);
  	CHECK(!RgfxUnsupportedWasLogged([renc class], alphaTest));
@@ -80,20 +65,20 @@ index de56843c98f4a3159e53a74511e2aea21acc05f2..30186e90c07a6dea2c3914161ef0adb7
 +	CHECK([renc respondsToSelector:restart]);
 +	auto setRestart = (void (*)(id, SEL, BOOL))objc_msgSend;
 +	setRestart(renc, restart, NO);
-+	CHECK(RgfxUnsupportedWasLogged([renc class], restart));
++	CHECK(!RgfxUnsupportedWasLogged([renc class], restart));
 +	setRestart(renc, restart, YES);
  	[renc setViewport:(MTLViewport){ 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0 }];
  	{
  		id<MTLBuffer> bufs[2] = { handle(10), handle(11) };
-@@ -13107,6 +13113,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -13337,6 +13343,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+ 		RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFER,
- 		RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED,
  		RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE,
 +		RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED,
  		RGFX_OP_RENDER_SET_VIEWPORT,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
  		RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-@@ -13163,6 +13170,13 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -13384,6 +13391,13 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  			std::memcpy(&ref, &op.reference_value_bits, sizeof(ref));
  			CHECK(ref == 0.25f);
  		}

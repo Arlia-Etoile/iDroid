@@ -28,19 +28,67 @@ Weather animated backgrounds):
 Upstream-Status: Pending
 Signed-off-by: Ádám Hidegkuti <adam.hidegkuti@gmail.com>
 ---
+ guest/bundle/src/RgfxArgumentEncoder.mm      | 19 +++++++------------
  guest/bundle/src/RgfxPipelineReflection.mm   | 17 ++++++++++++++---
  guest/bundle/src/RgfxPipelineReflectionOf.mm |  5 +++++
- 2 files changed, 19 insertions(+), 3 deletions(-)
+ 3 files changed, 26 insertions(+), 15 deletions(-)
 
+diff --git a/guest/bundle/src/RgfxArgumentEncoder.mm b/guest/bundle/src/RgfxArgumentEncoder.mm
+index 6c97ba22fa14ab45d43a778d14afe5d7668e034c..2b8e6c1a713129bf8c5605bb24cae053cda4ab51 100644
+--- a/guest/bundle/src/RgfxArgumentEncoder.mm
++++ b/guest/bundle/src/RgfxArgumentEncoder.mm
+@@ -40,7 +40,7 @@ @implementation RgfxFunctionLayouts
+ RgfxFunctionLayouts *rgfxLayoutsOf(RgfxFunction *function)
+ {
+ 	static char key;
+-	static std::mutex &making = *new std::mutex(); // never destroyed, as g_bindingsLock
++	static std::mutex &making = *new std::mutex(); // a function may go during process exit
+ 	std::lock_guard<std::mutex> hold(making);
+ 	RgfxFunctionLayouts *layouts = objc_getAssociatedObject(function, &key);
+ 	if (layouts == nil) {
+@@ -126,16 +126,14 @@ uint64_t resourceId(MTLResourceID id)
+ 	return id._impl;
+ }
+ 
+-/// The functions the device's reflections of buffer bindings were noted for, by binding, each
+-/// held while its binding lives. The lock is never destroyed: a binding may go while the process
+-/// exits.
+-std::mutex &g_bindingsLock = *new std::mutex();
+-NSMapTable<id, RgfxFunction *> *g_bindings;
++/// Hold the originating function for exactly the binding's lifetime. A weak-key
++/// map can keep a dead binding's value until a later insertion, past teardown of
++/// the serializer its library uses for the destroy.
++char kBindingFunction;
+ 
+ RgfxFunction *notedFunction(id binding)
+ {
+-	std::lock_guard<std::mutex> hold(g_bindingsLock);
+-	return g_bindings != nil ? [g_bindings objectForKey:binding] : nil;
++	return objc_getAssociatedObject(binding, &kBindingFunction);
+ }
+ 
+ /// What a function's AIR declares at a buffer index.
+@@ -168,10 +166,7 @@ void RgfxNoteArgumentBinding(id<MTLBinding> binding, RgfxFunction *function)
+ {
+ 	if (binding == nil || function == nil)
+ 		return;
+-	std::lock_guard<std::mutex> hold(g_bindingsLock);
+-	if (g_bindings == nil)
+-		g_bindings = [NSMapTable weakToStrongObjectsMapTable];
+-	[g_bindings setObject:function forKey:binding];
++	objc_setAssociatedObject(binding, &kBindingFunction, function, OBJC_ASSOCIATION_RETAIN);
+ }
+ 
+ NSArray<MTLArgumentDescriptor *> *RgfxDescriptorsOfArguments(MTLStructType *type)
 diff --git a/guest/bundle/src/RgfxPipelineReflection.mm b/guest/bundle/src/RgfxPipelineReflection.mm
-index aa82f4ff70e1e0350bd5f748ca2c838412c4d7a1..08c192f711840b8c2d7ffa57113235e64b68a3e4 100644
+index 9a9f583a99522d472535ea8eb8c5143a21d71fbf..5cd305064b47458abda5cc3e1ce3c2fa0a7217e2 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.mm
 +++ b/guest/bundle/src/RgfxPipelineReflection.mm
-@@ -958,18 +958,29 @@ id resource(const RgfxAirNode &n, RgfxAirEntryStage stage, id __strong *info, co
- 			fail([NSString stringWithFormat:@"a binding of %s was not measured", n.kind.c_str()]);
- 			return nil;
- 		}
--		if (!n.hasAddressSpace || !n.hasTypeSize || !n.hasTypeAlign) {
+@@ -969,11 +969,22 @@ id resource(const RgfxAirNode &n, RgfxAirEntryStage stage, id __strong *info, co
+ 		// MTLDataTypeNone, of 0 bytes aligned to 0 (measured: the M3 Max, macOS 27.0.1, c_void and
+ 		// c_ab_void; a constant one's alignment is the device's least, as any other's).
+ 		const bool ofVoid = !argumentBuffer && n.layout == nullptr && n.typeName == "void";
+-		if (!n.hasAddressSpace || (!ofVoid && (!n.hasTypeSize || !n.hasTypeAlign))) {
 +		if (!n.hasAddressSpace) {
  			fail(@"a buffer of no address space or pointee");
  			return nil;
@@ -53,14 +101,15 @@ index aa82f4ff70e1e0350bd5f748ca2c838412c4d7a1..08c192f711840b8c2d7ffa57113235e6
 +		const bool opaquePointee = !argumentBuffer && n.layout == nullptr &&
 +		                           (!n.hasTypeSize || !n.hasTypeAlign) &&
 +		                           (n.addressSpace == 1 || n.addressSpace == 2);
-+		if (!opaquePointee && (!n.hasTypeSize || !n.hasTypeAlign)) {
++		if (!ofVoid && !opaquePointee && (!n.hasTypeSize || !n.hasTypeAlign)) {
 +			fail(@"a buffer of no address space or pointee");
 +			return nil;
 +		}
 +		NSUInteger type = opaquePointee ? MTLDataTypeNone : MTLDataTypeStruct;
  		uint32_t align = 0;
  		id st = nil;
- 		if (n.layout != nullptr) {
+ 		if (ofVoid) {
+@@ -982,7 +993,7 @@ id resource(const RgfxAirNode &n, RgfxAirEntryStage stage, id __strong *info, co
  			st = structType(*n.layout, argumentBuffer);
  			if (st == nil)
  				return nil;

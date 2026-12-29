@@ -8,115 +8,41 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
+The enabled transform is now local to the guest. Verify that setting
+it again after a viewport leaves the origin, extent and depth range
+on the wire unchanged, on both ordinary and parallel encoders. The
+disabled case fails the buffer before the decoder sees any commands.
+
 Signed-off-by: 枫秋秋秋秋秋 <cnmsgkqing@hotmail.com>
 Upstream-Status: Pending
 Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/render.rs                 | 93 +++++++++++++++++++
- 1 file changed, 93 insertions(+)
+ guest/bundle/tests/shell_tests.mm | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
 
-diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-index 220d773f638363e0cbba1a6990cb6374db30fe05..2789a74538b753737f20fe80f84e81193557f9e8 100644
---- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-+++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
-@@ -3255,6 +3255,99 @@ mod tests {
-         assert_eq!(drawn(&fixed, vec![strided(&[24])]), every(green));
-     }
- 
-+    /// The supported viewport-transform setting preserves the viewport already set. A disabled
-+    /// transform remains a reported gap, not a successful state change or a failed command buffer.
-+    #[test]
-+    fn viewport_transform_default_preserves_the_viewport_and_reports_disabled_on_vulkan() {
-+        let platform = RtPlatform::new();
-+        let device = platform
-+            .system_default_device()
-+            .expect("a Vulkan runtime device");
-+        let on = OnFault::Return;
-+        let queue = device.new_command_queue().expect("a command queue");
-+        let state = vdesc_state(&device, &function(&device, COLOR, "render_color"));
-+        let buffer = triangle(&device);
-+        let target = device
-+            .new_texture(
-+                on,
-+                &platform.texture_descriptor(&TextureDesc {
-+                    width: 4,
-+                    height: 4,
-+                    usage: 5,
-+                    ..TextureDesc::default()
-+                }),
-+            )
-+            .expect("never a raise")
-+            .expect("a render target");
-+        for inset in [false, true] {
-+            let commands = queue
-+                .command_buffer(on)
-+                .expect("never a raise")
-+                .expect("a command buffer");
-+            let encoder = commands
-+                .render_encoder(on, &pass(&target, 2))
-+                .expect("never a raise")
-+                .expect("a render encoder");
-+            let origin = if inset { 1.0 } else { 0.0 };
-+            let size = if inset { 2.0 } else { 4.0 };
-+            let viewport = MtlViewport {
-+                origin_x: origin,
-+                origin_y: origin,
-+                width: size,
-+                height: size,
-+                znear: 0.0,
-+                zfar: 1.0,
-+            };
-+            let before = counted(Unbuilt::RenderCommand.code());
-+            assert_eq!(
-+                encoder.encode(
-+                    on,
-+                    RenderCmd::SetViewportTransformEnabled { enabled: false }
-+                ),
-+                Ok(Encoded::REFUSED),
-+                "disabled coordinates are not implemented; do not report them recorded"
-+            );
-+            assert_eq!(counted(Unbuilt::RenderCommand.code()), before + 1);
-+            for cmd in [
-+                RenderCmd::SetViewport { viewport },
-+                RenderCmd::SetViewportTransformEnabled { enabled: true },
-+                RenderCmd::SetViewportTransformEnabled { enabled: true },
-+                RenderCmd::SetRenderPipelineState {
-+                    pipeline_state: Some(&state),
-+                },
-+                RenderCmd::SetVertexBuffer {
-+                    buffer: Some(&buffer),
-+                    offset: 0,
-+                    index: 0,
-+                },
-+                RenderCmd::DrawPrimitives {
-+                    primitive_type: TRIANGLE,
-+                    vertex_start: 0,
-+                    vertex_count: 3,
-+                },
-+                RenderCmd::EndEncoding,
-+            ] {
-+                assert_eq!(encoder.encode(on, cmd), Ok(Encoded::RECORDED));
-+            }
-+            assert_eq!(counted(Unbuilt::RenderCommand.code()), before + 1);
-+            assert_eq!(commands.commit(on), Ok(()));
-+            assert_eq!(commands.wait_until_completed(on), Ok(()));
-+            assert_eq!(commands.status(), CommandBufferStatus::COMPLETED);
-+            let mut pixels = [0u8; 64];
-+            target.read_pixels(&mut pixels, 16);
-+            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-+                let (x, y) = (i % 4, i / 4);
-+                let covered = !inset || ((1..3).contains(&x) && (1..3).contains(&y));
-+                let expected = if covered {
-+                    [0, 255, 0, 255]
-+                } else {
-+                    [255, 0, 0, 255]
-+                };
-+                assert_eq!(pixel, expected, "inset={inset}, ({x}, {y})");
-+            }
-+        }
-+    }
-+
-     /// Render encoders clear, load and store their pass's attachment, draw through a pipeline
-     /// state and a vertex buffer bound to them, and write their draws' visibility results; what
-     /// rt has no form of is counted as its piece, what Metal's validation stops as Metal's
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index e598e6af9d2781d47bc83ae986cfe1cc51ef3dce..d22d0dd8b87c134eca8431ed018439bdf192f8e8 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -14524,7 +14524,8 @@ void test_viewport_transform_selector()
+ 				CHECK(enc != nil);
+ 				// No respondsToSelector guard: removing the actual method must reproduce the exception.
+ 				setTransform(enc, transform, YES);
+-				[enc setViewport:(MTLViewport){1, 1, 2, 2, 0, 1}];
++				[enc setViewport:(MTLViewport){1, 1, 2, 2, 0.25, 0.75}];
++				setTransform(enc, transform, YES);
+ 				[enc setScissorRect:(MTLScissorRect){1, 1, 2, 2}];
+ 				if (disabled && !afterDraw)
+ 					setTransform(enc, transform, NO);
+@@ -14602,6 +14603,10 @@ void test_viewport_transform_selector()
+ 				size_t bodyLen = 0;
+ 				CHECK(walk.next(&tag, &len, &body, &bodyLen));
+ 				if (tag == RGFX_OP_RENDER_SET_VIEWPORT) {
++					const double expected[] = {1, 1, 2, 2, 0.25, 0.75};
++					static_assert(sizeof(expected) == sizeof(RgfxOpViewport));
++					CHECK(bodyLen >= sizeof(expected));
++					CHECK(std::memcmp(body, expected, sizeof(expected)) == 0);
+ 					viewports++;
+ 				} else if (tag == RGFX_OP_RENDER_SET_SCISSOR_RECT) {
+ 					scissors++;

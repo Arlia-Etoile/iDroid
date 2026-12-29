@@ -26,17 +26,17 @@ Signed-off-by: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
 Signed-off-by: FengQiuFQ <251616687+FengQiuFQ@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/canon/inline_sampler.rs               | 300 ++++++++++++++++++
+ .../src/canon/inline_sampler.rs               | 313 ++++++++++++++++++
  crates/metal2vulkan-air/src/canon/mod.rs      |  10 +-
- 2 files changed, 309 insertions(+), 1 deletion(-)
+ 2 files changed, 322 insertions(+), 1 deletion(-)
  create mode 100644 crates/metal2vulkan-air/src/canon/inline_sampler.rs
 
 diff --git a/crates/metal2vulkan-air/src/canon/inline_sampler.rs b/crates/metal2vulkan-air/src/canon/inline_sampler.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..61b68f6afaed76a471f8bec11ade5b993a486d3d
+index 0000000000000000000000000000000000000000..8fcff4cd842054344ff8cab311036943b1652bf5
 --- /dev/null
 +++ b/crates/metal2vulkan-air/src/canon/inline_sampler.rs
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,313 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +//! Inline constexpr samplers made globals before anything reads them.
 +//!
@@ -72,6 +72,19 @@ index 0000000000000000000000000000000000000000..61b68f6afaed76a471f8bec11ade5b99
 +    parts: &mut ModuleParts,
 +    m: &mut Meter,
 +) -> Result<Vec<StaticSampler>, Error> {
++    // Most modules have no inline state word. Look for one in the constant pool
++    // before walking any function bodies or their declarations.
++    let mut present = false;
++    for (id, _) in parts.consts.iter() {
++        m.tick(1)?;
++        if word(parts, id).is_some() {
++            present = true;
++            break;
++        }
++    }
++    if !present {
++        return Ok(Vec::new());
++    }
 +    // The call arguments to rewrite: each distinct constant is decoded once, and those that carry a
 +    // sampler word are listed in the order of first use. The temporaries are charged to the ledger
 +    // as they grow, and every instruction walked is a poll point.
@@ -178,7 +191,7 @@ index 0000000000000000000000000000000000000000..61b68f6afaed76a471f8bec11ade5b99
 +        let Some(body) = f.body.as_mut() else {
 +            continue;
 +        };
-+        for inst in body.insts.values_mut() {
++        for inst in std::sync::Arc::make_mut(body).insts.values_mut() {
 +            m.tick(1)?;
 +            if let InstKind::Call(call) = &mut inst.kind {
 +                for arg in call.args.iter_mut() {
@@ -338,18 +351,18 @@ index 0000000000000000000000000000000000000000..61b68f6afaed76a471f8bec11ade5b99
 +    }
 +}
 diff --git a/crates/metal2vulkan-air/src/canon/mod.rs b/crates/metal2vulkan-air/src/canon/mod.rs
-index b3a214ae3e60a6033d79c3ca585ff045909d41c7..dbbcdddf6e5dda500f3a845221008c9652ca1414 100644
+index 2e3b16b72c5d9fe9f1aeb5eb4a12b78b9ce12c52..99b8fa4e70342ecb47dda5fff84bd925445a5c71 100644
 --- a/crates/metal2vulkan-air/src/canon/mod.rs
 +++ b/crates/metal2vulkan-air/src/canon/mod.rs
-@@ -136,6 +136,7 @@ mod generic;
- mod global_binding;
- mod global_builtin;
+@@ -177,6 +177,7 @@ mod handle_fields;
+ mod handle_loads;
+ mod handle_words;
  mod inline;
 +mod inline_sampler;
  mod interface;
+ mod interpolant_choice;
  mod legacy_matrix;
- mod link;
-@@ -494,6 +495,8 @@ pub fn specialize_dynamic(
+@@ -558,6 +559,8 @@ pub fn specialize_dynamic(
          abi.reaches_function_tables(ep),
          m,
      )?;
@@ -358,7 +371,7 @@ index b3a214ae3e60a6033d79c3ca585ff045909d41c7..dbbcdddf6e5dda500f3a845221008c96
      fc::bind(
          &parts.types,
          &mut parts.consts,
-@@ -864,7 +867,12 @@ pub fn specialize_dynamic(
+@@ -1059,7 +1062,12 @@ pub fn specialize_dynamic(
      let kept = |&StaticSampler { global, state }: &StaticSampler| {
          Some((pruned.gmap.get(global.index()).copied().flatten()?, state))
      };

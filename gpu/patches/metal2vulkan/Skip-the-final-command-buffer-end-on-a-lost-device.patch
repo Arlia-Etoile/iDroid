@@ -22,12 +22,12 @@ Signed-off-by: Lancy <i@lancy.me>
  3 files changed, 23 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 8a7d077b1ea9b1ac3cb4bb2641a74f00dc54cac2..89937cd5c7a2206a830d3d4496878a338ee02ee5 100644
+index 40680e0d4e2821c6dd86b5e176a4d567ae3268e6..da15ed53c5cff301a653ebf5ed8320b98aa6c99f 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -2006,7 +2006,9 @@ impl Building {
-                 result,
-             });
+@@ -2493,7 +2493,9 @@ impl Building {
+                 false => self.resume(),
+             }
          }
 -        if self.nothing_for_gpu() {
 +        // After loss the submit thread retires this without submitting it. Leave the
@@ -37,10 +37,10 @@ index 8a7d077b1ea9b1ac3cb4bb2641a74f00dc54cac2..89937cd5c7a2206a830d3d4496878a33
          }
          if self.last().command.is_none() {
 diff --git a/crates/metal2vulkan-runtime/src/submit.rs b/crates/metal2vulkan-runtime/src/submit.rs
-index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93a807b502 100644
+index 0ea44160de2c6f0c8565c2f29a6331bb9896bb08..e5818e6c48b8cac41464d0ad10f8fde5ce315711 100644
 --- a/crates/metal2vulkan-runtime/src/submit.rs
 +++ b/crates/metal2vulkan-runtime/src/submit.rs
-@@ -205,6 +205,9 @@ pub(crate) struct Work {
+@@ -228,6 +228,9 @@ pub(crate) struct Work {
      /// The work lock. Lock order: the work lock, then the staging lock ([`Work::staging`]); no
      /// call takes the work lock while it holds the staging lock.
      state: Mutex<WorkState>,
@@ -50,7 +50,7 @@ index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93
      changed: Condvar,
      /// The staging lock: the staging regions and the calls that wait on them. Lock order: the
      /// work lock ([`Work::state`]), then this one; no call takes the work lock or the pool's lock
-@@ -369,9 +372,6 @@ struct Staging {
+@@ -401,9 +404,6 @@ struct Staging {
      span_sleepers: u32,
      /// Quiesced or torn down, as the work is ([`Work::stop`]): a staging call is refused.
      closed: bool,
@@ -60,7 +60,7 @@ index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93
      /// For the device tests: the calls waiting for another call's make of a staging region to
      /// end ([`Work::make_region`]).
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -1094,6 +1094,7 @@ enum Step {
+@@ -1275,6 +1275,7 @@ enum Step {
  impl Work {
      pub(crate) fn new() -> Work {
          Work {
@@ -68,7 +68,7 @@ index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93
              state: Mutex::new(WorkState {
                  fifos: Vec::new(),
                  queues: Vec::new(),
-@@ -1132,7 +1133,6 @@ impl Work {
+@@ -1316,7 +1317,6 @@ impl Work {
                  region_making: false,
                  span_sleepers: 0,
                  closed: false,
@@ -76,16 +76,16 @@ index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93
                  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
                  region_waiters: 0,
              }),
-@@ -1650,7 +1650,7 @@ impl Work {
-                 // Other calls finish writing or reading every region's oldest span: a release
-                 // wakes this one.
-                 (None, false) => {
+@@ -1904,7 +1904,7 @@ impl Work {
+                     if crate::device::on_submit_thread(core) {
+                         return Err(Error::Refused(Refusal::WaitOnOwnThread));
+                     }
 -                    if staging.lost {
 +                    if self.lost() {
                          return Err(Error::Vulkan {
                              call: "vkWaitSemaphores",
                              result: vk::Result::ERROR_DEVICE_LOST,
-@@ -2259,11 +2259,16 @@ impl Work {
+@@ -2555,11 +2555,16 @@ impl Work {
          state.loss.get_or_insert(loss);
          state.dirty = true;
          self.wake();
@@ -105,10 +105,10 @@ index 398d4aab3894a696fabf2def577972cf35d4238c..beff058759ebbb829d3ad3285e028b93
      pub(crate) fn progress(&self) -> u64 {
          self.lock().progress
 diff --git a/crates/metal2vulkan-runtime/src/tests/command.rs b/crates/metal2vulkan-runtime/src/tests/command.rs
-index 061e443b21b999c19009009617e061ce617ba4e3..1cbf290dc0544ea5e55f25046696dc1057eb1047 100644
+index 9d46d1ff101bcc7e6c0f19d7d7cf6c712e1c6fd8..fe0c5d04fdf686c3a301c41a90d030ad4df6ebfb 100644
 --- a/crates/metal2vulkan-runtime/src/tests/command.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/command.rs
-@@ -5810,7 +5810,7 @@ pub(crate) mod on_device {
+@@ -6467,7 +6467,7 @@ pub(crate) mod on_device {
  
      /// A reported loss is taken as given, whatever its result: a report of `SUCCESS` ends the
      /// device's work as any loss does, the device names it, and a later commit ends DeviceLost not
@@ -117,9 +117,9 @@ index 061e443b21b999c19009009617e061ce617ba4e3..1cbf290dc0544ea5e55f25046696dc10
      #[test]
      fn every_device_takes_a_reported_loss_as_given_whatever_its_result() {
          let report = DeviceLoss {
-@@ -5820,15 +5820,21 @@ pub(crate) mod on_device {
+@@ -6477,15 +6477,21 @@ pub(crate) mod on_device {
          };
-         each_device(Label::ReportedLossAsGiven, |name, _, device| {
+         each_device(|name, _, device| {
              let queue = queue(&device);
 +            let mut arena = Arena::new(&device);
 +            let buffer = arena.buffer();
@@ -132,7 +132,7 @@ index 061e443b21b999c19009009617e061ce617ba4e3..1cbf290dc0544ea5e55f25046696dc10
                  "{name}: the reported loss"
              );
 -            let late = queue.command_buffer().expect("a command buffer");
-+            let ends = || device.core().segment_ends.load(Ordering::SeqCst);
++            let ends = || device.core().stands.segment_ends.load(Ordering::SeqCst);
 +            let before = ends();
              late.commit().expect("a commit");
              finished(name, &late);

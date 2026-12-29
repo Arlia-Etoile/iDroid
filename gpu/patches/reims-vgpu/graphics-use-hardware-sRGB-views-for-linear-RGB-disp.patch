@@ -21,16 +21,16 @@ custom gamma tables, or non-mutable drawables.
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/reims-vgpu/src/graphics.rs       |  41 ++++++-
- crates/reims-vgpu/src/graphics/color.rs | 125 ++++++++++++++++++++-
- crates/reims-vgpu/src/graphics/sink.rs  | 140 +++++++++++++++++++++---
- 3 files changed, 285 insertions(+), 21 deletions(-)
+ crates/reims-vgpu/src/graphics.rs       |  41 ++++++--
+ crates/reims-vgpu/src/graphics/color.rs | 125 +++++++++++++++++++++-
+ crates/reims-vgpu/src/graphics/sink.rs  | 132 ++++++++++++++++++++++--
+ 3 files changed, 283 insertions(+), 15 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06eeb6606c4 100644
+index b662bd79992aea932596ce80a5d0ceb124cd55cd..93edda73ac332614fa0a4f8be9ea8721f554ea04 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -3457,11 +3457,17 @@ pub(crate) type ShownRefs<P> = (
+@@ -3550,11 +3550,17 @@ pub(crate) type ShownRefs<P> = (
  /// `Entry::shown_view`) and while the display does (each [`ShownTexture`] of it), so a later
  /// present of the texture makes nothing; let go of with the last of them, its index given back
  /// by the platform's rule for its own indices.
@@ -50,7 +50,7 @@ index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06e
      }
  }
  
-@@ -3469,25 +3475,48 @@ impl<P: Platform> ShownView<P> {
+@@ -3562,25 +3568,48 @@ impl<P: Platform> ShownView<P> {
      /// The view of `texture`, the texture this view is of, made at the first ask; `None`, with
      /// nothing kept, where the platform refuses it, so the next draw asks again.
      pub(crate) fn of(&self, texture: &P::Texture) -> Option<&P::Texture> {
@@ -58,7 +58,7 @@ index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06e
 +        if let Some(view) = self.raw.get() {
              return Some(view);
          }
-         let view = no_catch(texture.new_texture_view(raw_view_format(texture.pixel_format())))?;
+         let view = texture.new_texture_view(raw_view_format(texture.pixel_format()))?;
          // A lost device's lines name it so (`fault_walk::name_role`).
          fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
          // A draw on another thread that made one first keeps its own: this one goes.
@@ -73,7 +73,7 @@ index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06e
 +        let format = srgb_view_format(texture.pixel_format())?;
 +        self.srgb
 +            .get_or_init(|| {
-+                let view = no_catch(texture.new_texture_view(format))?;
++                let view = texture.new_texture_view(format)?;
 +                fault_walk::name_role::<P>(Role::DisplayView, HostObject::Texture(&view));
 +                Some(view)
 +            })
@@ -104,7 +104,7 @@ index ea921387bdf3d93e604da756f00f6f773000f782..f18c1325082c8831bcd195b9f1ece06e
  }
  
 diff --git a/crates/reims-vgpu/src/graphics/color.rs b/crates/reims-vgpu/src/graphics/color.rs
-index 7399c5e087a20caa45b899c44893200a8351af98..7bc5d3f2e1d325c2fa8e26111434cecc5a39eeb9 100644
+index 823bddb86ba0ad2b1a9522be1af325178d2b3e75..c9410d1652a0b971dda61199d73b7417627e8f2c 100644
 --- a/crates/reims-vgpu/src/graphics/color.rs
 +++ b/crates/reims-vgpu/src/graphics/color.rs
 @@ -41,8 +41,8 @@
@@ -201,7 +201,7 @@ index 7399c5e087a20caa45b899c44893200a8351af98..7bc5d3f2e1d325c2fa8e26111434cecc
  /// Whether stage `stage`'s `table` shows what the display shows without it (the module doc).
  fn shows_nothing(stage: u32, table: &[[f32; 4]]) -> bool {
      match stage {
-@@ -481,4 +550,56 @@ mod tests {
+@@ -480,4 +549,56 @@ mod tests {
          color.apply(change);
          assert!(color.is_identity());
      }
@@ -259,12 +259,12 @@ index 7399c5e087a20caa45b899c44893200a8351af98..7bc5d3f2e1d325c2fa8e26111434cecc
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
-index 3df57dc3c3b28438bc63a4d58fb058624dc1c36c..e6e169ee8c9f15b39f0436a5fbd599cd5602f894 100644
+index cd7683303f124bc3cd1ad55c1c4e20c895d94cd9..7c06fc2f1791585e53dd87a50d4d0e0d2369e24a 100644
 --- a/crates/reims-vgpu/src/graphics/sink.rs
 +++ b/crates/reims-vgpu/src/graphics/sink.rs
-@@ -272,6 +272,25 @@ const LOAD_ACTION_CLEAR: u64 = 2;
- /// `MTLStoreActionStore`.
- const STORE_ACTION_STORE: u64 = 1;
+@@ -269,6 +269,25 @@ const LOAD_ACTION_LOAD: u32 = 1;
+ /// `MTLLoadActionClear`.
+ const LOAD_ACTION_CLEAR: u32 = 2;
  
 +/// Whether drawing a presented surface of `frame` texels into a `drawable`-sized target at
 +/// `place` maps each fragment 1:1 to a single source texel center without scaling. Hardware sRGB
@@ -288,93 +288,85 @@ index 3df57dc3c3b28438bc63a4d58fb058624dc1c36c..e6e169ee8c9f15b39f0436a5fbd599cd
  /// The load action of a render pass that draws over `at` of `texture`, clipped to it: none where
  /// `at` covers every pixel of it, which the draw then writes (no fragment function of the
  /// display's discards, and none blends), else a clear to black first (the module doc, "Clears").
-@@ -333,8 +352,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
-     color_functions: Kept<[P::Function; 4]>,
-     /// The colour's pipelines, by what they draw and the drawable's pixel format.
-     color_pipelines: Mutex<ColorPipelines<P>>,
+@@ -322,8 +341,10 @@ pub(crate) struct ScanoutDraw<P: Platform> {
+     /// The display's functions and pipelines and the strip's two buffers, made at the first draw
+     /// that samples what the display shows.
+     converter: Kept<Converter<P>>,
 -    /// The colour's buffers, made for the colour of that count of changes.
 -    color_buffers: Mutex<Option<(u64, ColorBuffers<P>)>>,
 +    /// The colour's buffers, made for the colour of `(changes, matrix_only)`.
 +    color_buffers: Mutex<Option<((u64, bool), ColorBuffers<P>)>>,
 +    /// Cached result of [`DisplayColor::is_linear_srgb_matrix`] for `changes`.
-+    color_linear_srgb: Mutex<Option<(u64, bool)>>,
++    color_linear_srgb: Mutex<Option<(u64, Option<Arc<DisplayColor>>)>>,
      /// The colour's table last drawn (the module doc).
      color_table: Mutex<Option<ColorTable<P>>>,
-     /// The ramps the tables of surfaces are drawn from, by pixel format, made at their first use.
-@@ -932,6 +953,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-             color_functions: Kept::new(),
-             color_pipelines: Mutex::default(),
+     /// The ramps the tables are drawn from, by pixel format, made at their first use.
+@@ -922,6 +943,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             made_at,
+             converter: Kept::new(),
              color_buffers: Mutex::default(),
 +            color_linear_srgb: Mutex::default(),
              color_table: Mutex::new(None),
              ramps: Mutex::default(),
-             scanout_ramp: Kept::new(),
-@@ -971,6 +993,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         self.color_functions.forget();
-         self.color_pipelines.lock().clear();
+             cursor: Mutex::new(CursorPass::cursor()),
+@@ -956,6 +978,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         );
+         self.converter.forget();
          *self.color_buffers.lock() = None;
 +        *self.color_linear_srgb.lock() = None;
          *self.color_table.lock() = None;
          self.ramps.lock().clear();
-         self.scanout_ramp.forget();
-@@ -1621,15 +1644,33 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         if let Some(import) = self.import.lock().as_mut() {
+@@ -1620,9 +1643,25 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 );
                  return None;
              };
-             let drawn = match &color {
--                Some((changes, color)) => self.encode_colored(
--                    *changes,
--                    color,
--                    read,
--                    texture,
--                    place,
--                    recorded,
--                    before_encode,
--                ),
-+                Some((changes, color)) => {
-+                    if texel_aligned_1to1(frame, (texture.width(), texture.height()), place)
-+                        && self.is_linear_srgb_matrix(*changes, color)
-+                        && let (Some(srgb_read), Some(srgb_target)) =
-+                            (view.srgb_of(&surface), texture.srgb_drawable_view())
-+                    {
-+                        self.encode_colored(
-+                            *changes,
-+                            &color.matrix_only(),
-+                            srgb_read,
-+                            &srgb_target,
-+                            place,
-+                            recorded,
-+                            before_encode,
-+                        )
-+                    } else {
-+                        self.encode_colored(
-+                            *changes,
-+                            color,
-+                            read,
-+                            texture,
-+                            place,
-+                            recorded,
-+                            before_encode,
-+                        )
-+                    }
+-            if let Some(drawn) =
+-                self.encode_over(color, read, texture, place, recorded, before_encode)
+-            {
++            let matrix = color.and_then(|(changes, color)| {
++                texel_aligned_1to1(frame, (texture.width(), texture.height()), place)
++                    .then(|| self.linear_srgb_matrix(*changes, color))
++                    .flatten()
++            });
++            let srgb = matrix.as_ref().and_then(|matrix| {
++                Some((
++                    matrix,
++                    view.srgb_of(&surface)?,
++                    texture.srgb_drawable_view()?,
++                ))
++            });
++            let drawn = match srgb {
++                Some((matrix, read, target)) => {
++                    self.encode_over(Some(matrix), read, &target, place, recorded, before_encode)
 +                }
-                 None => self.encode_converted(read, texture, place, recorded, before_encode),
-             };
-             if let Some(drawn) = drawn {
-@@ -1831,12 +1872,26 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         Some(made)
++                None => self.encode_over(color, read, texture, place, recorded, before_encode),
++            };
++            if let Some(drawn) = drawn {
+                 return Some((drawn, Some(hold)));
+             }
+             self.presented.refuse_draw(from, to);
+@@ -1716,12 +1755,32 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         Some(command_buffer)
      }
  
-+    /// Cached check of [`DisplayColor::is_linear_srgb_matrix`] for `changes`.
-+    fn is_linear_srgb_matrix(&self, changes: u64, color: &DisplayColor) -> bool {
++    /// Cache the matrix without the transfer tables while hardware applies the sRGB curves.
++    fn linear_srgb_matrix(
++        &self,
++        changes: u64,
++        color: &DisplayColor,
++    ) -> Option<(u64, Arc<DisplayColor>)> {
 +        let mut kept = self.color_linear_srgb.lock();
-+        if let Some((at, answer)) = *kept
-+            && at == changes
++        if let Some((at, matrix)) = &*kept
++            && *at == changes
 +        {
-+            return answer;
++            return matrix.as_ref().map(|m| (changes, Arc::clone(m)));
 +        }
-+        let answer = color.is_linear_srgb_matrix();
-+        *kept = Some((changes, answer));
-+        answer
++        let matrix = color
++            .is_linear_srgb_matrix()
++            .then(|| Arc::new(color.matrix_only()));
++        *kept = Some((changes, matrix.clone()));
++        matrix.map(|m| (changes, m))
 +    }
 +
      /// The colour's buffers for `color`, the colour of `changes` changes, made again where the
@@ -388,7 +380,7 @@ index 3df57dc3c3b28438bc63a4d58fb058624dc1c36c..e6e169ee8c9f15b39f0436a5fbd599cd
          {
              return Some(buffers.clone_refs());
          }
-@@ -1876,7 +1931,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1761,7 +1820,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
                  table(RGFX_COLOR_POST_GAMMA)?,
              ],
          };
@@ -397,7 +389,7 @@ index 3df57dc3c3b28438bc63a4d58fb058624dc1c36c..e6e169ee8c9f15b39f0436a5fbd599cd
          Some(made)
      }
  
-@@ -5854,4 +5909,63 @@ mod tests {
+@@ -5546,4 +5605,63 @@ mod tests {
              );
          }
      }

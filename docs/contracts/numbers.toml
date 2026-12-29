@@ -96,7 +96,7 @@ what = "a clock sample, and the request for one"
 tag = "IDTC"
 link = "panel"
 dir = "in"
-what = "a touch"
+what = "a touch, including an in-range hover on the visionOS digitizer"
 [[magic]]
 tag = "IDTP"
 link = "panel"

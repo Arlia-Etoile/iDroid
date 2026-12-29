@@ -111,6 +111,15 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
     mkdir -p "$O/assets/gpu"
     cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu"
+    # Only the visionOS copy of the Metal client loads this extension.
+    MACHO_BIN="$(dirname "$CC")"
+    mkdir -p "$O/assets/gpu-vision"
+    "$MACHO_BIN/clang" -target arm64e-apple-xros2.0 -ffreestanding -fvisibility=hidden -Os -Wall -Wextra -Werror \
+        -c gpu/bundle/compat/vision-tiles.c -o "$O/vision-tiles.o"
+    "$MACHO_BIN/ld64.lld" -arch arm64e -platform_version xros 2.0 2.0 -dylib -no_fixup_chains -adhoc_codesign \
+        -undefined dynamic_lookup -install_name @loader_path/vision/tiles.dylib \
+        "$O/vision-tiles.o" -o "$O/assets/gpu-vision/tiles.dylib"
+    GPU_ASSETS="$GPU_ASSETS assets/gpu-vision"
   fi
   # The watch's (build-gpu.sh bundle), where it is built.
   if [ -d build/gpu/bundle-watch/reims-graphics.bundle ]; then

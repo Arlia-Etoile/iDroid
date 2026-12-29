@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 03:30:00 +0800
+Subject: [PATCH] Allow a waiting tiled fill to follow a materialized buffer
+
+A consumer that cannot import host pages directly can have a copy
+for a tiled texture and a different copy for a buffer materialized
+after a waiting reader committed. Redirect just the pending fill to
+the new mapping under the same lock the submit thread takes. Once
+the fill has been taken, the texture keeps its independent contents.
+
+RUNTIME_VERSION 2746. Cover both the pending and already taken cases.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/tests/tiled_sources.rs                | 28 +++++++++++++++
+ crates/metal2vulkan-runtime/src/texture.rs    | 36 ++++++++++++++++++-
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 3 files changed, 64 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/tiled_sources.rs b/crates/metal2vulkan-runtime/src/tests/tiled_sources.rs
+index d3af70a3c0bac54420d6878832f3a9cd29953ff1..d1be3f1535574ec23b8ccea0ce4b3d5e24f2a472 100644
+--- a/crates/metal2vulkan-runtime/src/tests/tiled_sources.rs
++++ b/crates/metal2vulkan-runtime/src/tests/tiled_sources.rs
+@@ -290,6 +290,34 @@ mod on_device {
+         });
+     }
+ 
++    #[test]
++    fn redirecting_a_tiled_source_changes_only_a_pending_fill() {
++        each_device(|name, _, device| {
++            let reads = Reads::new(name, &device);
++            let texture = tiled(&device, INDEX);
++            let (a, b) = (bytes(0x11), bytes(0x22));
++            let (_first, old) = pooled(&device, &a);
++            let (_second, made) = pooled(&device, &b);
++            let before = device.counters().metrics().tiled_fills;
++            texture.set_tiled_source(&old, 0, ROW).expect("its bytes");
++            texture
++                .redirect_tiled_source(&made, 0, ROW)
++                .expect("pending");
++            assert_eq!(
++                reads.read(name, &texture),
++                rows(&b, ROW),
++                "{name}: redirected"
++            );
++            texture.redirect_tiled_source(&old, 0, ROW).expect("taken");
++            assert_eq!(
++                reads.read(name, &texture),
++                rows(&b, ROW),
++                "{name}: unchanged"
++            );
++            assert_eq!(device.counters().metrics().tiled_fills - before, 1);
++        });
++    }
++
+     /// Reads a texture whose bytes `view` names behind a GPU write through `other`: across two
+     /// queues with an event, the reader committed first, then on one queue.
+     fn reads_what_the_other_wrote(
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 2a223754413ea4dd7767c5a5e69e98bb1eac8e5e..f4b7d4ba1c0c66d0ce2bab6da6a3a74a9bc27187 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -11532,6 +11532,31 @@ impl Texture {
+         buffer: &Buffer,
+         offset: u64,
+         bytes_per_row: u64,
++    ) -> Result<(), Error> {
++        self.name_tiled_source(buffer, offset, bytes_per_row, false)
++    }
++
++    /// No Metal counterpart. Redirect a fill named by [`Self::set_tiled_source`] to a
++    /// different mapping of the same bytes, only if no submission has taken it yet.
++    /// A consumer that materializes a buffer after committing a waiting reader uses
++    /// this when copies of the same host pages do not alias on the GPU.
++    ///
++    /// Err: as [`Self::set_tiled_source`]. A refused call changes nothing.
++    pub fn redirect_tiled_source(
++        &self,
++        buffer: &Buffer,
++        offset: u64,
++        bytes_per_row: u64,
++    ) -> Result<(), Error> {
++        self.name_tiled_source(buffer, offset, bytes_per_row, true)
++    }
++
++    fn name_tiled_source(
++        &self,
++        buffer: &Buffer,
++        offset: u64,
++        bytes_per_row: u64,
++        pending_only: bool,
+     ) -> Result<(), Error> {
+         let inner = self.inner.root();
+         let (Some(fed), Some(unit)) = (&inner.fed, inner.unit) else {
+@@ -11566,7 +11591,16 @@ impl Texture {
+                 len: length,
+             }));
+         }
+-        fed.name(named);
++        if pending_only {
++            // Serialized with Fed::take. Drop the old buffer outside the lock.
++            let old = lock(&fed.0)
++                .owed
++                .as_mut()
++                .map(|owed| std::mem::replace(owed, named));
++            drop(old);
++        } else {
++            fed.name(named);
++        }
+         Ok(())
+     }
+ 
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index d9e8dab0a3f1a3a8ccdd5ceae003c2b848656936..b60aeb97c7e51dde272b2ad9ec9bba0a3d7916df 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2745;
++pub const RUNTIME_VERSION: u32 = 2746;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

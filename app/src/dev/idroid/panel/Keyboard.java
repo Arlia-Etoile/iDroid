@@ -23,6 +23,8 @@ final class Keyboard {
     private final PanelLink link;
     private Slot[] slots;
     private boolean online, focused;
+    private int screenSlot = -1;
+    private Runnable screenRemoved;
 
     Keyboard(PanelLink link) {
         this.link = link;
@@ -362,8 +364,38 @@ final class Keyboard {
         s.sentFlags = flags;
     }
 
+    // The optional visionOS key panel borrows an empty slot. It never
+    // changes the enumeration, indicator state or identity of a real device.
+    synchronized boolean openScreenKeys(Runnable removed) {
+        if (!online || !focused || slots == null || screenSlot >= 0) return false;
+        for (int i = SLOTS - 1; i >= 0; --i) {
+            if (slots[i] != null) continue;
+            screenRemoved = removed;
+            screenSlot = i;
+            link.screenKeyboard(i, uuid("iDroid on-screen keyboard", 0));
+            return true;
+        }
+        return false;
+    }
+
+    synchronized boolean screenKey(int usage, boolean shifted) {
+        if (screenSlot < 0 || !online || !focused) return false;
+        link.screenKey(screenSlot, usage, shifted);
+        return true;
+    }
+
+    synchronized void closeScreenKeys() {
+        if (screenSlot < 0) return;
+        if (online) link.keyboardDevice(screenSlot, null, null, 0);
+        screenSlot = -1;
+        Runnable removed = screenRemoved;
+        screenRemoved = null;
+        removed.run(); // posts to the UI thread, including on disconnect
+    }
+
     synchronized void devicesChanged() {
         Slot[] next = devices(slots);
+        if (screenSlot >= 0 && next[screenSlot] != null) closeScreenKeys();
         for (int i = 0; i < SLOTS; ++i) {
             Slot old = slots == null ? null : slots[i];
             Slot s = next[i];
@@ -391,6 +423,7 @@ final class Keyboard {
 
     synchronized void disconnected() {
         online = false;
+        closeScreenKeys();
         if (slots == null) return;
         for (Slot s : slots) if (s != null) {
             s.held.clear();
@@ -456,6 +489,7 @@ final class Keyboard {
     synchronized void focus(boolean active) {
         if (focused == active) return;
         focused = active;
+        if (!active) closeScreenKeys();
         if (slots == null) return;
         for (int i = 0; i < SLOTS; ++i) {
             Slot s = slots[i];

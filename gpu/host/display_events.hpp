@@ -6,8 +6,8 @@
 
 namespace idroid {
 
-// A shared event's port, by its name: what the kext keeps of one (RgfxPortName),
-// and the display's event made of it.
+// A shared event by its host name, held by an IOSurface token or a legacy
+// connection, and the display's event made of it.
 struct EventPort {
   bool exporting = false;
   bool exported = false;

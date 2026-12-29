@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "ipc.h"
 #include "kevent.h"
@@ -167,6 +168,36 @@ int peek_file(int socket) {
   r.fds[0] = -1;
   if (fd < 0) errno = EBADF;
   return fd;
+}
+
+// SCM_RIGHTS selects the lowest unused fd. Temporarily fill lower holes
+// with copies of the queue socket, never the locked file. Only SETEXEC
+// needs this: fork children do not inherit POSIX record locks.
+int peek_file(int socket, int slot) {
+  if (slot < 0) return peek_file(socket);
+  // The local relay can otherwise free a lower slot just before recvmsg.
+  // Take this only after any request() for the remote queue has returned.
+  std::unique_lock relay(server_lock, std::defer_lock);
+  if (server >= 0) relay.lock();
+  std::vector<int> holes;
+  int minimum = 0;
+  int result = -1;
+  while (true) {
+    int fd = fcntl(socket, F_DUPFD_CLOEXEC, minimum);
+    if (fd < 0) break;
+    if (fd >= slot) {
+      close(fd);
+      if (fd == slot) result = peek_file(socket);
+      else errno = EBUSY;
+      break;
+    }
+    holes.push_back(fd);
+    minimum = fd + 1;
+  }
+  int error = errno;
+  for (int fd : holes) close(fd);
+  errno = error;
+  return result;
 }
 
 void* serve(void*) {
@@ -429,7 +460,7 @@ uint64_t keep(int fd) {
   return key;
 }
 
-int copy(uint64_t key, bool* duplicated) {
+int copy(uint64_t key, bool* duplicated, int exec_slot) {
   if (duplicated) *duplicated = false;
   std::lock_guard<std::mutex> lock(local_lock);
   auto finish = [](int fd) {
@@ -446,7 +477,7 @@ int copy(uint64_t key, bool* duplicated) {
       errno = EBADF;
       return -1;
     }
-    if (!e.owner) shared_fd = peek_file(e.fd);
+    if (!e.owner) shared_fd = peek_file(e.fd, exec_slot);
     // Keep the owner from recycling e.fd until the host has taken a reference.
     else if (e.owner != getpid() && client < 0) remote = pidfd::duplicate(e.owner, e.fd);
   }
@@ -454,13 +485,21 @@ int copy(uint64_t key, bool* duplicated) {
   if (e.owner != getpid()) {
     if (client >= 0) remote = request(key, Op::Copy);
     if (remote < 0 || !e.queued) return finish(remote);
-    int fd = peek_file(remote);
+    // pidfd_getfd can put the queue itself in the vacated destination.
+    if (remote == exec_slot) {
+      int moved = fcntl(remote, F_DUPFD_CLOEXEC, 0);
+      int error = errno;
+      close(remote);
+      if (moved < 0) { errno = error; return -1; }
+      remote = moved;
+    }
+    int fd = peek_file(remote, exec_slot);
     int error = errno;
     close(remote);
     errno = error;
     return finish(fd);
   }
-  if (e.queued) return finish(peek_file(e.fd));
+  if (e.queued) return finish(peek_file(e.fd, exec_slot));
   int fd = fcntl(e.fd, F_DUPFD_CLOEXEC, 0);
   if (fd >= 0) {
     kevent::fd_duplicated(e.fd, fd);

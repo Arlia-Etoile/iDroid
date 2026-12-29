@@ -14,6 +14,8 @@ Developer and technical documentation for iDroid.
   [host links](contracts/links.md) and the [GPU pipeline](contracts/gpu.md).
 - [Building & staging](building.md) — build toolchains, building every component, deploying
   from a computer (`scripts/demo.sh`), and host-side `work/` firmware paths.
+- [visionOS on one display](visionos.md) — firmware and graphics requirements,
+  touch and mouse controls, and how to check guest interaction.
 - [Development & debugging](development.md) — `IDROID_TARGET` (`shell`, `app` or
   `local`), running tests, `ikernel` CLI options, `tools/panel.py`, `fwprep data`/`cache`
   workflows, and common debugging pitfalls.

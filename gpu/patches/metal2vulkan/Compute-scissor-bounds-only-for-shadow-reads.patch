@@ -14,28 +14,28 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 3 insertions(+), 3 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index ea3f50aa3feeb62934a581bd826230d1391d8c80..39b04954bb2ac54b0eaabf94e29be2072a14c357 100644
+index 8b82c471f2fc8d044872105292b28a731de2ca05..5bc9cd9aa6444d0c007f14e1c99c9605d289c971 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -7391,7 +7391,7 @@ impl RenderCommandEncoder {
-     /// [`AttachmentReadCause`] naming why, and of [`DrawKind::FetchedAttachment`] for a colour
+@@ -9391,7 +9391,7 @@ impl RenderCommandEncoder {
      /// attachment the fragment function cannot read through its texture.
-     fn attachment_reads(&self, draws: &Draws) -> Result<AttachmentReads, Error> {
+     fn attachment_reads(&self, compiled: &RenderCompiled) -> Result<AttachmentReads, Error> {
+         let draws = &compiled.draws;
 -        let drawn = self.drawn(draws);
 +        let drawn = std::cell::LazyCell::new(|| self.drawn(draws));
          let tables = &self.tables;
          let mut found = AttachmentReads {
              reads: false,
-@@ -7516,7 +7516,7 @@ impl RenderCommandEncoder {
+@@ -9528,7 +9528,7 @@ impl RenderCommandEncoder {
                  }
                  // What the slot reads: at the fragment's own pixel, or all its texture reaches.
                  let own = (table == FRAGMENT && draws.own_pixel.binary_search(&slot).is_ok())
 -                    .then_some(drawn);
 +                    .then(|| *drawn);
-                 found
-                     .shadow_reads
-                     .push(ShadowRead::new(texture, target, own));
-@@ -7682,7 +7682,7 @@ impl RenderCommandEncoder {
+                 if self.samples_beside(texture, target, own.is_some(), moved)
+                     && texture.element_beside()?.is_some()
+                 {
+@@ -9679,7 +9679,7 @@ impl RenderCommandEncoder {
              }
              if !texture.looped() {
                  let texture = TextureObject::object(texture);
