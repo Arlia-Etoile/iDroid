@@ -60,6 +60,7 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
+#include "start_order.h"
 #include "swap_warm.h"
 #include "sysv_sem.h"
 #include "sysv_shm.h"
@@ -158,6 +159,7 @@ pid_t fork_guest(int32_t inherit_shm_child_pid = 0) {
     readahead::reset_launch_window();
     g_reaper.store(kIdle, std::memory_order_relaxed);
     g_frame_thread_sent = false;
+    start_order::after_fork();
   }
   gpu::after_fork(child == 0);
   if (child < 0 && inherit_shm_child_pid > 0) sysv_shm::release(inherit_shm_child_pid);
@@ -1801,6 +1803,7 @@ static void clear_assumed_identity();
   // libpthread learns this class at bsdthread_register and need never set it again.
   // Initialize it only on exec so a later registration cannot replace an explicit policy.
   threads::qos_nice_reset_self(qos_nice::main_class(spawned_as_app() || is_ui_shell(resolved)));
+  start_order::begin(resolved);
 
   uint64_t lo, hi;
   auto stack = [&] { return loader::build_stack(exe, resolved, argc, argv, envp, &lo, &hi, th->thread_port); };

@@ -57,6 +57,7 @@ void workq_apply(uint64_t, int) {}
 int workq_collect(uint64_t, int, uint64_t, uint64_t, uint64_t, uint64_t*, bool, bool*) { return 0; }
 bool workq_pending(bool) { return false; }
 }  // namespace kevent
+namespace start_order { bool goes_first() { return false; } }
 namespace trap {
 bool copy_out(uint64_t dst, const void* src, size_t n) { return memcpy(reinterpret_cast<void*>(dst), src, n); }
 }  // namespace trap

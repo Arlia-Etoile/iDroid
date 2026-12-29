@@ -28,6 +28,7 @@
 #include "lock.h"
 #include "kevent.h"
 #include "shm.h"
+#include "start_order.h"
 
 
 namespace idroid::threads {
@@ -62,6 +63,13 @@ void apply_nice_tid(int32_t tid, int32_t* cached, int delta) {
   errno = saved;
 }
 
+// Of a thread that runs the program's code. The kernel's own helpers keep theirs: nothing
+// would find them again at the end of the start.
+int nice_delta(uint32_t state) {
+  const int delta = qos_nice::effective_nice_delta(state);
+  return start_order::goes_first() && delta > qos_nice::kNiceUserInteractive ? qos_nice::kNiceUserInteractive : delta;
+}
+
 template <typename Fn>
 void update_thread_nice(ThreadHost* th, int32_t tid, Fn&& mutate) {
   if (!th) {
@@ -71,7 +79,7 @@ void update_thread_nice(ThreadHost* th, int32_t tid, Fn&& mutate) {
   }
   while (__atomic_exchange_n(&th->nice_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();
   th->qos_policy_state = mutate(th->qos_policy_state);
-  apply_nice_tid(tid, &th->nice_delta, qos_nice::effective_nice_delta(th->qos_policy_state));
+  apply_nice_tid(tid, &th->nice_delta, nice_delta(th->qos_policy_state));
   __atomic_store_n(&th->nice_lock, 0, __ATOMIC_RELEASE);
 }
 
@@ -107,7 +115,12 @@ void qos_nice_reset_self(uint32_t initial_qos) {
   t_qos_state = qos_nice::pack_state(initial_qos, false, false);
   ThreadHost* th = self_thread();
   if (th) { th->qos_policy_state = t_qos_state; th->nice_delta = INT32_MIN; th->nice_lock = 0; }
-  apply_nice_tid(self_tid(), th ? &th->nice_delta : &t_nice, qos_nice::effective_nice_delta(t_qos_state));
+  apply_nice_tid(self_tid(), th ? &th->nice_delta : &t_nice,
+                 th ? nice_delta(t_qos_state) : qos_nice::effective_nice_delta(t_qos_state));
+}
+
+void qos_nice_apply_again() {
+  each_live_thread([](ThreadHost* th) { update_thread_nice(th, th->host_tid, [](uint32_t st) { return st; }); });
 }
 
 void qos_nice_set_self(qos_nice::SetSelfAction act) {

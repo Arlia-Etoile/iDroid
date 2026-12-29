@@ -1585,6 +1585,12 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
       &w);
 }
 
+void each_live_thread(void (*fn)(ThreadHost* th)) {
+  RetiredHold h;
+  for (auto& slot : g_live)
+    if (ThreadHost* th = slot.load(std::memory_order_acquire)) fn(th);
+}
+
 void thread_mark_started(ThreadHost* th) {
   if (!th) return;
   while (__atomic_exchange_n(&th->startup_lock, 1, __ATOMIC_ACQUIRE) != 0) sched_yield();

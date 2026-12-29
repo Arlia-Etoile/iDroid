@@ -41,6 +41,7 @@
 #include "log.h"
 #include "path.h"
 #include "signals.h"
+#include "start_order.h"
 #include "threads.h"
 #include "tcp_endpoints.h"
 #include "ipc.h"
@@ -359,6 +360,8 @@ int main(int argc, char** argv) {
   path::init_root_cache_gen(shm::make<std::atomic<uint32_t>>());
   if (home_placement && cpu_topo::info().heterogeneous && cpu_topo::info().p_cpus >= 2)
     home_cores::until = shm::make<std::atomic<uint32_t>>();
+  start_order::began = shm::make<std::atomic<int64_t>>();
+  start_order::began->store(start_order::coarse_ms(), std::memory_order_relaxed);
   sandbox::init();
   if (bluetooth::socket_path) bluetooth::audio::init();
   trap::init_status_lock();  // serialize file status flag updates across guest processes

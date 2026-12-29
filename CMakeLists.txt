@@ -60,6 +60,7 @@ add_executable(ikernel
   kernel/sandbox.cpp
   kernel/sem.cpp
   kernel/proc.cpp
+  kernel/start_order.cpp
   kernel/memobj.cpp
   kernel/iokit.cpp
   kernel/battery.cpp
