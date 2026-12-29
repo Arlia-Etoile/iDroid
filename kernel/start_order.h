@@ -8,6 +8,10 @@
 // and does not react. For that minute the daemons that only sync, index or analyze, whose work
 // nothing on the screen waits for, share two efficiency CPUs, and the servers go first.
 //
+// Given every CPU then, those daemons fill them all for another minute or more, together, and a
+// phone gets so hot that its fast CPUs run at half speed. So after the first minute each gets the
+// efficiency CPUs only, after everybody else, until it is quiet by itself.
+//
 // It goes by name: what a daemon will do, and who will wait for it, is not known at its start.
 // One that is missing from the lists runs as before.
 #pragma once
@@ -30,6 +34,11 @@
 namespace idroid::start_order {
 
 constexpr int64_t kStartMs = 60000;
+constexpr int64_t kLateMs = 180000;    // a daemon that starts after the first minute, but before this, comes last as well
+constexpr int64_t kLookMs = 5000;      // how often one looks whether it is quiet
+constexpr int64_t kLongestMs = 600000;  // the end for those that never are
+
+inline bool quiet(int64_t cpu_ms, int64_t wall_ms) { return cpu_ms * 50 < wall_ms; }  // under 2% of a CPU
 
 inline std::atomic<int64_t>* began;  // coarse_ms() at the system's start, in the shared arena
 
@@ -39,13 +48,15 @@ inline int64_t coarse_ms() {
   return int64_t{ts.tv_sec} * 1000 + ts.tv_nsec / 1000000;
 }
 
-inline int64_t left_ms(int64_t start, int64_t now) {
-  const int64_t left = start + kStartMs - now;
-  return left > 0 && left <= kStartMs ? left : 0;
+inline int64_t left_ms(int64_t start, int64_t now, int64_t length = kStartMs) {
+  const int64_t left = start + length - now;
+  return left > 0 && left <= length ? left : 0;
 }
-inline int64_t left_ms() { return began ? left_ms(began->load(std::memory_order_relaxed), coarse_ms()) : 0; }
+inline int64_t left_ms(int64_t length = kStartMs) {
+  return began ? left_ms(began->load(std::memory_order_relaxed), coarse_ms(), length) : 0;
+}
 
-enum class Part : uint8_t { kUsual = 0, kFirst, kLater };
+enum class Part : uint8_t { kUsual = 0, kFirst, kLater, kLast };  // kLast: a kLater one after the first minute
 
 inline Part part_of(std::string_view path) {
   // SpringBoard's main thread asks these, or needs them to start what it asks.
@@ -110,24 +121,28 @@ inline bool confine(const cpu_topo::Info& topo, cpu_set_t* few, const Affinity& 
   return false;
 }
 
-// Gives a thread every CPU again if it is still confined; whether it was.
-inline bool release_thread(const cpu_topo::Info& topo, const cpu_set_t& few, pid_t tid, const Affinity& sys = {}) {
+// Gives a thread the CPUs `to` if it is still confined to `few`; whether it was.
+inline bool move_thread(const cpu_set_t& few, const cpu_set_t& to, pid_t tid, const Affinity& sys = {}) {
   cpu_set_t now, both;
   if (sys.get(tid, sizeof now, &now)) return false;
   CPU_AND(&both, &now, &few);  // (one of the two may be off)
   if (!CPU_EQUAL(&both, &now)) return false;
-  return sys.set(tid, sizeof topo.all_mask, &topo.all_mask) == 0;
+  return sys.set(tid, sizeof to, &to) == 0;
+}
+inline bool release_thread(const cpu_topo::Info& topo, const cpu_set_t& few, pid_t tid, const Affinity& sys = {}) {
+  return move_thread(few, topo.all_mask, tid, sys);
 }
 
 // Every thread of the process. A confined one may start another meanwhile: again until none is.
-inline void release_all(const cpu_topo::Info& topo, const cpu_set_t& few) {
+inline void move_all(const cpu_set_t& few, const cpu_set_t& to) {
+  if (CPU_EQUAL(&few, &to)) return;
   for (int pass = 0, found = 1; found && pass < 16; ++pass) {
     found = 0;
     DIR* tasks = opendir("/proc/self/task");
     if (!tasks) return;
     while (dirent* e = readdir(tasks)) {
       const int tid = atoi(e->d_name);
-      if (tid > 0 && release_thread(topo, few, tid)) ++found;
+      if (tid > 0 && move_thread(few, to, tid)) ++found;
     }
     closedir(tasks);
   }
@@ -141,5 +156,7 @@ void end();
 void after_fork();
 // Whether this process is one that goes first, and it is still the start.
 bool goes_first();
+// Whether it is one that goes after all others: it came later, and has not been quiet since.
+bool goes_last();
 
 }  // namespace idroid::start_order

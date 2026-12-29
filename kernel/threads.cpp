@@ -67,6 +67,7 @@ void apply_nice_tid(int32_t tid, int32_t* cached, int delta) {
 // would find them again at the end of the start.
 int nice_delta(uint32_t state) {
   const int delta = qos_nice::effective_nice_delta(state);
+  if (start_order::goes_last() && delta < qos_nice::kNiceLast) return qos_nice::kNiceLast;
   return start_order::goes_first() && delta > qos_nice::kNiceUserInteractive ? qos_nice::kNiceUserInteractive : delta;
 }
 

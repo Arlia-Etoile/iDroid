@@ -79,6 +79,10 @@ int main() {
   check(start_order::left_ms(1000, 1000) == start_order::kStartMs, "the start begins");
   check(start_order::left_ms(1000, 1000 + start_order::kStartMs - 1) == 1, "the start's last moment");
   check(start_order::left_ms(1000, 1000 + start_order::kStartMs) == 0, "the start is over");
+  check(start_order::left_ms(1000, 1000 + start_order::kStartMs, start_order::kLateMs) ==
+            start_order::kLateMs - start_order::kStartMs &&
+            start_order::left_ms(1000, 1000 + start_order::kLateMs, start_order::kLateMs) == 0,
+        "a daemon can still come last for a while after it");
   check(start_order::left_ms(2000, 1000) == 0, "a time before it");
   check(start_order::left_ms() == 0, "no start noted, none to wait for");
 
@@ -89,6 +93,12 @@ int main() {
   check(start_order::release_thread(topo, few, 0, kFake) && mask_is({0, 1, 2, 3, 4, 5, 6, 7, 8}), "given every CPU again");
   g_sets = 0;
   check(!start_order::release_thread(topo, few, 0, kFake) && g_sets == 0, "one that is not confined is let be");
+
+  check(start_order::confine(topo, &few, kFake) && start_order::move_thread(few, topo.e_mask, 0, kFake) &&
+            mask_is({0, 1, 2, 3}), "every efficiency CPU after the first minute");
+  check(!start_order::move_thread(few, topo.e_mask, 0, kFake) && start_order::release_thread(topo, topo.e_mask, 0, kFake) &&
+            CPU_COUNT(&g_mask) == 9, "and every CPU from those");
+  check(start_order::quiet(99, start_order::kLookMs) && !start_order::quiet(100, start_order::kLookMs), "quiet under 2% of a CPU");
 
   g_mask = topo.p_mask;
   check(!start_order::confine(topo, &few, kFake) && mask_is({4, 5, 6, 7, 8}), "CPUs chosen for it stay (--p-cores)");
