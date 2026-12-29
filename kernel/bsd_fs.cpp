@@ -1179,20 +1179,6 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
 // Keep Downloaded pin xattr (serialized with purge_file under the inode's AttrHold).
 static constexpr char kPinnedKey[] = "user.com.apple.fileprovider.pinned#PX";
 
-// The modification time was set by hand: the contents did not change by that, but may have
-// before it. Under the file's AttrHold; `before` is its state right before the call.
-static void keep_write_generation(int held, const struct stat& before) {
-  if (!d::g_ios_fpfs || held < 0 || (!S_ISREG(before.st_mode) && !S_ISDIR(before.st_mode))) return;
-  char proc[40];
-  path::format_proc_self_fd(proc, sizeof proc, held);
-  WriteGenRecord r;
-  struct stat after;
-  if (read_write_generation(proc, &r) || !r.count || fstat(held, &after)) return;
-  if (!same_contents(r, before) || after.st_size != before.st_size)
-    if (!++r.count) r.count = 1;
-  store_write_generation(proc, after, r.count);
-}
-
 // APFS purgeable state for ATTR_CMNEXT_EXT_FLAGS (EF_IS_PURGEABLE = 0x8) and APFS 'J' purgeable
 // fsctls (68/71/79/109/111/123). Kept in user.idroid.purgeable so guest listxattr and clonefile
 // skip it automatically. For APFS_PURGEABLE_FAULT (0x100) on regular files (and any record with
@@ -1240,63 +1226,75 @@ static bool read_purgeable(const char* host_path, int fd, bool follow, const str
   return true;
 }
 
-// Applies a timestamp update under the inode's AttrHold while preventing a concurrent
-// same-size write from surviving under an older write generation and purgeable mark.
-// For regular files with a tracked WriteGenRecord, acquires an F_RDLCK lease in an isolated
-// descriptor table (so caller record locks are untouched) across flush + fstat + utimensat;
-// if any writable descriptor or mapping exists (or the lease cannot be taken), an intervening
-// write cannot be excluded, so the write generation is bumped unsettled and eviction eligibility
-// is invalidated.
+// Forgets that a file's contents may be dropped, on the disk and in this process. A file system
+// without user.* attributes never had the mark.
+static int forget_purgeable(const char* proc, const struct stat& st) {
+  drop_purge_record(st);
+  return removexattr(proc, kPurgeableKey) && errno != ENODATA && errno != ENOTSUP ? d::err(errno) : 0;
+}
+
+// Sets the times of `proc`, whose state is `before` and whose count is `r`, with the count kept
+// first as one that fits no state of the file. Whatever ends the process between the steps, the
+// next question then counts again and the file is not evicted. If the count cannot be kept, the
+// times stay as they are. `sure`: nobody can write meanwhile.
+static int set_times_counted(const char* proc, const timespec* ts, const struct stat& before,
+                             WriteGenRecord r, bool sure) {
+  const bool same = sure && same_contents(r, before);
+  const WriteGenRecord old = r;
+  if (!same && !++r.count) r.count = 1;
+  if (int e = store_write_generation(proc, before, r.count, false)) return e;
+  if (utimensat(AT_FDCWD, proc, ts, 0)) {
+    const int e = d::err(errno);
+    if (same) setxattr(proc, kWriteGenKey, &old, sizeof old, 0);
+    return e;
+  }
+  struct stat after;
+  if (sure && !stat(proc, &after) && after.st_size == before.st_size) store_write_generation(proc, after, r.count);
+  return 0;
+}
+
+// Sets a file's times under its AttrHold. A new modification time must not hide a write from the
+// count. So a regular file with a count is held by a read lease, taken in a descriptor table of
+// its own (the caller's record locks stay), while its pages are written back, its state is read
+// and the time is set: nobody has it open or mapped for writing then. Without the lease a write
+// at the same time cannot be excluded: the call counts as one and the file is not purgeable.
+// The counts outlive the opt-in file, so this holds as long as placeholders may exist.
 static int update_mtime_under_hold(int held, const char* proc, const timespec* ts, const struct stat& hint) {
+  auto plain = [&] { return utimensat(AT_FDCWD, proc, ts, 0) ? d::err(errno) : 0; };
   const bool sets_mtime = !ts || ts[1].tv_nsec != UTIME_OMIT;
-  if (!d::g_ios_fpfs || !sets_mtime || (!S_ISREG(hint.st_mode) && !S_ISDIR(hint.st_mode))) {
-    return utimensat(AT_FDCWD, proc, ts, 0) == 0 ? 0 : d::err(errno);
-  }
-  if (S_ISDIR(hint.st_mode)) {
-    if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
-    keep_write_generation(held, hint);
-    return 0;
-  }
+  if (!(d::g_ios_fpfs || dataless::active()) || !sets_mtime || (!S_ISREG(hint.st_mode) && !S_ISDIR(hint.st_mode)))
+    return plain();
   WriteGenRecord r;
-  const int rerr = read_write_generation(proc, &r);
-  if (rerr == 0 && !r.count) {
-    return utimensat(AT_FDCWD, proc, ts, 0) == 0 ? 0 : d::err(errno);
-  }
-  if (rerr != 0) {
-    if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
-    removexattr(proc, kPurgeableKey);
-    drop_purge_record(hint);
-    return 0;
+  const int unread = read_write_generation(proc, &r);
+  if (!unread && !r.count) return plain();
+  if (S_ISDIR(hint.st_mode)) return unread ? plain() : set_times_counted(proc, ts, hint, r, true);
+  if (unread) {
+    if (int e = forget_purgeable(proc, hint)) return e;
+    return plain();
   }
 
-  struct TimeLeaseReq {
+  struct Request {
     int held;
     const char* proc;
     const timespec* ts;
-    bool exclusive = false;
-    int utime_err = 0;
-    struct stat before{};
-    struct stat after{};
-    bool have_after = false;
-  } req{held, proc, ts};
+    WriteGenRecord r;
+    bool exclusive = false, same = false;
+    int err = 0;
+  } req{held, proc, ts, r};
   auto run = [](void* arg) -> int {
-    auto& q = *static_cast<TimeLeaseReq*>(arg);
+    auto& q = *static_cast<Request*>(arg);
     constexpr unsigned kWhole = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
-    close(q.held ? 0 : 1);
+    close(q.held ? 0 : 1);  // the table may be full
     const int f = open(q.proc, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (f < 0) return 0;
     fcntl(f, F_SETSIG, SIGURG);
     if (fcntl(f, F_SETLEASE, F_RDLCK) == 0) {
       fcntl(f, F_SETOWN, 0);
-      // No writable descriptors or shared writable mappings exist while F_RDLCK is held.
-      // Flush dirty pages left by any previously closed writer before sampling `before`.
-      if (sync_file_range(f, 0, 0, kWhole) == 0 && fstat(f, &q.before) == 0) {
+      struct stat before;
+      if (sync_file_range(f, 0, 0, kWhole) == 0 && fstat(f, &before) == 0) {
         q.exclusive = true;
-        if (utimensat(AT_FDCWD, q.proc, q.ts, 0) != 0) {
-          q.utime_err = errno;
-        } else {
-          q.have_after = (fstat(f, &q.after) == 0);
-        }
+        q.same = same_contents(q.r, before);
+        q.err = set_times_counted(q.proc, q.ts, before, q.r, true);
       }
       fcntl(f, F_SETLEASE, F_UNLCK);
       fcntl(f, F_SETSIG, 0);
@@ -1311,35 +1309,10 @@ static int update_mtime_under_hold(int held, const char* proc, const timespec* t
     int status;
     while (proc::wait_helper(pid, &status) < 0 && errno == EINTR) {}
   }
-
-  if (req.exclusive) {
-    if (req.utime_err) return d::err(req.utime_err);
-    if (!req.have_after && fstat(held, &req.after) != 0) return 0;
-    if (same_contents(r, req.before) && req.after.st_size == req.before.st_size) {
-      store_write_generation(proc, req.after, r.count, true);
-    } else {
-      if (!++r.count) r.count = 1;
-      store_write_generation(proc, req.after, r.count, true);
-      removexattr(proc, kPurgeableKey);
-      drop_purge_record(req.after);
-    }
-    return 0;
-  }
-
-  // A writable open/mapping exists (or lease unavailable): an intervening write cannot be
-  // excluded, so perform the time update and invalidate eviction eligibility.
-  if (utimensat(AT_FDCWD, proc, ts, 0) != 0) return d::err(errno);
-  struct stat after{};
-  if (fstat(held, &after) == 0) {
-    if (!++r.count) r.count = 1;
-    store_write_generation(proc, after, r.count, false);
-    removexattr(proc, kPurgeableKey);
-    drop_purge_record(after);
-  } else {
-    removexattr(proc, kPurgeableKey);
-    drop_purge_record(hint);
-  }
-  return 0;
+  if (!req.exclusive) req.err = set_times_counted(proc, ts, hint, r, false);
+  // The mark is of an older count now, so nothing depends on its removal.
+  if (!req.exclusive || !req.same) forget_purgeable(proc, hint);
+  return req.err;
 }
 
 // Keep the final component's metadata only for this getattrlist(at) call.
