@@ -24,33 +24,29 @@ Upstream-Status: Pending
 Signed-off-by: LensusCode <lensus499@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/device.rs     | 48 +++++++++++++++++--
+ crates/metal2vulkan-runtime/src/device.rs     | 41 +++++++++++++++-
  .../metal2vulkan-runtime/src/driver_bugs.rs   | 10 ++++
- .../src/tests/driver_bugs.rs                  | 20 +++++---
- crates/metal2vulkan-runtime/src/texture.rs    | 47 ++++++++++--------
+ .../src/tests/driver_bugs.rs                  | 18 ++++---
+ crates/metal2vulkan-runtime/src/texture.rs    | 47 +++++++++++--------
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- 5 files changed, 94 insertions(+), 33 deletions(-)
+ 5 files changed, 90 insertions(+), 28 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 79ec853b3116f2d858668d04a9e305ac97f27f0c..c6d186da7aa078405807f3500642ae812135b3cd 100644
+index ce6478cd2bb204671c8a3b68310ebc1fdebc5c51..176929f112d6e252bf8e3a8bee2553251d36fd7f 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -376,8 +376,13 @@ pub(crate) struct Core {
-     /// (`crate::texture::contents`).
-     pub(crate) multisample_stencil_copy: bool,
-     /// `DriverBug::OptimalColorAfbc` applies to this device's driver: 2D single-sample colour
--    /// `OPTIMAL` images probe `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE` to keep them off AFBC.
-+    /// `OPTIMAL` images opt out of AFBC (via `VK_EXT_image_compression_control` when supported,
-+    /// otherwise by probing `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE`).
-     pub(crate) avoid_optimal_color_afbc: bool,
+@@ -367,6 +367,10 @@ pub(crate) struct Core {
+     pub(crate) capture_replay: Result<(), ReplayGap>,
+     /// The identity of the device's captures ([`Device::replay_identity`]).
+     pub(crate) replay_identity: Vec<u8>,
 +    /// `VK_EXT_image_compression_control` is enabled on this device for `avoid_optimal_color_afbc`,
 +    /// allowing `VK_IMAGE_COMPRESSION_DISABLED_EXT` without adding `MUTABLE_FORMAT | STORAGE`
 +    /// (which would also disable Mali Transaction Elimination / CRC on PanVK).
 +    pub(crate) avoid_optimal_color_afbc_via_ext: bool,
-     /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
-     /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
-     pub(crate) keep_declared_shared_heap_coherence: bool,
-@@ -1171,7 +1176,41 @@ impl Device {
+     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
+     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
+     pub(crate) fault: Option<ash::ext::device_fault::Device>,
+@@ -864,7 +868,41 @@ impl Device {
                  &options.extensions,
              )
          };
@@ -62,10 +58,10 @@ index 79ec853b3116f2d858668d04a9e305ac97f27f0c..c6d186da7aa078405807f3500642ae81
 +            vk::PhysicalDeviceImageCompressionControlFeaturesEXT::default();
 +        let mut avoid_optimal_color_afbc_via_ext = false;
 +        if avoid_optimal_color_afbc
-+            && listed.iter().any(|ext| {
-+                ext.extension_name_as_c_str().ok()
-+                    == Some(ash::ext::image_compression_control::NAME)
-+            })
++            && queried
++                .extensions
++                .iter()
++                .any(|ext| ext.as_c_str() == ash::ext::image_compression_control::NAME)
 +        {
 +            let mut queried = vk::PhysicalDeviceImageCompressionControlFeaturesEXT::default();
 +            let mut queried_features =
@@ -93,23 +89,19 @@ index 79ec853b3116f2d858668d04a9e305ac97f27f0c..c6d186da7aa078405807f3500642ae81
          let mut info = vk::DeviceCreateInfo::default()
              .queue_create_infos(std::slice::from_ref(&queue_info))
              .enabled_extension_names(&pointers)
-@@ -1510,9 +1549,8 @@ impl Device {
-             linear_plane_pitch: (capabilities.driver_bugs).contains(&DriverBug::LinearPlanePitch),
-             multisample_stencil_copy: (capabilities.driver_bugs)
-                 .contains(&DriverBug::MultisampleStencilCopy),
--            avoid_optimal_color_afbc: capabilities
--                .driver_bugs
--                .contains(&floor::DriverBug::OptimalColorAfbc),
-+            avoid_optimal_color_afbc,
+@@ -1191,6 +1229,7 @@ impl Device {
+                 true => Ok(()),
+                 false => Err(replay_gap(&capabilities.driver_bugs)),
+             },
 +            avoid_optimal_color_afbc_via_ext,
-             keep_declared_shared_heap_coherence: capabilities
-                 .driver_bugs
-                 .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
+             capabilities,
+             replay_identity: crate::replay::of_parts(
+                 vulkan11.device_uuid,
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 01a231bed2c0a97a2e7345ab400ea02679da8859..7aa720d3c823cb6cd78210babd6f563b257dcad4 100644
+index 3120dd1a45eb582073a74dc544222451c1c1f3ab..d5572ce171116241e172516df27e7fd89292dab9 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -255,6 +255,16 @@ const ROWS: &[Row] = rows! {
+@@ -436,6 +436,16 @@ const ROWS: &[Row] = rows! {
      // 0x0c401000 driverVersion without this bug, so exclude only those verified driverInfo strings
      // while keeping the workaround active on every other 0x0c401000 build and when driverInfo is
      // absent.
@@ -127,28 +119,28 @@ index 01a231bed2c0a97a2e7345ab400ea02679da8859..7aa720d3c823cb6cd78210babd6f563b
          bug: DriverBug::OptimalColorAfbc,
          driver: vk::DriverId::ARM_PROPRIETARY,
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5..8a716ce2a7534d37b02960532f1512b1d59b2308 100644
+index 979876acaa05407a657384b4ef12140b1bbb7a3d..eebb60d0fd938dd97adf871a4413c1e52c8c6620 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-@@ -76,6 +76,7 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
-         ],
-         vk::DriverId::QUALCOMM_PROPRIETARY => &[DriverBug::RasterOrderWrites],
-         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
+@@ -146,6 +146,7 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
+             ]
+         }
+         vk::DriverId::ARM_PROPRIETARY => &[DriverBug::ShaderTileImageColorRead],
 +        vk::DriverId::MESA_PANVK => &[DriverBug::OptimalColorAfbc],
          _ => &[],
      }
  }
-@@ -134,6 +135,7 @@ fn each_row_applies_to_its_own_driver_alone() {
-         vk::DriverId::AMD_OPEN_SOURCE,
-         vk::DriverId::MESA_RADV,
+@@ -244,6 +245,7 @@ fn each_row_applies_to_its_own_driver_alone() {
          vk::DriverId::AMD_PROPRIETARY,
+         vk::DriverId::NVIDIA_PROPRIETARY,
+         vk::DriverId::ARM_PROPRIETARY,
 +        vk::DriverId::MESA_PANVK,
      ];
      for version in versions {
          for driver in named
-@@ -237,8 +239,8 @@ fn mali_optimal_color_afbc_bug_range() {
+@@ -347,8 +349,8 @@ fn mali_optimal_color_afbc_bug_range() {
      }
-     assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
+     assert_eq!(applying_to(mali, 0x0c40_1001, b""), vec![DriverBug::ShaderTileImageColorRead]);
      assert_eq!(
 -        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000, b""),
 -        Vec::<DriverBug>::new()
@@ -157,10 +149,10 @@ index ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5..8a716ce2a7534d37b02960532f1512b1
      );
  }
  
-@@ -263,10 +265,8 @@ fn mali_declared_shared_heap_coherence_bug_range() {
+@@ -373,10 +375,8 @@ fn mali_declared_shared_heap_coherence_bug_range() {
          );
      }
-     assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
+     assert_eq!(applying_to(mali, 0x0c40_1001, b""), vec![DriverBug::ShaderTileImageColorRead]);
 -    assert_eq!(
 -        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000, b""),
 -        Vec::<DriverBug>::new()
@@ -170,16 +162,7 @@ index ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5..8a716ce2a7534d37b02960532f1512b1
  }
  
  /// `applying` reads `vulkan12.driver_info` as NUL-terminated bytes without requiring valid UTF-8,
-@@ -347,7 +347,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
- /// where it names NVIDIA's proprietary driver or Intel's for Windows, the raster-order writes row
- /// where it names Qualcomm's, the input attachment reads row there from 512.800.64,
- /// the drawless resolve row there from 512.842.3, the indirect
--/// patch instances row where it names KosmicKrisp, both Mali workarounds on affected r49p1 builds, and no row elsewhere. Its capabilities line is
-+/// patch instances row where it names KosmicKrisp, the PanVK AFBC row, both Mali workarounds on affected r49p1 builds, and no row elsewhere. Its capabilities line is
- /// printed, for the leg's log.
- #[cfg(any(m2v_gpu, m2v_cpu_icd))]
- #[test]
-@@ -406,3 +406,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+@@ -516,3 +516,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
          );
      }
  }
@@ -190,17 +173,17 @@ index ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5..8a716ce2a7534d37b02960532f1512b1
 +    assert_eq!(bugs, vec![DriverBug::OptimalColorAfbc]);
 +}
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index b7bb43e0cb8ffad456f3bbb9264d697ccb48ece2..66bf89a56a22e3d79a29d7a961e00bad55f1dc91 100644
+index 1b222ce0eb75d2aef7b05da910dc45160d446147..bfeb1a0953041e4dd579d97a59fd3ef9cd14dc3d 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -7361,35 +7361,42 @@ impl Made {
-     ) -> Result<Objects, Unmade> {
+@@ -8159,35 +8159,42 @@ impl Parts {
+     ) -> Result<Unbound, Unmade> {
          let device = &core.device;
          let mut list = plan.format_list();
 +        let mut compression =
 +            vk::ImageCompressionControlEXT::default().flags(vk::ImageCompressionFlagsEXT::DISABLED);
          let mut info = image_info(d, shape, plan, &mut list);
-         if core.avoid_optimal_color_afbc
+         if core.has_bug(crate::floor::DriverBug::OptimalColorAfbc)
 +            && matches!(bind, Bind::Pooled | Bind::Heap { .. })
              && info.tiling == vk::ImageTiling::OPTIMAL
              && info.image_type == vk::ImageType::TYPE_2D
@@ -257,15 +240,15 @@ index b7bb43e0cb8ffad456f3bbb9264d697ccb48ece2..66bf89a56a22e3d79a29d7a961e00bad
          }
          let mut external = vk::ExternalMemoryImageCreateInfo::default();
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 7e987ff095f08b65254711f1d73936d60dde37dd..01b014a0428091a01d522e0c76a0bf86487752ed 100644
+index d3903dbfc80a9b7b7306a922b2c403991876e9f2..40dc2b8d36605e064010817e51ecea3f034e9849 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2705;
-+pub const RUNTIME_VERSION: u32 = 2706;
+-pub const RUNTIME_VERSION: u32 = 2730;
++pub const RUNTIME_VERSION: u32 = 2731;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

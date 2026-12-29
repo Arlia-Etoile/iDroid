@@ -23,15 +23,15 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/cache.rs      | 73 +++++++++++++++++++
- crates/metal2vulkan-runtime/src/render.rs     | 43 ++++++++++-
- .../metal2vulkan-runtime/src/tests/cache.rs   | 53 ++++++++++++++
- 3 files changed, 167 insertions(+), 2 deletions(-)
+ crates/metal2vulkan-runtime/src/render.rs     | 49 ++++++++++++-
+ .../metal2vulkan-runtime/src/tests/cache.rs   | 59 +++++++++++++++
+ 3 files changed, 179 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index 682f83937d35d79b080d8051fb59092a062d16fd..9c12b1280c65c77cde44cbb4eac594614a9a6b5e 100644
+index f1546cd1ee2f3951a792cc37506f5337ed7f0281..047809ea13448188e8f3b6fe1dd5245091664bd4 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
-@@ -304,6 +304,16 @@ const RECORD: &[u8; 8] = b"m2vrndr2";
+@@ -218,6 +218,16 @@ const RECORD: &[u8; 8] = b"m2vrndr2";
  /// The length of a render content's record ([`record_bytes`]): its first bytes, two versions, the
  /// descriptor's key, three stages of a tag and a digest each, and the checksum.
  pub(crate) const RECORD_LEN: usize = 8 + 4 + 4 + 32 + 3 * 33 + 8;
@@ -48,7 +48,7 @@ index 682f83937d35d79b080d8051fb59092a062d16fd..9c12b1280c65c77cde44cbb4eac59461
  /// The directory, under a generation, the store writes each file in before it renames it into its
  /// own ([`write_through`]).
  pub(crate) const NEW: &str = "new";
-@@ -1362,6 +1372,38 @@ fn recorded_stage(bytes: &[u8]) -> Option<(Option<Hash256>, &[u8])> {
+@@ -1545,6 +1555,38 @@ fn recorded_stage(bytes: &[u8]) -> Option<(Option<Hash256>, &[u8])> {
      Some((stage, rest))
  }
  
@@ -85,14 +85,14 @@ index 682f83937d35d79b080d8051fb59092a062d16fd..9c12b1280c65c77cde44cbb4eac59461
 +}
 +
  /// A device's caches: the lowerings in the store, and the `VkPipelineCache` every `VkPipeline`
- /// is made through, with its blob.
+ /// is made through, in parts.
  pub(crate) struct Caches {
-@@ -1581,6 +1623,20 @@ pub(crate) fn keep_record(
+@@ -1963,6 +2005,20 @@ pub(crate) fn keep_record(
      );
  }
  
 +/// Hands the observed secondary topologies bitmask (`TOPOLOGY_LINES` / `TOPOLOGY_POINTS`) for a
-+/// render content of content digest `digest` to the reaper to persist under `renders/`.
++/// render content of content digest `digest` to the cache thread to persist under `renders/`.
 +pub(crate) fn keep_topologies(core: &Core, digest: &Hash256, mask: u8) {
 +    let mask = mask & TOPOLOGY_ALL;
 +    if mask == 0 {
@@ -105,10 +105,10 @@ index 682f83937d35d79b080d8051fb59092a062d16fd..9c12b1280c65c77cde44cbb4eac59461
 +    );
 +}
 +
- /// Hands `bytes` to the reaper, to write as `file` in the store ([`keep_translation`]).
+ /// Hands `bytes` to the cache thread, to write as `file` in the store ([`keep_translation`]).
  fn keep(core: &Core, file: String, bytes: Vec<u8>) {
-     if core.caches.store.is_none() {
-@@ -2033,6 +2089,23 @@ impl Caches {
+     let Some(store) = &core.caches.store else {
+@@ -2457,6 +2513,23 @@ impl Caches {
          (self.store.as_ref()?).get(&file, |bytes| read_record(bytes, content))
      }
  
@@ -133,35 +133,48 @@ index 682f83937d35d79b080d8051fb59092a062d16fd..9c12b1280c65c77cde44cbb4eac59461
      /// decode. A file that holds the translator's refusal, or its answer that the kernel observes
      /// its partition, is no lowering, and stays.
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index bc33bb97a7f10c9b12c0f99f6c5db9e1f04c1d70..fc4549360c7f667ad3b189a7ab98527f732262db 100644
+index 5544f9167aea6cb998dde5f982530faf95936845..26bfe69a9d3c9922fba1cbfea17cfaeed9a6d25a 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -828,6 +828,9 @@ pub(crate) struct RenderCompiled {
-     /// that needs it and held as long as the content: no map of its own keeps it. Or the
-     /// translator's refusal of it, which every later such draw answers without lowering again.
-     twins: [OnceLock<Result<Arc<RenderCompiled>, metal2vulkan::error::Error>>; Fold::KINDS],
+@@ -1007,6 +1007,11 @@ pub(crate) struct RenderCompiled {
+     pub(crate) passes: Mutex<Vec<PipelineCall>>,
+     /// What the content was made for beside its descriptor, as [`render_pipeline_state`] takes it.
+     content: MadeFor,
 +    /// Observed secondary topologies (`cache::TOPOLOGY_LINES` / `cache::TOPOLOGY_POINTS`) drawn at
 +    /// default raster state, persisted so later runs can pre-warm them in `finish`.
 +    observed_topologies: std::sync::atomic::AtomicU8,
++    /// Ordinary draw pipeline's record key. Avoid forcing the lazy pipeline content digest.
++    topology_key: Option<Hash256>,
  }
  
- /// What a render content is made for beside its descriptor ([`RenderCompiled`]'s `content`): the
-@@ -3409,6 +3412,7 @@ impl RenderCompiled {
-             id: CONTENT_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+ /// Metal's `maxTotalThreadgroupsPerMeshGrid` of a mesh descriptor that states 0, as an M3 Max
+@@ -2359,6 +2364,9 @@ fn render_pipeline_state(
+                 if !kept || bared {
+                     cache::keep_record(core, content, &lowerings);
+                 }
++                if !compiled.draws.patches {
++                    compiled.topology_key = Some(*content.0);
++                }
+                 compiled.origin = Origin::render(descriptor, began);
+                 let twins = [
+                     (fold.depth(), Metric::DepthRangeTwins),
+@@ -3935,6 +3943,8 @@ impl RenderCompiled {
+             object_memory: None,
+             id: crate::pipeline::CONTENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
              content: content.made_for,
-             twins: Default::default(),
 +            observed_topologies: std::sync::atomic::AtomicU8::new(0),
++            topology_key: None,
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
              meeting: Meeting::default(),
              #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -3459,6 +3463,24 @@ impl RenderCompiled {
+@@ -3993,6 +4003,24 @@ impl RenderCompiled {
                  }
              }
          }
 +        // Pre-warm secondary line/point topologies observed in earlier sessions on this cache
 +        // directory so their first draws avoid synchronous compilation on the encoding thread.
-+        if !self.draws.patches {
-+            let mask = self.core.caches.topologies(&self.digest);
++        if let Some(key) = &self.topology_key {
++            let mask = self.core.caches.topologies(key);
 +            if mask != 0 {
 +                self.observed_topologies.fetch_or(mask, Relaxed);
 +                for (bit, class) in [
@@ -178,8 +191,8 @@ index bc33bb97a7f10c9b12c0f99f6c5db9e1f04c1d70..fc4549360c7f667ad3b189a7ab98527f
 +        }
          match failed {
              Some(error) => {
-                 self.core.counters.finish_failed();
-@@ -3702,9 +3724,26 @@ impl RenderCompiled {
+                 self.core.counters.count(Metric::FailedFinishes);
+@@ -4242,9 +4270,26 @@ impl RenderCompiled {
              (T::POINT_LIST, true) => FirstUse::Points,
              _ => FirstUse::Raster,
          };
@@ -193,14 +206,14 @@ index bc33bb97a7f10c9b12c0f99f6c5db9e1f04c1d70..fc4549360c7f667ad3b189a7ab98527f
 +            FirstUse::Points => cache::TOPOLOGY_POINTS,
 +            _ => 0,
 +        };
-+        if bit != 0 {
++        if let Some(key) = self.topology_key.as_ref().filter(|_| bit != 0) {
 +            let prev = self.observed_topologies.fetch_or(bit, Relaxed);
 +            if (prev & bit) == 0 {
-+                let on_disk = self.core.caches.topologies(&self.digest);
++                let on_disk = self.core.caches.topologies(key);
 +                let merged = prev | on_disk | bit;
 +                self.observed_topologies.fetch_or(merged, Relaxed);
 +                if (on_disk & bit) == 0 {
-+                    cache::keep_topologies(&self.core, &self.digest, merged);
++                    cache::keep_topologies(&self.core, key, merged);
 +                }
 +            }
 +        }
@@ -209,10 +222,10 @@ index bc33bb97a7f10c9b12c0f99f6c5db9e1f04c1d70..fc4549360c7f667ad3b189a7ab98527f
  
      /// For the device tests: [`pipeline`](Self::pipeline) for a draw of `topology` at the default
 diff --git a/crates/metal2vulkan-runtime/src/tests/cache.rs b/crates/metal2vulkan-runtime/src/tests/cache.rs
-index d5a7aea533a018eda619e289e5fc73c8af71332c..d3cde6fdb24e87277ba5e05f9adadd63c0a90203 100644
+index 3afc23d7caf1d341323fda18227a7a3f20ecabaf..45f4d9391838d27a24ca0ef1c0169ab327e8cf8f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/cache.rs
-@@ -229,6 +229,59 @@ fn a_record_reads_only_as_its_own_content_s() {
+@@ -231,6 +231,65 @@ fn a_record_reads_only_as_its_own_content_s() {
      }
  }
  
@@ -264,9 +277,15 @@ index d5a7aea533a018eda619e289e5fc73c8af71332c..d3cde6fdb24e87277ba5e05f9adadd63
 +    );
 +    let missing = Caches::topology_file(&digest(99));
 +    let before_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
-+    assert_eq!(store.get(&missing, |b| read_topologies(b, &digest(99))), None);
++    assert_eq!(
++        store.get(&missing, |b| read_topologies(b, &digest(99))),
++        None
++    );
 +    let after_opens = store.file_opens.load(std::sync::atomic::Ordering::Relaxed);
-+    assert_eq!(before_opens, after_opens, "listed store skips absent -topo file");
++    assert_eq!(
++        before_opens, after_opens,
++        "listed store skips absent -topo file"
++    );
 +}
 +
  #[test]

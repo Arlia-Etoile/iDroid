@@ -834,6 +834,23 @@ final class Gpu {
                 "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
     }
 
+    /**
+     * Physical RAM threshold (6.5 GiB) at or below which Auto refresh caps to 60 Hz, matching
+     * metal2vulkan-runtime's low-RAM pool sizing (covers 4 GB and 6 GB phones, whose usable RAM
+     * is typically 3.5-5.8 GiB, while 8 GB+ phones keep native high refresh rates).
+     */
+    static final long LOW_RAM_REFRESH_CAP_BYTES = 13L << 29;
+
+    /**
+     * Whether Auto refresh caps to 60 Hz for this boot attempt: small-floor GPUs (e.g. 2-core
+     * Mali-G57) or low-RAM devices (<= 6.5 GiB usable RAM, where 120 Hz saturates swap and can
+     * stall Android's system_server).
+     */
+    static boolean capsAutoRefreshTo60(Attempt a, long totalMemoryBytes) {
+        if (a != null && a.small) return true;
+        return totalMemoryBytes > 0 && totalMemoryBytes <= LOW_RAM_REFRESH_CAP_BYTES;
+    }
+
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
         List<String> o = serviceOptions(home, socket, false, enableCamera);
         addRenderingEnvironment(o, device, a);
@@ -849,9 +866,11 @@ final class Gpu {
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
-        // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
+        // Keep 60 Hz on small-floor GPUs and <= 6 GB RAM phones so high-refresh panels do not
+        // saturate GPU bandwidth or swap.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, a.small);
+        boolean cap60 = capsAutoRefreshTo60(a, Setup.totalMemory(c));
+        float allowed = device == Device.VISION ? 60 : allowedRate(c, device, cap60);
         int limit = device == Device.VISION ? 60 : RefreshMode.current(c, false).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));

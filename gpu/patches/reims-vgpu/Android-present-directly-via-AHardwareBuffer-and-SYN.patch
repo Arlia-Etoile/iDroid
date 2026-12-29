@@ -42,25 +42,26 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h      |   26 +
- crates/reims-vgpu-c/src/window.rs             |   88 +
+ crates/reims-vgpu-c/src/window.rs             |  103 +-
  crates/reims-vgpu-vulkan/src/rt_platform.rs   |    2 +
- .../src/rt_platform/ahb_swapchain.rs          | 1445 +++++++++++++++++
- .../src/rt_platform/device.rs                 |    7 +
+ .../src/rt_platform/ahb_swapchain.rs          | 1452 +++++++++++++++++
+ .../src/rt_platform/device.rs                 |   13 +
+ .../src/rt_platform/window_frames.rs          |   51 +
  crates/reims-vgpu-window/src/lib.rs           |    4 +-
- crates/reims-vgpu-window/src/native.rs        |    2 +-
- .../reims-vgpu-window/src/native/android.rs   |   59 +-
+ crates/reims-vgpu-window/src/native.rs        |    6 +-
+ .../reims-vgpu-window/src/native/android.rs   |   73 +-
  crates/reims-vgpu-window/src/present.rs       |   10 +
- crates/reims-vgpu/src/graphics/rt_window.rs   |  219 ++-
- crates/reims-vgpu/src/graphics/sink.rs        |  106 +-
+ crates/reims-vgpu/src/graphics/rt_window.rs   |  107 +-
+ crates/reims-vgpu/src/graphics/sink.rs        |   69 +-
  crates/reims-vgpu/src/lib.rs                  |    6 +
- 12 files changed, 1917 insertions(+), 57 deletions(-)
+ 13 files changed, 1858 insertions(+), 64 deletions(-)
  create mode 100644 crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2..41042130d22b2c14a740d6e884c66cbd0c62f884 100644
+index d42506d8a8636efca8bab3864999ab0826b80c1b..26d65b09564d05793d91152a578b66b3e10fea2d 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1079,6 +1079,32 @@ void rvg_android_set_native_window(void *a_native_window);
+@@ -1071,6 +1071,32 @@ void rvg_android_set_native_window(void *a_native_window);
   * alive while the display uses it. False means the display did not take the window. */
  bool rvg_android_replace_native_window(void *a_native_window);
  
@@ -94,10 +95,19 @@ index 75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2..41042130d22b2c14a740d6e884c66cbd
  // sharing arbiter where the host gives bytes_waiting and the arbiter runs. Its config and
  // callbacks are read before the table is the library's: a struct_size refusal runs no destroy,
 diff --git a/crates/reims-vgpu-c/src/window.rs b/crates/reims-vgpu-c/src/window.rs
-index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8438456ed 100644
+index 372a42e0af182dabc40f181b428b4b49668f773a..4ded1285ac525472bfbb25915d4d91f9544de5d2 100644
 --- a/crates/reims-vgpu-c/src/window.rs
 +++ b/crates/reims-vgpu-c/src/window.rs
-@@ -421,5 +421,93 @@ pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut
+@@ -387,7 +387,7 @@ pub unsafe extern "C" fn rvg_android_set_native_window(a_native_window: *mut c_v
+ /// returns false.
+ ///
+ /// # Safety
+-/// `a_native_window` is a live ANativeWindow on Android. Call on a host thread
++/// `a_native_window` is NULL (refused) or a live ANativeWindow on Android. Call on a host thread
+ /// outside the renderer.
+ #[unsafe(no_mangle)]
+ pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut c_void) -> bool {
+@@ -405,5 +405,106 @@ pub unsafe extern "C" fn rvg_android_replace_native_window(a_native_window: *mut
      })
  }
  
@@ -106,18 +116,18 @@ index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8
 +/// `abandoned` is true (e.g. socket disconnect while frames are still outstanding on the
 +/// compositor), the slot must be quarantined rather than returned to the free ring.
 +pub type RvgAndroidAhbReleaseFn =
-+    Option<unsafe extern "C" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool)>;
++    unsafe extern "C-unwind" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool);
 +
 +/// Callback invoked by the library to hand a rendered `AHardwareBuffer` and its `acquire_fence`
 +/// (`SYNC_FD` or `-1`) directly to the host display link.
 +pub type RvgAndroidAhbPresentFn = Option<
-+    unsafe extern "C" fn(
++    unsafe extern "C-unwind" fn(
 +        ctx: *mut c_void,
 +        ring_token: *const c_void,
 +        ahb: *mut c_void,
 +        acquire_fence: i32,
 +        queued_ns: i64,
-+        release_cb: unsafe extern "C" fn(*mut c_void, i32, bool),
++        release_cb: RvgAndroidAhbReleaseFn,
 +        release_ctx: *mut c_void,
 +    ),
 +>;
@@ -125,7 +135,7 @@ index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8
 +/// Optional callback invoked when a direct AHB ring is destroyed so the host can release any
 +/// per-ring state (such as Android 11 fallback buffer IDs).
 +pub type RvgAndroidAhbRetireRingFn =
-+    Option<unsafe extern "C" fn(ctx: *mut c_void, ring_token: *const c_void)>;
++    Option<unsafe extern "C-unwind" fn(ctx: *mut c_void, ring_token: *const c_void)>;
 +
 +/// Host callback table for direct Android `AHardwareBuffer` + `SYNC_FD` presentation
 +/// (`rvg_android_set_ahb_sink`).
@@ -165,20 +175,33 @@ index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8
 +                reims_vgpu::set_android_ahb_sink(None);
 +                return;
 +            }
-+            // SAFETY: caller guarantees `sink` is a valid `RvgAndroidAhbSink`.
-+            let s = unsafe { *sink };
-+            if (s.struct_size as usize) < size_of::<RvgAndroidAhbSink>() {
++            // SAFETY: read the leading size before taking the full table. A larger
++            // table still has the same prefix.
++            if unsafe { sink.cast::<u32>().read() } < sized::size_u32::<RvgAndroidAhbSink>() {
 +                reims_vgpu::set_android_ahb_sink(None);
 +                return;
 +            }
++            // SAFETY: the caller supplies the complete prefix and keeps its callbacks live.
++            let s = unsafe { *sink };
++            let ctx = Ctx::new(s.ctx);
 +            let converted = s.present.map(|present| reims_vgpu::AndroidAhbSink {
-+                ctx: s.ctx,
 +                width: s.width,
 +                height: s.height,
 +                usage: s.usage,
 +                max_images: s.max_images,
-+                present,
-+                retire_ring: s.retire_ring,
++                present: Arc::new(move |ring, ahb, fence, queued, release, slot| {
++                    // SAFETY: the host owns the fence and releases the slot once.
++                    ffi::host_call("ahb_present", || unsafe {
++                        present(ctx.get(), ring, ahb, fence, queued, release, slot)
++                    });
++                }),
++                retire_ring: s.retire_ring.map(|retire| {
++                    let callback: reims_vgpu::AhbRetireRingFn = Arc::new(move |ring| {
++                        // SAFETY: the ring token stays live through the call.
++                        ffi::host_call("ahb_retire_ring", || unsafe { retire(ctx.get(), ring) });
++                    });
++                    callback
++                }),
 +            });
 +            reims_vgpu::set_android_ahb_sink(converted);
 +        }
@@ -192,7 +215,7 @@ index 8ad0cfa30ccaeb165feb141031e3e3fac1d964ef..944db9b48ab2dacb21bd641a32f906f8
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 3cd2121172fb32cbb9e4db739ba8856680c5df40..6302dd74de47db1556ac6ce37f2dc7ed5040bf55 100644
+index 46da75e3902426700410531344adb7fd2bd3f230..eed4d2da38296a7f13756afd66de8caadf70391e 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
 @@ -40,6 +40,8 @@
@@ -201,15 +224,15 @@ index 3cd2121172fb32cbb9e4db739ba8856680c5df40..6302dd74de47db1556ac6ce37f2dc7ed
  mod again;
 +#[cfg(target_os = "android")]
 +pub mod ahb_swapchain;
- pub mod answers;
- pub mod argument;
+ pub(crate) mod answers;
+ pub(crate) mod argument;
  pub mod blit;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb121c5dc09
+index 0000000000000000000000000000000000000000..409caba23ba0b24b8aaa9b78e9db2cf3ea95f100
 --- /dev/null
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/ahb_swapchain.rs
-@@ -0,0 +1,1445 @@
+@@ -0,0 +1,1452 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +
 +//! Direct Android `AHardwareBuffer` + `SYNC_FD` presenter (`RtAhbSwapchain`): bypasses
@@ -282,29 +305,21 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +/// consumer (or dropped/disconnected). Ownership of `release_fence` (or `-1`) transfers here.
 +/// When `abandoned` is true, the consumer may still be reading the buffer (e.g. socket disconnect),
 +/// so the slot is quarantined and the ring is retired instead of reusing it.
-+pub type AhbReleaseFn = unsafe extern "C" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool);
++pub type AhbReleaseFn =
++    unsafe extern "C-unwind" fn(ctx: *mut c_void, release_fence: i32, abandoned: bool);
 +
 +/// Callback invoked by `RtAhbSwapchain` to deliver a rendered `AHardwareBuffer` and its
 +/// `acquire_fence` `SYNC_FD` (or `-1`) directly to the host display link.
-+pub type AhbPresentFn = unsafe extern "C" fn(
-+    ctx: *mut c_void,
-+    ring_token: *const c_void,
-+    ahb: *mut c_void,
-+    acquire_fence: i32,
-+    queued_ns: i64,
-+    release_cb: AhbReleaseFn,
-+    release_ctx: *mut c_void,
-+);
++pub type AhbPresentFn =
++    Arc<dyn Fn(*const c_void, *mut c_void, i32, i64, AhbReleaseFn, *mut c_void) + Send + Sync>;
 +
 +/// Optional callback invoked when a direct AHB ring is destroyed so the host can release any
 +/// per-ring fallback buffer IDs and retained `AHardwareBuffer` references.
-+pub type AhbRetireRingFn = unsafe extern "C" fn(ctx: *mut c_void, ring_token: *const c_void);
++pub type AhbRetireRingFn = Arc<dyn Fn(*const c_void) + Send + Sync>;
 +
-+/// Host callback table for direct Android `AHardwareBuffer` presentation.
-+#[derive(Clone, Copy, Debug)]
++/// Host callbacks for direct Android `AHardwareBuffer` presentation.
++#[derive(Clone)]
 +pub struct AndroidAhbSink {
-+    /// Opaque context pointer passed back to `present` and `retire_ring`.
-+    pub ctx: *mut c_void,
 +    /// Display width in pixels.
 +    pub width: u32,
 +    /// Display height in pixels.
@@ -319,10 +334,16 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +    pub retire_ring: Option<AhbRetireRingFn>,
 +}
 +
-+// SAFETY: the host callback table is thread-safe (`DisplayOut` synchronizes internally).
-+unsafe impl Send for AndroidAhbSink {}
-+// SAFETY: as above.
-+unsafe impl Sync for AndroidAhbSink {}
++impl std::fmt::Debug for AndroidAhbSink {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("AndroidAhbSink")
++            .field("width", &self.width)
++            .field("height", &self.height)
++            .field("usage", &self.usage)
++            .field("max_images", &self.max_images)
++            .finish_non_exhaustive()
++    }
++}
 +
 +#[repr(C)]
 +struct AHardwareBufferDesc {
@@ -360,7 +381,11 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +    index: usize,
 +}
 +
-+unsafe extern "C" fn release_trampoline(ctx: *mut c_void, release_fence: i32, abandoned: bool) {
++unsafe extern "C-unwind" fn release_trampoline(
++    ctx: *mut c_void,
++    release_fence: i32,
++    abandoned: bool,
++) {
 +    // SAFETY: `ctx` was produced by `Box::into_raw(Box::new(ReleaseCtx { .. }))` once per present.
 +    let boxed = unsafe { Box::from_raw(ctx.cast::<ReleaseCtx>()) };
 +    let fence = if release_fence >= 0 {
@@ -506,6 +531,15 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +    settling: Option<rt::CommandQueue>,
 +}
 +
++impl std::fmt::Debug for RtAhbSwapchain {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("RtAhbSwapchain")
++            .field("slots", &self.slots.len())
++            .field("held", &self.held)
++            .finish_non_exhaustive()
++    }
++}
++
 +impl RtAhbSwapchain {
 +    /// Creates a direct AHB presenter ring over `device` for `sink`, or returns `Err(Refused)` so
 +    /// the caller can seamlessly fall back to `RtSwapchain`.
@@ -597,7 +631,7 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +
 +        let result: Result<(), Refused> = (|| {
 +            let descriptor =
-+                texture::drawable_descriptor(sink.width, sink.height, vk::Format::R8G8B8A8_UNORM);
++                texture::drawable_descriptor(vk::Format::R8G8B8A8_UNORM, sink.width, sink.height);
 +            let reached = texture::reaches(descriptor.usage, descriptor.pixel_format);
 +
 +            let cb_alloc = vk::CommandBufferAllocateInfo::default()
@@ -1289,19 +1323,15 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +        }))
 +        .cast::<c_void>();
 +
-+        // SAFETY: host callback is live while the window exists; ownership of `acquire_fence`
-+        // and `release_ctx` transfers to the sink, which invokes `release_trampoline` once.
-+        unsafe {
-+            (self.sink.present)(
-+                self.sink.ctx,
-+                ring_token,
-+                ahb,
-+                acquire_fence,
-+                queued_ns,
-+                release_trampoline,
-+                release_ctx,
-+            );
-+        }
++        // Ownership of the fence and release context transfers to the host.
++        (self.sink.present)(
++            ring_token,
++            ahb,
++            acquire_fence,
++            queued_ns,
++            release_trampoline,
++            release_ctx,
++        );
 +
 +        if let Some(locking) = locking {
 +            let ended = trace::now();
@@ -1415,10 +1445,10 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +            self.drain_present_queue();
 +        }
 +
-+        if let Some(retire_ring) = self.sink.retire_ring {
++        if let Some(retire_ring) = &self.sink.retire_ring {
 +            let ring_token = Arc::as_ptr(&self.ring).cast::<c_void>();
-+            // SAFETY: `self.ring` is still alive so `ring_token` cannot collide with a future ring.
-+            unsafe { retire_ring(self.sink.ctx, ring_token) };
++            // `self.ring` is still alive so `ring_token` cannot collide with a future ring.
++            retire_ring(ring_token);
 +        }
 +
 +        let slots = std::mem::take(&mut self.slots);
@@ -1656,11 +1686,11 @@ index 0000000000000000000000000000000000000000..6f172c36fc5867763c8a7c0f6a841eb1
 +    }
 +}
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index c3bb64cb789bd05ea088e4d8fd06b7c19df7fdc5..00c8729c40501f438df6e369a26fa0a7044caf77 100644
+index cd009b8acb34bb936b6418f299d1da4cc304b168..2cd5c1415714c75abd50d7ece006980678d53d23 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -3244,6 +3244,13 @@ pub(crate) fn shared_options(
-         };
+@@ -1852,6 +1852,19 @@ pub(crate) fn shared_options(
+         let needs = |f: &FifoLatestReadyFeatures| f.present_mode_fifo_latest_ready == vk::TRUE;
          (options.extensions).push(rt::DeviceExtension::with_features(name, wanted, needs));
      }
 +    #[cfg(target_os = "android")]
@@ -1669,15 +1699,187 @@ index c3bb64cb789bd05ea088e4d8fd06b7c19df7fdc5..00c8729c40501f438df6e369a26fa0a7
 +        if lists(ahb) && lists(ash::ext::queue_family_foreign::NAME) {
 +            options.extensions.push(rt::DeviceExtension::new(ahb));
 +        }
++        // Required by AhbSwapchain for exporting/importing SYNC_FD binary semaphores;
++        // metal2vulkan-runtime no longer lists it in OPTIONAL_EXTENSIONS.
++        let sem_fd = ash::khr::external_semaphore_fd::NAME;
++        if lists(sem_fd) {
++            options.extensions.push(rt::DeviceExtension::new(sem_fd));
++        }
 +    }
      (options, fences)
  }
  
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/window_frames.rs b/crates/reims-vgpu-vulkan/src/rt_platform/window_frames.rs
+index bd0032e3cbaa3f30b6de1468092e77a6988e0829..4ff7827aee35de5921ae43c90ef31af8300fa5f5 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/window_frames.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/window_frames.rs
+@@ -3,6 +3,8 @@
+ //! swapchain's presents and its screen refreshes at 60 Hz or less, Direct3D's
+ //! (`super::direct_window`, `super::screen_rate`). A presenter draws through either alike: it takes
+ //! a texture, records into it, waits until it may be drawn into, commits, and presents.
++//! On Android the host can take a hardware buffer directly with a sync fd. Its ownership
++//! acquire must be recorded before any drawing, so that route never encodes ahead.
+ 
+ use super::RtObj;
+ use super::command::RtCommandBuffer;
+@@ -17,12 +19,35 @@ use crate::swapchain::{Acquired, Early, Frame, Present};
+ pub enum WindowFrames {
+     /// Through the swapchain of the window's Vulkan surface.
+     Swapchain(Box<RtSwapchain>),
++    /// Directly through the host's hardware buffer sink.
++    #[cfg(target_os = "android")]
++    Ahb(Box<super::ahb_swapchain::RtAhbSwapchain>),
+     /// Through Direct3D's.
+     #[cfg(windows)]
+     Direct(Box<DirectWindow>),
+ }
+ 
+ impl WindowFrames {
++    /// A direct ring whose buffers or fences can no longer be used must be recreated.
++    pub fn is_retired(&self) -> bool {
++        #[cfg(target_os = "android")]
++        if let Self::Ahb(frames) = self {
++            return frames.is_retired();
++        }
++        false
++    }
++
++    /// Record the acquire on the command buffer that will draw this frame.
++    #[must_use]
++    pub fn encode_acquire(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
++        #[cfg(target_os = "android")]
++        if let Self::Ahb(frames) = self {
++            return frames.encode_acquire(frame, command_buffer);
++        }
++        let _ = (frame, command_buffer);
++        true
++    }
++
+     /// Whether the window's frames go another way by now than this one: the presenter ends, and
+     /// the next is made over that one. `direct` says whether they go through Direct3D
+     /// (`super::screen_rate::ScreenRate::through_direct3d`): they do once the driver was asked and
+@@ -44,6 +69,8 @@ impl WindowFrames {
+     pub fn look(&self) -> (bool, bool) {
+         match self {
+             WindowFrames::Swapchain(_) => (false, false),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(_) => (false, false),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.look(),
+         }
+@@ -54,6 +81,8 @@ impl WindowFrames {
+     pub fn set_refresh(&mut self, refresh: u64) {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.set_refresh(refresh),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(_) => {}
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.set_refresh(refresh),
+         }
+@@ -64,6 +93,8 @@ impl WindowFrames {
+     pub fn acquire_deferred(&mut self, size: (u64, u64)) -> Acquired<Early> {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.acquire_deferred(size),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.acquire_deferred(size),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.acquire_deferred(size),
+         }
+@@ -76,6 +107,8 @@ impl WindowFrames {
+     pub fn behind(&self, early: &Early, encode: u64) -> bool {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.behind(early, encode),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.behind(early, encode),
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => false,
+         }
+@@ -85,6 +118,8 @@ impl WindowFrames {
+     pub fn there_soon(&mut self, early: &Early) -> bool {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.there_soon(early),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.there_soon(early),
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => true,
+         }
+@@ -94,6 +129,8 @@ impl WindowFrames {
+     pub fn wait_ready(&mut self, early: Early) -> Acquired {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.wait_ready(early),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.wait_ready(early),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.wait_ready(&early),
+         }
+@@ -103,6 +140,8 @@ impl WindowFrames {
+     pub fn early_texture(&self, early: &Early) -> Option<&RtObj<RtTexture>> {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.early_texture(early),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.early_texture(early),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.texture(),
+         }
+@@ -112,6 +151,8 @@ impl WindowFrames {
+     pub fn texture(&self, frame: Frame) -> Option<&RtObj<RtTexture>> {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.texture(frame),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.texture(frame),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.texture(),
+         }
+@@ -123,6 +164,8 @@ impl WindowFrames {
+     pub fn encode_ready(&self, frame: Frame, command_buffer: &RtCommandBuffer) -> bool {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.encode_ready(frame, command_buffer),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.encode_ready(frame, command_buffer),
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => true,
+         }
+@@ -134,6 +177,8 @@ impl WindowFrames {
+     pub fn last_present(&self) -> Option<Made> {
+         match self {
+             WindowFrames::Swapchain(frames) => Some(frames.last_present()),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(_) => None,
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => None,
+         }
+@@ -143,6 +188,8 @@ impl WindowFrames {
+     pub fn shown(&self, number: u64) -> Shown {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.shown(number),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(_) => Shown::Untold,
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => Shown::Untold,
+         }
+@@ -152,6 +199,8 @@ impl WindowFrames {
+     pub fn mode(&self) -> (&'static str, bool) {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.mode(),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(_) => ("AHardwareBuffer", false),
+             #[cfg(windows)]
+             WindowFrames::Direct(_) => ("Direct3D", false),
+         }
+@@ -168,6 +217,8 @@ impl WindowFrames {
+     ) -> Present {
+         match self {
+             WindowFrames::Swapchain(frames) => frames.present_after(frame, command_buffer, before),
++            #[cfg(target_os = "android")]
++            WindowFrames::Ahb(frames) => frames.present(frame, command_buffer),
+             #[cfg(windows)]
+             WindowFrames::Direct(frames) => frames.present(command_buffer),
+         }
 diff --git a/crates/reims-vgpu-window/src/lib.rs b/crates/reims-vgpu-window/src/lib.rs
-index e75f1d56e049057e0f76f6e5124b1b5f5f66328b..3879e20a7e9fc2845540e4c4bae97269ebe45c86 100644
+index 4cd1e61aa3d748623c6cc8e19cfd6d00b69fa1f9..0fc6a6a2c25e2e9a825e5cb9b85e387bde299724 100644
 --- a/crates/reims-vgpu-window/src/lib.rs
 +++ b/crates/reims-vgpu-window/src/lib.rs
-@@ -111,12 +111,12 @@ pub use config::{
+@@ -131,12 +131,10 @@ pub use config::{
  };
  pub use handle::{DrawnCursor, DrawnOverlay, FrameSink, Glyph, ImagePlace, PixelRect, Window};
  pub use keys::{guest_resumed, guest_started};
@@ -1686,31 +1888,45 @@ index e75f1d56e049057e0f76f6e5124b1b5f5f66328b..3879e20a7e9fc2845540e4c4bae97269
  /// On Android, the host's `ANativeWindow` for the window of the next display that opens one
  /// (`native/android.rs`).
  #[cfg(target_os = "android")]
- pub use native::set_native_window;
-+#[cfg(target_os = "android")]
-+pub use native::{replace_native_window, set_ahb_sink};
- pub use present::{Drawn, Look, Presenter, VulkanTarget, WindowSystem};
+-pub use native::set_native_window;
++pub use native::{replace_native_window, set_ahb_sink, set_native_window};
+ pub use present::{Drawn, Look, PresentTimes, Presenter, Screened, VulkanTarget, WindowSystem};
  pub use screens::HostScreen;
- 
+ pub use touch::{HALF_HEIGHT as TOUCH_HALF_HEIGHT, HALF_WIDTH as TOUCH_HALF_WIDTH};
 diff --git a/crates/reims-vgpu-window/src/native.rs b/crates/reims-vgpu-window/src/native.rs
-index ad6a53229d9b93cf85b52d6f64093ae1540ff6ee..763f23eae78ee13aaedeb10706fd929b23089d4e 100644
+index f10afdba1cec1da624a84c5433ad17ff1a8093ad..aa31423fb7959592c3b17235a14c536879d37bdd 100644
 --- a/crates/reims-vgpu-window/src/native.rs
 +++ b/crates/reims-vgpu-window/src/native.rs
-@@ -43,7 +43,7 @@ pub(crate) use android::{
-     Surface, close, cursor_changed, guest_mode_changed, host_screens, now, open, pointer_dropped,
+@@ -36,15 +36,15 @@ use linux::{
+ #[cfg(target_os = "windows")]
+ use windows::{HOST_OS, compositor_device, window_system};
+ 
+-#[cfg(all(test, target_os = "macos"))]
+-pub(crate) use macos::a_target;
+ #[cfg(target_os = "android")]
+ pub(crate) use android::{
+     Surface, close, cursor_changed, follow_video, guest_mode_changed, host_screens, now, open,
+     pointer_dropped, standing_changed,
  };
  #[cfg(target_os = "android")]
 -pub use android::{replace_native_window, set_native_window};
 +pub use android::{replace_native_window, set_ahb_sink, set_native_window};
- #[cfg(all(target_os = "macos", feature = "macos-sdl"))]
- pub(crate) use macos::sdl as sdl_os;
++#[cfg(all(test, target_os = "macos"))]
++pub(crate) use macos::a_target;
+ #[cfg(target_os = "macos")]
+ pub(crate) use macos::shape_checks;
  #[cfg(target_os = "macos")]
 diff --git a/crates/reims-vgpu-window/src/native/android.rs b/crates/reims-vgpu-window/src/native/android.rs
-index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d1497cd25bb7 100644
+index 037b0b9fc6a29f135d3e03006ebae2208e385899..aa2f6d0f7d66b92c592eb0759d6d70c1f42cfd82 100644
 --- a/crates/reims-vgpu-window/src/native/android.rs
 +++ b/crates/reims-vgpu-window/src/native/android.rs
-@@ -47,6 +47,7 @@ use reims_vgpu_vulkan::core::rt::spawn_named;
+@@ -43,10 +43,11 @@ use std::time::Duration;
+ 
+ use ash::vk;
+ use reims_vgpu_vulkan::core::platform::os::{Clock as _, MonoTime};
+-use reims_vgpu_vulkan::core::work::spawn_named;
  use reims_vgpu_vulkan::core::sync::{Condvar, Mutex};
++use reims_vgpu_vulkan::core::work::spawn_named;
  use reims_vgpu_vulkan::exit_gate;
  use reims_vgpu_vulkan::os::{OsClock, OsThreads};
 +use reims_vgpu_vulkan::rt_platform::ahb_swapchain::AndroidAhbSink;
@@ -1744,7 +1960,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
 +/// Registers or clears the direct Android `AHardwareBuffer` sink for the next display window.
 +pub fn set_ahb_sink(sink: Option<AndroidAhbSink>) {
 +    let mut given = GIVEN.lock();
-+    if let Some(s) = sink
++    if let Some(s) = &sink
 +        && given.pixels.is_none()
 +        && s.width > 0
 +        && s.height > 0
@@ -1769,14 +1985,26 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
 +    }
 +
 +    fn android_ahb_sink(&self) -> Option<AndroidAhbSink> {
-+        self.ahb_sink
++        self.ahb_sink.clone()
 +    }
 +}
 +
  /// The host gives `window`, its `ANativeWindow`, for the window of the next display that opens
  /// one (the module doc): the library takes a reference of its own to it, and lets go of the one
  /// it took to a window given before that no display took. Null gives none, and takes back one
-@@ -293,7 +330,9 @@ impl Surface {
+@@ -285,7 +322,10 @@ impl Surface {
+     }
+ 
+     pub(crate) fn refresh(&self) -> Duration {
+-        self.state.lock().refresh.unwrap_or(crate::pace::DEFAULT_REFRESH)
++        self.state
++            .lock()
++            .refresh
++            .unwrap_or(crate::pace::DEFAULT_REFRESH)
+     }
+ 
+     /// The window's end: the render thread ends.
+@@ -300,7 +340,9 @@ impl Surface {
      /// for the last draw again after the delay the presenter gave, or as soon as a newer one is asked for.
      fn next(&self, retry: Option<Duration>) -> Option<Work> {
          let mut state = self.state.lock();
@@ -1787,7 +2015,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
              self.wake.wait_for(&mut state, delay);
              state.dirty = true;
          }
-@@ -325,23 +364,25 @@ pub(crate) fn open(window: &Arc<Window>) {
+@@ -332,22 +374,21 @@ pub(crate) fn open(window: &Arc<Window>) {
          );
          return;
      };
@@ -1796,15 +2024,16 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
      drop(given);
      window.surface().request_draw();
      let window = Arc::clone(window);
-+    let target = AndroidTarget { native, ahb_sink };
-     spawn_named(
-         &OsThreads::new(),
-         "reims-vgpu.window",
-         STACK,
-         Box::new(()),
+-    spawn_named(
+-        &OsThreads::new(),
+-        "reims-vgpu.window",
+-        STACK,
 -        move || run(&window, native),
-+        move || run(&window, target),
-     );
+-    );
++    let target = AndroidTarget { native, ahb_sink };
++    spawn_named(&OsThreads::new(), "reims-vgpu.window", STACK, move || {
++        run(&window, target)
++    });
  }
  
 -/// The render thread's body: draws into `native` until the window's end, then lets its
@@ -1816,7 +2045,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
      let surface = window.surface();
      let mut presenting = Presenting::new(window.port());
      let mut retry = None;
-@@ -355,7 +396,7 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -361,7 +402,7 @@ fn run(window: &Window, mut native: NativeWindow) {
          if let Work::Replace(next) = work {
              // The host can delete the old reader once the last producer has gone.
              drop(presenting);
@@ -1825,7 +2054,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
              presenting = Presenting::new(window.port());
              let _ = next.done.send(());
              continue;
-@@ -365,9 +406,9 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -371,9 +412,9 @@ fn run(window: &Window, mut native: NativeWindow) {
              let Some(sink) = window.sink() else {
                  continue;
              };
@@ -1837,7 +2066,7 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
          let layout = geometry::layout(
              (f64::from(width), f64::from(height)),
              1.0,
-@@ -386,7 +427,7 @@ fn run(window: &Window, mut native: NativeWindow) {
+@@ -392,7 +433,7 @@ fn run(window: &Window, mut native: NativeWindow) {
          }
      }
      drop(presenting);
@@ -1847,11 +2076,11 @@ index 2490ac74fecfecdf6dc2867ac44633f4b04c9c0d..98ce34549337baee5fa43699a094d149
  
  /// The guest of window `id` set a mode: the window keeps its size, and its next draw, which the
 diff --git a/crates/reims-vgpu-window/src/present.rs b/crates/reims-vgpu-window/src/present.rs
-index a82fe6d6d94c6005c82ae998ef5a65d021c103cc..2538e07ffae2f9bd1061ecd893bbcf80dfc19e71 100644
+index c0908599145a67cbced9da15ceb373490fb73f0c..2dcf6868ba94aa2b930fd9012977f0d153fd0689 100644
 --- a/crates/reims-vgpu-window/src/present.rs
 +++ b/crates/reims-vgpu-window/src/present.rs
-@@ -173,6 +173,16 @@ pub trait VulkanTarget {
-     fn direct_plane(&self) -> Option<Box<dyn crate::direct::DirectPlane>> {
+@@ -244,6 +244,16 @@ pub trait VulkanTarget {
+     fn present_times(&self) -> Option<Box<dyn PresentTimes>> {
          None
      }
 +
@@ -1866,217 +2095,72 @@ index a82fe6d6d94c6005c82ae998ef5a65d021c103cc..2538e07ffae2f9bd1061ecd893bbcf80
 +    }
  }
  
- /// A render thread's presenter, made of the sink at the first draw and made again after one ends,
+ /// What the compositor says of a present ([`PresentTimes`]).
 diff --git a/crates/reims-vgpu/src/graphics/rt_window.rs b/crates/reims-vgpu/src/graphics/rt_window.rs
-index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522ab70c7333 100644
+index 69deff57c7ee212f6b1640fc229fc9a618e31841..477f26de78f6d235ad0c96d51ead31babf9b8f7c 100644
 --- a/crates/reims-vgpu/src/graphics/rt_window.rs
 +++ b/crates/reims-vgpu/src/graphics/rt_window.rs
-@@ -81,9 +81,11 @@ use reims_vgpu_vulkan::core::platform::Handle;
- use reims_vgpu_vulkan::core::platform::command::{CommandBuffer as _, CompletedInfo};
- use reims_vgpu_vulkan::core::raise::OnFault;
- use reims_vgpu_vulkan::core::trace;
-+#[cfg(target_os = "android")]
-+use reims_vgpu_vulkan::rt_platform::ahb_swapchain::RtAhbSwapchain;
- use reims_vgpu_vulkan::rt_platform::swapchain::RtSwapchain;
- use reims_vgpu_vulkan::rt_platform::window_times;
--use reims_vgpu_vulkan::swapchain::{Acquired, Present, Refused};
-+use reims_vgpu_vulkan::swapchain::{Acquired, Early, Frame, Present, Refused};
- use reims_vgpu_window::{
-     Drawn, DrawnCursor, DrawnOverlay, FrameSink, ImagePlace, Presenter, VulkanTarget, WindowSystem,
- };
-@@ -168,10 +170,32 @@ impl FrameSink for RtScanoutSink {
-             return None;
-         }
-         self.log_route(target);
-+        #[cfg(target_os = "android")]
-+        if let Some(sink) = target.android_ahb_sink() {
-+            match entry::run(|_| RtAhbSwapchain::new(&self.draw.device, sink)) {
-+                Ok(ahb) => {
-+                    return Some(Box::new(RtPresenter {
-+                        draw: Arc::clone(&self.draw),
-+                        swapchain: DisplayChain::Ahb(ahb),
-+                        last_present: None,
-+                        encode_time: 0,
-+                        showed: None,
-+                        direct: target.direct_plane().map(super::direct::DirectRoute::new),
-+                        presented_size: None,
-+                    }));
-+                }
-+                Err(refused) => {
-+                    log::info!(
-+                        target: "reims_vgpu::graphics",
-+                        "direct AHB presenter unavailable ({refused}); falling back to Vulkan swapchain"
-+                    );
-+                }
-+            }
-+        }
-         match swapchain_over(&self.draw, target) {
-             Ok(swapchain) => Some(Box::new(RtPresenter {
-                 draw: Arc::clone(&self.draw),
--                swapchain,
-+                swapchain: DisplayChain::Swapchain(swapchain),
-                 last_present: None,
-                 encode_time: 0,
-                 showed: None,
-@@ -216,14 +240,125 @@ fn swapchain_over(
-     })
- }
- 
-+/// Backing presentation chain for [`RtPresenter`]: a standard `VK_KHR_swapchain` or, on
-+/// Android when supported, a direct `AHardwareBuffer` + `SYNC_FD` ring.
-+enum DisplayChain {
-+    Swapchain(RtSwapchain),
+@@ -277,6 +277,16 @@ impl FrameSink for RtScanoutSink {
+ /// one's presents, Direct3D's where the rate of the window's screen lets it. Where Direct3D's is
+ /// refused, every window of the process is over its swapchain from then on.
+ fn frames_over(sink: &RtScanoutSink, target: &dyn VulkanTarget) -> Result<WindowFrames, Refused> {
 +    #[cfg(target_os = "android")]
-+    Ahb(RtAhbSwapchain),
-+}
-+
-+impl DisplayChain {
-+    fn acquire_deferred(&mut self, drawable: (u64, u64)) -> Acquired<Early> {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.acquire_deferred(drawable),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.acquire_deferred(drawable),
++    if let Some(ahb) = target.android_ahb_sink() {
++        use reims_vgpu_vulkan::rt_platform::ahb_swapchain::RtAhbSwapchain;
++        match entry::run(|| RtAhbSwapchain::new(&sink.draw.device, ahb)) {
++            Ok(frames) => return Ok(WindowFrames::Ahb(Box::new(frames))),
++            Err(refused) => log::warn!(
++                "direct AHB presenter unavailable ({refused}); falling back to Vulkan swapchain"
++            ),
 +        }
 +    }
-+
-+    fn behind(&self, early: &Early, encode_time: u64) -> bool {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.behind(early, encode_time),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.behind(early, encode_time),
-+        }
-+    }
-+
-+    fn early_texture(
-+        &self,
-+        early: &Early,
-+    ) -> Option<&reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtTexture>>
-+    {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.early_texture(early),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.early_texture(early),
-+        }
-+    }
-+
-+    fn there_soon(&mut self, early: &Early) -> bool {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.there_soon(early),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.there_soon(early),
-+        }
-+    }
-+
-+    fn wait_ready(&mut self, early: Early) -> Acquired<Frame> {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.wait_ready(early),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.wait_ready(early),
-+        }
-+    }
-+
-+    fn texture(
-+        &self,
-+        frame: Frame,
-+    ) -> Option<&reims_vgpu_vulkan::rt_platform::RtObj<reims_vgpu_vulkan::rt_platform::RtTexture>>
-+    {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.texture(frame),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.texture(frame),
-+        }
-+    }
-+
-+    fn encode_acquire(
-+        &self,
-+        #[cfg_attr(not(target_os = "android"), allow(unused_variables))] frame: Frame,
-+        #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
-+        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
-+    ) -> bool {
-+        match self {
-+            DisplayChain::Swapchain(_) => true,
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.encode_acquire(frame, command_buffer),
-+        }
-+    }
-+
-+    fn encode_ready(
-+        &self,
-+        frame: Frame,
-+        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
-+    ) -> bool {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.encode_ready(frame, command_buffer),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.encode_ready(frame, command_buffer),
-+        }
-+    }
-+
-+    fn present(
-+        &mut self,
-+        frame: Frame,
-+        command_buffer: &reims_vgpu_vulkan::rt_platform::RtCommandBuffer,
-+    ) -> Present {
-+        match self {
-+            DisplayChain::Swapchain(s) => s.present(frame, command_buffer),
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.present(frame, command_buffer),
-+        }
-+    }
-+
-+    fn is_retired(&self) -> bool {
-+        match self {
-+            DisplayChain::Swapchain(_) => false,
-+            #[cfg(target_os = "android")]
-+            DisplayChain::Ahb(a) => a.is_retired(),
-+        }
-+    }
-+}
-+
- /// A graphics window's presenter on the rt platform: the scanout's draw and the window's
- /// swapchain, on its render thread, and on Linux the window's direct route, where its window
- /// system gives it a plane (`super::direct`).
- struct RtPresenter {
-     /// The scanout's buffer, the queue and the scanout.
-     draw: Arc<ScanoutDraw<RtPlatform>>,
--    /// The swapchain.
--    swapchain: RtSwapchain,
-+    /// The swapchain or direct Android AHB ring.
-+    swapchain: DisplayChain,
-     /// The latest guest `PRESENT_SURFACE` number shown by the window's previous swapchain present,
-     /// or `None` when the previous present showed a scanout or none has been presented yet.
-     last_present: Option<u64>,
-@@ -350,7 +485,11 @@ impl Presenter for RtPresenter {
+     #[cfg(windows)]
+     {
+         use reims_vgpu_vulkan::rt_platform::direct_window::{DirectWindow, give_up};
+@@ -657,7 +667,11 @@ impl RtPresenter {
                          let began = trace::now();
                          showed = Some(self.draw.showing());
-                         let texture = swapchain.texture(frame)?;
+                         let texture = frames.texture(frame)?;
 -                        let drawn = self.draw.encode(texture, place, cursor, overlay)?;
 +                        let drawn =
 +                            self.draw
 +                                .encode_with(texture, place, cursor, overlay, |cb| {
-+                                    swapchain.encode_acquire(frame, cb)
++                                    frames.encode_acquire(frame, cb)
 +                                })?;
                          *encode_time = trace::now().saturating_sub(began);
                          drawn
                      }
-@@ -374,33 +513,46 @@ impl Presenter for RtPresenter {
+@@ -681,7 +695,9 @@ impl RtPresenter {
                  Some((command_buffer, latest))
              });
              let Some((command_buffer, latest)) = committed else {
--                return Drawn::Nothing;
-+                return if self.swapchain.is_retired() {
+-                return if overlay.is_some() || self.draw.shows_something() {
++                return if self.frames.is_retired() {
 +                    Drawn::Ended
-+                } else {
-+                    Drawn::Nothing
-+                };
-             };
-             let presented = self.swapchain.present(frame, &command_buffer);
++                } else if overlay.is_some() || self.draw.shows_something() {
+                     Drawn::Undrawn
+                 } else {
+                     Drawn::Nothing
+@@ -704,41 +720,49 @@ impl RtPresenter {
+             }
+             let made = trace::now();
              drop(unshown);
 -            match presented {
 -                Present::Taken => {
 -                    self.showed = showed;
 -                    if is_surface_redraw(self.last_present, latest) {
 -                        window_times::redraw();
+-                    } else if let Some(latest) = latest {
+-                        let call = self.frames.last_present();
+-                        let points = Points {
+-                            began,
+-                            ready,
+-                            submitted: call.map_or(committed, |call| call.called),
+-                            made: call.map_or(made, |call| call.returned),
+-                            ..Points::default()
+-                        };
+-                        let drawn = command_buffer.rt().clone();
+-                        self.showed_new(latest, points, call.map(|call| call.number), Some(drawn));
 -                    }
 -                    self.last_present = latest;
 -                    #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -2085,10 +2169,21 @@ index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522a
 -                        if let Some(route) = self.direct.as_mut() {
 -                            self.draw.presented_own(route);
 -                        }
-+            present_to_drawn(presented, self.swapchain.is_retired(), || {
++            present_to_drawn(presented, self.frames.is_retired(), || {
 +                self.showed = showed;
 +                if is_surface_redraw(self.last_present, latest) {
 +                    window_times::redraw();
++                } else if let Some(latest) = latest {
++                    let call = self.frames.last_present();
++                    let points = Points {
++                        began,
++                        ready,
++                        submitted: call.map_or(committed, |call| call.called),
++                        made: call.map_or(made, |call| call.returned),
++                        ..Points::default()
++                    };
++                    let drawn = command_buffer.rt().clone();
++                    self.showed_new(latest, points, call.map(|call| call.number), Some(drawn));
 +                }
 +                self.last_present = latest;
 +                #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -2100,14 +2195,15 @@ index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522a
 -                    Drawn::Presented
                  }
 -                Present::Unshown => Drawn::Unshown,
--                Present::Nothing => Drawn::Nothing,
+-                // Its commit refused; on a lost device the next draw answers the loss.
+-                Present::Nothing => Drawn::Undrawn,
 -            }
 +            })
          })
      }
  }
  
-+/// Maps a [`DisplayChain::present`] answer to [`Drawn`]; an unshown frame on a retired chain
++/// Maps a [`WindowFrames::present`] answer to [`Drawn`]; an unshown frame on a retired chain
 +/// ends the presenter so the render thread drops it and recreates fresh buffers and semaphores.
 +fn present_to_drawn(presented: Present, retired: bool, on_taken: impl FnOnce()) -> Drawn {
 +    match presented {
@@ -2117,14 +2213,14 @@ index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522a
 +        }
 +        Present::Unshown if retired => Drawn::Ended,
 +        Present::Unshown => Drawn::Unshown,
-+        Present::Nothing => Drawn::Nothing,
++        Present::Nothing => Drawn::Undrawn,
 +    }
 +}
 +
  /// Whether a swapchain present showing guest surface `latest` redrew the same presented guest
  /// surface as the window's `previous` swapchain present: scanout draws (`None`) and new guest
  /// presents are not surface redraws.
-@@ -430,6 +582,27 @@ mod tests {
+@@ -768,6 +792,27 @@ mod tests {
          assert!(!is_surface_redraw(Some(42), Some(0)));
      }
  
@@ -2153,10 +2249,10 @@ index d3c78b8ffc8aff1850f7818c01402fe8aa41b406..f92dab214e40ef760dc9d979d035522a
      #[derive(Default)]
      struct Counting(AtomicU32);
 diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
-index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb058624dc1c36c 100644
+index f292b3a3897f18ab99ffcf9ec1d5725b2e0fe13f..cd7683303f124bc3cd1ad55c1c4e20c895d94cd9 100644
 --- a/crates/reims-vgpu/src/graphics/sink.rs
 +++ b/crates/reims-vgpu/src/graphics/sink.rs
-@@ -1152,18 +1152,39 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1163,18 +1163,39 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
      /// refused it, nothing committed, and its presents are answered at the next refresh. So it is
      /// where the platform refused a pass or a command of it with no death, counted (the module
      /// doc, "A refused encode"): the window keeps its last complete frame.
@@ -2198,7 +2294,7 @@ index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb05862
              Some((command_buffer, presents.over(hold)))
          })
      }
-@@ -1185,7 +1206,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1196,7 +1217,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
              let latest = self.presented.answers.ahead();
              let showed = self.showing();
              let (command_buffer, hold) =
@@ -2207,7 +2303,7 @@ index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb05862
              Some(Ahead {
                  command_buffer,
                  hold,
-@@ -1257,9 +1278,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1277,9 +1298,10 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
          cursor: Option<&DrawnCursor>,
          overlay: Option<&DrawnOverlay>,
          latest: (Option<u64>, u64),
@@ -2219,16 +2315,16 @@ index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb05862
          if !recorded.recorded() {
              return frame_refused();
          }
-@@ -1267,7 +1289,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1287,7 +1309,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
              Some(shown) => shown,
              None if overlay.is_some() => {
                  // Nothing of the display's: the overlay over black (the module doc).
--                let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+-                let command_buffer = self.queue.command_buffer()?;
 +                let command_buffer = self.new_command_buffer(before_encode)?;
                  fold(&mut recorded, self.clear(&command_buffer, texture));
                  (command_buffer, None)
              }
-@@ -1558,6 +1580,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1560,6 +1582,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
          texture: &P::Texture,
          place: impl Into<ImagePlace>,
          recorded: &mut Encoded,
@@ -2245,149 +2341,76 @@ index 39b717c187e06971812137fee24d47575059ed17..3df57dc3c3b28438bc63a4d58fb05862
      ) -> Option<(P::CommandBuffer, Option<Arc<DisplayHold>>)> {
          let place = place.into();
          // The whole frame's rectangle, what the drawable's edges cut off it included.
-@@ -1565,7 +1597,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1567,7 +1599,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
          self.forget_if_recovered();
          if self.shown.asleep() {
              // The display's panel is off: black, whatever the guest shows.
--            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+-            let command_buffer = self.queue.command_buffer()?;
 +            let command_buffer = self.new_command_buffer(before_encode)?;
              fold(recorded, self.clear(&command_buffer, texture));
              return Some((command_buffer, None));
          }
-@@ -1589,10 +1621,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+@@ -1588,14 +1620,16 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                 );
                  return None;
              };
-             let drawn = match &color {
--                Some((changes, color)) => {
--                    self.encode_colored(*changes, color, read, texture, place, recorded)
--                }
--                None => self.encode_converted(read, texture, place, recorded),
-+                Some((changes, color)) => self.encode_colored(
-+                    *changes,
-+                    color,
-+                    read,
-+                    texture,
-+                    place,
-+                    recorded,
-+                    before_encode,
-+                ),
-+                None => self.encode_converted(read, texture, place, recorded, before_encode),
-             };
-             if let Some(drawn) = drawn {
+-            if let Some(drawn) = self.encode_over(color, read, texture, place, recorded) {
++            if let Some(drawn) =
++                self.encode_over(color, read, texture, place, recorded, before_encode)
++            {
                  return Some((drawn, Some(hold)));
-@@ -1601,7 +1639,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             }
+             self.presented.refuse_draw(from, to);
          }
          if self.shown.black_undriven && self.shown.scanout.lock().is_none() {
              // A display the guest does not drive: black (the module doc).
--            let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
+-            let command_buffer = self.queue.command_buffer()?;
 +            let command_buffer = self.new_command_buffer(before_encode)?;
              fold(recorded, self.clear(&command_buffer, texture));
              return Some((command_buffer, None));
          }
-@@ -1613,7 +1651,14 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-             // a drawable pixel for each (the module doc, "The display's colour").
-             Some((changes, color)) if unscaled => {
-                 self.note_route("the scanout, drawn through its colour", frame, image);
--                self.encode_scanout_colored(*changes, color, texture, place.region, recorded)
-+                self.encode_scanout_colored(
-+                    *changes,
-+                    color,
-+                    texture,
-+                    place.region,
-+                    recorded,
-+                    before_encode,
-+                )
-             }
-             // Otherwise a pass samples it over its place, whatever its size, through a texture
-             // over its pixels (the module doc, "Sizes").
-@@ -1621,19 +1666,33 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-                 self.note_route("the scanout, sampled", frame, image);
-                 let read = self.scanout_texture(&scanout)?;
-                 match &color {
--                    Some((changes, color)) => {
--                        self.encode_colored(*changes, color, &read, texture, place, recorded)
--                    }
--                    None => self.encode_converted(&read, texture, place, recorded),
-+                    Some((changes, color)) => self.encode_colored(
-+                        *changes,
-+                        color,
-+                        &read,
-+                        texture,
-+                        place,
-+                        recorded,
-+                        before_encode,
-+                    ),
-+                    None => self.encode_converted(&read, texture, place, recorded, before_encode),
-                 }
-             }
-         }?;
+@@ -1604,10 +1638,24 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         // Through a texture over its pixels (the module doc, "The import").
+         self.note_route("the scanout, sampled", frame, image);
+         let read = self.scanout_texture(&scanout)?;
+-        let command_buffer = self.encode_over(color, &read, texture, place, recorded)?;
++        let command_buffer =
++            self.encode_over(color, &read, texture, place, recorded, before_encode)?;
          Some((command_buffer, None))
      }
  
--    /// A command buffer of the sink's queue for a draw of a presented surface.
--    fn surface_command_buffer(&self) -> Option<P::CommandBuffer> {
--        no_catch(self.queue.command_buffer(OnFault::Die))
 +    /// A freshly created command buffer of the sink's queue with `before_encode` run before any
 +    /// encoder opens on it.
 +    fn new_command_buffer(
 +        &self,
 +        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
 +    ) -> Option<P::CommandBuffer> {
-+        let cb = no_catch(self.queue.command_buffer(OnFault::Die))?;
++        let cb = self.queue.command_buffer()?;
 +        if !before_encode(&cb) {
 +            return None;
 +        }
 +        Some(cb)
-     }
- 
-     /// A command buffer of the sink's queue with the scanout drawn into `texture` at `region`
-@@ -1649,6 +1708,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         texture: &P::Texture,
-         region: PixelRect,
-         recorded: &mut Encoded,
-+        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
-     ) -> Option<P::CommandBuffer> {
-         let scanout = (*self.shown.scanout.lock())?;
-         let (buffer, source_offset) = self.scanout_buffer(&scanout)?;
-@@ -1675,7 +1735,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-             width,
-             height,
-         };
--        let command_buffer = no_catch(self.queue.command_buffer(OnFault::Die))?;
-+        let command_buffer = self.new_command_buffer(before_encode)?;
-         self.encode_color_pass(
-             &command_buffer,
-             changes,
-@@ -1701,8 +1761,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
++    }
++
+     /// A command buffer of the sink's queue with `surface`, a presented surface or a texture over
+     /// the scanout's pixels, drawn into `texture` at `place`, after a clear of the drawable to black
+     /// where `place`'s region does not cover it ([`pass_load`]); not committed. Through `color`, the
+@@ -1623,8 +1671,9 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
          texture: &P::Texture,
          place: ImagePlace,
          recorded: &mut Encoded,
 +        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
      ) -> Option<P::CommandBuffer> {
--        let command_buffer = self.surface_command_buffer()?;
+-        let command_buffer = self.queue.command_buffer()?;
 +        let command_buffer = self.new_command_buffer(before_encode)?;
-         let region = place.region;
-         let (texture_width, texture_height) = (texture.width(), texture.height());
-         let x = region.x.min(texture_width);
-@@ -2255,11 +2316,12 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         texture: &P::Texture,
-         place: ImagePlace,
-         recorded: &mut Encoded,
-+        before_encode: &dyn Fn(&P::CommandBuffer) -> bool,
-     ) -> Option<P::CommandBuffer> {
-         let region = place.region;
-         let converter = self.converter()?;
-         let pipeline = converter.pipelines.pipeline_for(texture.pixel_format())?;
--        let command_buffer = self.surface_command_buffer()?;
-+        let command_buffer = self.new_command_buffer(before_encode)?;
-         let (texture_width, texture_height) = (texture.width(), texture.height());
-         let x = region.x.min(texture_width);
-         let y = region.y.min(texture_height);
+         let (width, height) = (texture.width(), texture.height());
+         let (x, y) = (place.region.x.min(width), place.region.y.min(height));
+         let place = ImagePlace {
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index 62322f0566e34ef0f8ebc8874b527bd2d452715e..4d4d7545de8fe743859ced557caa24425236ad28 100644
+index 94c3038c27a46e6a1b4e19f0924ac86f28f814dd..ffad9116d5e443f1ac7935d32cb6a92b28d8f95d 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -63,11 +63,17 @@ pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
+@@ -68,11 +68,17 @@ pub use snapshot_bytes::{SnapshotRead, SnapshotWrite};
  
  /// The platform every handle is made on: `RtPlatform`, over metal2vulkan-runtime.
  pub type DefaultPlatform = RtPlatform;

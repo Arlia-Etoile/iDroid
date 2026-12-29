@@ -42,6 +42,9 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
+constexpr int32_t kIOReturnExclusiveAccess = static_cast<int32_t>(0xe00002c5);
+constexpr int32_t kIOReturnNotReady = static_cast<int32_t>(0xe00002d8);
 
 constexpr int kMaxSurfaces = 4096;
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
@@ -80,6 +83,8 @@ struct Surface {
   Registration* unconfirmed = nullptr;
   uint64_t poller = 0;  // host pid:tid, zero while unclaimed
   bool texture_token = false;  // gpu-host may have a texture named by this surface
+  uint64_t event = 0;  // the host's name for a shared Metal event, reserved during export
+  bool named = false;  // the host accepted the export
   bool crowded = false;  // it had a holder more than cells: a cell may not say all a process has
 };
 
@@ -996,7 +1001,7 @@ void return_uses(uint32_t id, bool in_ram, uint64_t ram_at, uint64_t uses) {
 void drop_global(uint32_t id, bool counted = false) {
   shm::QuiesceGuard quiesce;
   bool gone = false, in_ram = false, texture = false;
-  uint64_t uses = 0, ram_at = 0;
+  uint64_t uses = 0, ram_at = 0, event = 0;
   uint32_t released_gpu = 0;
   {
     shm::Hold h(g->lock);
@@ -1011,6 +1016,8 @@ void drop_global(uint32_t id, bool counted = false) {
       --s->refs;
     } else if (s) {
       gone = true;
+      event = std::exchange(s->event, 0);
+      s->named = false;
       if (s->crowded)  // cells that stayed for their uses, which go with the surface
         for (auto& h : g->holders[s - g->s]) h.store(0, std::memory_order_relaxed);
       in_ram = s->in_ram;
@@ -1033,6 +1040,7 @@ void drop_global(uint32_t id, bool counted = false) {
   // The Metal handle owns a small token, usually with no in-place RAM
   // block. Its last port may be released by a different process.
   if (texture) gpu::surface_gone(id);
+  if (event) gpu::event_port_gone(event);
   {
     char aux[path::kMax + 64];
     kv_file_of(id, aux, sizeof aux);
@@ -1400,6 +1408,48 @@ bool layout(Props& p) {
 }
 
 void port_gone(uint32_t id) { drop_global(id); }
+
+uint64_t event_name(uint32_t id) {
+  shm::Hold h(g->lock);
+  const Surface* s = find(id);
+  return s && s->named ? s->event : 0;
+}
+
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out) {
+  // The token must belong to this process. Keep it alive across the host call, with
+  // neither the local mapping lock nor the shared table lock held while we wait.
+  SurfacePin pin(id, Access::Read);
+  if (!pin.local_pinned) return kIOReturnNotFound;
+  if (!exporting) {
+    const uint64_t name = event_name(id);
+    return name ? gpu::event_method(name, gpu::kEventImport, in, out) : kIOReturnNotReady;
+  }
+
+  // Reserve the token before posting to the host. A concurrent export must not replace
+  // the first name, and imports and display swaps must not see it until the host agrees.
+  const uint64_t name = gpu::event_port_open();
+  if (!name) return kIOReturnNoResources;
+  Surface* token;
+  {
+    shm::Hold h(g->lock);
+    token = find(id);  // pinned until this call returns
+    if (token && !token->event) token->event = name;
+    else token = nullptr;
+  }
+  if (!token) {
+    gpu::event_port_gone(name);
+    return kIOReturnExclusiveAccess;
+  }
+  const int32_t result = gpu::event_method(name, gpu::kEventExport, in, out);
+  const bool named = !result && out[0] == 0;  // RGFX_STATUS_OK
+  {
+    shm::Hold h(g->lock);
+    if (named) token->named = true;
+    else token->event = 0;
+  }
+  if (!named) gpu::event_port_gone(name);
+  return result;
+}
 
 void process_gone(int32_t pid) {
   if (!g) return;

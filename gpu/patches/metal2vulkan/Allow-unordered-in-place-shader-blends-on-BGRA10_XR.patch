@@ -18,53 +18,55 @@ Include PixelFormat::BGRA10XR in blend_read()'s unordered input check,
 update xr_source_color::bgra_blends, and add a unit test covering bare
 refusal plus unordered own-input compilation, linking, and L3 validation.
 
-SEMANTICS_VERSION 2531 -> 2532.
+Bump SEMANTICS_VERSION.
 
 Upstream-Status: Pending
 Signed-off-by: wkbin <wangkebin1997@gmail.com>
 ---
- .../src/tests/xr_source_color.rs              |  2 +-
+ .../src/tests/xr_source_color.rs              |  4 +-
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- .../lower/stage_io/extended_unorm_color.rs    |  7 ++-
+ .../lower/stage_io/extended_unorm_color.rs    |  8 ++-
  .../tests/engine_extended_range/targets.rs    | 61 +++++++++++++++++++
- 4 files changed, 68 insertions(+), 4 deletions(-)
+ 4 files changed, 70 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
-index fc0f2be4e1aaa6497028171d17eb03e31691b00e..2e25c79fe5d3dc42598c95cbc888cd100b645df6 100644
+index 8bc821d1b7857ae19d35dbb2d830e8481a7c0f1a..f4f09b0d19782bbe5cacec3091887d09a79e5693 100644
 --- a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
-@@ -640,12 +640,12 @@ mod on_device {
+@@ -620,12 +620,14 @@ mod on_device {
          cases: impl IntoIterator<Item = &'static Case>,
      ) {
          let core = device.core();
--        let can_read = core.feedback_loop || core.raster_order;
+-        let can_read = core.capabilities.feedback_loop || core.capabilities.raster_order;
          let format = PixelFormat::BGRA10XR;
          let _grant = device
              .grant_indices(IndexClass::Texture, 1, 1)
              .expect("texture grant");
          let target = target(name, device, format, (W, H));
-+        let can_read = core.feedback_loop || core.raster_order || target.takes_input();
++        let can_read = core.capabilities.feedback_loop
++            || core.capabilities.raster_order
++            || target.takes_input();
          let outputs = outputs();
          let mut buffers = Buffers::sized(device, 1 << 20);
          let values: Vec<u8> = outputs
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 2d190608585d18f66f56aff633f9fc2f244cd827..361fd834a2979ed9b5b246f4876381ff7a59f36f 100644
+index 1327dd759dc55fef0c669b44bcef3ed8f7908d05..8783da83c6205f9dfc3e2c29cf35b043319908f3 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2531;
-+pub const SEMANTICS_VERSION: u32 = 2532;
+-pub const SEMANTICS_VERSION: u32 = 2726;
++pub const SEMANTICS_VERSION: u32 = 2727;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 0cd2e9cd3de35e35c280ab554feae5504c994bb1..df9e70d9f0d6d1df42999b80cf1f6b181e119ed8 100644
+index 49310513f395bc314b31ba15a20a4897494c2c66..7a7e6bc4bf2352bc167dd0d0b9815f40736acd22 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-@@ -211,7 +211,7 @@ pub(super) fn replace_second(
+@@ -215,7 +215,7 @@ pub(super) fn replace_second(
  /// only in a subpass that orders its input reads. `NeedsInput(OrderedColorInput)` where the inputs
  /// give the colour no input attachment of its numeric class to read in place (tile images, which
  /// only the loop's devices take, and an arrayed fetch, whose element alone reads an array, among
@@ -73,23 +75,24 @@ index 0cd2e9cd3de35e35c280ab554feae5504c994bb1..df9e70d9f0d6d1df42999b80cf1f6b18
  /// `UnorderedFetchWithinDraw` as for an explicit fetch. Without an eligible input the blend is
  /// refused (`FramebufferFetch`, at the attachment) on a profile with neither, naming the
  /// loop and the ordering, and without the loop for a colour from `IN_PLACE_COLORS` on, which no
-@@ -236,7 +236,10 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
+@@ -236,8 +236,10 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<
      if !enabled.contains(&VkFeature::RasterizationOrderColorAttachmentAccess) {
          // Adreno can expose neither read order. As for an explicit colour fetch, the
          // encoder orders draws with a barrier. Do not advertise order within a draw.
 -        if matches!(format, PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR)
+-            && !cx.inputs.tile_image_attachments
 +        if matches!(
 +            format,
 +            PixelFormat::RGB10A82PXR10 | PixelFormat::BGR10XR | PixelFormat::BGRA10XR
-+        )
-             && !cx.inputs.tile_image_attachments
++        ) && !cx.inputs.tile_image_attachments
              && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
              && !cx.inputs.arrayed_fetches.contains(&color)
+             && !cx.inputs.volume_fetches.contains(&color)
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 060ab7124cf4518697a9ffede0a6160ebada6b21..82ca0778caeeaee1f4fcbf05366de922e79df5f0 100644
+index 9117b111d91e5bf98f63961a8e9235af897f4e22..e65cc52fbd69bc764007b38170c90fde6c45e828 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -2478,6 +2478,67 @@ fn two_plane_blends_share_the_inputs_of_an_explicit_read() {
+@@ -2433,6 +2433,67 @@ fn two_plane_blends_share_the_inputs_of_an_explicit_read() {
      }
  }
  
@@ -102,7 +105,7 @@ index 060ab7124cf4518697a9ffede0a6160ebada6b21..82ca0778caeeaee1f4fcbf05366de922
 +    use crate::error::Capability;
 +    use crate::metal::{BlendFactor as F, BlendOperation as O, ColorWriteMask as M};
 +    use crate::pipeline::PrecisionNote as Note;
-+    let Some(bc) = fixture() else { return };
++    let bc = fixture();
 +    let device = xr_device(false, false, false);
 +    let p = device.profile();
 +    let v = compile(&bc, "rt6_fill_vertex", p).expect("vertex");

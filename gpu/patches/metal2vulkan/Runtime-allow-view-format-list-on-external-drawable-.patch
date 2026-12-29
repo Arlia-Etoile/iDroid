@@ -16,10 +16,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 35 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c3196e11790 100644
+index 9469479486ab111aa8c8a819957ad1f807c4b8fa..7a98667eb7e93f38437df251b9337e6f7c67207e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2872,6 +2872,7 @@ impl Device {
+@@ -3585,6 +3585,7 @@ impl Device {
                  swapchain.image_array_layers,
                  swapchain.image_format,
                  swapchain.image_usage,
@@ -27,7 +27,7 @@ index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c31
                  vk::ImageLayout::PRESENT_SRC_KHR,
              )
          }
-@@ -2897,6 +2898,37 @@ impl Device {
+@@ -3610,6 +3611,37 @@ impl Device {
          image: vk::Image,
          format: vk::Format,
          image_usage: vk::ImageUsageFlags,
@@ -65,7 +65,7 @@ index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c31
      ) -> Result<Texture, Error> {
          // SAFETY: caller upholds the external-image drawable contract.
          unsafe {
-@@ -2911,6 +2943,7 @@ impl Device {
+@@ -3624,6 +3656,7 @@ impl Device {
                  1,
                  format,
                  image_usage,
@@ -73,7 +73,7 @@ index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c31
                  vk::ImageLayout::GENERAL,
              )
          }
-@@ -2926,6 +2959,7 @@ impl Device {
+@@ -3639,6 +3672,7 @@ impl Device {
          array_layers: u32,
          image_format: vk::Format,
          image_usage: vk::ImageUsageFlags,
@@ -81,7 +81,7 @@ index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c31
          present_layout: vk::ImageLayout,
      ) -> Result<Texture, Error> {
          let d = *descriptor;
-@@ -2997,7 +3031,7 @@ impl Device {
+@@ -3711,7 +3745,7 @@ impl Device {
              aspects: plan.aspects,
              format: plan.format,
              usage: image_usage,
@@ -89,4 +89,4 @@ index f73c610b0956de559ee5a770564e97584f8267fd..f6c94f03b1ed60852a98a633f1946c31
 +            view_formats: view_formats.to_vec(),
              cube: false,
              stand_ins: None,
-             first: vk::ImageLayout::UNDEFINED,
+             depth_resolved: OnceLock::new(),

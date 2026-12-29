@@ -18,20 +18,20 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 11 insertions(+), 9 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 21ee54ab6c187146a0951278c680913af5d0d99e..a9c144120749ff224d55961ad9116008a18a9490 100644
+index 348d1e43a6893853f0fcd8c0af6a363ff949ea2b..8671c598df013356fdc9ed3889f343772794c13c 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -43,7 +43,8 @@
- //! [`MultisampleStencilResolveFilter`]'s, where the device's resolve modes offer them. Each
- //! rendering resolves as it ends, so the last resolve holds the pass's whole result. An
- //! uninterrupted `MultisampleResolve` of transient colours can discard the samples at that end
--//! ([`crate::render_pass::transient_resolve`]); mixed passes may also omit memoryless stores.
-+//! ([`crate::render_pass::transient_resolve`]); mixed passes can omit memoryless stores
-+//! even when the single-sample result is copied out after rendering.
- //! A texture in place over a buffer whose linear image takes no attachment usage is
- //! resolved into through its resolve image (`Resolve::copy`): the pass moves the image from
- //! undefined, resolves into it, moves it to the transfer source layout as it ends, and the
-@@ -1097,9 +1098,9 @@ impl DiscardMask {
+@@ -23,7 +23,8 @@
+ //! A color attachment resolves by `AVERAGE` ([`PrecisionNote::DeviceRoundedResolve`]), a depth
+ //! attachment by its [`MultisampleDepthResolveFilter`]'s mode and a stencil attachment by its
+ //! [`MultisampleStencilResolveFilter`]'s. An uninterrupted `MultisampleResolve` of transient
+-//! colours can discard the samples ([`crate::render_pass::transient_resolve`]). A texture in place
++//! colours can discard the samples ([`crate::render_pass::transient_resolve`]). Mixed passes may omit
++//! memoryless stores even when the resolved image is copied out. A texture in place
+ //! over a buffer whose linear image takes no attachment usage is resolved into through its resolve
+ //! image (`Resolve::copy`): the pass moves the image from undefined, resolves into it, moves it to
+ //! the transfer source layout as it ends, and the encoder's end copies Vulkan's render area of it
+@@ -1177,9 +1178,9 @@ impl DiscardMask {
  
  /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
  /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
@@ -44,7 +44,7 @@ index 21ee54ab6c187146a0951278c680913af5d0d99e..a9c144120749ff224d55961ad9116008
  pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask {
      if pass.layers != 1 || !pass.planes.is_empty() || desc.visibility_result_buffer.is_some() {
          return DiscardMask::EMPTY;
-@@ -1133,12 +1134,13 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
+@@ -1213,12 +1214,13 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
                  )
              }
              StoreAction::MultisampleResolve => {
@@ -63,15 +63,15 @@ index 21ee54ab6c187146a0951278c680913af5d0d99e..a9c144120749ff224d55961ad9116008
                  Some(
                      matches!(load_action, LoadAction::Clear | LoadAction::DontCare)
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 56a89d61bde5aa3d483018c5b1474665c3853218..00e23bde1f4648d3064ad3ac7c37dea94929d098 100644
+index c07070e00a6464cbc5d61ffe4810cd900ef4d5c4..813d108ccaec82796a6ee5215aedd03fe9dc4281 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2702;
-+pub const RUNTIME_VERSION: u32 = 2703;
+-pub const RUNTIME_VERSION: u32 = 2727;
++pub const RUNTIME_VERSION: u32 = 2728;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

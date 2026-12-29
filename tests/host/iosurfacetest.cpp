@@ -176,6 +176,24 @@ std::function<void()> g_during_lock;
 void surface_lock(uint32_t, bool) {
   if (g_during_lock) g_during_lock();
 }
+uint64_t g_event = 0;
+std::vector<uint64_t> g_unnamed;
+std::function<void()> g_during_export;
+bool g_refuse_event = false;
+uint64_t event_port_open() { return ++g_event; }
+void event_port_gone(uint64_t name) { g_unnamed.push_back(name); }
+int32_t event_method(uint64_t name, uint32_t selector, std::span<const uint64_t> in,
+                     std::span<uint64_t> out) {
+  if (in.size() != 3 || in[1] != 22) return -1;
+  if (selector == kEventExport && out.size() == 1) {
+    if (g_during_export) g_during_export();
+    out[0] = g_refuse_event ? 1 : 0;
+  } else if (selector == kEventImport && out.size() == 2) {
+    out[0] = 0;
+    out[1] = 100 + name;
+  } else return -1;
+  return 0;
+}
 uint32_t g_published = 0;
 void surface_publish(uint32_t id) { g_published = id; }
 }  // namespace gpu
@@ -1369,6 +1387,57 @@ int main() {
 
       const uint64_t a[6] = {id};
       iosurface::trap(5, a);  // its last reference, and its files (ios-<id> and ios-<id>-kv)
+    }
+
+    // The Metal bundle creates a 4 KiB surface with no dimensions as a shared event token.
+    {
+      iosurface::Props p{};
+      p.bytes_per_element = 1;
+      p.alloc_size = 4096;
+      std::vector<uint64_t> out(1);
+      std::vector<uint8_t> made, looked;
+      check(iosurface::method(0, {}, "", &p, out, made) == 0 && made.size() >= 0x1c,
+            "create a Metal shared event token");
+      if (made.size() >= 0x1c) {
+        uint32_t id = 0;
+        memcpy(&id, made.data() + 0x18, 4);
+        const uint64_t in[] = {1, 22, 3}, rel[6] = {id};
+        uint64_t status[1] = {}, imported[2] = {};
+        auto publish = [&] { return iosurface::event_token(id, true, in, status); };
+        auto take = [&] { return iosurface::event_token(id, false, in, imported); };
+        constexpr auto not_ready = static_cast<int32_t>(0xe00002d8);
+        constexpr auto exclusive = static_cast<int32_t>(0xe00002c5);
+        check(take() == not_ready, "an unbound token names no event");
+        gpu::g_refuse_event = true;
+        check(publish() == 0 && status[0] != 0 && !iosurface::event_name(id) &&
+                  gpu::g_unnamed == std::vector<uint64_t>{1},
+              "a refused export gives back its name and can be retried");
+        gpu::g_refuse_event = false;
+        gpu::g_during_export = [&] {
+          check(take() == not_ready && !iosurface::event_name(id), "an export in flight is not visible");
+          check(publish() == exclusive, "an export in flight owns the token");
+        };
+        check(publish() == 0 && !status[0], "retry the export after refusal");
+        gpu::g_during_export = {};
+        const uint64_t name = iosurface::event_name(id);
+        check(name && publish() == exclusive && iosurface::event_name(id) == name,
+              "a second export cannot replace an event");
+        check(!take() && !imported[0] && imported[1] == 100 + name, "import the named event and its value");
+        ipc::g_next_port = 13;
+        check(iosurface::method(35, {id}, "", nullptr, out, looked) == 0 && out[0] == 13,
+              "make the token's Mach port");
+        ipc::g_next_port = 0;
+        check(!iosurface::trap(5, rel) && iosurface::event_name(id) == name,
+              "the port keeps the event alive without a mapping");
+        check(take() == static_cast<int32_t>(0xe00002f0), "a surface ID alone cannot import an event");
+        check(!iosurface::method(4, {id}, "", nullptr, out, looked) && !take(),
+              "a new local reference can import the event");
+        iosurface::port_gone(id);
+        check(iosurface::event_name(id) == name, "a mapping keeps the event alive after the port");
+        check(!iosurface::trap(5, rel) && !iosurface::event_name(id) && gpu::g_unnamed.back() == name &&
+                  gpu::g_unnamed.size() == gpu::g_event,
+              "only the last reference gives the name back");
+      }
     }
 
     // method(35) failing to allocate a port must not leak a global surface reference.

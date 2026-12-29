@@ -15,8 +15,8 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  guest/bundle/src/RgfxFeatureProfile.hpp | 46 +++++++++++++++++++++++--
- guest/bundle/src/RgfxMetalDevice.mm     |  9 ++++-
- 2 files changed, 52 insertions(+), 3 deletions(-)
+ guest/bundle/src/RgfxMetalDevice.mm     | 15 +++++++-
+ 2 files changed, 58 insertions(+), 3 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxFeatureProfile.hpp b/guest/bundle/src/RgfxFeatureProfile.hpp
 index 4b20e9f0f96aa9b6a932790f675fae31be94e330..360720083235cd9958f8456d9db70331e7f08ba5 100644
@@ -86,10 +86,25 @@ index 4b20e9f0f96aa9b6a932790f675fae31be94e330..360720083235cd9958f8456d9db70331
  
  } // namespace rgfx_profile
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 37d56b4d05674cfebd261d357f4fbc1ac050ac83..6ebc5036e612e4abd44f2b6c07d308d5aee7a4ed 100644
+index b784d056dc368b4931c118c2a354cd4deff296f8..14145b640cfbf40e809731528fc51a3e41aab420 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
-@@ -2328,7 +2328,11 @@ - (BOOL)supportsPlacementSparse
+@@ -1664,8 +1664,14 @@ - (void)rgfxRingDoorbell:(uint32_t)ringId
+ // where the host draws under GL's provoking vertex and point fill mode (RgfxGLCaller.hpp), as it
+ // else rewrites the indices of every draw of triangles with a dispatch. Held by checkGLClassName
+ // (tests/inherited_tests.mm).
++#if TARGET_OS_IPHONE
++// NSObject's className belongs to macOS Foundation.
++RGFX_ANSWERS(NSString *, className,
++             rgfxDeviceClassNameFor(_caps, __builtin_return_address(0), NSStringFromClass([self class])))
++#else
+ RGFX_ANSWERS(NSString *, className,
+              rgfxDeviceClassNameFor(_caps, __builtin_return_address(0), [super className]))
++#endif
+ 
+ // The MTLDeviceSPI family name, from the host's name (rgfxFamilyNameOf), on either guest:
+ // "GeForce RTX" for "NVIDIA GeForce RTX 5080 Laptop GPU". Metal's devices answer the name without
+@@ -2015,7 +2021,11 @@ - (void)compileVisibleFunction:(id<MTLFunction>)function
  - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  {
  	// By raw value: the blob lists every family of the host's SDK and -1009, the device-info
@@ -102,7 +117,7 @@ index 37d56b4d05674cfebd261d357f4fbc1ac050ac83..6ebc5036e612e4abd44f2b6c07d308d5
  	return _caps.supportsFamily(static_cast<int64_t>(gpuFamily));
  }
  
-@@ -2343,6 +2347,9 @@ - (BOOL)rgfxAppleRules
+@@ -2027,6 +2037,9 @@ - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
  
  - (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet
  {

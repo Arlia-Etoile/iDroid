@@ -12,19 +12,19 @@ iDroid: c4c9bb0
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/render.rs | 55 ++++++++++++++++++-----
- 1 file changed, 44 insertions(+), 11 deletions(-)
+ crates/metal2vulkan-runtime/src/render.rs | 67 ++++++++++++++++++-----
+ 1 file changed, 53 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 178990d95f0c8b0eefe44550d41140359d009e62..8dc4c55b8c561ecb3be9ed457909997069ab5175 100644
+index 9dccf85b5e30c9308acc16f1e29c3a85012215fc..e641981ab51fd2ae82d19e57d34a3c3b8a2dbeb7 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3976,24 +3976,50 @@ impl RenderCompiled {
-                 vk::PipelineColorBlendStateCreateFlags::RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXT,
-             ),
+@@ -4634,28 +4634,59 @@ impl RenderCompiled {
+             masks: (fixed.blends.iter().rev())
+                 .fold(0, |all, blend| all << 4 | blend.color_write_mask.as_raw()),
          });
 -        if subset.is_empty() {
--            return made_through_cache(core, "vkCreateGraphicsPipelines", |cache, feedback| {
+-            return made_through_cache(core, &self.origin, key, CREATE, |cache, feedback| {
 +        // What the driver is asked to compile, said where it fails, or for every pipeline where
 +        // the modules' words are kept (`M2V_DUMP_SPIRV`, a directory).
 +        let described = || {
@@ -42,12 +42,12 @@ index 178990d95f0c8b0eefe44550d41140359d009e62..8dc4c55b8c561ecb3be9ed4579099970
 +                pass.is_some(),
 +            )
 +        };
-+        let kept = std::env::var_os("M2V_DUMP_SPIRV").is_some();
++        let kept = spirv_dump_dir().is_some();
 +        if kept {
 +            eprintln!("metal2vulkan: pipeline: {}", described());
 +        }
 +        let made = if subset.is_empty() {
-+            made_through_cache(core, "vkCreateGraphicsPipelines", |cache, feedback| {
++            made_through_cache(core, &self.origin, key, CREATE, |cache, feedback| {
                  let info = info.push_next(feedback);
                  // SAFETY: the modules, the layout and the cache are the device's; each module
                  // holds its constants fixed; the formats are the attachments' the translator maps
@@ -59,10 +59,11 @@ index 178990d95f0c8b0eefe44550d41140359d009e62..8dc4c55b8c561ecb3be9ed4579099970
 +        } else {
 +            let mut library = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(subset);
 +            let info = (info.flags(vk::PipelineCreateFlags::LIBRARY_KHR)).push_next(&mut library);
-+            created_through_cache(core, "vkCreateGraphicsPipelines", |cache, feedback| {
++            let of = (&self.origin, PipelinePart::Library);
++            created_through_cache(core, of, key, CREATE, |cache, feedback| {
 +                let info = info.push_next(feedback);
 +                // SAFETY: as for a whole pipeline; device creation enabled graphics pipeline
-+                // libraries (`Core::pipeline_libraries`), whose subset this is.
++                // libraries (`floor::Capabilities::pipeline_libraries`), whose subset this is.
 +                unsafe { core.device.create_graphics_pipelines(cache, &[info], None) }
 +            })
 +        };
@@ -71,27 +72,41 @@ index 178990d95f0c8b0eefe44550d41140359d009e62..8dc4c55b8c561ecb3be9ed4579099970
          }
 -        let mut library = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(subset);
 -        let info = (info.flags(vk::PipelineCreateFlags::LIBRARY_KHR)).push_next(&mut library);
--        created_through_cache(core, "vkCreateGraphicsPipelines", |cache, feedback| {
+-        let of = (&self.origin, PipelinePart::Library);
+-        created_through_cache(core, of, key, CREATE, |cache, feedback| {
 -            let info = info.push_next(feedback);
 -            // SAFETY: as for a whole pipeline; device creation enabled graphics pipeline
--            // libraries (`Core::pipeline_libraries`), whose subset this is.
+-            // libraries (`floor::Capabilities::pipeline_libraries`), whose subset this is.
 -            unsafe { core.device.create_graphics_pipelines(cache, &[info], None) }
 -        })
 +        made
      }
  }
  
-@@ -4052,6 +4078,13 @@ fn stage_module(
-     // translator's are, for the features device creation enabled.
-     let module = unsafe { core.device.create_shader_module(&info, None) }
-         .map_err(Error::vulkan("vkCreateShaderModule"))?;
-+    // The module's words, by its handle, where a directory is named to keep them in.
-+    if let Some(dir) = std::env::var_os("M2V_DUMP_SPIRV") {
-+        use ash::vk::Handle as _;
-+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-+        let name = format!("{:x}.spv", module.as_raw());
-+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
-+    }
-     Ok(Module {
-         module,
-         entry,
++/// The optional diagnostic directory shared by shader dumps and pipeline and device logs.
++pub(crate) fn spirv_dump_dir() -> Option<std::ffi::OsString> {
++    std::env::var_os("M2V_DUMP_SPIRV")
++}
++
+ /// The module of `stage`, its specialization constants fixed at the content's values: the
+ /// descriptor's raster `samples`, `SpecKey::TexelBufferWords` true for the words twin
+ /// (`words`), and a mesh state's object and mesh workgroups (`mesh`): each that many threads in
+@@ -4719,8 +4750,16 @@ fn stage_module(
+         let info = vk::ShaderModuleCreateInfo::default().code(&words);
+         // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where the
+         // translator's are, for the features device creation enabled.
+-        unsafe { core.device.create_shader_module(&info, None) }
+-            .map_err(Error::vulkan("vkCreateShaderModule"))
++        let module = unsafe { core.device.create_shader_module(&info, None) }
++            .map_err(Error::vulkan("vkCreateShaderModule"))?;
++        // The module's words, by its handle, where a directory is named to keep them in.
++        if let Some(dir) = spirv_dump_dir() {
++            use ash::vk::Handle as _;
++            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
++            let name = format!("{:x}.spv", module.as_raw());
++            let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
++        }
++        Ok(module)
+     };
+     let module = make(&values)?;
+     let states = u64::from(flags.as_raw()) << 32;

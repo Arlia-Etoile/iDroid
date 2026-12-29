@@ -19,8 +19,10 @@ A="adb -s $SERIAL"
 mkdir -p "$OUT"
 $A shell "mkdir -p $D/bin $D/src $D/run"
 $A push "$HERE/lib-tests-device.sh" "$D/run-list.sh" > /dev/null
-# The sources the tests read at run time (CARGO_MANIFEST_DIR): the crates and the tests' shaders.
-tar -C "$RVG" -cf - crates tests | $A shell "tar -C $D/src -xf -"
+# The queue-ownership check scans both Rust source trees from the workspace root.
+# Window tests also read the list of tests in the macOS walk script.
+COPYFILE_DISABLE=1 tar -C "$RVG" -cf - Cargo.toml crates tests xtask scripts/internal/walk_window_macos.sh \
+    | $A shell "tar -C $D/src -xf -"
 python3 -I - "$JSON" > "$OUT/binaries.txt" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):

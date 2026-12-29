@@ -7,101 +7,57 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-When the host does not negotiate POOL_ADDRESSES / IMPORT_ADDRESSES (as in
-iDroid's gpu-host), buffers allocated from guest region slabs or device
-allocations carry a guest-picked virtual address in [RGFX_CONTEXT_VA_BASE,
-RGFX_CONTEXT_VA_END) while the Vulkan runtime places the underlying VkBuffer
-at its own VkDeviceAddress. Directly-bound buffers still work because the
-host binds the real VkDeviceAddress, but pointers written into argument
-buffers via -[MTLArgumentEncoder setBuffer:offset:atIndex:] or buffer.gpuAddress
-(such as VFX's globals.lights and globals.ibl in Weather.app) point to the
-unmapped guest-picked address and read zeros on the GPU.
+A buffer made with an address picked in the guest's context range
+may live elsewhere on a device without address pinning. Direct binds
+use the host address, but pointers in argument buffers (such as VFX's
+globals.lights and globals.ibl in Weather) must use it too.
 
-Allow RGFX_CMD_PAGES_BUFFER_ADDRESS to answer buffer.gpu_address() for any
-ObjHandle::Buffer owned by the sender, and lazily query and cache the host
-address in -[RgfxBuffer gpuAddress] when the stored address is a guest pick
-(preserving _gpuAddress for dealloc address release).
+The host now answers PAGES_BUFFER_ADDRESS for any of the sender's
+buffers. Ask for the real address lazily and keep the original pick
+for release when the buffer goes.
 
 Upstream-Status: Pending
 Signed-off-by: Ádám Hidegkuti <adam.hidegkuti@gmail.com>
 ---
- .../src/graphics/decode/surface_pages.rs      | 33 ++++++-------------
- guest/bundle/src/RgfxBuffer.mm                | 10 ++++++
- 2 files changed, 20 insertions(+), 23 deletions(-)
+ guest/bundle/src/RgfxBuffer.mm      | 18 +++++++++++++++++-
+ guest/bundle/src/RgfxSerializer.cpp |  1 +
+ guest/bundle/src/RgfxSerializer.hpp |  2 ++
+ guest/bundle/tests/shell_tests.mm   | 16 +++++++++++++++-
+ 4 files changed, 35 insertions(+), 2 deletions(-)
 
-diff --git a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-index e5df20d6c7e271478c143ad4322d137a8d275626..9ddee3f7a80b212c0f6f5f01ff192ba746564471 100644
---- a/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-+++ b/crates/reims-vgpu/src/graphics/decode/surface_pages.rs
-@@ -3852,10 +3852,8 @@ impl<P: Platform> super::GraphicsDecoder<P> {
-     }
- 
-     /// A `PAGES_BUFFER_ADDRESS`' answer: [`RGFX_STATUS_OK`] and the GPU address of the buffer it
--    /// names, a no-copy buffer a `BUFFER_OVER_PAGES` or a `BUFFER_OVER_HOST_MEMORY` of the
--    /// sender's made, the address it lies at (a pages buffer's `gpuAddress` where the guest took
--    /// `IMPORT_ADDRESSES_LATER`; the host's own for a region buffer the guest gave none, the
--    /// guest's bundle's copy reserve); [`RGFX_STATUS_REFUSED`] where the host refused the buffer's
-+    /// names in the sender's context, including buffers whose guest-selected address differs
-+    /// from the address assigned by the host. [`RGFX_STATUS_REFUSED`] where the host refused the buffer's
-     /// create, [`RGFX_STATUS_NOT_FOUND`] where the id names no such buffer the sender may name
-     /// (another context's object among them), and [`RGFX_STATUS_INVALID_ARGUMENT`] for a body too
-     /// short, each with 0. `None` for a message too short to carry its seqno, which no
-@@ -3877,30 +3875,19 @@ impl<P: Platform> super::GraphicsDecoder<P> {
-             return Some(answer(RGFX_STATUS_INVALID_ARGUMENT, 0));
-         };
-         let entry = self.entry(m.obj_id);
--        // A region buffer's the guest does not keep: its bundle asks the address of its copy
--        // reserve alone, to learn that the host made it.
-         if let Some(escape) = entry.and_then(|e| e.escape.as_ref())
-             && escape.over() != super::escape::NoCopy::HostMemory
-         {
-             escape.hand(super::escape::HandedTo::Guest);
-         }
--        Some(
--            match entry.map(|e| (&e.handle, e.escape.as_ref().map(|e| e.over()))) {
--                Some((super::ObjHandle::Refused(refused), _)) => {
--                    refused.used(m.obj_id);
--                    answer(RGFX_STATUS_REFUSED, 0)
--                }
--                Some((
--                    super::ObjHandle::Buffer(buffer),
--                    Some(
--                        super::escape::NoCopy::Pages
--                        | super::escape::NoCopy::ReadOnlyPages
--                        | super::escape::NoCopy::HostMemory,
--                    ),
--                )) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
--                _ => answer(RGFX_STATUS_NOT_FOUND, 0),
--            },
--        )
-+        Some(match entry.map(|e| &e.handle) {
-+            Some(super::ObjHandle::Refused(refused)) => {
-+                refused.used(m.obj_id);
-+                answer(RGFX_STATUS_REFUSED, 0)
-+            }
-+            Some(super::ObjHandle::Buffer(buffer)) => answer(RGFX_STATUS_OK, buffer.gpu_address()),
-+            _ => answer(RGFX_STATUS_NOT_FOUND, 0),
-+        })
-     }
- 
-     /// Whether a `TEXTURE_FROM_BUFFER` or `LINEAR_TEXTURE_FROM_BUFFER` `message` is answered by a
 diff --git a/guest/bundle/src/RgfxBuffer.mm b/guest/bundle/src/RgfxBuffer.mm
-index d4dabf75f5a46fd986951f5403bd553713825fc9..403104cc2e347fa7c3feded94717b75953e00466 100644
+index aa5af7ee50709b7e7e6469d8a01656522d350c48..bd8f9ef270f6d9cfeb5ebf6c6578883738ece2d4 100644
 --- a/guest/bundle/src/RgfxBuffer.mm
 +++ b/guest/bundle/src/RgfxBuffer.mm
-@@ -275,6 +275,7 @@ @implementation RgfxBuffer {
- 	// (RGFX_FEATURE_IMPORT_ADDRESSES_LATER): `_gpuAddress` is 0 until its first read asks the
- 	// host (RgfxSerializer::pagesBufferAddress), and holds the answer from then on.
- 	BOOL _asksAddress;
+@@ -300,6 +300,7 @@ @implementation RgfxBuffer {
+ 	uint64_t _drawNoted;
+ 	// A copy: its bytes in gDrawCopyBytes, given back as it goes; 0 for any other buffer.
+ 	uint64_t _drawCopyBytes;
 +	uint64_t _hostGpuAddress;
  	// Held while the buffer's escape note is posted (rgfxNoteEscape:), so a thread whose act
  	// comes while another's posts it returns only once it has gone. No post path takes it.
  	os_unfair_lock _escapeLock;
-@@ -836,6 +837,15 @@ - (uint64_t)gpuAddress
+@@ -328,8 +329,11 @@ + (instancetype)bufferWithLength:(NSUInteger)length
+ 	// One whose contents could not be made keeps its address from use: its destroy may wait
+ 	// behind command buffers in flight, and nothing here follows it. An address of the host's own
+ 	// goes back to no one.
+-	if (buffer != nil)
++	if (buffer != nil) {
+ 		buffer->_ownsAddress = !created.sharesAddress;
++		if (created.addressAsked)
++			buffer->_hostGpuAddress = created.gpu_address;
++	}
+ 	return buffer;
+ }
+ 
+@@ -921,6 +925,18 @@ - (uint64_t)gpuAddress
  		at = _serializer->pagesBufferAddress(_objId);
  		if (at != 0)
  			__atomic_store_n(&_gpuAddress, at, __ATOMIC_RELAXED);
-+	} else if (at >= RGFX_CONTEXT_VA_BASE && _serializer != nullptr) {
++	} else if (!_asksAddress && at >= RGFX_CONTEXT_VA_BASE && at < RGFX_CONTEXT_VA_END &&
++	           _serializer != nullptr) {
++		// On a device without address pinning the guest pick and the shader address
++		// can differ. Keep the pick for retirement and cache the latter separately.
 +		uint64_t host = __atomic_load_n(&_hostGpuAddress, __ATOMIC_RELAXED);
 +		if (host == 0) {
 +			host = _serializer->pagesBufferAddress(_objId);
@@ -113,3 +69,64 @@ index d4dabf75f5a46fd986951f5403bd553713825fc9..403104cc2e347fa7c3feded94717b759
  	}
  	return at;
  }
+diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
+index 0982f3b33e94496b91db6d9a017ffb639e2be939..35eee38618128440063028fc24e8685d2a1e0687 100644
+--- a/guest/bundle/src/RgfxSerializer.cpp
++++ b/guest/bundle/src/RgfxSerializer.cpp
+@@ -523,6 +523,7 @@ RgfxCreated RgfxSerializer::atHostAddress(const RgfxCreated &created)
+ {
+ 	RgfxPagesAnswer answer = {};
+ 	RgfxCreated out = madeOrNone(created, &answer);
++	out.addressAsked = answer.header.type == RGFX_EVT_COMPLETE;
+ 	if (out.obj_id != 0 && answer.status == RGFX_STATUS_OK && answer.gpu_address != 0) {
+ 		// Nothing lies at the pick.
+ 		releaseAddress(out.gpu_address);
+diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
+index 84a938149faab1c71412d87cd0ca74380bdfc020..b2c2772435304f6303663d518dfcb29f08d3f70b 100644
+--- a/guest/bundle/src/RgfxSerializer.hpp
++++ b/guest/bundle/src/RgfxSerializer.hpp
+@@ -254,6 +254,8 @@ struct RgfxCreated {
+ 	bool sharesAddress = false;
+ 	/// A queue's (createQueue): the RGFX_QUEUE_* flags the kext granted it, 0 for none.
+ 	uint32_t queueFlags = 0;
++	/// A Private create that already asked the host where the object lies.
++	bool addressAsked = false;
+ };
+ 
+ /// A rasterization rate map's descriptor (MTLRasterizationRateMapDescriptor) as RATE_MAP_CREATE
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 1cc4597ced4c1a187a9196e71ffa0fe994570fb9..6b4f7fcb62d72b40834d468a19ec85417b79ccfe 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -21143,6 +21143,14 @@ static bool ask(void *c, const void *message, uint32_t size, void *reply,
+ 		uint64_t word = 0;
+ 		std::memcpy(&word, args.contents, sizeof(word));
+ 		CHECK(word == view + 0x123 + 16);
++		// A regular buffer can have a guest pick that the host could not pin. Check
++		// that its first use in an argument asks once and uses the actual address.
++		host.asked.clear();
++		host.at[args.rgfxObjId] = view;
++		[enc setBuffer:args offset:8 atIndex:0];
++		std::memcpy(&word, args.contents, sizeof(word));
++		CHECK(word == view + 8 && args.gpuAddress == view);
++		CHECK(host.asked.size() == 1 && host.asked[0] == args.rgfxObjId);
+ 	}
+ 	CHECK(eventually([&] { return blocks.released.size() == 1; }));
+ 	drainRing(f.control);
+@@ -22074,9 +22082,15 @@ void test_shared_heap_buffers_alias_its_bytes()
+ 
+ // What a fake device answers a heap texture size query: 264192 bytes at 128, as Metal answers a
+ // 256 x 256 RGBA8Unorm texture (M3 Max, macOS 27).
+-bool askTextureSize(void *, const void *, uint32_t, void *reply, uint32_t capacity,
++bool askTextureSize(void *, const void *message, uint32_t size, void *reply, uint32_t capacity,
+                     uint32_t *reply_size)
+ {
++	RgfxMsgHeader header = {};
++	CHECK(size >= sizeof(header));
++	std::memcpy(&header, message, sizeof(header));
++	if (header.type == RGFX_CMD_PAGES_BUFFER_ADDRESS)
++		return false; // no address override for the heap placement tests
++	CHECK(header.type == RGFX_CMD_HEAP_TEXTURE_SIZE_AND_ALIGN);
+ 	RgfxSizeAndAlign answer = {};
+ 	answer.header = {RGFX_EVT_SIZE_AND_ALIGN, sizeof(answer), 1};
+ 	answer.status = RGFX_STATUS_OK;

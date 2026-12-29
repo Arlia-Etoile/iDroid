@@ -14,7 +14,7 @@ Signed-off-by: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
  3 files changed, 34 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/gpu.rs b/crates/reims-vgpu-vulkan/src/gpu.rs
-index 28b747b1d033c378c5533dc53d42bac7da2d622e..efa9e6f5411c95e385592d7f3af45e1597b334c2 100644
+index 44850772967bd936e152fa51bad16c0731693ef8..1e7b071d48d3368fc3903551277ccda9569e46c8 100644
 --- a/crates/reims-vgpu-vulkan/src/gpu.rs
 +++ b/crates/reims-vgpu-vulkan/src/gpu.rs
 @@ -21,6 +21,36 @@ pub(crate) fn runtime_pixel_format(raw: u64) -> Option<PixelFormat> {
@@ -55,10 +55,10 @@ index 28b747b1d033c378c5533dc53d42bac7da2d622e..efa9e6f5411c95e385592d7f3af45e15
  
  /// metal2vulkan's swizzle of core's: `None` where a channel is a value it has no enumerator of.
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 516372cd916da3be6d6b1ac4c6e66416a2a86c13..b43192e5674d16763c5c0a9e3a25fcd695a8af14 100644
+index 9a172d9e4de5b20cdef6169cc4594d666d3dff7b..cdf5882394443f7699294832a69452a7153ea844 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -105,6 +105,7 @@ pub fn rt_texture_descriptor(d: &TextureDesc) -> Result<rt::TextureDescriptor, S
+@@ -86,6 +86,7 @@ pub fn rt_texture_descriptor(d: &TextureDesc) -> Result<rt::TextureDescriptor, S
      let pixel_format = word("pixel format", d.pixel_format)?;
      let pixel_format = rt::PixelFormat::try_from(pixel_format)
          .map_err(|_| format!("pixel format {pixel_format}"))?;
@@ -67,10 +67,10 @@ index 516372cd916da3be6d6b1ac4c6e66416a2a86c13..b43192e5674d16763c5c0a9e3a25fcd6
      let mut out = rt::TextureDescriptor::new(texture_type, pixel_format, width, height);
      out.depth = word("depth", d.depth)?;
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index 918ee89f45085c0b250087c2591893d0239c3271..940e1d5f9192767456f668ea97c2f090301cbac0 100644
+index 46c7594707081b6b978e307348097a61e35f0488..2cc58f085b8810810f966f3992346d7043f779ce 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -562,7 +562,9 @@ fn set_size(what: &str, size: MtlSize) -> Result<Option<[u32; 3]>, String> {
+@@ -532,7 +532,9 @@ fn set_size(what: &str, size: MtlSize) -> Result<Option<[u32; 3]>, String> {
  fn format(what: &str, raw: u64) -> Result<Option<PixelFormat>, String> {
      match raw {
          0 => Ok(None),

@@ -2,11 +2,11 @@ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: weishu <twsxtd@gmail.com>
 Date: Sun, 27 Dec 2026 22:21:13 +0800
 Subject: [PATCH] Runtime: persist hot render-record manifest and preload
- decoded entries on reaper
+ decoded entries on cache thread
 
 Persist the first-access order of up to 512 render records in hot-renders-v1
 (guarded by SEMANTICS_VERSION, ARTIFACT_FORMAT_VERSION, and checksum) when the
-reaper flushes the pipeline cache. On the next run, let m2v-reaper pre-decode
+cache thread flushes the pipeline cache. On the next run, let it pre-decode
 those young-generation render records and their referenced lowered shaders into
 the per-device HotCache one item at a time only while idle (no queued jobs,
 directory changes, stop requests, or active pipeline creations).
@@ -19,25 +19,25 @@ subsequent lookups report CacheHit::Memory with zero disk I/O.
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/cache.rs    | 402 +++++++++++++++++++-
- crates/metal2vulkan-runtime/src/pipeline.rs |   2 +-
- crates/metal2vulkan-runtime/src/reaper.rs   |   7 +
- 3 files changed, 390 insertions(+), 21 deletions(-)
+ crates/metal2vulkan-runtime/src/cache.rs      | 400 +++++++++++++++++-
+ .../metal2vulkan-runtime/src/cache_thread.rs  |   7 +
+ crates/metal2vulkan-runtime/src/pipeline.rs   |   2 +-
+ 3 files changed, 387 insertions(+), 22 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7aca6f959 100644
+index 2e63d676f4fa58567543a3fa63dd7042e90da854..52d14839fded36b34817efeb07cec87ec2e555c3 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
-@@ -186,7 +186,7 @@ use crate::times::host_time;
+@@ -91,7 +91,7 @@ use crate::times::host_time;
  use ash::vk;
  use metal2vulkan::cache::{Hash256, ARTIFACT_FORMAT_VERSION, SEMANTICS_VERSION};
  use metal2vulkan::error::PartialThreadgroupsCause;
 -use metal2vulkan::library::CompiledFunction;
 +use metal2vulkan::library::{CompiledFunction, FunctionCompileKey};
  use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
- use std::hash::Hash;
  use std::fs::{self, File};
-@@ -703,6 +703,17 @@ impl Store {
+ use std::hash::Hash;
+@@ -623,6 +623,17 @@ impl Store {
          None
      }
  
@@ -52,10 +52,10 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +        read_fitting(&path, |_| true).ok().flatten()
 +    }
 +
-     /// Leaves `file`, of generation `number`, to the reaper ([`Store::tidy`]).
-     fn leave(&self, file: &str, number: u64, what: Left) {
-         if !self.writable {
-@@ -1430,10 +1441,83 @@ impl<T> CacheHit<T> {
+     /// On the cache thread, at the device's start: takes up the list of the files the last run used
+     /// ([`read_ahead::LIST`]), for [`Store::read_ahead`] to read.
+     pub(crate) fn begin_ahead(&self) {
+@@ -1613,10 +1624,83 @@ impl<T> CacheHit<T> {
  /// when multiple render pipelines share the same vertex/fragment shaders or records.
  const HOT_TRANSLATIONS_CAP: usize = 512;
  const HOT_RECORDS_CAP: usize = 1024;
@@ -140,7 +140,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
      order: VecDeque<K>,
  }
  
-@@ -1446,23 +1530,59 @@ impl<K: Eq + Hash + Copy, V: Clone> HotCache<K, V> {
+@@ -1629,23 +1713,59 @@ impl<K: Eq + Hash + Copy, V: Clone> HotCache<K, V> {
          }
      }
  
@@ -165,8 +165,8 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 -            *slot = value;
 +            slot.value = value;
 +            slot.uncounted_store = false;
-             return;
-         }
++            return;
++        }
 +        self.evict_for_room();
 +        self.entries.insert(
 +            key,
@@ -180,8 +180,8 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +
 +    fn insert_preloaded(&mut self, key: K, value: V) {
 +        if self.entries.contains_key(&key) {
-+            return;
-+        }
+             return;
+         }
 +        self.evict_for_room();
 +        self.entries.insert(
 +            key,
@@ -205,20 +205,20 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
      }
  
      fn remove(&mut self, key: &K) {
-@@ -1480,6 +1600,12 @@ pub(crate) struct Caches {
+@@ -1663,6 +1783,12 @@ pub(crate) struct Caches {
      hot_translations: Mutex<HotCache<Hash256, CompiledFunction>>,
      /// In-memory front-end for render content `Lowerings` records keyed by `(content, extended)`.
      hot_records: Mutex<HotCache<(Hash256, bool), Lowerings>>,
 +    /// First-access order of render records seen in this run, persisted for next-boot preloading.
 +    hot_manifest: Mutex<HotManifest>,
-+    /// Queue of hot render records and referenced translations to pre-decode on the reaper thread.
++    /// Queue of hot render records and referenced translations to pre-decode on the cache thread.
 +    preload: Mutex<Preload>,
-+    /// Fast check whether `preload` has remaining items (avoids locking in the reaper loop).
++    /// Fast check whether `preload` has remaining items (avoids locking in the cache loop).
 +    preload_pending: AtomicBool,
      /// The cache directory, where there is one.
      dir: Option<PathBuf>,
-     /// The device's blob in it, named once the reaper has read the device's header.
-@@ -1962,6 +2088,9 @@ impl Caches {
+     /// The pipeline cache header the device's driver writes ([`usable_header`]), set before the
+@@ -2332,6 +2458,9 @@ impl Caches {
                  .map(|dir| Store::open(dir.to_owned(), cap, counters.clone(), Versions::BUILT)),
              hot_translations: Mutex::new(HotCache::new(HOT_TRANSLATIONS_CAP)),
              hot_records: Mutex::new(HotCache::new(HOT_RECORDS_CAP)),
@@ -226,9 +226,9 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +            preload: Mutex::new(Preload::default()),
 +            preload_pending: AtomicBool::new(false),
              dir: dir.map(Path::to_owned),
-             blob: OnceLock::new(),
              header: OnceLock::new(),
-@@ -2161,18 +2290,162 @@ impl Caches {
+             pipelines: Mutex::new(Pipelines {
+@@ -2586,18 +2715,164 @@ impl Caches {
      pub(crate) fn record(&self, content: &Hash256, extended: bool) -> Option<CacheHit<Lowerings>> {
          let store = self.store.as_ref()?;
          let key = (*content, extended);
@@ -266,7 +266,8 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +            return;
 +        };
 +        let path = dir.join(HOT_MANIFEST_FILE);
-+        let Some(bytes) = read_whole(&path, None).ok().flatten() else {
++        let fits = |len| len <= (28 + HOT_MANIFEST_CAP * HOT_MANIFEST_ENTRY_LEN) as u64;
++        let Some(bytes) = read_fitting(&path, fits).ok().flatten() else {
 +            return;
 +        };
 +        let Some(entries) = decode_hot_manifest(&bytes) else {
@@ -289,7 +290,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +    }
 +
 +    /// Pre-decodes at most one hot render record or referenced translation into the in-memory
-+    /// caches on the reaper thread (off guest/compile threads).
++    /// caches on the cache thread (off guest/compile threads).
 +    pub(crate) fn preload_one(&self, translator: &metal2vulkan::device::Device) {
 +        self.preload_one_with(|bytes, key| {
 +            CompiledFunction::from_bytes_for_key(bytes, key, translator).ok()
@@ -332,7 +333,8 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +                            .read_young(&file)
 +                            .and_then(|bytes| read_record(&bytes, &content));
 +                        if let Some(lowerings) = decoded {
-+                            lock(&self.hot_records).insert_preloaded((content, extended), lowerings);
++                            lock(&self.hot_records)
++                                .insert_preloaded((content, extended), lowerings);
 +                        }
 +                        decoded
 +                    }
@@ -393,7 +395,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
          }
      }
  
-@@ -2180,11 +2453,11 @@ impl Caches {
+@@ -2605,11 +2880,11 @@ impl Caches {
          lock(&self.hot_records).remove(&(*content, extended));
      }
  
@@ -407,7 +409,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
      }
  
      pub(crate) fn remember_translation(&self, key: Hash256, compiled: CompiledFunction) {
-@@ -2469,6 +2742,7 @@ impl Caches {
+@@ -3010,6 +3285,7 @@ impl Caches {
          }
          // SAFETY: the caller's contract.
          unsafe { self.reap(device) };
@@ -415,17 +417,17 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
          // Counted once the look's effects are in place, so a test that waits for it sees them.
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
          self.looks
-@@ -2625,6 +2899,9 @@ impl Caches {
-         counters: &Counters,
-         until: Option<Instant>,
-     ) {
-+        if until.is_none_or(|until| Instant::now() < until) {
+@@ -3293,6 +3569,9 @@ impl Caches {
+             return;
+         }
+         let past = || until.is_some_and(|until| Instant::now() >= until);
++        if !past() {
 +            self.flush_hot_manifest();
 +        }
-         let Some(path) = self.blob_to_write() else {
-             return;
-         };
-@@ -2942,27 +3219,35 @@ fn hot_cache_bounds_entries_and_evicts_removed() {
+         let alone = loop {
+             if past() {
+                 counters.count(Metric::PipelineCacheWritesSkipped);
+@@ -3672,27 +3951,35 @@ fn hot_cache_bounds_entries_and_evicts_removed() {
      let mut cache = HotCache::new(2);
      cache.insert(1u32, 10u32);
      cache.insert(2u32, 20u32);
@@ -470,9 +472,18 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
  }
  
  #[test]
-@@ -3010,3 +3295,80 @@ fn hot_record_memory_hit_is_distinguished_from_store_hit() {
-     caches.join_removal();
-     let _ = fs::remove_dir_all(&dir);
+@@ -3707,7 +3994,7 @@ fn hot_record_memory_hit_is_distinguished_from_store_hit() {
+         bare: None,
+     };
+ 
+-    // Remembered in memory before any reaper disk write: hit reports CacheHit::Memory
++    // Remembered in memory before any cache disk write: hit reports CacheHit::Memory
+     // so directory-read counters are not inflated.
+     caches.remember_record((content, false), lowerings);
+     let mem_hit = caches
+@@ -3734,3 +4021,74 @@ fn hot_record_memory_hit_is_distinguished_from_store_hit() {
+ 
+     drop(caches);
  }
 +
 +#[test]
@@ -498,12 +509,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +
 +#[test]
 +fn preload_populates_hot_record_and_counts_first_foreground_hit_once() {
-+    let dir = std::env::temp_dir().join(format!(
-+        "m2v-preload-record-{}-{}",
-+        std::process::id(),
-+        host_time()
-+    ));
-+    let _ = fs::remove_dir_all(&dir);
++    let scratch = crate::tests::Scratch::new("preload-record");
 +
 +    let content = [0x42u8; 32];
 +    let lowerings = Lowerings {
@@ -514,7 +520,7 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +
 +    // Boot 1: persist record into store and flush manifest.
 +    let counters1 = Counters::new();
-+    let caches1 = Caches::new(Some(&dir), DEFAULT_CAP, &counters1);
++    let caches1 = Caches::new(Some(&scratch.0), DEFAULT_CAP, &counters1);
 +    assert!(caches1.store.as_ref().expect("store").put(
 +        &Caches::record_file(&content, false),
 +        &record_bytes(&content, &lowerings),
@@ -522,11 +528,11 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +    let first = caches1.record(&content, false).expect("boot 1 disk hit");
 +    assert!(first.from_store());
 +    caches1.flush_hot_manifest();
-+    caches1.join_removal();
++    drop(caches1);
 +
 +    // Boot 2: fresh Caches loads manifest and preloads into hot_records without deadlock.
 +    let counters2 = Counters::new();
-+    let caches2 = Caches::new(Some(&dir), DEFAULT_CAP, &counters2);
++    let caches2 = Caches::new(Some(&scratch.0), DEFAULT_CAP, &counters2);
 +    caches2.prepare_preload();
 +    assert!(caches2.has_preload());
 +    caches2.preload_one_with(|_, _| None);
@@ -548,14 +554,47 @@ index 54be89f06dd76a8ed7f866a86354731ac581cfca..cdd368e38e3eca3e4f1648d4195972b7
 +    assert!(!second_hit.from_store());
 +    assert_eq!(store2.file_opens.load(Relaxed), opens_before);
 +
-+    caches2.join_removal();
-+    let _ = fs::remove_dir_all(&dir);
++    drop(caches2);
 +}
+diff --git a/crates/metal2vulkan-runtime/src/cache_thread.rs b/crates/metal2vulkan-runtime/src/cache_thread.rs
+index a362acd01ee412456621448e1d74659d4837fb6f..77c4c267741871ab8bbc942fddf6735b9f30b0eb 100644
+--- a/crates/metal2vulkan-runtime/src/cache_thread.rs
++++ b/crates/metal2vulkan-runtime/src/cache_thread.rs
+@@ -49,6 +49,8 @@ struct State {
+ 
+ /// What the cache thread does next.
+ enum Next {
++    /// Decode one record or translation from the previous run.
++    Preload,
+     /// Read a file ahead of its lookup.
+     ReadAhead,
+     /// Change the cache directory.
+@@ -122,6 +124,9 @@ impl CacheThread {
+             }
+             // Behind every write, a file at a time: a slow disk reads thousands for a minute, and
+             // the lowerings handed over meanwhile are dropped past their queue's bound.
++            if core.caches.creating() == 0 && core.caches.has_preload() {
++                return Next::Preload;
++            }
+             if core.caches.is_reading_ahead() {
+                 return Next::ReadAhead;
+             }
+@@ -148,8 +153,10 @@ pub(crate) fn run(core: Arc<Core>) {
+     let caches = &core.caches;
+     // SAFETY: the caches are the core's device's.
+     unsafe { caches.seed(&core) };
++    caches.prepare_preload();
+     loop {
+         match core.cache_thread.next(&core) {
++            Next::Preload => caches.preload_one(&core.translator),
+             Next::ReadAhead => caches.read_ahead(),
+             Next::List => caches.list_used(None),
+             Next::Change(change) => caches.change(change, &core.counters),
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 9107712770782e6f5c62d1c5d44c3c7017baeb90..c383aea7700c4baa52da480ff3c1d4ffed6050aa 100644
+index 007b8873d1a7ac555930021b449bc154922f16ef..3cc9efd639b545dc98f4cf9bf992e9b4648d5a3f 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1934,7 +1934,7 @@ fn made(
+@@ -2018,7 +2018,7 @@ fn made(
  /// its bytes decode for that key; not counted.
  pub(crate) fn loaded(core: &Core, key: &Hash256) -> Option<cache::CacheHit<CompiledFunction>> {
      if let Some(hit) = core.caches.hot_translation(key) {
@@ -564,42 +603,3 @@ index 9107712770782e6f5c62d1c5d44c3c7017baeb90..c383aea7700c4baa52da480ff3c1d4ff
      }
      let translator = &core.translator;
      let compile_key = FunctionCompileKey::new(*key);
-diff --git a/crates/metal2vulkan-runtime/src/reaper.rs b/crates/metal2vulkan-runtime/src/reaper.rs
-index 68fcd12217037bf95378dda88a2b6dc31a9c7c17..3237ed227f73feffc0ea0511575c90ef853be05a 100644
---- a/crates/metal2vulkan-runtime/src/reaper.rs
-+++ b/crates/metal2vulkan-runtime/src/reaper.rs
-@@ -478,6 +478,8 @@ enum Next {
-     Look,
-     /// Change the cache directory.
-     Change(crate::cache::Change),
-+    /// Pre-decode one hot cached render record or translation into memory when idle.
-+    Preload,
-     /// End: the reaper was told to, and its queue is empty; the pipeline cache's blob is written
-     /// last, by the stop's deadline.
-     End(Option<Instant>),
-@@ -507,6 +509,7 @@ fn do_job(core: &Arc<Core>, job: Job) {
- pub(crate) fn run(core: Arc<Core>) {
-     // SAFETY: the caches are the core's device's.
-     unsafe { core.caches.seed(&core.device, &core.counters) };
-+    core.caches.prepare_preload();
-     let reaper = &core.reaper;
-     loop {
-         let next = {
-@@ -529,6 +532,9 @@ pub(crate) fn run(core: Arc<Core>) {
-                 if due.is_some_and(|due| due.is_zero()) {
-                     break Next::Look;
-                 }
-+                if core.caches.creating() == 0 && core.caches.has_preload() {
-+                    break Next::Preload;
-+                }
-                 state.asleep = true;
-                 state = match due {
-                     Some(due) => match reaper.changed.wait_timeout(state, due) {
-@@ -549,6 +555,7 @@ pub(crate) fn run(core: Arc<Core>) {
-             // SAFETY: the caches are the core's device's.
-             Next::Look => unsafe { core.caches.look(&core.device, &core.counters) },
-             Next::Change(change) => core.caches.change(change, &core.counters),
-+            Next::Preload => core.caches.preload_one(&core.translator),
-             Next::End(until) => {
-                 // SAFETY: the caches are the core's device's.
-                 unsafe { core.caches.last_write(&core.device, &core.counters, until) };

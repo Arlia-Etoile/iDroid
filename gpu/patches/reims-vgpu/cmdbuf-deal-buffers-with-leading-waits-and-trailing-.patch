@@ -16,32 +16,40 @@ downstream lane-turn and sequencer-tickets stalls.
 Allow deal() and Take::may_deal() to handle streams whose only event ops
 are:
 - leading WAIT_EVENT ops strictly before any encoder/work op (walked in
-  chunk 0 on the lane's own thread, marking chunk 0 observed via
-  s.events = true so its completion does not join the next part; an
-  unreached wait still holds the queue with held.is_some() so split is
-  None and the buffer is not dealt);
+  chunk 0 on the lane's own thread with pacing disabled; an
+  unreached wait still holds the queue and prevents dealing);
 - trailing SIGNAL_EVENT ops strictly after the last encoder (split out
   at Dealt::tail and walked on the lane's own thread into the final
-  command buffer once every chunk has succeeded and been committed or
-  folded in order).
+  command buffer once every chunk has succeeded in order).
 
 Helper threads never walk event ops or touch EventOps. Mid-stream events,
 leading signals, trailing waits, and events inside open encoders remain
-rejected. Also ensure Kept::Apart folded on the last chunk moves the
-folded command buffer into *cb so trailing ops and commit() always target
-the folded whole command buffer.
+rejected. Preserve the adaptive chunk sizes and the render and blit
+restrictions of the upstream decoder.
 
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 480 ++++++++++++++++--
- 1 file changed, 439 insertions(+), 41 deletions(-)
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 430 ++++++++++++++++--
+ 1 file changed, 394 insertions(+), 36 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a0243fe49 100644
+index d6f0725f4f58717cc88a0e4342b24c79b2163fa4..ac19440892d160c445a29f808acf5605e2e2316e 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -919,6 +919,8 @@ enum Kept<P: Platform> {
+@@ -198,9 +198,8 @@ use reims_vgpu_graphics::ops::{
+     RGFX_OP_SCHEDULED_WANTED, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
+     RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
+     RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED,
+-    RGFX_PASS_FLAG_OPENGL_MODE,
+-    RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
+-    RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
++    RGFX_PASS_FLAG_OPENGL_MODE, RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH,
++    RGFX_PASS_FLAG_RT_SIZE, RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
+     RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
+     RgfxComputePassDesc, RgfxOpEvent, RgfxOpHeader, RgfxOpQueueBarrier, RgfxOpSurfaceUse,
+     RgfxOpVideoPass, RgfxRenderPassColorAttachment, RgfxRenderPassDesc, RgfxRenderPassRateMap,
+@@ -979,6 +978,8 @@ impl<P: Platform> Walked<P> {
  struct Deal<'a, P: Platform> {
      /// Its chunks, each a range of its op stream.
      chunks: &'a [Range<usize>],
@@ -50,7 +58,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
      /// Which of them the helper walks ([`helper_chunks`]).
      helper: &'a [bool],
      /// The slots the helper publishes its chunks to.
-@@ -1389,6 +1391,10 @@ struct Take {
+@@ -1470,6 +1471,10 @@ struct Take {
      pending_wait: bool,
      /// The stream holds a `SIGNAL_EVENT`.
      signals: bool,
@@ -61,33 +69,28 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
      /// The stream holds a `SUBMITTED`.
      asks: bool,
      /// The stream holds a `SCHEDULED_WANTED`: its `CB_SCHEDULED` raises on a quiet queue's ring
-@@ -1429,12 +1435,13 @@ struct Take {
+@@ -1507,11 +1512,9 @@ struct Take {
  impl Take {
      /// Whether [`deal`] may cut the stream, by what the take found in it: `deal` cuts no stream of
-     /// fewer encoders than it asks for ([`encoders_to_deal`]), nor one with a video encoder, an
--    /// event's signal or wait or a record of command predication. So a buffer of one long pass,
--    /// whose cut reads the header of its every op only to find a single encoder, is not read
--    /// again for it.
-+    /// event's signal or wait that cannot stay in the first chunk's lead-in or the last part's
-+    /// tail (`mid_event`), or a record of command predication. So a buffer of one long pass, whose
-+    /// cut reads the header of its every op only to find a single encoder, is not read again for
-+    /// it.
+     /// fewer encoders than [`DEAL_MIN_ENCODERS`], nor one with a compute or video encoder or an
+-    /// event's signal or wait. So a buffer of one long pass, whose cut reads the header of its
+-    /// every op only to find a single encoder, is not read again for it.
++    /// event between encoders. Leading waits and trailing signals stay on the queue's thread.
      fn may_deal(&self) -> bool {
-         encoders_to_deal(self.passes, self.renders, self.computes)
--            && !(self.predicates || self.video || self.signals || self.waits)
-+            && !(self.predicates || self.video || self.mid_event)
+-        self.passes >= DEAL_MIN_ENCODERS
+-            && !(self.computes || self.video || self.signals || self.waits)
++        self.passes >= DEAL_MIN_ENCODERS && !(self.computes || self.video || self.mid_event)
      }
  }
  
-@@ -1469,12 +1476,20 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
-             }
+@@ -1525,11 +1528,19 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) ->
+             RGFX_OP_SURFACE_USE => out.uses.extend(read::<RgfxOpSurfaceUse>(body)),
              RGFX_OP_WAIT_EVENT => {
                  out.waits = true;
 +                if out.work || out.signals {
 +                    out.mid_event = true;
 +                }
                  if !out.pending_wait {
-                     let body = &ops[RGFX_OP_BODY_OFFSET as usize..len];
                      out.pending_wait = !read::<RgfxOpEvent>(body).is_some_and(&reached);
                  }
              }
@@ -101,7 +104,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
              RGFX_OP_SUBMITTED => out.asks = true,
              RGFX_OP_SCHEDULED_WANTED => out.wanted = true,
              RGFX_OP_SURFACE_ORDER if out.order.is_none() => {
-@@ -1498,14 +1513,25 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
+@@ -1546,13 +1557,24 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) ->
              }
              RGFX_OP_ENCODER_BEGIN_VIDEO => out.video = true,
              RGFX_OP_ENCODER_BEGIN_COMPUTE => {
@@ -117,17 +120,16 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +                }
                  out.work = true;
                  out.passes += 1;
-                 out.renders += usize::from(h.tag == RGFX_OP_ENCODER_BEGIN_RENDER);
              }
 +            RGFX_OP_ENCODER_END | RGFX_OP_QUEUE_BARRIER => {
 +                if out.signals {
 +                    out.mid_event = true;
 +                }
 +            }
-             RGFX_OP_COMPUTE_ENCODE_START_IF
-             | RGFX_OP_COMPUTE_ENCODE_START_WHILE
-             | RGFX_OP_COMPUTE_ENCODE_START_ELSE
-@@ -1517,6 +1543,9 @@ fn take(mut ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool) -> Take {
+             RGFX_OP_COMPUTE_SET_COMPUTE_PIPELINE_STATE => {
+                 out.work = true;
+                 out.unrun = out.unrun || !state_named(body).is_none_or(&ran);
+@@ -1561,6 +1583,9 @@ fn take(ops: &[u8], reached: impl Fn(RgfxOpEvent) -> bool, ran: impl Fn(u64) ->
              RGFX_OP_GUEST_TIMES => {}
              tag => match op_group(tag) {
                  RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_COMPUTE | RGFX_OP_GROUP_BLIT => {
@@ -137,7 +139,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
                      out.work = true;
                  }
                  RGFX_OP_GROUP_VIDEO => {
-@@ -2694,7 +2723,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -2903,7 +2928,7 @@ impl<P: Platform> GraphicsDecoder<P> {
          // buffer of each chunk but its first ([`super::split`], "Two threads at once"); in two
          // chunks, one a thread, where work its queue committed before is not yet complete
          // ([`DEALT_BEHIND_WORK`]). A stream its take found no deal cuts is not read for one.
@@ -146,10 +148,10 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
              .map(|s| {
                  let room = TAKE_IN_FLIGHT_MAX.saturating_sub(s.in_flight.load(Ordering::Acquire));
                  let most = if self.behind_work(&s.out) {
-@@ -2705,10 +2734,10 @@ impl<P: Platform> GraphicsDecoder<P> {
-                 (room + 1).min(most)
-             })
-             .and_then(|most| deal(ops, self.deal_min_bytes(), self.deal_chunk_bytes(), most));
+@@ -2920,10 +2945,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 ];
+                 deal(ops, self.deal_min_bytes(), chunks, most)
+             });
 -        let walked = match cuts {
 -            Some(cuts) => self.walk_dealt(
 +        let walked = match dealt {
@@ -160,7 +162,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
                  (queue_obj_id, seqno),
                  &mut cb,
                  &mut events,
-@@ -3765,7 +3794,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4160,7 +4185,7 @@ impl<P: Platform> GraphicsDecoder<P> {
      fn walk_dealt(
          &self,
          ops: &[u8],
@@ -169,10 +171,10 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
          (queue, seqno): (u64, u64),
          cb: &mut P::CommandBuffer,
          events: &mut EventOps,
-@@ -3776,8 +3805,12 @@ impl<P: Platform> GraphicsDecoder<P> {
-         else {
+@@ -4172,8 +4197,12 @@ impl<P: Platform> GraphicsDecoder<P> {
              return self.walk_ops(ops, cb, events, split);
          };
+         let stands = &self.shared.stands;
 -        let ends = cuts.iter().copied().chain(std::iter::once(ops.len()));
 -        let chunks: Vec<Range<usize>> = (std::iter::once(0).chain(cuts.iter().copied()))
 +        let ends = dealt
@@ -184,7 +186,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
              .zip(ends)
              .map(|(start, end)| start..end)
              .collect();
-@@ -3840,6 +3873,7 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4236,6 +4265,7 @@ impl<P: Platform> GraphicsDecoder<P> {
          }
          let mut deal = Deal {
              chunks: &chunks,
@@ -192,8 +194,8 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
              helper: &helper,
              slots: &slots,
              hand: &hand,
-@@ -3911,6 +3945,15 @@ impl<P: Platform> GraphicsDecoder<P> {
-             let outcome = self.walk_range(&ops[deal.chunks[k].clone()], cb, events, &mut None);
+@@ -4311,6 +4341,14 @@ impl<P: Platform> GraphicsDecoder<P> {
+             let outcome = self.walk_range(chunk, None, cb, events, &mut None);
              let walk = clock.now_mono().saturating_duration_since(began);
              deal.stats.walk_here += walk;
 +            // Leading `WAIT_EVENT` ops lie in chunk 0 alone, walked on this thread with `split`
@@ -202,13 +204,12 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +                && self.events_walked.get() > 0
 +                && let Some(s) = split.as_mut()
 +            {
-+                s.events = true;
 +                s.paced = false;
 +            }
              // No helper took its chunks: they are walked here, as a whole walk goes on from the
              // first chunk's last encoder's end, where it may cut a part; the command buffers made
              // for the later chunks are let go of unused.
-@@ -3960,7 +4003,19 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -4349,7 +4387,19 @@ impl<P: Platform> GraphicsDecoder<P> {
                  return Ok(Err(e));
              }
          }
@@ -221,32 +222,17 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        // folded in order.
 +        if deal.tail < ops.len() {
 +            let began = clock.now_mono();
-+            let outcome = self.walk_range(&ops[deal.tail..], cb, events, &mut None);
++            let outcome = self.walk_range(&ops[deal.tail..], None, cb, events, &mut None);
 +            deal.stats.walk_here += clock.now_mono().saturating_duration_since(began);
 +            return outcome;
 +        }
 +        Ok(Ok(()))
      }
  
-     /// A helper's walk of its chunks of a buffer dealt to two threads ([`Self::walk_dealt`]), on
-@@ -4134,7 +4189,13 @@ impl<P: Platform> GraphicsDecoder<P> {
-             match (std::mem::replace(&mut deal.kept, Kept::No), walked_into) {
-                 (Kept::Apart(whole), Some((later, _))) => {
-                     whole.fold(later);
--                    deal.kept = Kept::Apart(whole);
-+                    if j == last {
-+                        *cb = whole;
-+                        deal.place = None;
-+                        deal.kept = Kept::Here;
-+                    } else {
-+                        deal.kept = Kept::Apart(whole);
-+                    }
-                     continue;
-                 }
-                 (Kept::Apart(whole), None) => {
-@@ -5589,55 +5650,121 @@ fn encoders_to_deal(passes: usize, renders: usize, computes: bool) -> bool {
-     (if computes { renders } else { passes }) >= DEAL_MIN_ENCODERS
- }
+     /// A chunk just walked into `cb` ([`Walked`]), with `outcome`, taking what its walk noted: its
+@@ -5738,6 +5788,31 @@ pub(super) const DEAL_LATER_PARTS: usize = 6;
+ /// parts").
+ const DEALT_BEHIND_WORK: usize = 2;
  
 +/// Where [`deal`] cuts a command buffer's op stream for two threads: `cuts` separates the chunks
 +/// walked in parallel up to `tail`, and `ops[tail..]` holds any trailing `SIGNAL_EVENT` and
@@ -275,103 +261,85 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +
  /// Where a command buffer's op stream `ops` is cut into chunks dealt to two threads at once
  /// ([`super::split`], "Two threads at once"): at the end of each encoder that another encoder
- /// follows ([`encoder_follows`]), that ends `chunk_bytes` of ops after the last cut or more (a
- /// `most`th of the stream, where that is more), into `most` chunks at most; where it holds
- /// encoders enough ([`encoders_to_deal`]) and `min_bytes` of ops at least, each of them an op that
--/// may lie in a chunk ([`lies_in_a_chunk`]). So every chunk holds an encoder, and the platform cuts
--/// the buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it on
-+/// may lie in a chunk ([`lies_in_a_chunk`]), plus optional leading `WAIT_EVENT` ops before the
-+/// first encoder (walked on the lane's thread in chunk 0) and optional trailing `SIGNAL_EVENT` ops
-+/// after the last encoder (walked on the lane's thread into the last part at `Dealt::tail`). So
-+/// every chunk holds an encoder, no helper thread walks an event op, and the platform cuts the
-+/// buffer at each chunk's end, or keeps it whole only where it fails from an encoder in it on
- /// ([`PartCut`]). `None` otherwise, and for a stream that does not parse, which the walk then
- /// faults at. Reads each op's header; a stream shorter than `min_bytes` is not read.
--fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Vec<usize>> {
-+fn deal(ops: &[u8], min_bytes: usize, chunk_bytes: usize, most: usize) -> Option<Dealt> {
+ /// follows ([`encoder_follows`]), that ends `first` bytes of ops after the stream's start or more,
+@@ -5751,42 +5826,61 @@ const DEALT_BEHIND_WORK: usize = 2;
+ /// resources (`useResource:`, which may name an indirect command buffer), as no frame measured
+ /// gained by dealing them; and no synchronize of a resource or a texture, which copies what the
+ /// walk saw written before it, in every chunk before its own
+-/// ([`GraphicsDecoder::synchronize_surface`]). So no event's signal or wait, compute or video
++/// ([`GraphicsDecoder::synchronize_surface`]). Leading waits lie in the first chunk. Trailing
++/// signals stay on its lane after the last encoder. No compute or video
+ /// encoder, rate map, indirect command buffer or synchronize lies in any chunk, every chunk holds
+ /// an encoder, and the platform cuts the buffer at each chunk's end
+ /// ([`CommandBuffer::commit_part`]). `None` otherwise, and for a stream that does not parse, which
+ /// the walk then faults at. Reads each op's header, and a render pass's flags; a stream shorter
+ /// than `min_bytes` is not read.
+-fn deal(
+-    ops: &[u8],
+-    min_bytes: usize,
+-    [first, later]: [usize; 2],
+-    most: usize,
+-) -> Option<Vec<usize>> {
++fn deal(ops: &[u8], min_bytes: usize, [first, later]: [usize; 2], most: usize) -> Option<Dealt> {
      if ops.len() < min_bytes || most < 2 {
          return None;
      }
-     let each = chunk_bytes.max(ops.len() / most);
-     let (mut at, mut from) = (0, 0);
-     let (mut passes, mut renders, mut computes) = (0, 0, false);
+     let mut each = first.max(ops.len() / most);
+     let (mut at, mut encoders, mut from) = (0, 0, 0);
 +    let (mut in_encoder, mut saw_work) = (false, false);
 +    let mut trailing_signal_at = None;
      // Where the last encoder seen begins: a cut after it has no encoder after it.
      let mut last_begin = 0;
      let mut cuts = Vec::new();
      while at < ops.len() {
-         let (tag, _, len) = next_op(&ops[at..])?;
--        if !lies_in_a_chunk(tag) {
--            return None;
+         let (tag, body, len) = next_op(&ops[at..])?;
 +        if trailing_signal_at.is_some() {
 +            if !lies_in_a_tail(tag) {
 +                return None;
 +            }
 +            at += len;
 +            continue;
-         }
++        }
          match tag {
--            RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
--                passes += 1;
--                renders += usize::from(tag == RGFX_OP_ENCODER_BEGIN_RENDER);
--                last_begin = at;
 +            RGFX_OP_WAIT_EVENT => {
-+                if saw_work || in_encoder {
++                if encoders != 0 || saw_work {
 +                    return None;
 +                }
++            }
+             RGFX_OP_ENCODER_BEGIN_RENDER => {
+                 let pass = read::<RgfxRenderPassDesc>(body)?;
+                 if pass.flags & RGFX_PASS_FLAG_RATE_MAP != 0 {
+                     return None;
+                 }
++                in_encoder = true;
+                 encoders += 1;
+                 last_begin = at;
              }
--            RGFX_OP_ENCODER_BEGIN_COMPUTE => {
--                computes = true;
--                last_begin = at;
 +            RGFX_OP_SIGNAL_EVENT => {
-+                if !saw_work || in_encoder {
++                if encoders == 0 || in_encoder {
 +                    return None;
 +                }
 +                trailing_signal_at = Some(at);
++            }
+             RGFX_OP_ENCODER_BEGIN_BLIT => {
++                in_encoder = true;
+                 encoders += 1;
+                 last_begin = at;
              }
--            RGFX_OP_ENCODER_END => {
--                let end = at + len;
--                if end < ops.len() && end - from >= each && cuts.len() + 1 < most {
--                    cuts.push(end);
--                    from = end;
-+            _ => {
-+                if !lies_in_a_chunk(tag) {
-+                    return None;
-+                }
-+                match tag {
-+                    RGFX_OP_ENCODER_BEGIN_RENDER | RGFX_OP_ENCODER_BEGIN_BLIT => {
-+                        in_encoder = true;
-+                        saw_work = true;
-+                        passes += 1;
-+                        renders += usize::from(tag == RGFX_OP_ENCODER_BEGIN_RENDER);
-+                        last_begin = at;
-+                    }
-+                    RGFX_OP_ENCODER_BEGIN_COMPUTE => {
-+                        in_encoder = true;
-+                        saw_work = true;
-+                        computes = true;
-+                        last_begin = at;
-+                    }
-+                    RGFX_OP_ENCODER_END => {
-+                        in_encoder = false;
-+                        let end = at + len;
-+                        if end < ops.len() && end - from >= each && cuts.len() + 1 < most {
-+                            cuts.push(end);
-+                            from = end;
-+                        }
-+                    }
-+                    tag if matches!(
-+                        op_group(tag),
-+                        RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT | RGFX_OP_GROUP_COMPUTE
-+                    ) =>
-+                    {
-+                        saw_work = true;
-+                    }
-+                    _ => {}
-                 }
-             }
--            _ => {}
+             RGFX_OP_ENCODER_END => {
++                in_encoder = false;
+                 let end = at + len;
+                 if end < ops.len() && end - from >= each && cuts.len() + 1 < most {
+                     if cuts.is_empty() {
+@@ -5813,15 +5907,18 @@ fn deal(
+             | RGFX_OP_BLIT_RESET_COMMANDS_IN_BUFFER
+             | RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE
+             | RGFX_OP_BLIT_SYNCHRONIZE_TEXTURE => return None,
+-            tag if matches!(op_group(tag), RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT) => {}
++            tag if matches!(op_group(tag), RGFX_OP_GROUP_RENDER | RGFX_OP_GROUP_BLIT) => {
++                saw_work = true;
++            }
+             _ => return None,
          }
          at += len;
      }
@@ -379,41 +347,59 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
      // The last chunk holds an encoder: a cut after the last one would leave it only the framing
      // ops after it, no work.
      cuts.retain(|&cut| cut <= last_begin);
--    (!cuts.is_empty() && encoders_to_deal(passes, renders, computes)).then_some(cuts)
-+    (!cuts.is_empty() && encoders_to_deal(passes, renders, computes))
-+        .then_some(Dealt { cuts, tail })
+-    (!cuts.is_empty() && encoders >= DEAL_MIN_ENCODERS).then_some(cuts)
++    (!cuts.is_empty() && encoders >= DEAL_MIN_ENCODERS).then_some(Dealt { cuts, tail })
  }
  
  /// Which of the `chunks` of a command buffer dealt to two threads at once the helper walks
-@@ -16179,12 +16306,12 @@ mod tests {
+@@ -17554,12 +17651,12 @@ pub(super) mod tests {
          let at = |passes: &[usize]| Some(passes.iter().map(|n| n * pass).collect::<Vec<_>>());
          let asked = [passes(8), op(RGFX_OP_SUBMITTED, &[])].concat();
          assert_eq!(
--            deal(&asked, 0, 0, 64),
-+            deal(&asked, 0, 0, 64).map(|d| d.cuts),
+-            deal(&asked, 0, [0; 2], 64),
++            deal(&asked, 0, [0; 2], 64).map(|d| d.cuts),
              at(&[1, 2, 3, 4, 5, 6, 7]),
              "no cut after the last encoder"
          );
          assert_eq!(
--            deal(&asked, 0, 0, 2),
-+            deal(&asked, 0, 0, 2).map(|d| d.cuts),
+-            deal(&asked, 0, [0; 2], 2),
++            deal(&asked, 0, [0; 2], 2).map(|d| d.cuts),
              at(&[5]),
              "2 chunks, cut at the first encoder's end past half the stream"
          );
-@@ -16916,9 +17043,9 @@ mod tests {
-             RGFX_OP_RENDER_USE_RESOURCES, RGFX_OP_RENDER_USE_RESOURCES_STAGES,
-         };
+@@ -18314,8 +18411,11 @@ pub(super) mod tests {
+         const LONGER: usize = 24 * 1024;
+         for kib in [40usize, 56, 60, 181] {
+             let ops = passes((kib * 1024).div_ceil(render_ops().len()));
+-            let cuts =
+-                |step, most| deal(&ops, DEAL_MIN_BYTES, [DEAL_CHUNK_BYTES, step], most).unwrap();
++            let cuts = |step, most| {
++                deal(&ops, DEAL_MIN_BYTES, [DEAL_CHUNK_BYTES, step], most)
++                    .unwrap()
++                    .cuts
++            };
+             let short = cuts(DEAL_CHUNK_BYTES, TAKE_IN_FLIGHT_MAX);
+             let longer = cuts(LONGER, TAKE_IN_FLIGHT_MAX);
+             assert_eq!(longer[0], short[0]);
+@@ -18349,7 +18449,7 @@ pub(super) mod tests {
+     #[test]
+     fn deal_cuts_only_streams_of_render_and_blit_encoders() {
          let deal = |ops: &[u8], min_bytes, chunk_bytes, most| {
--            let cuts = deal(ops, min_bytes, chunk_bytes, most);
--            assert!(cuts.is_none() || take(ops, |_| true).may_deal());
--            cuts
-+            let dealt = deal(ops, min_bytes, chunk_bytes, most);
-+            assert!(dealt.is_none() || take(ops, |_| true).may_deal());
-+            dealt.map(|d| d.cuts)
+-            let cuts = deal(ops, min_bytes, [chunk_bytes; 2], most);
++            let cuts = deal(ops, min_bytes, [chunk_bytes; 2], most).map(|d| d.cuts);
+             assert!(cuts.is_none() || take(ops, |_| true, |_| true).may_deal());
+             cuts
          };
-         let may_deal = |ops: &[u8]| take(ops, |_| true).may_deal();
-         let pass = render_ops().len();
-@@ -17016,12 +17143,97 @@ mod tests {
+@@ -18377,7 +18477,7 @@ pub(super) mod tests {
+         assert_eq!(deal(&eight, 0, 0, 1), None, "no room for a second chunk");
+         assert_eq!(deal(&eight, 0, 8 * pass, 64), None, "one chunk");
+         let later = |n: usize, passes_each: usize, most| {
+-            super::deal(&passes(n), 0, [pass, passes_each * pass], most)
++            super::deal(&passes(n), 0, [pass, passes_each * pass], most).map(|d| d.cuts)
+         };
+         assert_eq!(
+             later(13, 4, 64),
+@@ -18427,12 +18527,97 @@ pub(super) mod tests {
          assert_eq!(
              deal(&with(event_op(RGFX_OP_SIGNAL_EVENT, 7, 3)), 0, 0, 64),
              None,
@@ -433,7 +419,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        let submitted_op = op(RGFX_OP_SUBMITTED, &[]);
 +        let lead_wait = [wait_op.clone(), eight.clone()].concat();
 +        assert_eq!(
-+            super::deal(&lead_wait, 0, 0, 64),
++            super::deal(&lead_wait, 0, [0; 2], 64),
 +            Some(Dealt {
 +                cuts: (1..8).map(|n| wait_op.len() + n * pass).collect(),
 +                tail: lead_wait.len(),
@@ -443,7 +429,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        assert!(may_deal(&lead_wait));
 +        let trail_sig = [eight.clone(), sig_op.clone(), submitted_op.clone()].concat();
 +        assert_eq!(
-+            super::deal(&trail_sig, 0, 0, 64),
++            super::deal(&trail_sig, 0, [0; 2], 64),
 +            Some(Dealt {
 +                cuts: (1..8).map(|n| n * pass).collect(),
 +                tail: eight.len(),
@@ -459,7 +445,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        ]
 +        .concat();
 +        assert_eq!(
-+            super::deal(&lead_and_trail, 0, 0, 64),
++            super::deal(&lead_and_trail, 0, [0; 2], 64),
 +            Some(Dealt {
 +                cuts: (1..8).map(|n| wait_op.len() + n * pass).collect(),
 +                tail: wait_op.len() + eight.len(),
@@ -511,27 +497,16 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +            None,
 +            "wait inside open encoder"
          );
-         let blit_with = |tag| {
-             [
-@@ -17290,7 +17502,7 @@ mod tests {
-              ops, in {} chunks",
-             short.len(),
-             long.len(),
--            cuts.map_or(0, |c| c.len() + 1)
-+            cuts.map_or(0, |c| c.cuts.len() + 1)
-         );
-     }
- 
-@@ -17898,6 +18110,192 @@ mod tests {
+         for tag in [
+             RGFX_OP_BLIT_SYNCHRONIZE_RESOURCE,
+@@ -19208,6 +19393,179 @@ pub(super) mod tests {
          }
      }
  
 +    /// A command buffer with a leading reached `WAIT_EVENT` before its first encoder and a
 +    /// trailing `SIGNAL_EVENT` after its last encoder is dealt to two threads: chunk 0 carries the
-+    /// wait on the lane's thread (leaving chunk 0 unmarked so its completion does not join the
-+    /// next part), the helper walks only pure encoder chunks, and the trailing signal is encoded
-+    /// once on the last part after every chunk succeeds (including when taken back, when a part
-+    /// fails and folds later chunks, and skipped when a chunk faults). An unreached wait still
++    /// wait on the lane's thread, helpers only walk encoder chunks. The signal follows all
++    /// successful chunks, including on a take-back. An unreached wait still
 +    /// holds the queue and is not dealt.
 +    #[test]
 +    fn a_dealt_buffer_carries_leading_wait_and_trailing_signal() {
@@ -568,13 +543,6 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        assert_eq!(sels.iter().filter(|s| **s == "commitPart").count(), 7);
 +        let parts = p.world().committed();
 +        assert_eq!(parts.len(), 8, "8 parts for 8 passes");
-+        // Chunk 0 held the leading WAIT_EVENT so it is not marked completionJoinsNext; chunks
-+        // 1..7 have no events so they are marked; the last part is committed whole (unmarked).
-+        assert_eq!(
-+            marks(&p, &parts),
-+            [false, true, true, true, true, true, true, false],
-+            "chunk 0 observed for its leading wait; middle chunks joined"
-+        );
 +        let waits: Vec<_> = (p.call_log().since(mark).into_iter())
 +            .filter(|c| c.sel == "encodeWaitForEvent:value:")
 +            .map(|c| c.obj)
@@ -639,34 +607,29 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        );
 +        posted.lock().clear();
 +
-+        // 3. PartCut::Fails on a helper chunk: folds later chunks and encodes trailing signal on
-+        // the folded whole command buffer.
++        // 3. A commit that raises on a helper chunk must not signal the last part.
 +        dec.set_helper_first(true);
-+        p.script()
-+            .after("commitPart", 3, Step::value(PartCut::Fails));
++        let raise = Step::raise("NSInternalInconsistencyException", "refused");
++        p.script().after("commitPart", 3, raise);
 +        let mark = p.call_log().mark();
-+        assert_eq!(
-+            dec.decode(&device, &command_buffer_message(396, 122, &ops))
-+                .unwrap(),
-+            Ok(())
++        let msg = command_buffer_message(396, 122, &ops);
++        assert!(refusing(|| dec.decode(&device, &msg)).is_err());
++        assert_eq!(p.script().pending(), 0);
++        assert!(
++            !p.call_log()
++                .sels_since(mark)
++                .contains(&"encodeSignalEvent:value:")
 +        );
-+        let parts = p.world().committed();
-+        assert_eq!(parts.len(), 4, "chunks 0..=2 committed, chunk 3 kept whole");
-+        let signalled: Vec<_> = (p.call_log().since(mark).into_iter())
-+            .filter(|c| c.sel == "encodeSignalEvent:value:")
-+            .map(|c| c.obj)
-+            .collect();
-+        assert_eq!(signalled, [parts[3]], "signal on folded whole part");
-+        posted.lock().clear();
++        assert!(dec.stand_in_for_failed(&device, &msg).unwrap());
 +        p.world().complete_all(CompleteOn::Caller);
++        // The stand-in, and only the stand-in, still owes the event to other queues.
 +        assert_eq!(
-+            *posted.lock(),
++            posted.lock().split_off(0),
 +            [
 +                (RGFX_EVT_EVENT_SIGNALLED, 7, 2),
-+                (RGFX_EVT_CB_COMPLETE, 396, RGFX_CB_OK),
++                (RGFX_EVT_CB_COMPLETE, 396, RGFX_CB_INTERNAL),
 +            ]
 +        );
-+        posted.lock().clear();
 +
 +        // 4. Fault in a middle chunk: trailing signal is neither encoded nor posted.
 +        let bad_blit = op(RGFX_OP_BLIT_COPY_BUFFER_TO_BUFFER, &[0; 40]);
@@ -679,6 +642,7 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
 +        ]
 +        .concat();
 +        let mark = p.call_log().mark();
++        assert!(deal(&bad_ops, 0, [0; 2], 64).is_some());
 +        let msg = command_buffer_message(397, 123, &bad_ops);
 +        assert!(refusing(|| dec.decode(&device, &msg)).is_err());
 +        assert_eq!(
@@ -715,3 +679,16 @@ index e173438a12aaa105fb027098bdc2b75de933e14f..0f9190919c8eccf28ee87e216e2bb89a
      /// A dealt walk begun in an entry before the process's exit began ends after it, its helper
      /// starting its chunks once the exit closed the gate and walking all of them, so the entry,
      /// and the exit waiting for it, end: the helper's walk is part of the entry's, with no step of
+@@ -19274,9 +19632,9 @@ pub(super) mod tests {
+     fn render_scissor_bounds_computes_union_and_bails_when_unbounded() {
+         use reims_vgpu_graphics::ops::render::{
+             RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE, RGFX_OP_RENDER_DRAW_PRIMITIVES,
+-            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,
+-            RGFX_OP_RENDER_SET_COLOR_STORE_ACTION, RGFX_OP_RENDER_SET_SCISSOR_RECT,
+-            RGFX_OP_RENDER_SET_SCISSOR_RECTS, RgfxOpDrawPrimitives, RgfxOpScissorRect,
++            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,
++            RGFX_OP_RENDER_SET_SCISSOR_RECT, RGFX_OP_RENDER_SET_SCISSOR_RECTS,
++            RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION, RgfxOpDrawPrimitives, RgfxOpScissorRect,
+             RgfxOpSetScissorRects,
+         };
+         let scissor = |x, y, width, height| {

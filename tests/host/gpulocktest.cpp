@@ -68,6 +68,12 @@ uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
 void release(uint64_t addr, uint64_t len) { munmap(reinterpret_cast<void*>(addr), len); }
 }  // namespace vm
 namespace iosurface {
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out) {
+  if (id != 7 || in.size() != 3 || in[2] != 9 || out.size() != (exporting ? 1u : 2u)) return -1;
+  out[0] = 0;
+  if (!exporting) out[1] = 42;
+  return 0;
+}
 std::atomic<uint64_t> unconfirmed{0};
 bool retain_texture_token(uint32_t, bool) { return false; }
 void release_texture_token(uint32_t) {}
@@ -167,6 +173,9 @@ struct MockHost {
   std::atomic<uint32_t> shm_v1_attaches{0};
   std::atomic<uint32_t> shm_v2_attaches{0};
   std::atomic<bool> registering{false}, complete{false}, drained{false};
+  std::atomic<bool> gate_blocking_calls{false};
+  std::atomic<bool> blocked_call_entered{false};
+  std::atomic<bool> doorbell_seen_while_blocked{false};
   std::atomic<uint64_t> last_surface_flags{UINT64_MAX};
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> next_seqno{41};
@@ -233,12 +242,28 @@ struct MockHost {
             std::lock_guard<std::mutex> hold(log_lock);
             seen.push_back({rq.op, rq.selector});
           }
+          if (gate_blocking_calls.load(std::memory_order_acquire)) {
+            uint32_t submit_type = 0;
+            if (rq.selector == 0x105 && rq.struct_in_size >= sizeof(uint32_t))
+              memcpy(&submit_type, buf.data() + sizeof(gpulink::Request), sizeof submit_type);
+            if (rq.selector == 0x101 || rq.selector == 0x102 || rq.selector == 8 ||
+                (rq.selector == 0x105 && submit_type == 521)) {
+              blocked_call_entered.store(true, std::memory_order_release);
+              const auto deadline = now_ms() + 1000;
+              while (!doorbell_seen_while_blocked.load(std::memory_order_acquire) && !stop.load() &&
+                     now_ms() < deadline)
+                usleep(1000);
+            }
+          }
           if (rq.selector == 0x100 && rq.scalars_out >= 5) {
             rp.scalars_out = rq.scalars_out;
             rp.out[0] = 7;  // context 7
             rp.out[1] = 7ull << 40;
             rp.out[2] = 1ull << 46;
             rp.out[4] = 4ull << 20;
+          } else if (rq.selector == 0x101 && rq.scalars_out >= 1) {
+            rp.scalars_out = rq.scalars_out;
+            rp.out[0] = 0;
           } else if (rq.selector == 0x103 && rq.scalars_out >= 1) {
             rp.scalars_out = rq.scalars_out;
             rp.out[0] = 0;  // RGFX_STATUS_OK
@@ -250,6 +275,9 @@ struct MockHost {
             } else {
               rp.result = static_cast<int32_t>(0xE00002C2);  // kIOReturnBadArgument
             }
+          } else if (rq.selector == 0x105 && rq.scalars_out == 1 && rq.struct_in_size == 16) {
+            rp.scalars_out = 1;
+            rp.out[0] = next_seqno.fetch_add(1) + 1;
           } else if (rq.selector == 0x105 && rq.scalars_out == 1 && rq.struct_in_size == 24) {
             uint64_t obj_id = 0;
             memcpy(&obj_id, buf.data() + sizeof(gpulink::Request) + 16, sizeof obj_id);
@@ -376,6 +404,10 @@ struct MockHost {
                 std::lock_guard<std::mutex> hold(log_lock);
                 seen.push_back({srq.op, srq.selector});
               }
+              if (srq.op == gpulink::kMethodNoReply && srq.selector == 0 &&
+                  blocked_call_entered.load(std::memory_order_acquire)) {
+                doorbell_seen_while_blocked.store(true, std::memory_order_release);
+              }
               if (srq.op == gpulink::kMethod && head.seq != 0) {
                 gpulink::Reply srp{};
                 srp.scalars_out = srq.scalars_out;
@@ -453,6 +485,18 @@ int main() {
         "pci_ids parses vendor and device from architecture_name");
   check(gpu::open(gpu::kBundleClient) == 0, "open of the accelerator client");
 
+  {
+    const uint64_t args[] = {1, 2, 9, 7}, too_wide[] = {1, 2, 9, (1ull << 32) | 7};
+    uint64_t exported[1] = {1}, imported[2] = {1, 0};
+    std::vector<uint8_t> reply;
+    check(!gpu::method(gpu::kBundleClient, 28, args, "", 0, exported, reply) && !exported[0],
+          "export an event through the bundle's IOSurface token selector");
+    check(!gpu::method(gpu::kBundleClient, 29, args, "", 0, imported, reply) &&
+              !imported[0] && imported[1] == 42, "import an event and its initial value");
+    check(gpu::method(gpu::kBundleClient, 29, too_wide, "", 0, imported, reply) != 0 &&
+              gpu::method(gpu::kBundleClient, 28, args, "", 0, imported, reply) != 0,
+          "event token calls reject a truncated surface id and wrong reply count");
+  }
   int32_t call_result = 0;
   std::atomic<int64_t> call_done{0};
   std::thread call([&] {
@@ -533,11 +577,19 @@ int main() {
               host.last_surface_flags.load(std::memory_order_acquire) ==
                   (1u | gpulink::kSurfaceBlockDefer),
           "cached SurfaceBlock with may_defer sets kSurfaceBlockDefer");
+    const uint64_t lists_in[] = {0x4000, 16384, 16384, 1, 12, 2};  // kRgfxSurfaceCacheableLists
+    check(gpu::method(gpu::kBundleClient, 0x109, lists_in, "", 0, out, bytes) == 0 &&
+              host.last_surface_flags.load(std::memory_order_acquire) ==
+                  (1u | gpulink::kSurfaceBlockDefer),
+          "a resident-list offer allows caching and eligible deferral");
     const uint64_t uncached_in[] = {0x4000, 16384, 16384, 1, 12, 0};
     check(gpu::method(gpu::kBundleClient, 0x109, uncached_in, "", 0, out, bytes) == 0 &&
               host.last_surface_flags.load(std::memory_order_acquire) == 0,
           "uncached SurfaceBlock does not set kSurfaceBlockDefer");
     iosurface::mock_may_defer.store(false, std::memory_order_release);
+    check(gpu::method(gpu::kBundleClient, 0x109, lists_in, "", 0, out, bytes) == 0 &&
+              host.last_surface_flags.load(std::memory_order_acquire) == 1u,
+          "a resident-list offer alone does not authorize deferral");
     const uint64_t spoof_in[] = {0x4000, 16384, 16384, 1, 12, 1u | gpulink::kSurfaceBlockDefer};
     check(gpu::method(gpu::kBundleClient, 0x109, spoof_in, "", 0, out, bytes) == 0 &&
               host.last_surface_flags.load(std::memory_order_acquire) == 1u,
@@ -661,6 +713,7 @@ int main() {
         {gpulink::kMethod, 0x103},
         {gpulink::kMethodNoReply, 0},
         {gpulink::kMethodNoReply, 9},
+        {gpulink::kMethod, 3},  // drain_ordered barrier before pooled SurfaceBlockRelease
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 8},
         {gpulink::kMethod, 0x105},
@@ -765,6 +818,62 @@ int main() {
     };
     std::lock_guard<std::mutex> hold(host.log_lock);
     check(host.seen == want_drain, "shm RPC FIFO order preserved across pooled TakeAnswers drain");
+  }
+  // Blocking selectors that may wait on BLOCK_RELEASE / drain_context_after_published /
+  // wait_for_surface_writers must not hold g_ordered_lock while waiting, or a concurrent
+  // one-way Doorbell on the same process deadlocks.
+  {
+    host.gate_blocking_calls.store(true, std::memory_order_release);
+    auto check_no_deadlock_with_doorbell = [&](const char* label, auto call_fn) {
+      host.blocked_call_entered.store(false, std::memory_order_release);
+      host.doorbell_seen_while_blocked.store(false, std::memory_order_release);
+      int32_t rc = -1;
+      const int64_t t0 = now_ms();
+      std::thread worker([&] { rc = call_fn(); });
+      const int64_t wait_deadline = now_ms() + 1000;
+      while (!host.blocked_call_entered.load(std::memory_order_acquire) && now_ms() < wait_deadline)
+        usleep(1000);
+      const bool entered = host.blocked_call_entered.load(std::memory_order_acquire);
+      const uint64_t bell_in[] = {1};
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> bytes;
+      const int32_t bell_rc = gpu::method(gpu::kBundleClient, 0, bell_in, "", 0, none, bytes);
+      worker.join();
+      const int64_t elapsed = now_ms() - t0;
+      check(entered && bell_rc == 0 && rc == 0 &&
+                host.doorbell_seen_while_blocked.load(std::memory_order_acquire) && elapsed < 500,
+            label);
+    };
+    check_no_deadlock_with_doorbell("Free does not block concurrent Doorbell on shm RPC", [] {
+      const uint64_t free_in[] = {0x2000};
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> bytes;
+      return gpu::method(gpu::kBundleClient, 0x102, free_in, "", 0, none, bytes);
+    });
+    check_no_deadlock_with_doorbell("Alloc does not block concurrent Doorbell on shm RPC", [] {
+      const uint64_t alloc_in[] = {4096, 4096};
+      std::vector<uint64_t> out1(1, 0);
+      std::vector<uint8_t> bytes;
+      return gpu::method(gpu::kBundleClient, 0x101, alloc_in, "", 0, out1, bytes);
+    });
+    host.surface_hold_count.store(1, std::memory_order_release);
+    check_no_deadlock_with_doorbell(
+        "SurfaceBlockRelease does not block concurrent Doorbell on shm RPC", [] {
+          const uint64_t rel_in[] = {0x1000};
+          std::vector<uint64_t> none;
+          std::vector<uint8_t> bytes;
+          return gpu::method(gpu::kBundleClient, 8, rel_in, "", 0, none, bytes);
+        });
+    check_no_deadlock_with_doorbell(
+        "Submit(TEXTURE_FROM_IOSURFACE) does not block concurrent Doorbell on shm RPC", [] {
+          std::string msg(16, '\0');
+          uint32_t hdr[2] = {521, 16};
+          memcpy(msg.data(), hdr, sizeof hdr);
+          std::vector<uint64_t> out1(1, 0);
+          std::vector<uint8_t> bytes;
+          return gpu::method(gpu::kBundleClient, 0x105, {}, msg, 0, out1, bytes);
+        });
+    host.gate_blocking_calls.store(false, std::memory_order_release);
   }
   gpu::close(gpu::kBundleClient);
 

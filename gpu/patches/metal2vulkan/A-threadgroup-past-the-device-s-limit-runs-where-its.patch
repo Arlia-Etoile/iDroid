@@ -13,17 +13,31 @@ Upstream-Status: Pending
 Signed-off-by: Sasavn <51678283+Sasavn@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/encoder.rs    | 17 +++++++---
- crates/metal2vulkan-runtime/src/pipeline.rs   |  7 ++--
- .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
- .../src/tests/storage_levels.rs               | 34 +++++++++++++++++++
- 4 files changed, 53 insertions(+), 6 deletions(-)
+ .../src/command_dispatch.rs                   |  2 +-
+ crates/metal2vulkan-runtime/src/encoder.rs    | 17 ++++++++---
+ crates/metal2vulkan-runtime/src/pipeline.rs   |  4 ++-
+ .../metal2vulkan-runtime/src/tests/compute.rs |  4 ++-
+ .../src/tests/storage_levels.rs               | 30 +++++++++++++++++++
+ 5 files changed, 50 insertions(+), 7 deletions(-)
 
+diff --git a/crates/metal2vulkan-runtime/src/command_dispatch.rs b/crates/metal2vulkan-runtime/src/command_dispatch.rs
+index 1a81f70883f82a69c8964c6e07886971485e6c63..843b5eb2f031f20e1655bd1414e9cac6c58f963c 100644
+--- a/crates/metal2vulkan-runtime/src/command_dispatch.rs
++++ b/crates/metal2vulkan-runtime/src/command_dispatch.rs
+@@ -685,7 +685,7 @@ fn encoded_passes<'a>(
+     // Of several, one past the state's threads is another kernel's, or of a branch not taken:
+     // Metal defines no such command of this state.
+     let fits = |of: &Dispatched| match of.size {
+-        Some(size) => size_checked(interface, size).is_ok(),
++        Some(size) => size_checked(interface, &state.inner.compiled.form, false, size).is_ok(),
+         None => true,
+     };
+     if only.is_some() || sizes.iter().any(fits) {
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index daecdab8494abe056d8874ce0e85f7f1b61b89f8..0da07bebefe8089a8784e91ea647442eab48ee8b 100644
+index ebd7c28dea53691465e74690a4dd5ec4c018611f..fd979f6a2ae57f4933b8a142e2b41d4a7a21ff79 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -1484,7 +1484,8 @@ impl ComputeCommandEncoder {
+@@ -1637,7 +1637,8 @@ impl ComputeCommandEncoder {
          let state = &pipeline.inner;
          let inner = &state.compiled;
          let max = inner.whole.interface.max_total_threads;
@@ -32,8 +46,8 @@ index daecdab8494abe056d8874ce0e85f7f1b61b89f8..0da07bebefe8089a8784e91ea647442e
 +        size_checked(&inner.whole.interface, &inner.form, direct, size)?;
          // A kernel that uses a texture slot holding a texture of `Memoryless` storage: plain
          // Metal fails the command buffer, and the dispatch records nothing.
-         if self.memoryless != 0
-@@ -2267,14 +2268,22 @@ impl ComputeCommandEncoder {
+         if table.memoryless != 0
+@@ -2534,14 +2535,22 @@ fn counted_slots(
  }
  
  /// Metal's check of a dispatch's threadgroup `size` against a state's whole module `interface`,
@@ -49,57 +63,51 @@ index daecdab8494abe056d8874ce0e85f7f1b61b89f8..0da07bebefe8089a8784e91ea647442e
 +    size: [u32; 3],
 +) -> Result<(), Error> {
      let max = interface.max_total_threads;
-     let total = size.iter().map(|&axis| u64::from(axis)).product::<u64>();
+     let total = total_count(size);
      if total == 0 || total > u64::from(interface.metal_max_total_threads) {
          return Err(Error::Refused(Refusal::ThreadgroupSize { size, max }));
      }
 -    if total > u64::from(max) {
-+    let own_size = !direct || matches!(form, Form::Sized { .. });
++    let own_size = !direct || matches!(form, Form::Sized);
 +    if own_size && total > u64::from(max) {
          return Err(Error::Limit(Limit::ThreadgroupThreads { size, max }));
      }
      Ok(())
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index a63d7bb3a4cbd25e0988e5be640cbf84914d4719..6714112110fda6beb4639ccf56f4b573e3890133 100644
+index 0ccf4c2c6fbefe53618f3a3be68f67664a1498bb..592116c9dd99f101917a4b785769b5d7af44aee1 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -3416,14 +3416,17 @@ impl Compiled {
+@@ -3636,7 +3636,9 @@ impl Compiled {
          need: Need<'_>,
-     ) -> Option<(&Kernel, Module, [u32; 3], Lengths)> {
+     ) -> Option<(&Kernel, Module, [u32; 3], Lengths, bool)> {
          let interface = &self.whole.interface;
 -        if size_checked(interface, size).is_err() || !interface.has_effects {
-+        let direct = dispatch.direct(size);
-+        if size_checked(interface, &self.form, direct.is_some(), size).is_err()
++        if size_checked(interface, &self.form, dispatch != Dispatch::Indirect, size).is_err()
 +            || !interface.has_effects
 +        {
              return None;
          }
          if interface.imageblock.is_some() && imageblock_checked(set.imageblock).is_err() {
-             return None;
-         }
-         let max = self.core.limits.max_shared_memory;
--        let (choice, module, kernel) = decide(self, dispatch.direct(size), size, max, need).ok()?;
-+        let (choice, module, kernel) = decide(self, direct, size, max, need).ok()?;
-         if (choice.direct).is_some_and(|(_, groups, _)| groups.contains(&0)) {
-             return None;
-         }
-diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index dfae73cb177f2c9b5b76210db0c4035a073c2de4..37a1c106947aa3de1d1f899f00e8d5e373836b45 100644
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1300,6 +1300,7 @@ labels! {
-     StorageLevelsDraw = "storage_levels_draw",
-     StorageLevelsDropped = "storage_levels_dropped",
-     StorageLevelsFull = "storage_levels_full",
-+    StorageLevelsLargeGroups = "storage_levels_large_groups",
-     StorageLevelsRebind = "storage_levels_rebind",
-     StoredSlotPointers = "stored_slot_pointers",
-     SubmitBarriers = "submit_barriers",
+diff --git a/crates/metal2vulkan-runtime/src/tests/compute.rs b/crates/metal2vulkan-runtime/src/tests/compute.rs
+index 0aa1167a2aed36bbe9843d742bed9b7433faeb26..4ecef949234725381328d393bd7c5d1a43e282d5 100644
+--- a/crates/metal2vulkan-runtime/src/tests/compute.rs
++++ b/crates/metal2vulkan-runtime/src/tests/compute.rs
+@@ -1910,7 +1910,9 @@ entry:
+     #[test]
+     fn a_threadgroup_whose_threads_pass_64_bits_is_past_metal_s_maximum() {
+         let interface = interface(Vec::new(), Vec::new(), 0);
+-        let checked = |size| crate::encoder::size_checked(&interface, size);
++        let checked = |size| {
++            crate::encoder::size_checked(&interface, &crate::pipeline::Form::Sized, true, size)
++        };
+         assert!(checked([32, 32, 1]).is_ok());
+         for size in [[1_025, 1, 1], [769_546, 494_770, 48_448_661]] {
+             let max = 1024;
 diff --git a/crates/metal2vulkan-runtime/src/tests/storage_levels.rs b/crates/metal2vulkan-runtime/src/tests/storage_levels.rs
-index 19252fb7d5520b5c6ae31a8fc24129fcbbe8e6fa..25f78fdd45debca752b75af7794dac8399dd7316 100644
+index ae28345ef03cb54491542d74e9c1879894e0ca1e..3d32e71b6786a92ae8c5673f1a882e1f883b0c0c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/storage_levels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/storage_levels.rs
-@@ -293,6 +293,40 @@ declare i32 @air.get_num_mip_levels_texture_2d(ptr addrspace(1))
+@@ -258,6 +258,36 @@ declare i32 @air.get_num_mip_levels_texture_2d(ptr addrspace(1))
          });
      }
  
@@ -107,10 +115,8 @@ index 19252fb7d5520b5c6ae31a8fc24129fcbbe8e6fa..25f78fdd45debca752b75af7794dac83
 +    /// threads, Metal's most and past what a Mali takes (384), writes its grid on every device.
 +    #[test]
 +    fn every_device_runs_a_kernel_blind_to_its_threadgroups_at_metals_largest() {
-+        let Some(library) = library(LEVEL_WRITE) else {
-+            return;
-+        };
-+        each_device(Label::StorageLevelsLargeGroups, |name, _, device| {
++        let library = library(LEVEL_WRITE);
++        each_device(|name, _, device| {
 +            let state = state(name, &device, &library);
 +            let _grant = (device.grant_indices(IndexClass::Texture, 1, 1))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
@@ -127,9 +133,7 @@ index 19252fb7d5520b5c6ae31a8fc24129fcbbe8e6fa..25f78fdd45debca752b75af7794dac83
 +            call(encoder.set_bytes(&1u32.to_le_bytes(), 0));
 +            call(encoder.dispatch_threads([side(1), side(1), 1], [32, 32, 1]));
 +            encoder.end_encoding();
-+            command_buffer.commit().expect("a commit");
-+            finished(name, &command_buffer);
-+            assert_eq!(command_buffer.error(), None, "{name}");
++            ran(name, &command_buffer);
 +            holds(name, &texture, |level, x, y| match level {
 +                1 => [x as f32, y as f32, 1.0, 1.0],
 +                _ => fill(level, x, y),
@@ -139,4 +143,4 @@ index 19252fb7d5520b5c6ae31a8fc24129fcbbe8e6fa..25f78fdd45debca752b75af7794dac83
 +
      #[test]
      fn every_device_counts_the_dispatches_that_push_level_fields() {
-         let (Some(writes), Some(counts)) = (library(LEVEL_WRITE), library(LEVEL_COUNT)) else {
+         let (writes, counts) = (library(LEVEL_WRITE), library(LEVEL_COUNT));

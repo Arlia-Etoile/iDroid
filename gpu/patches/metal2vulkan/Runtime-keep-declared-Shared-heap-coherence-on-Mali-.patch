@@ -4,79 +4,52 @@ Date: Wed, 16 Dec 2026 16:15:56 +0800
 Subject: [PATCH] Runtime: keep declared Shared heap coherence on Mali driver
  0x0c401000
 
-Add DriverBug::DeclaredSharedHeapCoherence scoped strictly to ARM_PROPRIETARY
-0x0c401000..0x0c401001 with range unit test
-mali_declared_shared_heap_coherence_bug_range, and bump RUNTIME_VERSION 2698 ->
-2699 for the changed submission coherence behavior. Leaves direct host-pointer
-imports and all other non-coherent devices completely unchanged.
+Keep full cache maintenance on ARM driver 0x0c401000 for runtime-owned
+Shared heaps declared via useHeap. Direct host pointer imports still
+use declaration-only tracking, as on other drivers.
 
 Upstream-Status: Pending
 Signed-off-by: cao5555 <cao5555@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/command.rs         | 14 ++++++++++++--
- crates/metal2vulkan-runtime/src/device.rs          |  6 ++++++
- crates/metal2vulkan-runtime/src/driver_bugs.rs     | 12 ++++++++++++
- crates/metal2vulkan-runtime/src/floor.rs           |  4 ++++
- .../metal2vulkan-runtime/src/tests/driver_bugs.rs  | 14 ++++++++++++++
- crates/metal2vulkan/src/cache/mod.rs               |  2 +-
- 6 files changed, 49 insertions(+), 3 deletions(-)
+ crates/metal2vulkan-runtime/src/command.rs        | 15 ++++++++++++++-
+ crates/metal2vulkan-runtime/src/driver_bugs.rs    | 12 ++++++++++++
+ crates/metal2vulkan-runtime/src/floor.rs          |  4 ++++
+ .../metal2vulkan-runtime/src/tests/driver_bugs.rs | 14 ++++++++++++++
+ crates/metal2vulkan/src/cache/mod.rs              |  2 +-
+ 5 files changed, 45 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 7a4ad2cd773b0cd374a8b8bcbe9c0288f39db84d..ff9ab21f72afd14bdd71b1dcf74f30719e6de236 100644
+index e1cf45bcb9aba9c4febb627b27c5cc28c7d6d6dc..c3b5756ab3de27cc2a468fb1d10f2078f2d61024 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -3365,9 +3365,19 @@ impl Building {
+@@ -4486,7 +4486,20 @@ impl Building {
+     /// `heap` is declared (`useHeap:`): kept as [`keep_block`](Self::keep_block) does, and reached
      /// through addresses alone (`crate::coherence`).
-     pub(crate) fn declare_heap(&mut self, heap: &Arc<Block>) {
-         self.keep_block(heap);
--        if let Some(held) = self.coherence() {
--            held.heap(heap.memory.id);
-+        let is_import = matches!(
+     pub(crate) fn keep_declared_heap(&mut self, heap: &Arc<Block>) {
+-        if self.gpu.kept.blocks.hold(heap) {
++        let imported = matches!(
 +            heap.memory.own,
 +            Some(crate::memory::Own::Import {
 +                vk_mapped: true,
 +                ..
 +            })
 +        );
-+        if !self.device.core().keep_declared_shared_heap_coherence || is_import {
-+            if let Some(held) = self.coherence() {
-+                held.heap(heap.memory.id);
-+            }
-         }
-+
-     }
- 
-     /// Keeps `commands`, which its commands use: their records until the command buffer retires,
-diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 59ec7906937c71c1cbd10683f9217b89d37be6e0..b15cc7cac73126c2a955c6b0fa8b0dceeea3e237 100644
---- a/crates/metal2vulkan-runtime/src/device.rs
-+++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -362,6 +362,9 @@ pub(crate) struct Core {
-     /// `DriverBug::OptimalColorAfbc` applies to this device's driver: 2D single-sample colour
-     /// `OPTIMAL` images probe `EXTENDED_USAGE | MUTABLE_FORMAT | STORAGE` to keep them off AFBC.
-     pub(crate) avoid_optimal_color_afbc: bool,
-+    /// `DriverBug::DeclaredSharedHeapCoherence` applies to this device's driver: keep full cache
-+    /// maintenance for runtime-allocated Shared heaps declared via `use_heap`.
-+    pub(crate) keep_declared_shared_heap_coherence: bool,
-     /// `VK_EXT_device_fault`'s command, where device creation enabled it (where the device lists
-     /// it): a lost device's fault report, read once, at its first loss (`crate::fault`).
-     pub(crate) fault: Option<ash::ext::device_fault::Device>,
-@@ -1486,6 +1489,9 @@ impl Device {
-             avoid_optimal_color_afbc: capabilities
-                 .driver_bugs
-                 .contains(&floor::DriverBug::OptimalColorAfbc),
-+            keep_declared_shared_heap_coherence: capabilities
-+                .driver_bugs
-+                .contains(&floor::DriverBug::DeclaredSharedHeapCoherence),
-             fault,
-             mesh,
-             indirect,
++        if self.gpu.kept.blocks.hold(heap)
++            && (imported
++                || !self
++                    .device
++                    .core()
++                    .has_bug(crate::floor::DriverBug::DeclaredSharedHeapCoherence))
++        {
+             if let Some(held) = self.coherence() {
+                 held.heap(heap.memory.id);
+             }
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index 88df77c63f0bd3cd176333f0e691a7865b98ea1e..f0a73c5c8c3c8a353f92574a95f743684fccf225 100644
+index fb911530d262a7dd59d7337a38581213e4c9dbc4..555108910d13e2d9919e9f1a020a7cd1e635b911 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -246,6 +246,18 @@ const ROWS: &[Row] = rows! {
+@@ -426,6 +426,18 @@ const ROWS: &[Row] = rows! {
          repro: "https://github.com/tiann/iDroid/pull/2258",
          dies: "mali_optimal_color_afbc_bug_range",
      },
@@ -96,10 +69,10 @@ index 88df77c63f0bd3cd176333f0e691a7865b98ea1e..f0a73c5c8c3c8a353f92574a95f74368
  
  /// The bugs of the rows that apply to a driver of ID `driver` at version `version`, in the table's
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 418eb25ca2b2fabbd9ba604b3602d859a552c3e1..2219afeb03b2ccda7d1747bb3d7bb277ab6dfd7a 100644
+index 7dc7204d71a33a2d5b9e084b3068e195678be0c4..9d091fd698b63352c70346f23429f0bd8a34fdf2 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -1462,6 +1462,10 @@ pub enum DriverBug {
+@@ -1722,6 +1722,10 @@ pub enum DriverBug {
      /// EXTENDED_USAGE | STORAGE` via `ImageQuery` for formats that natively support
      /// `STORAGE_IMAGE` to keep those images uncompressed without violating view usage rules.
      OptimalColorAfbc,
@@ -111,10 +84,10 @@ index 418eb25ca2b2fabbd9ba604b3602d859a552c3e1..2219afeb03b2ccda7d1747bb3d7bb277
  
  /// No Metal counterpart: one item of the floor that a device lacks.
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index ea833a458c3eb6eb58da5849d9fb0f084018c6d3..29f66991fa89dbfee7f42c2e8669061172458a5c 100644
+index 4536ab22e05aa1e4bf66cfb009af9b1fddc1c5d4..42e8ae51e3a70ce3621bd96a47c6af010da322fc 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-@@ -220,6 +220,20 @@ fn mali_optimal_color_afbc_bug_range() {
+@@ -321,6 +321,20 @@ fn mali_optimal_color_afbc_bug_range() {
      );
  }
  
@@ -136,15 +109,15 @@ index ea833a458c3eb6eb58da5849d9fb0f084018c6d3..29f66991fa89dbfee7f42c2e86690611
  /// graphics pipeline libraries where Vulkan names AMD's open-source or proprietary driver, the
  /// linear plane pitch row where it names RADV, the capture-replay row and no capture and replay
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 2cbbc249e60ed9a0b60cdacaf3635444c303cac9..fd6e2a19bf9cd1f11ed9c65735374ab094ae1c21 100644
+index 75ece01ba7bcdc68aa46a7ce7b6ae3015ff9d77c..cea68e2cf4c7e4134353c0f59e51a79ce4e92343 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 646;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 667;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2698;
-+pub const RUNTIME_VERSION: u32 = 2699;
+-pub const RUNTIME_VERSION: u32 = 2723;
++pub const RUNTIME_VERSION: u32 = 2724;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

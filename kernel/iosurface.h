@@ -11,6 +11,7 @@
 // where that copy reaches the pixels.
 #pragma once
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,12 @@ void reset_after_fork();
 // Releases orphaned mappings captured across fork once VM and memobj locks are reset.
 void finish_fork_cleanup();
 void port_gone(uint32_t id);
+
+// The accelerator's shared-event token calls require a local reference to the IOSurface.
+// A display swap has the surface's Mach port instead and only looks up the published name.
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out);
+uint64_t event_name(uint32_t id);
+
 // Returns the references process `pid` (a guest's) ended with. Nothing of it may run any more: the
 // memory of its surfaces can be another surface's from here on.
 void process_gone(int32_t pid);

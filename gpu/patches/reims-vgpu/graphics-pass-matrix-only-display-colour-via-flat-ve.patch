@@ -21,85 +21,112 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../metallibs/metallibs.toml                  |   2 +-
- .../metallibs/shaders.metallib                | Bin 61102 -> 69422 bytes
- .../reims-vgpu-vulkan/src/gpu/shaders.metal   |  32 +++++
+ .../metallibs/shaders.metallib                | Bin 43294 -> 51614 bytes
+ .../reims-vgpu-vulkan/src/gpu/shaders.metal   |  32 +++++++
  crates/reims-vgpu/src/graphics/color.rs       |   6 +-
- crates/reims-vgpu/src/graphics/sink.rs        | 119 ++++++++++++++----
- 5 files changed, 133 insertions(+), 26 deletions(-)
+ crates/reims-vgpu/src/graphics/sink.rs        |  82 +++++++++++++-----
+ 5 files changed, 97 insertions(+), 25 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/metallibs/metallibs.toml b/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
-index 602623530ba3698bb54a21d030acfa504be5061e..e7b3c4f9e984c1016b9871f3ba1d9aa170d57cc3 100644
+index 1e0a61ef6eb81100b5e3d2edd50d855c2444bdce..6d8a6eda5ec921a6959ac626acaae50b088d028d 100644
 --- a/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
 +++ b/crates/reims-vgpu-vulkan/metallibs/metallibs.toml
 @@ -1,6 +1,6 @@
  # The metallibs beside this file and the sha256 of the commands and sources each was
  # built from (cargo xtask metallibs; reims-vgpu-vulkan/build.rs).
--"shaders.metallib" = "7b53061bcb3587e06ff1d382d33b8d7aca25477de3c8f18ba74910d30cad43de"
-+"shaders.metallib" = "a3b3827eb808e6bf6348d5d1204db46d2f5762bad9aadea35fbce18fbf29fd4b"
- "no_draw.metallib" = "4aa72002de04f787ddfa645fe398fa5620126f6a7655e91474a0703ff7df2635"
- "icb_encode.metallib" = "354ca4fee482115b1cb9bbd867b10bb36c37828e7ef8ff404ebfcf9c78bf6e9d"
- "barycentric.metallib" = "7decabb9010e04bfa6edf67aa618ee8603f9df4c6aa9299f84ba70585e3077f9"
+-"shaders.metallib" = "4e814035d336413a9bf6ec2b162eece904aa1d629fc27e5dbf38eda017f48924"
++"shaders.metallib" = "6205865db0f9b03cc2dab188f7c4a4362328fe58adcf5628847fe728d1159727"
+ "gpu_check.metallib" = "3dcf4b3ab94389a61f4dc982fb9a3c67711326562483c4565652bd8c9258cdb4"
+ "rounding.metallib" = "b74e50e152b0128f7243f1bb53107d2de846215cd736f954ffda2e98591c6fe0"
+ "ycbcr_probe.metallib" = "17bdb088f98a05a51d5a4095d966f529ead04965cb8878117761592910b43155"
 diff --git a/crates/reims-vgpu-vulkan/metallibs/shaders.metallib b/crates/reims-vgpu-vulkan/metallibs/shaders.metallib
-index eb10884a730dda603b76e53645393f94bb338b0b..bfc0f75fdeb16ae1619c1f7522808521c4d1b6e2 100644
+index 17efd70350c5237b72b4d44ff3963bf094a0f05e..2d433e6ba46cfbb3c5c8234693cb8245a0bc0c50 100644
 GIT binary patch
-delta 2999
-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
+delta 4156
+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
+Ds;xLL
 
-delta 213
-zcmZ2Ck7eCm=1AWVA1B5JCI(IhhDK=yCWdwI7{DL`LNTmkgE08mA#?&%JP(b34$6P<
-z45EN%W280nWNvn$$;K=JlfN@-O<v1VH@TTbkg;-dJ-fu@P}Y>m+N=Uh7ka_mGPdl=
-zJ3-v#U@kX%(qtbt0VamSKyITD%rP)p;3`;^7RQmze4M%2o1<IuZ8mFNV6g`Pl$kD8
+delta 1165
+zcmbO?nR(tNrbyoqA1B5JCI(IhhDK=y1_rs6KmrINAQZzr76`+R6+(MJ#oN&M=b-$6
+z#SjIY6C<@0me*hVsa)_}VNLv;i)R@&|JLDNQ1FiXtbhCM)%$NTJ()0Zai+prr*HH0
+z)D@W@Usx;<7#sZ6fie2@BE1H=eQT9-Qp;|hovg!{qp(IX>0c(};XThUEnatW#Tv1)
+z2m2XTa=A$zFwEcKYiqTC@(#uVh0Fg_Ke5Wp4f1zr@)Hs~)W7F=ch8@~2lES$#2swm
+zo%DLL2UCi|pS?`%%NKtsWB7bR(mdy;`7TD^s?9PP%vW>&eOcl3L1gk7rYwbs>|ZN#
+z<_0S^?L6mQt{$=Te4xORn|s-k?^HcJoFqT#&g3v=yUFKRg(e%b$Y}igt|8*PCPgCs
+z@h?U}wtw=1H@K8vPDtK*OK?%3Wcm($Uzgx04u%K3lV3BNO<v1lpz-fK`?Jq`rp`&Y
+zb$~6EN0v3`tY+Q|Rjz-_51hU4d;aw?h=v2=lgn9T87n8>W0U~erRTO~+ld~%)U)po
+zGt8M^VdNdoQnkC=L2Ahb@1V<-J@@O5L$nD9LBikP%`HTN!2uduaC#!xxG1(MoB7z=
+znHd{4+wJyboP3{q4<qyDgv>=uo9+087{x3UG;&i*5_8g0b&ZV-jEwaxjV$yGC+Df$
+z-|Q;*o|75GDb$r@G}s&{-2gX5TA>4GikmV{Qx@l`ARExFdkSvAe4{lm1Kye9G+^>O
+z&mEi3nOAWjIV08K2;7un*9|aJj(OlTW%D~vCS-T;2FJin*c{#hGvQVgP7^@EG1*m6
+zWb@aU9qdSMIhFFB2^O%-nNf^vo8vOqG2;%?)XBT66F0xeoyLMNWb*7Hh0U{@enAY1
+zW1Re@t&Y)bbA0Avrp;nqT)1Lrv))EQ#?9_M|Ctd+ZBCwG#sYRvIOFDzQ+XJH4*EB3
+zA1()hjhO7-<FQ$L&K+);G0X;f2AkWqZ-)d?922AT=ETf}z|?Yp53gIm2JJqykqu^$
+L7|<YSnnb1mJ!6P>
 
 diff --git a/crates/reims-vgpu-vulkan/src/gpu/shaders.metal b/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
-index 3950db017b5d2cb14bfb0f8a2758aa4e9da2cbef..d44142e205d92ea94ee19f1a69ab5a8986f04b19 100644
+index 538c06dfd2b5ddd0543409367ae25e145a499ed4..79d7d19376bfe8f276ff5850715543f2fa9fa07f 100644
 --- a/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
 +++ b/crates/reims-vgpu-vulkan/src/gpu/shaders.metal
-@@ -143,6 +143,38 @@ fragment float4 displayPipeColorFragment(PresentVertex in [[stage_in]],
+@@ -94,6 +94,38 @@ fragment float4 displayPipeColorFragment(PresentVertex in [[stage_in]],
      return float4(display_pipe_color(v, color, plane_gamma, pre_gamma, post_gamma), 1.0f);
  }
  
@@ -135,11 +162,11 @@ index 3950db017b5d2cb14bfb0f8a2758aa4e9da2cbef..d44142e205d92ea94ee19f1a69ab5a89
 +    return float4(v, 1.0f);
 +}
 +
- // Where the guest's scanout lies (graphics/sink.rs): the drawable pixel its top left is drawn
- // at, its bytes per row, and where its first pixel is in the buffer, both in 4-byte words.
- struct DisplayPipeScanout {
+ // The display pipe's colour as a table of every input value (graphics/sink.rs): for a colour with
+ // no matrix, each output channel depends only on the same channel's input, and a frame whose
+ // channels take `n` values (an 8-bit or 10-bit unorm surface, the scanout among them) has `n`
 diff --git a/crates/reims-vgpu/src/graphics/color.rs b/crates/reims-vgpu/src/graphics/color.rs
-index 7bc5d3f2e1d325c2fa8e26111434cecc5a39eeb9..270946f2099ae0cf0f70802cbea471810e38b1cf 100644
+index c9410d1652a0b971dda61199d73b7417627e8f2c..cf55a03b1a039c2312605a8d1e44dc534ae7a123 100644
 --- a/crates/reims-vgpu/src/graphics/color.rs
 +++ b/crates/reims-vgpu/src/graphics/color.rs
 @@ -65,12 +65,14 @@ impl DisplayColor {
@@ -160,201 +187,181 @@ index 7bc5d3f2e1d325c2fa8e26111434cecc5a39eeb9..270946f2099ae0cf0f70802cbea47181
  
      /// Whether this colour is a linear-RGB matrix wrapped in standard sRGB EOTF (`PRE_GAMMA`) and
 diff --git a/crates/reims-vgpu/src/graphics/sink.rs b/crates/reims-vgpu/src/graphics/sink.rs
-index e6e169ee8c9f15b39f0436a5fbd599cd5602f894..d8198f8f382c475eaeaff1011c11db3068706285 100644
+index 7c06fc2f1791585e53dd87a50d4d0e0d2369e24a..3be4d37c99319deb677bd31f312dbdced1d9e606 100644
 --- a/crates/reims-vgpu/src/graphics/sink.rs
 +++ b/crates/reims-vgpu/src/graphics/sink.rs
-@@ -347,9 +347,9 @@ pub(crate) struct ScanoutDraw<P: Platform> {
-     /// The present shaders' pipelines and the strip's two buffers, made at the first draw that
-     /// samples what the display shows.
-     converter: Kept<Converter<P>>,
--    /// The colour's fragment functions ([`COLOR_FRAGMENTS`]), made at the first draw through a
--    /// colour.
--    color_functions: Kept<[P::Function; 4]>,
-+    /// The colour's shader functions (`displayPipeMatrixVertex`, then [`COLOR_FRAGMENTS`]), made
-+    /// at the first draw through a colour.
-+    color_functions: Kept<(P::Function, [P::Function; 5])>,
-     /// The colour's pipelines, by what they draw and the drawable's pixel format.
-     color_pipelines: Mutex<ColorPipelines<P>>,
-     /// The colour's buffers, made for the colour of `(changes, matrix_only)`.
-@@ -508,6 +508,8 @@ enum ColorSource {
-     SurfaceTable,
-     /// `displayPipeLutScanoutFragment`: the scanout through the colour's table.
-     ScanoutTable,
-+    /// `displayPipeMatrixOnlyFragment`: a surface through the colour matrix alone.
-+    SurfaceMatrix,
- }
- 
- impl ColorSource {
-@@ -518,6 +520,7 @@ impl ColorSource {
-             ColorSource::Scanout => 1,
-             ColorSource::SurfaceTable => 2,
-             ColorSource::ScanoutTable => 3,
-+            ColorSource::SurfaceMatrix => 4,
+@@ -623,6 +623,8 @@ enum Drawn {
+     Frame,
+     /// What it shows, through the display pipe's colour.
+     Color,
++    /// What it shows, through the colour's matrix alone.
++    Matrix,
+     /// What it shows, through the colour's table.
+     Table,
+     /// The guest's cursor, over the frame.
+@@ -636,21 +638,22 @@ impl Drawn {
+     fn label(self) -> &'static str {
+         match self {
+             Drawn::Frame => "reims-vgpu.display-present",
+-            Drawn::Color | Drawn::Table => "reims-vgpu.display-pipe-color",
++            Drawn::Color | Drawn::Matrix | Drawn::Table => "reims-vgpu.display-pipe-color",
+             Drawn::Cursor => "reims-vgpu.display-cursor",
+             Drawn::Overlay => "reims-vgpu.display-overlay",
          }
      }
  }
-@@ -642,14 +645,16 @@ impl<P: Platform> Clone for Read<'_, P> {
  
- impl<P: Platform> Copy for Read<'_, P> {}
- 
--/// The colour's fragment functions: a surface's and the scanout's, then their twins that look the
--/// colour up in its table.
--const COLOR_FRAGMENTS: [&str; 4] = [
-+/// The colour's fragment functions: a surface's and the scanout's, their twins that look the
-+/// colour up in its table, and a surface's matrix-only fast path.
-+const COLOR_FRAGMENTS: [&str; 5] = [
+-/// The display's functions in the platform's shader library: the vertex function every pipeline
+-/// of the display takes, and its fragment functions, a frame's (and the cursor's and the
+-/// overlay's), the colour's and its table's.
++/// The display's functions. A matrix alone is carried by the vertex stage, so the
++/// fragment shader samples the surface without loading any buffers.
+ const VERTEX: &str = "displayPresentVertex";
+-const FRAGMENTS: [&str; 3] = [
++const MATRIX_VERTEX: &str = "displayPipeMatrixVertex";
++const FRAGMENTS: [&str; 4] = [
+     "displayPresentFragment",
      "displayPipeColorFragment",
-     "displayPipeColorScanoutFragment",
      "displayPipeLutFragment",
-     "displayPipeLutScanoutFragment",
 +    "displayPipeMatrixOnlyFragment",
  ];
-+const MATRIX_VERTEX: &str = "displayPipeMatrixVertex";
- /// The drawables' pixel formats a colour's table is drawn in: `MTLPixelFormatRGBA8Unorm` and
- /// `MTLPixelFormatBGRA8Unorm`, whose bytes a draw reads back as it wrote them.
- const TABLE_DRAWABLES: [u64; 2] = [70, 80];
-@@ -1839,29 +1844,37 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         source: ColorSource,
-         format: u64,
-     ) -> Option<P::RenderPipeline> {
--        let functions = self.color_functions.get_or_make(
-+        let (matrix_vertex, fragments) = &*self.color_functions.get_or_make(
-             || self.now(),
-             || {
-                 let library = self.device.new_shader_library().ok().flatten()?;
-                 let function = |name| no_catch(library.new_function(OnFault::Die, name));
--                Some([
--                    function(COLOR_FRAGMENTS[0])?,
--                    function(COLOR_FRAGMENTS[1])?,
--                    function(COLOR_FRAGMENTS[2])?,
--                    function(COLOR_FRAGMENTS[3])?,
--                ])
-+                Some((
-+                    function(MATRIX_VERTEX)?,
-+                    [
-+                        function(COLOR_FRAGMENTS[0])?,
-+                        function(COLOR_FRAGMENTS[1])?,
-+                        function(COLOR_FRAGMENTS[2])?,
-+                        function(COLOR_FRAGMENTS[3])?,
-+                        function(COLOR_FRAGMENTS[4])?,
-+                    ],
-+                ))
-             },
-         )?;
-         let mut pipelines = self.color_pipelines.lock();
-         if let Some((_, pipeline)) = pipelines.iter().find(|(key, _)| *key == (source, format)) {
+ 
+ /// A pipeline of the display, by what it draws and the drawable's pixel format.
+@@ -661,8 +664,10 @@ type MadePipeline<P> = ((Drawn, u64), <P as Platform>::RenderPipeline);
+ struct Converter<P: Platform> {
+     /// [`VERTEX`].
+     vertex: P::Function,
++    /// [`MATRIX_VERTEX`].
++    matrix_vertex: P::Function,
+     /// [`FRAGMENTS`].
+-    fragments: [P::Function; 3],
++    fragments: [P::Function; 4],
+     /// The pipelines made so far.
+     pipelines: Mutex<Vec<MadePipeline<P>>>,
+     /// The strip's positions, float4 × 4.
+@@ -682,20 +687,21 @@ impl<P: Platform> Converter<P> {
              return Some(pipeline.clone_ref());
          }
--        let fragment = &functions[source.function()];
-+        let vertex = match source {
-+            ColorSource::SurfaceMatrix => matrix_vertex,
-+            _ => &converter.pipelines.vertex_function,
-+        };
-+        let fragment = &fragments[source.function()];
-         let made = self
-             .device
-             .new_render_pipeline_state(&RenderPipelineDesc {
-                 label: Some(COLOR_LABEL),
--                vertex: &converter.pipelines.vertex_function,
+         let label = Some(drawn.label());
+-        let [frame, color, table] = &self.fragments;
+-        let plain = |fragment| {
++        let [frame, color, table, matrix] = &self.fragments;
++        let plain = |vertex, fragment| {
+             device.new_render_pipeline_state(&RenderPipelineDesc {
+                 label,
+-                vertex: &self.vertex,
 +                vertex,
                  fragment,
                  color0_pixel_format: format,
                  resource_index: None,
-@@ -2210,6 +2223,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-         let at = place.image();
+             })
+         };
+         let made = match drawn {
+-            Drawn::Frame => plain(frame),
+-            Drawn::Color => plain(color),
+-            Drawn::Table => plain(table),
++            Drawn::Frame => plain(&self.vertex, frame),
++            Drawn::Color => plain(&self.vertex, color),
++            Drawn::Matrix => plain(&self.matrix_vertex, matrix),
++            Drawn::Table => plain(&self.vertex, table),
+             Drawn::Cursor | Drawn::Overlay => {
+                 device.new_render_pipeline_state_full(&FullRenderPipelineDesc {
+                     label,
+@@ -2020,6 +2026,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+     ) -> Option<()> {
          let converter = self.converter()?;
-         let source = match (read, table) {
-+            (Read::Surface(_), None) if color.is_matrix_only() => ColorSource::SurfaceMatrix,
-             (Read::Surface(_), None) => ColorSource::Surface,
-             (Read::Scanout(_), None) => ColorSource::Scanout,
-             (Read::Surface(_), Some(_)) => ColorSource::SurfaceTable,
-@@ -2277,17 +2291,25 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
-                 },
-             ];
-             if let Some(buffers) = &buffers {
--                cmds.push(RenderCmd::SetFragmentBuffer {
--                    buffer: Some(&buffers.properties),
--                    offset: 0,
--                    index: 0,
--                });
--                for (index, table) in (1..).zip(&buffers.tables) {
-+                if source == ColorSource::SurfaceMatrix {
-+                    cmds.push(RenderCmd::SetVertexBuffer {
-+                        buffer: Some(&buffers.properties),
+         let drawn = match table {
++            None if color.1.is_matrix_only() => Drawn::Matrix,
+             None => Drawn::Color,
+             Some(_) => Drawn::Table,
+         };
+@@ -2030,14 +2037,22 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+         };
+         let mut binds = Vec::new();
+         if let Some(buffers) = &buffers {
+-            for (index, buffer) in
+-                (0..).zip([&buffers.properties].into_iter().chain(&buffers.tables))
+-            {
+-                binds.push(RenderCmd::SetFragmentBuffer {
+-                    buffer: Some(buffer),
++            if drawn == Drawn::Matrix {
++                binds.push(RenderCmd::SetVertexBuffer {
++                    buffer: Some(&buffers.properties),
+                     offset: 0,
+-                    index,
++                    index: 2,
+                 });
++            } else {
++                for (index, buffer) in
++                    (0..).zip([&buffers.properties].into_iter().chain(&buffers.tables))
++                {
++                    binds.push(RenderCmd::SetFragmentBuffer {
++                        buffer: Some(buffer),
 +                        offset: 0,
-+                        index: 2,
++                        index,
 +                    });
-+                } else {
-                     cmds.push(RenderCmd::SetFragmentBuffer {
--                        buffer: Some(table),
-+                        buffer: Some(&buffers.properties),
-                         offset: 0,
--                        index,
-+                        index: 0,
-                     });
-+                    for (index, table) in (1..).zip(&buffers.tables) {
-+                        cmds.push(RenderCmd::SetFragmentBuffer {
-+                            buffer: Some(table),
-+                            offset: 0,
-+                            index,
-+                        });
-+                    }
-                 }
++                }
              }
-             if let Some(table) = table {
-@@ -5968,4 +5990,55 @@ mod tests {
-         });
-         assert!(!texel_aligned_1to1(frame, (1170, 2544), clamped));
+         }
+         for (index, texture) in [(1, table), (0, Some(surface))] {
+@@ -2131,7 +2146,7 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+             || {
+                 let library = self.device.new_shader_library().ok().flatten()?;
+                 let function = |name| library.new_function(name);
+-                let [frame, color, table] = FRAGMENTS;
++                let [frame, color, table, matrix] = FRAGMENTS;
+                 let buffer = |floats: &[f32]| {
+                     let bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+                     self.buffer_of(&bytes)
+@@ -2140,7 +2155,13 @@ impl<P: ApiPlatform> ScanoutDraw<P> {
+                     positions: buffer(&STRIP_POSITIONS)?,
+                     coordinates: buffer(&STRIP_COORDINATES)?,
+                     vertex: function(VERTEX)?,
+-                    fragments: [function(frame)?, function(color)?, function(table)?],
++                    matrix_vertex: function(MATRIX_VERTEX)?,
++                    fragments: [
++                        function(frame)?,
++                        function(color)?,
++                        function(table)?,
++                        function(matrix)?,
++                    ],
+                     pipelines: Mutex::default(),
+                 })
+             },
+@@ -3434,6 +3455,23 @@ mod tests {
+         }
      }
-+
-+    /// A matrix-only colour on a presented surface binds the properties buffer at vertex buffer 2
-+    /// (`displayPipeMatrixVertex`) and leaves the fragment stage with no buffer bindings, using
-+    /// `displayPipeMatrixOnlyFragment` so fragment shaders execute with zero BDA buffer loads.
+ 
 +    #[test]
-+    fn matrix_only_surface_color_uses_vertex_flat_matrix_and_no_fragment_buffers() {
++    fn a_matrix_alone_binds_the_properties_only_at_the_vertex_stage() {
 +        let (platform, draw, presented, drawable) = rig();
-+        draw.without_tables();
-+        let log = platform.call_log();
-+        let surface = texture(&draw, 80);
-+        *presented.texture.lock() = Some(ShownTexture {
-+            texture: surface.clone_ref(),
-+            view: Arc::default(),
-+            hold: Arc::new(DisplayHold {
-+                span: None,
-+                answers: Mutex::default(),
-+                queued: false,
-+                stamps: Default::default(),
-+                handed: Default::default(),
-+            }),
-+        });
-+        let rows: Table = Arc::from(vec![
-+            [0.9, 0.05, 0.05, 0.0],
-+            [0.0, 0.85, 0.0, 0.0],
-+            [0.0, 0.0, 0.7, 0.0],
-+        ]);
++        let rows: Table = Arc::from(vec![[0.5; 4]; 3]);
 +        set_color(&presented, 1, [None, None, Some(rows), None]);
-+
-+        let mark = log.mark();
++        let mark = platform.call_log().mark();
 +        let _ = draw.encode(&drawable, WHOLE, None, None).unwrap();
-+        assert!(
-+            fragment_buffers(&platform, mark).is_empty(),
-+            "matrix-only surface draw should bind no fragment buffers"
-+        );
-+        let calls = log.since(mark);
-+        let vertex_bufs: Vec<u64> = calls
-+            .iter()
-+            .filter(|c| c.sel == "setVertexBuffer:offset:atIndex:")
-+            .map(|c| c.args[2].as_u64().unwrap())
-+            .collect();
-+        assert_eq!(vertex_bufs, [0, 1, 2]);
-+        let named: Vec<_> = calls
-+            .iter()
-+            .filter(|c| c.sel == NAMED)
-+            .map(|c| c.args[0].clone())
-+            .collect();
-+        assert!(
-+            named.ends_with(&COLOR_FRAGMENTS.map(|f| Arg::Str(f.to_owned()))),
-+            "{named:?}"
-+        );
++        assert_eq!(count_since(&platform, mark, DRAW), 1);
++        assert!(fragment_buffers(&platform, mark).is_empty());
++        let buffers = draw.color_buffers(1, &presented.color().1).unwrap();
++        assert!(platform.call_log().since(mark).iter().any(|c| {
++            c.sel == "setVertexBuffer:offset:atIndex:"
++                && c.args[2].as_u64() == Some(2)
++                && c.args[0].as_obj() == Some(buffers.properties.id())
++        }));
 +    }
- }
++
+     /// With every stage off, the scanout is drawn into the drawable by the present shaders'
+     /// pass, through the texture over its pixels, and nothing is copied; with a stage on, it is
+     /// drawn through the same texture by the colour's function, with the properties at fragment
+@@ -3454,10 +3492,10 @@ mod tests {
+             .filter(|c| c.sel == NAMED)
+             .map(|c| c.args[0].clone())
+             .collect();
+-        let [frame, color, table] = FRAGMENTS;
++        let [frame, color, table, matrix] = FRAGMENTS;
+         assert_eq!(
+             named,
+-            [VERTEX, frame, color, table].map(|f| Arg::Str(f.to_owned()))
++            [VERTEX, MATRIX_VERTEX, frame, color, table, matrix].map(|f| Arg::Str(f.to_owned()))
+         );
+         assert_eq!(count_since(&platform, mark, BLIT), 0);
+         assert_eq!(count_since(&platform, mark, DRAW), 1);

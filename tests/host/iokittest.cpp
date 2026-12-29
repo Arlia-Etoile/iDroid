@@ -375,6 +375,7 @@ static uint8_t g_fake_desktop_bgra[64 * 64 * 4];
 static uint8_t g_fake_desktop_xr10[64 * 64 * 5];
 
 namespace iosurface {
+uint64_t event_name(uint32_t id) { return id == 18 ? 8 : 0; }
 static int desktop_refs = 0;
 static bool fail_next_desktop_hold = false;
 static std::vector<uint8_t> g_reply{0x11, 0x22, 0x33, 0x44};
@@ -493,6 +494,10 @@ mig::Kobj kobject_of(uint32_t name, uint64_t* data) {
   if (name >= 0x3000 && name < 0x3100) {
     if (data) *data = gpu::kEventPortTag | (name - 0x3000);
     return mig::Kobj::kIoConnect;
+  }
+  if (name == 0x3212) {
+    if (data) *data = 18;
+    return mig::Kobj::kIoSurface;
   }
   if (name >= 0x4000) {
     if (data) *data = name - 0x4000;
@@ -4448,9 +4453,10 @@ int main() {
           return gpulink::SwapResult::Panel;
         };
         // After Case M's copied swap 181, g_front_on_host is true and shown is empty,
-        // so 1 wait + 1 signal takes the combined kSwap path.
+        // so 1 wait + 1 signal takes the combined kSwap path. IOSurface token 0x3212
+        // and the legacy connection 0x3008 both name host event 8.
         check_child("enqueue first hidden swap 182 via combined kSwap",
-                    sendFrame(182, 182, 0x3008, 604, 0x3008, 604) == 0);
+                    sendFrame(182, 182, 0x3212, 604, 0x3008, 604) == 0);
         check_child("combined kSwap hidden frame 182 kept as panel front", wait_front(182));
         check_child("combined kSwap hook ran, notified viewer, and stays readable",
                     g_case_n_swaps.load() == 1 && g_changed_calls > changed_before_n &&

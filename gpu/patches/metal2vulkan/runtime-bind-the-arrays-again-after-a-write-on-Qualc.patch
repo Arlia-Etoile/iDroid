@@ -34,34 +34,34 @@ Upstream-Status: Pending
 Signed-off-by: girlyoulookthebest <36124063+girlyoulookthebest@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/arrays.rs     | 22 +++++++-
- crates/metal2vulkan-runtime/src/command.rs    | 56 +++++++++++++++++--
+ crates/metal2vulkan-runtime/src/arrays.rs     | 22 ++++++-
+ crates/metal2vulkan-runtime/src/command.rs    | 64 +++++++++++++++++--
  crates/metal2vulkan-runtime/src/device.rs     | 11 ++++
- .../src/render_encoder.rs                     |  7 ++-
- 4 files changed, 86 insertions(+), 10 deletions(-)
+ .../src/render_encoder.rs                     | 12 ++--
+ 4 files changed, 96 insertions(+), 13 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/arrays.rs b/crates/metal2vulkan-runtime/src/arrays.rs
-index a62a277055d579adbe309c31b3665648baf44ccb..a56680ff39e0a94def3b827795cb592ed8bd2747 100644
+index 5c4358abe311a18c94ba1cf95049b477f29ecbc1..f4f7afd336ea238c8ee5f68bff090aa623d560dd 100644
 --- a/crates/metal2vulkan-runtime/src/arrays.rs
 +++ b/crates/metal2vulkan-runtime/src/arrays.rs
-@@ -90,6 +90,7 @@ use metal2vulkan::pipeline::{
-     SECOND_PLANE_SET,
+@@ -64,6 +64,7 @@ use metal2vulkan::pipeline::{
  };
+ use std::collections::BTreeSet;
  use std::ops::Range;
 +use std::sync::atomic::{AtomicU64, Ordering};
  use std::sync::Mutex;
  
  /// A sampled element's view and the layout its image is in whenever work samples it.
-@@ -824,6 +825,8 @@ pub(crate) struct Arrays {
+@@ -855,6 +856,8 @@ pub(crate) struct Arrays {
      /// Fallback zeroed views where `VK_EXT_robustness2::nullDescriptor` is absent.
      fallback: Option<NullFallback>,
      occupancy: Option<Mutex<Occupancy>>,
 +    /// How many times an element of set 1 or set 2 was written ([`Arrays::writes`]).
 +    writes: AtomicU64,
      pub(crate) grants: Mutex<Grants>,
-     /// The sampler each sampler array's element at each index holds, plain, comparison and
-     /// integer texture, as last written: a default, or a sampler the index's owner holds, so a
-@@ -886,11 +889,26 @@ impl Arrays {
+     /// The tables by the index of a texture's resource ID, whose entries are written under the
+     /// grants' lock.
+@@ -921,11 +924,26 @@ impl Arrays {
          Some((self.fallback?.occupancy_buffer, offset, bytes))
      }
  
@@ -89,7 +89,7 @@ index a62a277055d579adbe309c31b3665648baf44ccb..a56680ff39e0a94def3b827795cb592e
      /// The set layouts of every pipeline: set 0, then set 1.
      pub(crate) fn set_layouts(&self) -> [vk::DescriptorSetLayout; 2] {
          [self.first, self.layout]
-@@ -1354,6 +1372,7 @@ impl Arrays {
+@@ -1399,6 +1417,7 @@ impl Arrays {
          // SAFETY: the caller's contract; no shader reads a null element, and only this call, under
          // the grants' lock, writes it.
          unsafe { device.update_descriptor_sets(writes, &[]) };
@@ -97,19 +97,19 @@ index a62a277055d579adbe309c31b3665648baf44ccb..a56680ff39e0a94def3b827795cb592e
      }
  
      /// For the device tests: keeps `writes`, a call of [`Arrays::update`], in [`Arrays::calls`],
-@@ -2049,6 +2068,7 @@ impl Made {
+@@ -2122,6 +2141,7 @@ impl Made {
              plain,
              compare,
              fallback: self.fallback,
 +            writes: AtomicU64::new(0),
              fetch_elements,
              grants: Mutex::new(grants),
-             samplers: Mutex::new(
+             tables: IndexTables::default(),
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a632ef2f2b8 100644
+index a8fe0ae928968324c62585796ed8d76cd5255dac..af9cfa249e3bacd6065893ab747b0f13c1f7cec7 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -398,6 +398,14 @@ pub(crate) struct Building {
+@@ -442,6 +442,14 @@ pub(crate) struct Building {
      /// Whether the current segment's command buffer has set 2, the second-plane array, bound at
      /// the compute and at the graphics bind point ([`bind_planes`](Self::bind_planes)).
      planes: [bool; 2],
@@ -124,7 +124,7 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
      /// The push constant bytes the current segment's command buffer holds.
      pushed: Pushed,
      /// The current segment wrote memory the host may read: its end barrier reaches the host.
-@@ -940,6 +948,8 @@ impl CommandBuffer {
+@@ -1132,6 +1140,8 @@ impl CommandBuffer {
                          drawn: None,
                          looped: None,
                          planes: [false; 2],
@@ -133,16 +133,26 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
                          pushed: Pushed::default(),
                          host_written: false,
                          vertex: Vec::new(),
-@@ -2733,7 +2743,7 @@ impl Building {
-         // SAFETY: by the caller; the layout and set 1 are the device's, set 1 of that layout and
-         // update-after-bind.
-         unsafe {
--            if self.bound.is_none() {
-+            if self.bound.is_none() | self.arrays_written(core, 0) {
+@@ -3801,7 +3811,8 @@ impl Building {
+         command: vk::CommandBuffer,
+         (pipeline, size, arrays): (vk::Pipeline, Size, bool),
+     ) {
+-        if self.bound == Some(pipeline) {
++        let written = arrays && self.arrays_written(core, 0);
++        if self.bound == Some(pipeline) && !written {
+             // One pipeline is of one size.
+             debug_assert_eq!(self.sized, Some(size));
+             return;
+@@ -3815,7 +3826,7 @@ impl Building {
+                 self.views.unbound();
+                 self.planes[0] = false;
+             }
+-            if arrays && !self.arrays {
++            if arrays && (!self.arrays || written) {
                  core.device.cmd_bind_descriptor_sets(
                      command,
                      vk::PipelineBindPoint::COMPUTE,
-@@ -2775,7 +2785,12 @@ impl Building {
+@@ -3856,7 +3867,12 @@ impl Building {
          point: vk::PipelineBindPoint,
      ) -> Result<bool, Error> {
          let at = usize::from(point == vk::PipelineBindPoint::GRAPHICS);
@@ -155,8 +165,8 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
 +        if self.planes[at] && !written {
              return Ok(false);
          }
-         // SAFETY: the device is the set's.
-@@ -2792,6 +2807,7 @@ impl Building {
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -3884,6 +3900,7 @@ impl Building {
              (core.device).cmd_bind_descriptor_sets(command, point, layout, 2, &[set], &[]);
          }
          self.planes[at] = true;
@@ -164,10 +174,15 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
          Ok(true)
      }
  
-@@ -2846,19 +2862,47 @@ impl Building {
+@@ -3947,9 +3964,31 @@ impl Building {
          Ok(())
      }
  
++    /// A repeated draw with no other state changes must still observe descriptor writes.
++    pub(crate) fn graphics_arrays_stale(&self, core: &Core) -> bool {
++        core.rebinds_arrays && self.arrays_at[1] != core.arrays.writes()
++    }
++
 +    /// Whether the arrays' elements were written since the current segment's command buffer bound
 +    /// set 1 at the compute (`at` 0) or the graphics (`at` 1) bind point, on a device whose
 +    /// commands do not see such a write (`Core::rebinds_arrays`): the caller binds set 1 there
@@ -193,7 +208,8 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
      ///
      /// A pipeline whose vertex binding strides are static (`strides` false) leaves every binding
      /// without a dynamic stride once bound, and one whose attachment feedback loop's enable is
-     /// static (`looped` false: the runtime's own) leaves the enable unset.
+@@ -3958,10 +3997,21 @@ impl Building {
+     /// own takes none, whatever the last draw's took, and its caller says so.
      pub(crate) fn bind_graphics(
          &mut self,
 +        core: &Core,
@@ -215,9 +231,9 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
          let needed = self.drawn != Some(pipeline);
          self.drawn = Some(pipeline);
          if needed && !strides {
-@@ -2867,7 +2911,7 @@ impl Building {
-         if needed && !looped {
-             self.looped = None;
+@@ -3973,7 +4023,7 @@ impl Building {
+         if needed && !self.last_draw.line_width {
+             self.gpu.dynamic.line_width = None;
          }
 -        (needed, first)
 +        needed
@@ -225,13 +241,13 @@ index abc06eab36af48def699cf0bf76e47ea4b2ad762..38b87e57b94f62a062db758ab0da6a63
  
      /// Whether the attachment feedback loop's enable needs recording as `aspects` before a draw in
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index c51a5695ee82e5cda99282fc9274e49752875aea..77baeff672e1342a9663e057d0ff596f40995c2b 100644
+index 5c103b9928d7bbc87f0830f9d08653ba0c19a8c5..b0d7047b48e033d6b0e37343f8b064035877bd66 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -281,6 +281,15 @@ pub(crate) struct Core {
-     /// allocation from one of these, preferring `device_local`.
-     pub(crate) lazily_allocated: u32,
-     unified_memory: bool,
+@@ -312,6 +312,15 @@ pub(crate) struct Core {
+     /// The completion side's threads beside its two, each until one after it starts or the teardown
+     /// joins it ([`stand_by`]).
+     standbys: Mutex<Vec<Runner>>,
 +    /// Whether a command buffer binds sets 1 and 2 again before a draw or a dispatch recorded
 +    /// after one of their elements was written (`Arrays::writes`): on Qualcomm's driver
 +    /// (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`), whose commands read an update-after-bind set as it
@@ -244,28 +260,28 @@ index c51a5695ee82e5cda99282fc9274e49752875aea..77baeff672e1342a9663e057d0ff596f
      pub(crate) counters: Counters,
      /// What the device's timestamps count.
      pub(crate) ticks: Ticks,
-@@ -1349,6 +1358,7 @@ impl Device {
-             max_framebuffer: [limits.max_framebuffer_width, limits.max_framebuffer_height],
-             max_vertex_stride: limits.max_vertex_input_binding_stride,
+@@ -1070,6 +1079,7 @@ impl Device {
+                 .map(|axis| axis.min(options.group_count_cap.unwrap_or(u32::MAX))),
+             ..limits
          };
 +        let rebinds_arrays = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
          let driver_id = vulkan12.driver_id.as_raw();
          // On aarch64 Android with ARM's proprietary Mali driver, data caches are architecturally
          // PIPT (ARMv8-A/v9-A DDI 0487, D4.4) so cache maintenance to Point of Coherency covers
-@@ -1430,6 +1440,7 @@ impl Device {
-             device_local,
-             lazily_allocated,
+@@ -1145,6 +1155,7 @@ impl Device {
              unified_memory,
+             standbys: Mutex::new(Vec::new()),
+             render_area_granularity,
 +            rebinds_arrays,
              counters,
              ticks,
              calibrated,
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 94935c8aefc7f1011a8cfd3eef63d24e9a1a44eb..8d199d4a5cd50bd3267fbab19b73bb611975e885 100644
+index b436866e5706866b777e7619af4284b60de1717b..d718980c85ba281d9d786568e7552a1297fd3eac 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1293,7 +1293,7 @@ unsafe fn draw_either(
-             None => device.cmd_draw_indirect(command, at.buffer, at.offset, 1, stride),
+@@ -1332,7 +1332,7 @@ unsafe fn draw_either(
+             false => device.cmd_draw_indirect(command, at.buffer, at.offset, 1, stride),
          };
          draw(plain);
 -        building.bind_graphics(twin, (strides, looped));
@@ -273,22 +289,41 @@ index 94935c8aefc7f1011a8cfd3eef63d24e9a1a44eb..8d199d4a5cd50bd3267fbab19b73bb61
          device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, twin);
          if discards {
              device.cmd_set_rasterizer_discard_enable(command, true);
-@@ -2340,7 +2340,7 @@ unsafe fn record_ycbcr_rendering(
-     };
+@@ -2673,7 +2673,7 @@ pub(crate) unsafe fn record_ycbcr_rendering(
      let push = block.to_le_bytes();
-     // Its pipeline holds its strides and the attachment feedback loop's enable static.
+     // Its pipeline holds its strides, the attachment feedback loop's enable and the line width
+     // static.
 -    let (bind, first) = building.bind_graphics(pipeline, (false, false));
 +    let (bind, first) = building.bind_graphics(core, pipeline, (false, false));
+     building.dynamic().line_width = None;
      // SAFETY: the caller's contract; the pipeline is of the device's layout (set 2's where it
      // reads set 2, which agrees with it up to set 1), its viewport and scissor dynamic.
-     unsafe {
-@@ -6302,7 +6302,8 @@ impl RenderCommandEncoder {
+@@ -7302,7 +7302,7 @@ impl RenderCommandEncoder {
+         let command = self.command;
+         // Marked bound only here: nothing past this can fail before both are recorded.
+         let (bind, first) =
+-            building.bind_graphics(pipeline, (strides, core.capabilities.feedback_loop));
++            building.bind_graphics(core, pipeline, (strides, core.capabilities.feedback_loop));
+         // SAFETY: the command buffer is inside the pass's rendering, which the pipeline renders
+         // into (its formats are the attachments'), and keeps the pipeline state, every bound
+         // resource and set 1 until it retires; the layout and set 1 are the device's, set 1 of
+@@ -7961,8 +7961,7 @@ impl RenderCommandEncoder {
+         let raster = (self.raster.drawn(false), false);
+         let pipeline = taken_pipeline(&mut building.last_draw, compiled, taken, raster)?;
+         let dynamic = (compiled.draws.strides, core.capabilities.feedback_loop);
+-        let (bind, first) = building.bind_graphics(pipeline, dynamic);
+-        debug_assert!(!first, "a draw before this one bound set 1");
++        let bind = building.bind_graphics_state(pipeline, dynamic);
+         if bind {
+             // SAFETY: as [`draw`](Self::draw)'s: the command buffer is inside the pass's rendering,
+             // which the pipeline renders into, and keeps the pipeline state until it retires.
+@@ -8203,6 +8202,9 @@ impl RenderCommandEncoder {
+         call: Call<'_>,
+         [instance_count, base_instance]: [u32; 2],
+     ) -> Result<bool, Error> {
++        if recording(&mut self.building).graphics_arrays_stale(&self.core) {
++            return Ok(false);
++        }
+         if self.settled != Settled::Yes && !self.settled_first() {
+             return Ok(false);
          }
-         self.wrote |= writes_memory;
-         (self.drew, self.pass_drew) = (true, true);
--        let (bind, first) = building.bind_graphics(pipeline, (strides, self.core.feedback_loop));
-+        let (bind, first) =
-+            building.bind_graphics(&self.core, pipeline, (strides, self.core.feedback_loop));
-         // Set 2 before the first draw of the command buffer whose pipeline reads it.
-         if planes {
-             let point = vk::PipelineBindPoint::GRAPHICS;

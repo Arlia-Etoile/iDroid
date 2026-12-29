@@ -38,7 +38,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 29 insertions(+), 7 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs b/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
-index c47ee4cb587576f0447a059220a9bacec32063d3..9fccbbec58ed26a87fe9ba87dbab42b1e2e91263 100644
+index e3500ecadb5e78a70fb2a9babf1ca33d631f88bf..78ef470cdff5798d6ffeddec64bbadb8bee20a8e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless_transient.rs
 @@ -3,7 +3,7 @@
@@ -50,7 +50,7 @@ index c47ee4cb587576f0447a059220a9bacec32063d3..9fccbbec58ed26a87fe9ba87dbab42b1
  };
  use crate::{
      PixelFormat as PF, StorageMode as S, TextureDescriptor, TextureSwizzle, TextureType as TT,
-@@ -171,3 +171,13 @@ fn transient_oom_retries_ordinary_and_preserves_other_errors() {
+@@ -179,3 +179,13 @@ fn transient_oom_retries_ordinary_and_preserves_other_errors() {
          assert_eq!(got, want);
      }
  }
@@ -65,10 +65,10 @@ index c47ee4cb587576f0447a059220a9bacec32063d3..9fccbbec58ed26a87fe9ba87dbab42b1
 +    assert!(!owes_home_zero(false, S::Memoryless));
 +}
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index bee930ee11b4e94eeede600127158392f7a6f355..f73c610b0956de559ee5a770564e97584f8267fd 100644
+index 29782ab06bb04461b8517888c9c1f1d06ae776f6..9469479486ab111aa8c8a819957ad1f807c4b8fa 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -1189,8 +1189,8 @@ pub(crate) struct Image {
+@@ -1560,8 +1560,8 @@ pub(crate) struct Image {
      /// exported surface's plane in place is moved by its making's command buffer instead, on the
      /// submit thread ([`making_move`](Self::making_move)).
      homed: AtomicBool,
@@ -77,9 +77,9 @@ index bee930ee11b4e94eeede600127158392f7a6f355..f73c610b0956de559ee5a770564e9758
 +    /// How the move home zeroes it, for an image the runtime places for a non-`Memoryless` texture
 +    /// of its own (`Source::Plain`); `None` for every other image.
      zero: Option<Zero>,
-     /// The mark of the last release of a texture over it, its own or a view's ([`TextureInner`]'s
-     /// drop): what the work that could reach it through their views and set 1 had committed by
-@@ -3186,7 +3186,7 @@ impl Device {
+     /// Whether its depth may still hold a clear to 0 that a clear to another value must not follow
+     /// in the rendering that draws over it ([`TextureInner::clears_depth_apart`]):
+@@ -3912,7 +3912,7 @@ impl Device {
                      }
                      _ => Bind::Pooled,
                  };
@@ -88,7 +88,7 @@ index bee930ee11b4e94eeede600127158392f7a6f355..f73c610b0956de559ee5a770564e9758
                  Some(second_plane(core, &d, &shape, &second, bind, zeroed)?)
              }
              None => None,
-@@ -3400,9 +3400,12 @@ impl Device {
+@@ -4157,9 +4157,12 @@ impl Device {
              },
          });
          core.counters.rise(Gauge::Textures);
@@ -104,7 +104,7 @@ index bee930ee11b4e94eeede600127158392f7a6f355..f73c610b0956de559ee5a770564e9758
          // An image in place over a buffer is the buffer's linear image, which keeps its home,
          // general, as any other keeps its own, shader-read-only or general: a pass moves it from
          // there to the feedback layout and back where it took the feedback usage
-@@ -6442,6 +6445,15 @@ fn plane_read(d: &TextureDescriptor, plan: &Plan) -> Result<(), Error> {
+@@ -7374,6 +7377,15 @@ fn plane_read(d: &TextureDescriptor, plan: &Plan) -> Result<(), Error> {
      Ok(())
  }
  

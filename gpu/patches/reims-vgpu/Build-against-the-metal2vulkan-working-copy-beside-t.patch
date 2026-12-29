@@ -4,7 +4,7 @@ Date: Wed, 9 Dec 2026 09:19:45 +0800
 Subject: [PATCH] Build against the metal2vulkan working copy beside this one
 
 Point the three metal2vulkan crates at the adjacent working copy from
-scripts/gpu-sources.sh. Align the workspace pin with 2d78d33a4aea.
+scripts/gpu-sources.sh.
 
 Upstream now carries full-width BlockIds throughout. Keep the fault
 report regression test for two live blocks with identical low 32 bits.
@@ -14,30 +14,15 @@ Upstream-Status: Inappropriate [iDroid's build layout]
 Signed-off-by: ghost <ghost@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- Cargo.toml                                         | 11 +++++++++--
- .../reims-vgpu-vulkan/src/rt_platform/compute.rs   | 14 +++++++-------
- crates/reims-vgpu-vulkan/src/rt_platform/fault.rs  |  8 +++++++-
- 3 files changed, 23 insertions(+), 10 deletions(-)
+ Cargo.toml                                        | 7 +++++++
+ crates/reims-vgpu-vulkan/src/rt_platform/fault.rs | 8 +++++++-
+ 2 files changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/Cargo.toml b/Cargo.toml
-index a7ab9a962bff183c1154a60d81620869bb9b6e17..bccb4d28e6e29c76bbc82410b4baba4c5297d17e 100644
+index 458ec48d8bae36ab2d1e3b2f66cc475c048b1ad4..05a5f9931e600e5ae28160e3eab64c8513e7717c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -38,11 +38,11 @@ reims-vgpu-wireless = { path = "crates/reims-vgpu-wireless" }
- reims-vgpu-video = { path = "crates/reims-vgpu-video" }
- # metal2vulkan's Metal types, for the Metal enums and descriptor values the runtime's calls take,
- # from metal2vulkan's public repository at the commit both name.
--metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "2de577ca62f736c2aedec89590b6304293fec6df" }
-+metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "2d78d33a4aeacb7a25ba39c3d42dea265a008d6a" }
- # The Vulkan platform's runtime (architecture D1), metal2vulkan-runtime: a Metal-shaped API on
- # Vulkan, one path for every device, under reims-vgpu-vulkan's `rt_platform` and reims-vgpu's
- # `pool::rt_blocks`.
--metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "2de577ca62f736c2aedec89590b6304293fec6df" }
-+metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "2d78d33a4aeacb7a25ba39c3d42dea265a008d6a" }
- # The device's keys of libraries and pipelines, and the hashes of the Vulkan platform's metallib
- # sources (reims-vgpu-vulkan/build.rs): metal2vulkan's version, so one is built. It hashes with the
- # CPU's SHA-256 instructions where it has them, on arm64 too.
-@@ -132,3 +132,10 @@ debug = true
+@@ -136,3 +136,10 @@ debug = true
  
  [profile.debugging.package."*"]
  debug = true
@@ -48,43 +33,11 @@ index a7ab9a962bff183c1154a60d81620869bb9b6e17..bccb4d28e6e29c76bbc82410b4baba4c
 +metal2vulkan = { path = "../metal2vulkan/crates/metal2vulkan" }
 +metal2vulkan-air = { path = "../metal2vulkan/crates/metal2vulkan-air" }
 +metal2vulkan-runtime = { path = "../metal2vulkan/crates/metal2vulkan-runtime" }
-diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-index 3a33e1ac0012adcb5e1bafde46ee672d88840192..d82c9551d0ffcd97e8a0a00e75a2d381e078f548 100644
---- a/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-+++ b/crates/reims-vgpu-vulkan/src/rt_platform/compute.rs
-@@ -1444,12 +1444,10 @@ mod tests {
-         }
-     }
- 
--    /// A placement heap's buffers are one resource to a serial encoder's hazards, as Metal tracks a
--    /// heap's resources as one: a dispatch that reads one of its buffers after a dispatch wrote
--    /// another, at other bytes, waits for it behind a barrier, where two buffers of no heap take
--    /// none.
-+    /// A serial encoder tracks accesses to a placement heap in 256-byte regions.
-+    /// Disjoint regions need no extra barrier. Two buffers at the same offset do.
-     #[test]
--    fn a_heap_s_buffers_are_one_resource_on_vulkan() {
-+    fn a_heap_s_overlapping_buffers_wait_for_each_other_on_vulkan() {
-         let platform = RtPlatform::new();
-         let device = (platform.system_default_device()).expect("an rt device on the GPU it holds");
-         let on = OnFault::Return;
-@@ -1503,7 +1501,9 @@ mod tests {
-             barriers() - before
-         };
-         let apart = barriers_between(&buffer(), &buffer());
--        let in_heap = barriers_between(&placed(0), &placed(0x100));
--        assert_eq!(in_heap, apart + 1);
-+        let disjoint = barriers_between(&placed(0), &placed(0x100));
-+        let overlapping = barriers_between(&placed(0), &placed(0));
-+        assert_eq!(disjoint, apart);
-+        assert_eq!(overlapping, apart + 1);
-     }
- }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-index 155639d378d5b5bd927a6de3a3f8e6d8cfb4e9ae..a513f13579f90841141571122cd3da304af560a0 100644
+index a84854187f4e2bf5c549db47f9bd282cfb1e5c53..b0679157b1c62d42cf31ca81981731e8c89ed09a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/fault.rs
-@@ -2333,7 +2333,7 @@ mod tests {
+@@ -2309,7 +2309,7 @@ mod tests {
      fn an_exported_block_rt_names_is_joined_to_the_objects_in_it() {
          let held = [
              exported(12, ObjectKind::Buffer, 0x1_0000_0005, 0xe0, 0x1000),
@@ -93,7 +46,7 @@ index 155639d378d5b5bd927a6de3a3f8e6d8cfb4e9ae..a513f13579f90841141571122cd3da30
              ExportedObject {
                  gone: true,
                  ..exported(12, ObjectKind::Texture, 0x1_0000_0007, 0x100, 0x800)
-@@ -2347,6 +2347,12 @@ mod tests {
+@@ -2323,6 +2323,12 @@ mod tests {
               live object of the tables"
          );
          assert_eq!(exports_text(&[], &held), "");
@@ -105,4 +58,4 @@ index 155639d378d5b5bd927a6de3a3f8e6d8cfb4e9ae..a513f13579f90841141571122cd3da30
 +        );
      }
  
-     fn block(what: &str, gpu_address: u64, len: u64, import: Option<&'static str>) -> MappedBlock {
+     /// An access is rounded down to its precision; one inside a live buffer names it, its

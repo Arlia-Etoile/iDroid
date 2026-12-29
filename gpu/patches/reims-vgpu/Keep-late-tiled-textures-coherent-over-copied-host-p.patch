@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 03:34:45 +0800
+Subject: [PATCH] Keep late tiled textures coherent over copied host pages
+
+Where the device cannot import host pages, the texture's batch
+and a no-copy buffer made over those same pages later can have
+separate GPU copies. A reader committed before the writer then
+sees stale bytes even if it waits for the writer's event.
+
+Let the decoder notify live tiled sources when it makes their
+buffer. On a copied import redirect the outstanding fill under
+the runtime's fill lock, leaving completed textures alone. Keep
+the buffer's relative offset for later takes and sync a retained
+copy on didModifyData. The first take still batches imports and
+direct host mappings need no redirection.
+
+On Adreno 840 this fixes both late_pages failures. Also test a
+buffer starting on the second page of its block, materialized
+after the first fill.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../src/core/platform/device.rs               | 15 +++-
+ .../src/rt_platform/device.rs                 |  2 +-
+ .../src/rt_platform/tiled.rs                  | 69 +++++++++++++++----
+ .../src/graphics/decode/late_pages.rs         | 65 +++++++++++++++--
+ 4 files changed, 130 insertions(+), 21 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/device.rs b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+index 1ce40657294ee8fb1d77fd50a3ee01231f5bc789..21b54a4a0fcf6a0d5bf3631f4a8a15e089c0a486 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/device.rs
+@@ -64,6 +64,19 @@ pub struct Settled {
+ /// Metal's `maxCommandBufferCount` of a queue made by `newCommandQueue`: 64.
+ pub const METAL_MAX_COMMAND_BUFFER_COUNT: u32 = 64;
+ 
++/// A texture over pages whose buffer may be made after its first commit.
++/// The decoder keeps only a weak reference, so it never prolongs the texture's life.
++pub trait PageTexture<P: Platform>: Send + Sync {
++    /// The buffer now covering these pages, and its byte offset in the block.
++    fn buffer_made(&self, device: &P::Device, buffer: &P::Buffer, offset: u64);
++}
++
++/// A texture made without its buffer and the handle to notify if the buffer is made.
++pub type OverPages<P> = (
++    <P as Platform>::Texture,
++    std::sync::Weak<dyn PageTexture<P>>,
++);
++
+ /// `id<MTLDevice>` (`id<MTLDeviceSPI>`).
+ pub trait GpuDevice<P: Platform>: Handle {
+     /// sel: newArgumentEncoderWithArguments: — the layout of the encoder Metal makes of
+@@ -111,7 +124,7 @@ pub trait GpuDevice<P: Platform>: Handle {
+         pages: &Arc<super::resource::HostPages>,
+         offset: u64,
+         bytes_per_row: u64,
+-    ) -> Option<P::Texture> {
++    ) -> Option<OverPages<P>> {
+         let _ = (descriptor, pages, offset, bytes_per_row);
+         None
+     }
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index 2cd5c1415714c75abd50d7ece006980678d53d23..1a31d414242b0308a7e2e4873403d224f343db7b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -2220,7 +2220,7 @@ impl GpuDevice<RtPlatform> for RtObj<RtDevice> {
+         pages: &Arc<crate::core::platform::resource::HostPages>,
+         offset: u64,
+         bytes_per_row: u64,
+-    ) -> Option<<RtPlatform as Platform>::Texture> {
++    ) -> Option<crate::core::platform::device::OverPages<RtPlatform>> {
+         super::tiled::over_pages(self, descriptor, pages, offset, bytes_per_row)
+     }
+ 
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/tiled.rs b/crates/reims-vgpu-vulkan/src/rt_platform/tiled.rs
+index 987e24a69d5eceb13c9854b335f638b00c1e54d5..239c26e2d5fb80417eb980d35986752e66678e8a 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/tiled.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/tiled.rs
+@@ -58,8 +58,8 @@
+ //! earlier command buffer the device still holds (at an event wait, or in a queue's group), are in
+ //! no level; and the later levels are not made. Each texture's take is counted ([`TAKES_CODE`]).
+ 
++use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::{Arc, OnceLock};
+ 
+ use metal2vulkan_runtime as rt;
+ 
+@@ -69,11 +69,12 @@ use crate::core::platform::resource::HostPages;
+ use crate::core::platform::values::{NilCause, TextureDesc};
+ use crate::core::sync::Mutex;
+ 
+-use super::RtObj;
+ use super::buffer::RtBuffer;
+ use super::device::RtDevice;
+ use super::texture::RtTexture;
+ use super::unbuilt::{nil_cause, rt_refused};
++use super::{RtObj, RtPlatform};
++use crate::core::platform::device::{OverPages, PageTexture};
+ 
+ /// The selector whose texture's take a refusal names.
+ const SEL: &str = "newTiledTextureWithDescriptor:offset:bytesPerRow:";
+@@ -121,8 +122,37 @@ enum From {
+     /// A buffer, held as Metal's texture holds its buffer.
+     Buffer(RtObj<RtBuffer>),
+     /// A guest's pages, with no buffer over them, and the import of them alone that the texture
+-    /// keeps from its second take on.
+-    Pages(Arc<HostPages>, OnceLock<RtObj<RtBuffer>>),
++    /// keeps from its second take on, or the buffer made later and its offset in
++    /// the pages when independent copies of them would not see GPU writes.
++    Pages(Arc<HostPages>, Mutex<Option<(RtObj<RtBuffer>, u64)>>),
++}
++
++impl PageTexture<RtPlatform> for Tiled {
++    fn buffer_made(&self, device: &RtObj<RtDevice>, buffer: &RtObj<RtBuffer>, offset: u64) {
++        // Two direct imports alias the same pages. Copies do not. A reader
++        // committed before a writer can still be waiting on its event.
++        let From::Pages(_, kept) = &self.from else {
++            return;
++        };
++        if buffer.copied().is_none() {
++            return;
++        }
++        let Some(from) = self.offset.checked_sub(offset) else {
++            return;
++        };
++        let _naming = device.tiled_takes();
++        if let Err(error) =
++            self.texture
++                .redirect_tiled_source(buffer.rt(), from, self.bytes_per_row)
++        {
++            rt_refused(SEL, &error);
++            return;
++        }
++        // Also take future modifications from this buffer. Redirecting above
++        // cannot re-arm a fill the submit thread has already taken.
++        *kept.lock() = Some((buffer.clone_ref(), offset));
++        self.taken.store(true, Ordering::Release);
++    }
+ }
+ 
+ impl Tiled {
+@@ -293,15 +323,15 @@ fn name(device: &RtObj<RtDevice>, named: Vec<Arc<Tiled>>) -> Result<(), NilCause
+     for (batch, keeps) in first.chain(again.map(|batch| (batch, true))) {
+         let buffer = match keeps {
+             true => batch.kept(device),
+-            false => batch.imported(device),
++            false => batch.imported(device).map(|buffer| (buffer, 0)),
+         };
+-        let Some(buffer) = buffer else {
++        let Some((buffer, base)) = buffer else {
+             answer = Err(NilCause::Memory);
+             batch.takes.iter().for_each(|(tiled, _)| tiled.modified());
+             continue;
+         };
+         for (tiled, at) in &batch.takes {
+-            let from = at + tiled.offset;
++            let from = at + tiled.offset - base;
+             match (tiled.texture).set_tiled_source(buffer.rt(), from, tiled.bytes_per_row) {
+                 Ok(()) => count += 1,
+                 Err(error) => {
+@@ -373,15 +403,22 @@ impl Batch {
+ 
+     /// [`Self::imported`]'s buffer of the pages of one texture that took them before, which it
+     /// keeps, made here the first time.
+-    fn kept(&self, device: &RtObj<RtDevice>) -> Option<RtObj<RtBuffer>> {
++    fn kept(&self, device: &RtObj<RtDevice>) -> Option<(RtObj<RtBuffer>, u64)> {
+         let (tiled, _) = self.takes.first()?;
+         let From::Pages(_, kept) = &tiled.from else {
+             return None;
+         };
+-        if kept.get().is_none() {
+-            let _ = kept.set(self.imported(device)?);
++        if let Some((buffer, base)) = &*kept.lock() {
++            // A fresh import has the latest bytes. A retained copy needs them
++            // again after didModifyData, like a buffer at didModifyRange.
++            if let Some(copied) = buffer.copied() {
++                super::copied::modified(copied, buffer.rt().offset(), 0..buffer.byte_length());
++            }
++            return Some((buffer.clone_ref(), *base));
+         }
+-        kept.get().map(RtObj::clone_ref)
++        let buffer = self.imported(device)?;
++        *kept.lock() = Some((buffer.clone_ref(), 0));
++        Some((buffer, 0))
+     }
+ 
+     /// The Shared buffer over the pages mapped side by side, their one import, which holds the
+@@ -442,7 +479,7 @@ pub(super) fn over_pages(
+     pages: &Arc<HostPages>,
+     offset: u64,
+     bytes_per_row: u64,
+-) -> Option<RtObj<RtTexture>> {
++) -> Option<OverPages<RtPlatform>> {
+     let desc = descriptor.desc();
+     let rows = (offset, bytes_per_row);
+     if crate::recorder::on() || !takes_pages(device.rt(), &desc, pages.length, rows) {
+@@ -452,9 +489,11 @@ pub(super) fn over_pages(
+     let held = (0, super::texture::STORAGE_BITS);
+     let diag = |_: &super::diag::Shape| super::diag::Made::new(super::diag::Call::Tiled);
+     let texture = super::texture::make_over(device, SEL, &desc, held, make, diag, None)?;
+-    let from = From::Pages(Arc::clone(pages), OnceLock::new());
+-    texture.set_tiled(Tiled::from(texture.rt(), from, offset, bytes_per_row));
+-    Some(texture)
++    let from = From::Pages(Arc::clone(pages), Mutex::new(None));
++    let tiled = Tiled::from(texture.rt(), from, offset, bytes_per_row);
++    let weak = Arc::downgrade(&tiled);
++    texture.set_tiled(tiled);
++    Some((texture, weak))
+ }
+ 
+ /// Takes the bytes of each of `tiled` on `device`: one command buffer of a new queue, which holds
+diff --git a/crates/reims-vgpu/src/graphics/decode/late_pages.rs b/crates/reims-vgpu/src/graphics/decode/late_pages.rs
+index d6fd2e3eebbe269790e20521e7651c05b8325011..824d5b0d2645a5227aac1750625302398a589c63 100644
+--- a/crates/reims-vgpu/src/graphics/decode/late_pages.rs
++++ b/crates/reims-vgpu/src/graphics/decode/late_pages.rs
+@@ -20,10 +20,10 @@
+ //! [`GraphicsDecoder::entry`]: super::GraphicsDecoder::entry
+ //! [`SurfaceViews::leave_late`]: super::surface_pages::SurfaceViews::leave_late
+ 
+-use std::sync::{Arc, OnceLock};
++use std::sync::{Arc, OnceLock, Weak};
+ 
+ use reims_vgpu_graphics::wire::{RGFX_CMD_BUFFER_OVER_PAGES, RgfxBufferOverPages};
+-use reims_vgpu_vulkan::core::platform::device::GpuDevice as _;
++use reims_vgpu_vulkan::core::platform::device::{GpuDevice as _, PageTexture};
+ use reims_vgpu_vulkan::core::platform::resource::HostPages;
+ use reims_vgpu_vulkan::core::platform::{Handle as _, Platform};
+ use reims_vgpu_vulkan::core::sync::Mutex;
+@@ -49,6 +49,8 @@ pub(crate) struct Late<P: Platform> {
+     pages: Arc<HostPages>,
+     /// What it was made as: the buffer, or the refusal of it.
+     made: OnceLock<Box<Entry<P>>>,
++    /// Textures created before the buffer. Closed as soon as its make is decided.
++    textures: Mutex<Option<Vec<Weak<dyn PageTexture<P>>>>>,
+     /// The acts its identity escaped by before it was made (`BUFFER_ESCAPED`).
+     escaped: Mutex<Vec<usize>>,
+ }
+@@ -66,6 +68,7 @@ impl<P: Platform> Late<P> {
+             message,
+             pages,
+             made: OnceLock::new(),
++            textures: Mutex::new(Some(Vec::new())),
+             escaped: Mutex::default(),
+         }
+     }
+@@ -122,6 +125,12 @@ impl<P: Platform> GraphicsDecoder<P> {
+                     Entry::of(ObjHandle::Refused(refused::Refused::of(kind, cause)))
+                 }
+             };
++            let textures = late.textures.lock().take().unwrap_or_default();
++            if let ObjHandle::Buffer(buffer) = &entry.handle {
++                for texture in textures.into_iter().filter_map(|weak| weak.upgrade()) {
++                    texture.buffer_made(&late.device, buffer, late.message.offset);
++                }
++            }
+             entry.span = raw.span;
+             entry.record = raw.record.clone();
+             super::tables::name_for_loss(obj_id, &entry);
+@@ -153,12 +162,18 @@ impl<P: Platform> GraphicsDecoder<P> {
+             return None;
+         }
+         let at = late.message.offset.checked_add(offset)?;
+-        let made = (late.device).new_tiled_texture_over_pages(
++        let mut textures = late.textures.lock();
++        let textures = textures.as_mut()?;
++        let (made, texture) = (late.device).new_tiled_texture_over_pages(
+             descriptor,
+             &late.pages,
+             at,
+             bytes_per_row,
+         )?;
++        if textures.len() == textures.capacity() {
++            textures.retain(|weak| weak.strong_count() != 0);
++        }
++        textures.push(texture);
+         Some(Entry::of(ObjHandle::Texture(made)).over(entry.span))
+     }
+ }
+@@ -250,13 +265,17 @@ mod tests {
+     /// The no-copy buffer over the `n`th block's first `length` bytes, at no address of the
+     /// guest's.
+     fn buffer(dec: &mut Dec, device: &Device, n: u64, length: u64) {
++        buffer_at(dec, device, n, 0, length);
++    }
++
++    fn buffer_at(dec: &mut Dec, device: &Device, n: u64, offset: u64, length: u64) {
+         let m = RgfxBufferOverPages {
+             header: header(RGFX_CMD_BUFFER_OVER_PAGES),
+             obj_id: buffer_id(n),
+             gpu_address: 0,
+             block_offset: BLOCK + n * APART,
+             block_size: APART,
+-            offset: 0,
++            offset,
+             length,
+             options: 0,
+             reserved_44: 0,
+@@ -758,6 +777,44 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn on_vulkan_a_late_buffer_slice_changes_an_already_filled_texture_only_when_told() {
++        let (_p, device, ram, _lease, mut dec, page): RtPagesRig = rig(8);
++        write(&ram, page, &[3], 4);
++        write(&ram, page, &[5], 9);
++        block(&dec, &device, 0, page, &[3, 5], true);
++        buffer_at(&mut dec, &device, 0, page, page);
++        texture(&mut dec, &device, 0, 0);
++        let queue = device.new_command_queue().unwrap();
++        let read = |dec: &Dec| {
++            let (cb, outs) = copies(dec, &device, &queue, &[texture_id(0)], |_| ());
++            run(&cb);
++            bytes(&outs[0])
++        };
++        assert!(read(&dec) == rows(0, 9));
++        let Some(ObjHandle::Buffer(made)) = dec.object(buffer_id(0)) else {
++            panic!("no buffer");
++        };
++        let cb = queue.command_buffer().unwrap();
++        let e = cb.blit_encoder().unwrap();
++        e.encode(BlitCmd::FillBuffer {
++            buffer: made,
++            range: NsRange::new(0, page),
++            value: 0x66,
++        })
++        .go_on();
++        e.encode(BlitCmd::EndEncoding).go_on();
++        run(&cb);
++        assert!(read(&dec) == rows(0, 9), "the first fill stands");
++        let m = RgfxTextureDidModifyData {
++            header: header(RGFX_CMD_TEXTURE_DID_MODIFY_DATA),
++            obj_id: texture_id(0),
++        };
++        assert_eq!(dec.decode(&device, m.as_bytes()).unwrap(), Ok(()));
++        dec.end_message();
++        assert!(read(&dec).iter().all(|&b| b == 0x66), "the buffer's start");
++    }
++
+     /// A texture over a small no-copy buffer takes its bytes again after a `didModifyData`, and
+     /// not before; from its second take on it keeps one import
+     #[test]

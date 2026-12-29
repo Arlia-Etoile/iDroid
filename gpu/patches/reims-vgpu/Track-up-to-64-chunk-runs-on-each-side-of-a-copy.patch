@@ -14,14 +14,14 @@ Signed-off-by: kam <246449011+LiangKam@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../src/rt_platform/buffer.rs                 |   2 +-
- .../src/rt_platform/copied.rs                 | 211 +++++++++++++-----
- 2 files changed, 160 insertions(+), 53 deletions(-)
+ .../src/rt_platform/copied.rs                 | 214 +++++++++++++-----
+ 2 files changed, 163 insertions(+), 53 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index 408471d14e8efcb58da121f571487acea68f6c67..756c0dcddd71848222ecf0843425964404905541 100644
+index 6e0a1ad36fca9151db44ac0966c8aecc425188d4..e7e52c05f40e0d1d8144449075cda3ce7a72872a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -182,7 +182,7 @@
+@@ -195,7 +195,7 @@
  //! command buffer whose uses of it can write it, before its completed handlers run or a waiter
  //! returns, the bytes the GPU changed in the copy are written into the pages where the CPU did not
  //! change them since, a byte both changed keeping the CPU's. A command buffer syncs the bytes its
@@ -31,12 +31,12 @@ index 408471d14e8efcb58da121f571487acea68f6c67..756c0dcddd71848222ecf08434259644
  //! a buffer that went, a run past 16 and an escaped copy sync the whole copy (`super::copied`,
  //! "By the bytes each use reaches"). A Managed buffer's `didModifyRange:` over a copy, on a GPU
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b519ef8bd5 100644
+index 108a4df7c5944282aaaa852ee51ef4da1d9f0986..607a51ed32fd82a44e8b9ada9048bf184f8b9ac4 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -787,16 +787,14 @@ impl Drop for Fresh {
-     }
- }
+@@ -879,16 +879,14 @@ impl TiledOver {
+ /// block, and the buffer's bytes from there.
+ type Span = (u64, Range<u64>);
  
 -/// A copy a command buffer uses, and the bytes of it its uses can read and can write ([`Used`]),
 -/// as ranges of the copy's bytes from its first, which is its block's.
@@ -54,7 +54,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
      /// write it and reaches every byte; none where its uses can only read it. Kept intact for
      /// `copy_in` even if [`refine_writes`] clears `writes_live`.
      writes: Ranges,
-@@ -818,52 +816,60 @@ impl CopyUse {
+@@ -953,52 +951,60 @@ impl CopyUse {
  
  /// The most disjoint runs of chunks a command buffer keeps for each of a copy's reads
  /// and writes ([`Ranges`]). One more on either side takes the whole copy on that side.
@@ -134,7 +134,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
      fn chunks<'a>(
          &'a self,
          other: &'a Self,
-@@ -883,8 +889,8 @@ impl Ranges {
+@@ -1018,8 +1024,8 @@ impl Ranges {
                  (_, Some(_)) => second.split_off_first(),
                  _ => first.split_off_first(),
              } {
@@ -145,7 +145,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
                  if start < past {
                      end = past;
                      return Some(start..past);
-@@ -1406,24 +1412,26 @@ impl Pending {
+@@ -1598,24 +1604,26 @@ impl Pending {
          };
          let bytes = at(bytes.start)..at(bytes.end);
          if !bytes.is_empty() {
@@ -183,7 +183,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
      }
  
      /// The ranges pending, taken: none is pending since.
-@@ -1463,8 +1471,8 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
+@@ -1655,8 +1663,8 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
              if list.is_empty() {
                  continue;
              }
@@ -194,7 +194,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
              }
              taken.push((pending, ranges));
          }
-@@ -2200,7 +2208,7 @@ mod tests {
+@@ -2520,7 +2528,7 @@ mod tests {
      /// 96 rows of 15 RGBA8 texels at a pitch of 64 take two chunks. The table
      /// would overflow counting the rows by their bytes, syncing all 64 chunks.
      #[test]
@@ -203,7 +203,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          let len = 64 * CHUNK;
          let mut pages = chunks(len / CHUNK);
          let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
-@@ -2241,7 +2249,7 @@ mod tests {
+@@ -2564,7 +2572,7 @@ mod tests {
      /// A refused commit puts a Managed buffer's ranges back alongside a newer
      /// name. Keep both at the buffer's offset, with no second rounding.
      #[test]
@@ -212,7 +212,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          let mut pages = chunks(8);
          let home = NonNull::new(pages.as_mut_ptr().cast::<u8>()).ok_or("pages")?;
          // SAFETY: the pages outlive the copy.
-@@ -2295,7 +2303,7 @@ mod tests {
+@@ -2618,7 +2626,7 @@ mod tests {
          );
          used.add_ranges(&copied, true, 0, std::iter::once(1..2));
          let uses = used.take();
@@ -221,7 +221,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          assert_eq!(
              uses[0]
                  .reads
-@@ -2318,11 +2326,107 @@ mod tests {
+@@ -2641,11 +2649,110 @@ mod tests {
          assert_eq!(uses[0].writes, Ranges::All);
          assert_eq!(
              uses[0].reads,
@@ -261,10 +261,10 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
 +        assert_eq!(
 +            pending.take(),
 +            Ranges::Known(std::iter::once(2..8).collect())
-+        );
-+        Ok(())
-+    }
-+
+         );
+         Ok(())
+     }
+ 
 +    #[test]
 +    fn padded_rows_sync_only_their_chunks() -> Result<(), &'static str> {
 +        let len = 16 * CHUNK;
@@ -293,16 +293,19 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
 +        let u = &uses[0];
 +        assert_eq!(u.writes, Ranges::Known(vec![0..4, 6..8]));
 +        let scanned = copied
-+            .copy_in_use(u.reads.chunks(&u.writes, len), Some(&u.writes))
++            .copy_in_use(
++                u.reads.chunks(&u.writes, len),
++                Some((&u.writes, copied.room().expect("memory"))),
++            )
 +            .1;
 +        let back = copied.merge_back(u.writes.chunks(&Ranges::EMPTY, len)).1;
 +        assert_eq!(
 +            (scanned, back),
 +            ((7 * CHUNK).to_u64(), (6 * CHUNK).to_u64())
-         );
-         Ok(())
-     }
- 
++        );
++        Ok(())
++    }
++
 +    #[test]
 +    fn chunk_runs_keep_gaps_and_limit_each_side_separately() {
 +        let mut writes = Ranges::EMPTY;
@@ -330,7 +333,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
      #[test]
      fn a_full_shader_use_expands_a_local_blit_use() -> Result<(), &'static str> {
          let mut pages = chunks(2);
-@@ -2339,7 +2443,7 @@ mod tests {
+@@ -2662,7 +2769,7 @@ mod tests {
              let expected = if shader_writes {
                  Ranges::All
              } else {
@@ -339,7 +342,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
              };
              assert_eq!(uses[0].writes, expected);
          }
-@@ -3198,7 +3302,7 @@ mod tests {
+@@ -3522,7 +3629,7 @@ mod tests {
          let uses = used.take();
          assert_eq!(
              uses[0].writes,
@@ -348,7 +351,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          );
          // SAFETY: offsets lie within `len`.
          unsafe {
-@@ -3236,7 +3340,7 @@ mod tests {
+@@ -3560,7 +3667,7 @@ mod tests {
          let uses = used.take();
          assert_eq!(
              uses[0].reads,
@@ -357,7 +360,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          );
  
          // 3. Two-plane texture covers the entire backing buffer (chunks 1..3), not just plane 0.
-@@ -3246,7 +3350,7 @@ mod tests {
+@@ -3570,7 +3677,7 @@ mod tests {
          let uses = used.take();
          assert_eq!(
              uses[0].writes,
@@ -366,7 +369,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          );
  
          // 4. Empty `over()` range spans the full backing buffer; missing backing buffer -> `All`.
-@@ -3260,7 +3364,7 @@ mod tests {
+@@ -3584,7 +3691,7 @@ mod tests {
          let uses = used.take();
          assert_eq!(
              uses[0].reads,
@@ -375,7 +378,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          );
  
          let used = Used::default();
-@@ -3290,7 +3394,7 @@ mod tests {
+@@ -3614,7 +3721,7 @@ mod tests {
          let used = Used::default();
          used.add_ranges(&copied, true, chunk, std::iter::once(0..256));
          let uses = used.take();
@@ -384,7 +387,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          assert_eq!((&uses[0].reads, &uses[0].writes), (&Ranges::EMPTY, &span));
          // The GPU wrote a byte of the last chunk; the CPU writes a byte of the first.
          // SAFETY: inside the copy and the pages.
-@@ -3335,7 +3439,7 @@ mod tests {
+@@ -3659,7 +3766,7 @@ mod tests {
          let uses = used.take();
          assert_eq!(
              uses[0].writes,
@@ -393,7 +396,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          );
          // The GPU writes a byte inside the buffer and one in the last chunk.
          // SAFETY: inside the copy.
-@@ -3475,7 +3579,7 @@ mod tests {
+@@ -3799,7 +3906,7 @@ mod tests {
              .find(|u| Arc::ptr_eq(&u.copied, &c2))
              .expect("c2");
          assert_eq!(u1.reads, Ranges::All);
@@ -402,7 +405,7 @@ index a6910b5ef37b49dcb969e2a20bcd4a55a2f5750e..031b2846051ee28022fd3d0ee4c7a5b5
          assert!(u1.is_written());
          assert_eq!(u2.reads, Ranges::All);
          assert!(!u2.is_written());
-@@ -3491,7 +3595,10 @@ mod tests {
+@@ -3987,7 +4094,10 @@ mod tests {
              runs.add(chunk);
          }
          runs.add_run(4..7);

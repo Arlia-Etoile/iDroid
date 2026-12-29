@@ -14,14 +14,14 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/pass.rs       | 45 +++++++++++++------
- crates/metal2vulkan-runtime/src/tests/pass.rs | 38 ++++++++++++++++
- 2 files changed, 69 insertions(+), 14 deletions(-)
+ crates/metal2vulkan-runtime/src/tests/pass.rs | 41 +++++++++++++++++
+ 2 files changed, 72 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 1eeebb4a533ca430d19c61439d7d7cff06531823..d7c114992f94b7e497a87da19d48a340baba42ce 100644
+index 6529507d85852d83bce43e97ee86d5e7e81aec66..005f6c90524d0f7e8ad6ba3e64b77d3d2f435f33 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -2652,6 +2652,36 @@ pub(crate) fn align_render_area(
+@@ -3018,6 +3018,36 @@ pub(crate) fn align_render_area(
      }
  }
  
@@ -58,7 +58,7 @@ index 1eeebb4a533ca430d19c61439d7d7cff06531823..d7c114992f94b7e497a87da19d48a340
  /// One attachment of `texture`, viewed as `attachment`, with its load and store actions, its
  /// clear value and its resolve.
  ///
-@@ -2665,20 +2695,7 @@ fn target(
+@@ -3031,20 +3061,7 @@ fn target(
      resolve: Option<Box<Resolve>>,
  ) -> Result<Target, Error> {
      let (load, store) = ops(load, store)?;
@@ -81,10 +81,10 @@ index 1eeebb4a533ca430d19c61439d7d7cff06531823..d7c114992f94b7e497a87da19d48a340
      Ok(Target {
          texture: texture.clone(),
 diff --git a/crates/metal2vulkan-runtime/src/tests/pass.rs b/crates/metal2vulkan-runtime/src/tests/pass.rs
-index 29622ec90c551a60edecf8102450e1db753643c3..ad3296002ea226474856cc1265c956cfe5ac02bd 100644
+index 99dcef57ad5685265b24c8683e9543a831cae4cf..5b76efc0b792823782dca29dcf04b48de9a3643c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/pass.rs
-@@ -91,6 +91,44 @@ fn load_actions_are_one_to_one_and_plain_store_actions_store() {
+@@ -85,6 +85,47 @@ fn load_actions_are_one_to_one_and_plain_store_actions_store() {
      }
  }
  
@@ -99,8 +99,11 @@ index 29622ec90c551a60edecf8102450e1db753643c3..ad3296002ea226474856cc1265c956cf
 +    let color = vk::ImageAspectFlags::COLOR;
 +    let depth = vk::ImageAspectFlags::DEPTH;
 +    assert!(
-+        effective_load_op(vk::AttachmentLoadOp::DONT_CARE, color, TextureBacking::Drawable)
-+            == vk::AttachmentLoadOp::DONT_CARE,
++        effective_load_op(
++            vk::AttachmentLoadOp::DONT_CARE,
++            color,
++            TextureBacking::Drawable
++        ) == vk::AttachmentLoadOp::DONT_CARE,
 +        "drawable colour DontCare stays DontCare"
 +    );
 +    for backing in [

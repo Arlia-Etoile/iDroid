@@ -18,17 +18,17 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/render.rs     | 52 +++++++++++++---
  .../src/tests/two_plane_targets.rs            | 11 +---
- .../src/tests/xr_source_color.rs              | 27 +++++---
+ .../src/tests/xr_source_color.rs              | 34 ++++++-----
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- .../lower/stage_io/extended_unorm_color.rs    | 17 +++++-
+ .../lower/stage_io/extended_unorm_color.rs    | 21 +++++--
  .../tests/engine_extended_range/targets.rs    | 61 +++++++++++--------
- 6 files changed, 114 insertions(+), 56 deletions(-)
+ 6 files changed, 119 insertions(+), 62 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index d3497d23020a0e0f8c7404b97f3d24fc518d9ae6..e793883d6e47c998c1951fd4776cc2c544dc972a 100644
+index 47cf6c8cd86539e373c11c7b99bf1ecff8a23138..050a6d0583c1d0df3131b046aae0807a3da37497 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2841,6 +2841,29 @@ fn requires_ordered_input(pipeline: &RenderPipeline) -> bool {
+@@ -3397,6 +3397,29 @@ fn requires_ordered_input(pipeline: &RenderPipeline) -> bool {
          .contains(&metal2vulkan::device::VkFeature::RasterizationOrderColorAttachmentAccess)
  }
  
@@ -56,17 +56,17 @@ index d3497d23020a0e0f8c7404b97f3d24fc518d9ae6..e793883d6e47c998c1951fd4776cc2c5
 +}
 +
  impl RenderCompiled {
-     /// The translation of `lowered`, a descriptor whose `Function` stages are lowered
-     /// ([`lower_stages`], [`recorded`]) for `content` ([`content`](Self::content)), its fragment
-@@ -2878,11 +2901,16 @@ impl RenderCompiled {
+     /// Whether a mesh draw of an indirect command buffer runs with it: a mesh state made with
+     /// `supportIndirectCommandBuffers`, whose functions read their command's record.
+@@ -3440,11 +3463,16 @@ impl RenderCompiled {
                  });
          let bare = match inputs && !plane_input && !requires_ordered_input(&pipeline) {
              true => {
 -                let bare = bare()?;
--                let compiled = translating(core, of, || {
+-                let compiled = translating(core, of, |budget| {
 -                    translator.compile_render_pipeline(&bare, budget)
 +                let compiled = bare().and_then(|bare| {
-+                    translating(core, of, || {
++                    translating(core, of, |budget| {
 +                        translator.compile_render_pipeline(&bare, budget)
 +                    })
 +                    .map_err(Error::translation)
@@ -79,9 +79,9 @@ index d3497d23020a0e0f8c7404b97f3d24fc518d9ae6..e793883d6e47c998c1951fd4776cc2c5
              }
              false => None,
          };
-@@ -2911,7 +2939,13 @@ impl RenderCompiled {
-             },
+@@ -3476,7 +3504,13 @@ impl RenderCompiled {
              mesh: None,
+             object_lengths: Vec::new(),
          };
 -        Self::compiled(core, &pipeline, bare.as_ref(), plane_input, content)
 +        Self::compiled(
@@ -94,7 +94,7 @@ index d3497d23020a0e0f8c7404b97f3d24fc518d9ae6..e793883d6e47c998c1951fd4776cc2c5
      }
  
      /// The translation of mesh descriptor `d`, whose stages are lowered here, with its shader
-@@ -2954,13 +2988,13 @@ impl RenderCompiled {
+@@ -3544,13 +3578,13 @@ impl RenderCompiled {
      /// reads an input attachment and no second translation that reads none, of the same slots and
      /// push fields, is given. An ordered blend has only the own inputs form and requires
      /// its ordering at the draw.
@@ -110,48 +110,48 @@ index d3497d23020a0e0f8c7404b97f3d24fc518d9ae6..e793883d6e47c998c1951fd4776cc2c5
          content: Content,
      ) -> Result<RenderCompiled, Error> {
          let translator = &core.translator;
-@@ -3083,7 +3117,7 @@ impl RenderCompiled {
-                 }
-                 return Ok((Some(pass), None));
+@@ -3647,7 +3681,7 @@ impl RenderCompiled {
+                 return Err(draw_input(DrawInputCause::DescriptorSet));
              }
--            if plane_input {
-+            if inputs_only {
-                 return Ok((Some(pass), None));
-             }
-             let bare_pass = passes.compat(core, &fixed.form(), false)?;
-@@ -3284,7 +3318,7 @@ impl RenderCompiled {
+             own.pass = Some(pass);
+-            if !ordered && !plane_input {
++            if !inputs_only {
+                 let pass = passes.compat(core, &fixed.form(), false)?;
+                 let twin = own.words.is_some();
+                 no_inputs = Some(match (draws.inputs, bare) {
+@@ -3833,7 +3867,7 @@ impl RenderCompiled {
          self.fixed.discard
      }
  
 -    /// An ordered blend or an alpha plane needs the pass's input attachments.
 +    /// A blend or an alpha plane needs the pass's input attachments.
      pub(crate) fn needs_inputs(&self) -> bool {
-         self.pass.is_some() && self.bare.is_none()
+         self.own.pass.is_some() && self.bare.is_none()
      }
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index d7807882fc293ecf6866f277b471d91d2bd6a251..1119aef9edddfc88957646ea48720661d2432852 100644
+index 1dcfef3c4414719d3600fcfa25609b2e11e25e24..c87d79771cccab09cb8e072ad072f71c182c028a 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -296,15 +296,8 @@ mod on_device {
-                             state.finish_pipeline()?;
-                             Ok(state)
-                         });
--                    if read_dst && !core.feedback_loop && !core.raster_order {
--                        assert!(
--                            matches!(made, Err(Error::Translation {
+@@ -329,15 +329,8 @@ mod on_device {
+                         state.finish_pipeline()?;
+                         Ok(state)
+                     });
+-                if read_dst && !core.capabilities.feedback_loop && !core.capabilities.raster_order {
+-                    assert!(
+-                        matches!(made, Err(Error::Translation {
 -                        error: metal2vulkan::error::Error::Unsupported(ref u), ..
 -                    }) if u.feature == metal2vulkan::error::Feature::FramebufferFetch),
--                            "{what}"
--                        );
--                        continue;
--                    }
-+                    // A draw of one triangle also works with unordered inputs.
-+                    // Check both planes and the read counters on that path too.
-                     let state = made.unwrap_or_else(|e| panic!("{what}: {e}"));
-                     let clear = queue.command_buffer().unwrap();
-                     clear
+-                        "{what}"
+-                    );
+-                    continue;
+-                }
++                // A draw of one triangle also works with unordered inputs.
++                // Check both planes and the read counters on that path too.
+                 let state = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                 let clear = queue.command_buffer().unwrap();
+                 clear
 diff --git a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
-index 6ce459ba0c6664282ca05cc8664b8be77e7c2469..2770bb30d81b356fdb37afc201aaabbed3e33ad5 100644
+index b7d89b7b17ec601095b5583a273396bd366676cb..c3cfbcb3f7a1faeef79d93b3699d79b5418b50cf 100644
 --- a/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/xr_source_color.rs
 @@ -20,10 +20,9 @@
@@ -159,7 +159,7 @@ index 6ce459ba0c6664282ca05cc8664b8be77e7c2469..2770bb30d81b356fdb37afc201aaabbe
  //!   attachment feedback loop on a device with it, else in place.
  //! - The same again on each device opened without `dualSrcBlend` and without the
 -//!   attachment-read extensions (`floor::ATTACHMENT_READ_EXTENSIONS`): a device that orders input
--//!   reads within a draw (`Core::raster_order`) reads every destination in place through the
+-//!   reads within a draw (`floor::Capabilities::raster_order`) reads every destination in place through the
 -//!   colour's input attachment; one that does not refuses the state, the translator's
 -//!   `FramebufferFetch`.
 +//!   attachment-read extensions (`floor::ATTACHMENT_READ_EXTENSIONS`): a target with
@@ -169,32 +169,35 @@ index 6ce459ba0c6664282ca05cc8664b8be77e7c2469..2770bb30d81b356fdb37afc201aaabbe
  //! Each run prints, per blend, how many texels equal the model and how many lie one or more codes
  //! from it, before the checks.
 @@ -46,6 +45,7 @@ mod on_device {
-         descriptor, examples, floats, library, pass, read, run, without_dual_source, Buffers, SIDE,
+         Buffers, SIDE,
      };
-     use crate::tests::labels::Label;
+     use crate::tests::skips::skipped;
 +    use crate::texture::TextureObject;
      use crate::{
-         ClearColor, ColorAttachmentDescriptor, Device, FunctionDescriptor, HostBytes, IndexClass,
-         Library, LoadAction, PixelFormat, PrimitiveType, Region, RenderPassDescriptor,
+         ClearColor, ColorAttachmentDescriptor, Device, FunctionDescriptor, IndexClass, Library,
+         LoadAction, PixelFormat, PrimitiveType, RenderPassDescriptor, RenderPipelineDescriptor,
 @@ -309,6 +309,7 @@ mod on_device {
              .unwrap_or_else(|e| panic!("{name}: {e}"));
          let core = device.core();
          let target = target(name, device, PixelFormat::BGR10XR, (W, H));
-+        let input = !core.feedback_loop && target.takes_input();
++        let input = !core.capabilities.feedback_loop && target.takes_input();
          let outputs = outputs();
          let words = destination();
          let mut buffers = Buffers::sized(device, 1 << 20);
-@@ -328,7 +329,8 @@ mod on_device {
+@@ -324,9 +325,10 @@ mod on_device {
          p.color_attachments[0].load_action = LoadAction::Load;
          let mut failures = Vec::new();
          for ((blend, src, dst, op), form) in blends {
--            let ordered = form != Form::Function || core.feedback_loop || core.raster_order;
-+            let can_read =
-+                form != Form::Function || core.feedback_loop || core.raster_order || input;
+-            let ordered = form != Form::Function
++            let can_read = form != Form::Function
+                 || core.capabilities.feedback_loop
+-                || core.capabilities.raster_order;
++                || core.capabilities.raster_order
++                || input;
              let what = format!("{name}: {blend}");
              let mut a = ColorAttachmentDescriptor::new(PixelFormat::BGR10XR);
              a.blending_enabled = true;
-@@ -342,14 +344,14 @@ mod on_device {
+@@ -340,14 +342,14 @@ mod on_device {
                  a,
              ) {
                  Ok(state) => state,
@@ -212,64 +215,70 @@ index 6ce459ba0c6664282ca05cc8664b8be77e7c2469..2770bb30d81b356fdb37afc201aaabbe
 +                failures.push(format!("{what}: made without a destination read"));
              }
              let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-             (target.replace_region(region, 0, 0, HostBytes::from(&bytes[..]), row, 0))
-@@ -405,6 +407,13 @@ mod on_device {
+             put(&target, 0, 0, &bytes);
+@@ -400,10 +402,14 @@ mod on_device {
                       {largest}), {tops} with other top bits"
                  ));
              }
-+            if form == Form::Function && input && !core.raster_order {
+-            let want_reads = match (
+-                form,
+-                core.capabilities.feedback_loop && !core.capabilities.tile_image_color_read,
+-            ) {
++            if form == Form::Function && input && !core.capabilities.raster_order {
 +                assert_eq!(
 +                    after.in_pass_barriers - before.in_pass_barriers,
 +                    1,
 +                    "{what}: load to first read"
 +                );
 +            }
-             let want_reads = match (form, core.feedback_loop && !core.tile_image_color_read) {
++            let want_reads = match (form, core.capabilities.feedback_loop && !core.capabilities.tile_image_color_read) {
                  (Form::DualSource | Form::Source, _) => (0, 0),
                  (Form::Function, true) => (1, 0),
+                 (Form::Function, false) => (0, 1),
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 0ac976f11744a20a9e1303b1a2183ca6d3221958..c43317e7b9c94bc5dfcc3c6c0069798d2b3cb2c6 100644
+index 9ca106ceb4437e097224e5633f4db3c67d31d1e6..9b6d21220490f8f6b5b3968c5bbc17cd47798cb9 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2523;
-+pub const SEMANTICS_VERSION: u32 = 2524;
+-pub const SEMANTICS_VERSION: u32 = 2718;
++pub const SEMANTICS_VERSION: u32 = 2719;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-index 14ba664a90d83f36d14b66d4c8994e0a9a7fbfce..1c677c455084df8374a755163b3134147b7a6703 100644
+index ed98e7b27d44cf38f273ce4d8e0c171c19d3cfff..2d35651214f422e59e5c3c8b23bb2e10ede7f3be 100644
 --- a/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/extended_unorm_color.rs
-@@ -124,7 +124,7 @@ pub(super) fn plan(
-                 ShaderBlend::Source => Blend::Source,
-                 ShaderBlend::Fetch => {
-                     if e.pixel_format != PixelFormat::BGR10XRSRGB {
+@@ -128,7 +128,7 @@ pub(super) fn plan(
+                         e.pixel_format,
+                         PixelFormat::BGR10XR | PixelFormat::BGRA10XR | PixelFormat::RGB10A82PXR10
+                     ) {
 -                        blend_read(cx, color)?;
 +                        blend_read(cx, color, e.pixel_format)?;
                      }
                      let plane =
                          if e.pixel_format == PixelFormat::RGB10A82PXR10 && reads_plane_alpha(&b) {
-@@ -168,10 +168,12 @@ pub(super) fn plan(
+@@ -172,9 +172,12 @@ pub(super) fn plan(
  /// only in a subpass that orders its input reads. `NeedsInput(OrderedColorInput)` where the inputs
  /// give the colour no input attachment of its numeric class to read in place (tile images, which
  /// only the loop's devices take, and an arrayed fetch, whose element alone reads an array, among
 -/// them). Refused (`FramebufferFetch`, at the attachment) on a profile with neither, naming the
+-/// loop and the ordering.
+-fn blend_read(cx: &mut SelectCx<'_>, color: u32) -> Result<(), Error> {
 +/// them). The two-plane and BGR10 formats can also take an unordered input, with
 +/// `UnorderedFetchWithinDraw` as for an explicit fetch. Without an eligible input the blend is
 +/// refused (`FramebufferFetch`, at the attachment) on a profile with neither, naming the
- /// loop and the ordering, and without the loop for a colour from `IN_PLACE_COLORS` on, which no
- /// subpass takes as its input, naming the loop alone.
--fn blend_read(cx: &mut SelectCx<'_>, color: u32) -> Result<(), Error> {
++/// loop and the ordering, and without the loop for a colour from `IN_PLACE_COLORS` on, which no
++/// subpass takes as its input, naming the loop alone.
 +fn blend_read(cx: &mut SelectCx<'_>, color: u32, format: PixelFormat) -> Result<(), Error> {
      let enabled = &cx.profile.fields().enabled.features;
      let looped = VkFeature::AttachmentFeedbackLoopLayout;
      if cx.inputs.tile_image_attachments
-@@ -189,6 +191,15 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32) -> Result<(), Error> {
-         return Err(refused.at_attachment(Attachment::Color(color)).into());
+@@ -188,6 +191,16 @@ fn blend_read(cx: &mut SelectCx<'_>, color: u32) -> Result<(), Error> {
+         return Ok(());
      }
      if !enabled.contains(&VkFeature::RasterizationOrderColorAttachmentAccess) {
 +        // Adreno can expose neither read order. As for an explicit colour fetch, the
@@ -278,6 +287,7 @@ index 14ba664a90d83f36d14b66d4c8994e0a9a7fbfce..1c677c455084df8374a755163b313414
 +            && !cx.inputs.tile_image_attachments
 +            && cx.inputs.input_attachments.get(&color) == Some(&SampledType::Float)
 +            && !cx.inputs.arrayed_fetches.contains(&color)
++            && !cx.inputs.volume_fetches.contains(&color)
 +        {
 +            return Ok(());
 +        }
@@ -285,10 +295,10 @@ index 14ba664a90d83f36d14b66d4c8994e0a9a7fbfce..1c677c455084df8374a755163b313414
              Feature::FramebufferFetch,
              vec![
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a262d118a4a 100644
+index 58cd6768c8bfc513c4503493d5b6185b329e8b7f..008c6211bb030fa0c850c349477bd7aa2c251278 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -2292,16 +2292,19 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
+@@ -2254,16 +2254,19 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
                          }
                          other => panic!("{what}: {:?}", other.map(|_| ())),
                      }
@@ -309,14 +319,14 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
 -                    ),
 -                    "{what}"
 -                );
-                 add_plane_inputs(&mut inputs);
+                 add_plane_inputs(&mut inputs, crate::pipeline::IN_PLACE_COLORS);
 +                let mut array = inputs.clone();
 +                array.arrayed_fetches.insert(0);
 +                assert!(compile(&array).is_err(), "{what}: arrayed colour");
                  if alpha {
                      let mut partial = inputs.clone();
                      partial.input_attachments.remove(&1);
-@@ -2343,7 +2346,7 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
+@@ -2305,7 +2308,7 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
              assert_eq!(f.precision.contains(&N::ExtendedRangeFetch), read, "{what}");
              assert_eq!(
                  f.precision.contains(&N::UnorderedFetchWithinDraw),
@@ -325,7 +335,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
                  "{what}"
              );
              assert_eq!(
-@@ -2359,8 +2362,8 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
+@@ -2321,8 +2324,8 @@ fn two_plane_shader_blends_take_only_the_planes_the_colour_needs() {
                      .iter()
                      .any(|d| d.slot.kind == ResourceKind::InputAttachment(i))
              };
@@ -336,7 +346,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
              assert_eq!(
                  f.interface
                      .push
-@@ -2663,7 +2666,7 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
+@@ -2623,7 +2626,7 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
                      false,
                  ),
              ] {
@@ -345,7 +355,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
                  for samples in [1, 4] {
                      let made = bgr_pipeline(
                          &bc,
-@@ -2673,12 +2676,6 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
+@@ -2633,12 +2636,6 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
                          input,
                          samples,
                      );
@@ -358,7 +368,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
                      let (f, l) = made.expect("single-plane blend");
                      assert!(l.graphics.as_ref().unwrap().color_attachments[0]
                          .unwrap()
-@@ -2690,13 +2687,13 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
+@@ -2655,13 +2652,13 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
                      assert_eq!(f.precision.contains(&N::ExtendedRangeFetch), read);
                      assert_eq!(
                          f.precision.contains(&N::UnorderedFetchWithinDraw),
@@ -374,7 +384,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
                      );
                      assert!(!f.requirements.features.contains(&VkFeature::DualSrcBlend));
                      assert_eq!(f.interface.in_place_colors.contains(&0), input);
-@@ -2720,12 +2717,11 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
+@@ -2685,12 +2682,11 @@ fn bgr10_xr_decoded_blends_read_only_the_destination_they_use() {
  ///   output, and link gives the attachment no Vulkan blend, a mask of every channel and a pipeline
  ///   that needs no `dualSrcBlend`. With the loop it reads the pushed element and requires nothing
  ///   more; without it, it needs the colour's input attachment (`NeedsInput(OrderedColorInput)`
@@ -390,7 +400,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
  ///
  /// Every module passes L3.
  #[test]
-@@ -2827,6 +2823,21 @@ fn bgr10_xr_source_color_blends_are_dual_source_or_the_functions() {
+@@ -2792,6 +2788,21 @@ fn bgr10_xr_source_color_blends_are_dual_source_or_the_functions() {
                          other => panic!("{what}: {:?}", other.map(|_| ())),
                      }
                      refused += 1;
@@ -412,7 +422,7 @@ index c78275f1418764b5e21734c9e4820f5680573db0..8c5c42804b2468bafa02c83f6c588a26
                      continue;
                  }
                  let (f, l) = match feedback {
-@@ -2917,7 +2928,7 @@ fn bgr10_xr_source_color_blends_are_dual_source_or_the_functions() {
+@@ -2886,7 +2897,7 @@ fn bgr10_xr_source_color_blends_are_dual_source_or_the_functions() {
      let each = SOURCE_COLOR_BLENDS.len() * 2;
      assert_eq!(
          (dual_made, shader_made, refused),

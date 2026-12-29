@@ -13,7 +13,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 51 insertions(+), 3 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxGLLowering.cpp b/guest/bundle/src/RgfxGLLowering.cpp
-index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3419fd341 100644
+index bd814a89ffaa84c9ac8dbe9dfdd9ec11f4cb4380..237315b035dd47834727aa830cfcadfc5adeaeeb 100644
 --- a/guest/bundle/src/RgfxGLLowering.cpp
 +++ b/guest/bundle/src/RgfxGLLowering.cpp
 @@ -3,6 +3,7 @@
@@ -24,7 +24,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  #include <dlfcn.h>
  #include <mach-o/loader.h>
  #include <sys/stat.h>
-@@ -22,16 +23,27 @@
+@@ -23,16 +24,27 @@
  namespace {
  
  constexpr char kCompilerVersions[] = "/System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/";
@@ -53,7 +53,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  struct Libraries {
  	bool loaded = false;
  	std::string why;
-@@ -98,7 +110,7 @@ Libraries &libraries()
+@@ -99,7 +111,7 @@ Libraries &libraries()
  		const std::string version = compilerVersion();
  		const std::string llvmPath = libs.llvmPath =
  		    std::string(kCompilerVersions) + version + "/Libraries/libLLVM.dylib";
@@ -62,7 +62,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  		void *llvm = dlopen(llvmPath.c_str(), RTLD_NOW | RTLD_LOCAL);
  		if (llvm == nullptr) {
  			libs.why = "no " + llvmPath;
-@@ -144,7 +156,7 @@ Libraries &libraries()
+@@ -145,7 +157,7 @@ Libraries &libraries()
  		}
  		void (*initialize)(void) = nullptr;
  		if (!symbol(plugin, "oglCodeGenServiceInitialize", initialize, why) ||
@@ -71,7 +71,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  			return;
  		initialize();
  		libs.loaded = true;
-@@ -1841,6 +1853,15 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
+@@ -2158,6 +2170,15 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
  	}
  	static std::mutex &serial = *new std::mutex(); // never destroyed, as libraries()'s
  	std::lock_guard<std::mutex> hold(serial);
@@ -87,7 +87,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  	Ref context = l.contextCreate();
  	void *returnData = nullptr;
  	size_t returnLength = 0;
-@@ -1850,6 +1871,7 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
+@@ -2167,6 +2188,7 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
  		out.returnData.assign(r, r + returnLength);
  		free(returnData);
  	}
@@ -96,7 +96,7 @@ index dc10e764bd229b84e29be3d70a2fc278705392dc..879204024398472ad19e44edbab749f3
  	if (!ok)
  		why = "the GL code generator made no module";
 diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-index 1ca68fd1603410611c67733d2bdb027e771d3984..61e7c268390189099984cc06378b7b46d28927b8 100644
+index 48db859da223c7555f57ce89a616cf278fba748b..51335c73ddd492f2854cccbbaaa5fb5e9cbc92cd 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 @@ -4,6 +4,8 @@
@@ -108,7 +108,7 @@ index 1ca68fd1603410611c67733d2bdb027e771d3984..61e7c268390189099984cc06378b7b46
  #include "RgfxLogOnce.hpp"
  
  #import "RgfxArgumentEncoder.h"
-@@ -818,6 +820,30 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
+@@ -819,6 +821,30 @@ - (void)rgfxOnceCompiled:(nullable id)state call:(dispatch_block_t)call
                              options:(MTLPipelineOption)options
                                error:(__autoreleasing NSError **)error
  {

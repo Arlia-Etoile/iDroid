@@ -506,6 +506,41 @@ public class GpuDriverTest {
         }
     }
 
+    private static void checkAutoRefreshCap() {
+        long ram6g = 5_719_801_856L;  // ~5.33 GiB usable RAM on a 6 GB phone
+        long ram8g = 7_800_000_000L;  // ~7.26 GiB usable RAM on an 8 GB phone
+        long ram16g = 16L << 30;
+        Gpu.Attempt systemFull = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
+        Gpu.Attempt systemSmall = new Gpu.Attempt(Gpu.Driver.SYSTEM, true, false, Gpu.Probe.YES);
+        Gpu.Attempt turnipFull = new Gpu.Attempt(Gpu.Driver.TURNIP, false, false, Gpu.Probe.YES);
+        Gpu.Attempt panvkFull = new Gpu.Attempt(Gpu.Driver.PANVK, false, false, Gpu.Probe.EXPERIMENTAL);
+        Gpu.Attempt panvkSmall = new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL);
+        if (Gpu.capsAutoRefreshTo60(systemFull, ram8g))
+            throw new AssertionError("8 GB full system driver keeps high refresh");
+        if (Gpu.capsAutoRefreshTo60(systemFull, ram16g))
+            throw new AssertionError("16 GB full system driver keeps high refresh");
+        if (Gpu.capsAutoRefreshTo60(turnipFull, ram8g))
+            throw new AssertionError("8 GB full Turnip keeps high refresh");
+        if (Gpu.capsAutoRefreshTo60(systemFull, 0))
+            throw new AssertionError("unknown RAM does not cap full system driver");
+        if (!Gpu.capsAutoRefreshTo60(systemFull, ram6g))
+            throw new AssertionError("6 GB phone caps Auto refresh to 60 Hz");
+        if (!Gpu.capsAutoRefreshTo60(systemFull, Gpu.LOW_RAM_REFRESH_CAP_BYTES))
+            throw new AssertionError("threshold boundary caps Auto refresh to 60 Hz");
+        if (Gpu.capsAutoRefreshTo60(systemFull, Gpu.LOW_RAM_REFRESH_CAP_BYTES + 1))
+            throw new AssertionError("above threshold keeps high refresh");
+        if (!Gpu.capsAutoRefreshTo60(systemSmall, ram16g))
+            throw new AssertionError("small-floor GPU caps Auto refresh to 60 Hz");
+        if (Gpu.capsAutoRefreshTo60(panvkFull, ram8g))
+            throw new AssertionError("8 GB full-floor PanVK keeps high refresh");
+        if (Gpu.capsAutoRefreshTo60(panvkFull, ram16g))
+            throw new AssertionError("16 GB full-floor PanVK keeps high refresh");
+        if (!Gpu.capsAutoRefreshTo60(panvkFull, ram6g))
+            throw new AssertionError("6 GB PanVK caps Auto refresh to 60 Hz via RAM threshold");
+        if (!Gpu.capsAutoRefreshTo60(panvkSmall, ram16g))
+            throw new AssertionError("small-floor PanVK caps Auto refresh to 60 Hz");
+    }
+
     public static void main(String[] args) throws Exception {
         checkDriverPolicy();
         checkProbeMessages();
@@ -521,6 +556,7 @@ public class GpuDriverTest {
         checkCachedDriver("invalid", "panvk", "private", "adapt", "extra");
         checkDriverOrder();
         checkRenderBoxGpu();
+        checkAutoRefreshCap();
         Gpu.Attempt system = new Gpu.Attempt(Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
         checkVibrancy(Device.PHONE, system, true);
         checkVibrancy(Device.PAD, new Gpu.Attempt(Gpu.Driver.PANVK, true, false, Gpu.Probe.EXPERIMENTAL), true);

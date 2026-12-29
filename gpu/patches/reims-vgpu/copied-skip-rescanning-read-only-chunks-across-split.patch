@@ -18,15 +18,15 @@ a later part or updated via take_named (didModifyRange).
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/command.rs                |  16 +-
- .../src/rt_platform/copied.rs                 | 346 +++++++++++++++++-
- 2 files changed, 357 insertions(+), 5 deletions(-)
+ .../src/rt_platform/command.rs                |  17 +-
+ .../src/rt_platform/copied.rs                 | 353 +++++++++++++++++-
+ 2 files changed, 366 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75..9e1e98466f9fd325b2c917b81e6310f6b1bcb249 100644
+index a7a41ac34e99606953a52a600eee65e98bee7c86..1a765a04f538a95dae1f4c4a53cd53c5103f284b 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -655,6 +655,9 @@ pub struct RtCommandBuffer {
+@@ -695,6 +695,9 @@ pub struct RtCommandBuffer {
      /// (rt's own stand-in for a failed submission is its tests' alone).
      #[cfg(test)]
      unrun: AtomicBool,
@@ -36,7 +36,7 @@ index d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75..9e1e98466f9fd325b2c917b81e6310f6
  }
  
  /// A command buffer's error as Metal's (the module's docs, "What a completed handler learns"):
-@@ -994,6 +997,7 @@ impl RtCommandBuffer {
+@@ -1072,6 +1075,7 @@ impl RtCommandBuffer {
              refused: OnceLock::new(),
              #[cfg(test)]
              unrun: AtomicBool::new(false),
@@ -44,7 +44,7 @@ index d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75..9e1e98466f9fd325b2c917b81e6310f6
          }
      }
  
-@@ -1100,6 +1104,7 @@ impl RtCommandBuffer {
+@@ -1162,6 +1166,7 @@ impl RtCommandBuffer {
                      RtCommandBuffer::new(made, self.queue.clone(), self.device.clone_ref());
                  part.resets = self.resets;
                  part.parts = Arc::clone(&self.parts);
@@ -52,45 +52,46 @@ index d1bab935cc6f6e320ea8d500c3a6b8783dcc5a75..9e1e98466f9fd325b2c917b81e6310f6
                  if let Some(escapes) = self.escapes.get() {
                      let _ = part.escapes.set(escapes.clone());
                  }
-@@ -1605,7 +1610,11 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
-                     settles,
+@@ -1716,7 +1721,12 @@ impl RtObj<RtCommandBuffer> {
+                     Arc::clone(self.device.owed_merges()),
                  ))?;
                  super::copied::declare(&self.rt, &escaped, writes_unbound)?;
--                super::copied::copy_in(&copies);
+-                super::copied::copy_in(&copies).map_err(|no_base| no_base.error())?;
 +                super::copied::copy_in_part(
 +                    &copies,
 +                    &self.part_synced,
 +                    self.cut.load(Ordering::Relaxed),
-+                );
-                 if let Err(error) = self.kept.takes().take(&self.device) {
-                     self.kept.refused(&error);
++                )
++                .map_err(|no_base| no_base.error())?;
+                 if let Err(NilCause::Memory) = self.kept.takes().take(&self.device) {
+                     self.kept.3.fail(ERROR_OUT_OF_MEMORY);
                  }
-@@ -1767,7 +1776,10 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
-             let sel = "encodeWaitForEvent:value:";
-             if let Some(event) = rt_event(sel, event) {
-                 match self.rt.encode_wait_for_event(event, value) {
--                    Ok(()) => trace_event_op("evwait", &self.rt, event, value),
-+                    Ok(()) => {
-+                        self.part_synced.clear();
-+                        trace_event_op("evwait", &self.rt, event, value);
-+                    }
-                     Err(error @ rt::Error::Refused(_)) => {
-                         rt_refused(sel, &error);
-                     }
+@@ -1958,7 +1968,10 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
+                 let sel = "encodeWaitForEvent:value:";
+                 if let Some(event) = rt_event(sel, event) {
+                     match self.rt.encode_wait_for_event(event, value) {
+-                        Ok(()) => trace_event_op("evwait", &self.rt, event, value),
++                        Ok(()) => {
++                            self.part_synced.clear();
++                            trace_event_op("evwait", &self.rt, event, value);
++                        }
+                         Err(error @ rt::Error::Refused(_)) => {
+                             rt_refused(sel, &error);
+                         }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3ac1c9fad 100644
+index d3737afc4596dd27f0351ec89b2b3ee752051cc3..5e1d981e2dcfa6e1204f2efb2300738343df2fca 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -805,6 +805,8 @@ pub(super) struct CopyUse {
-     /// noted, each once: the ranges each holds pending join `reads` at the commit
-     /// ([`take_named`]; the module's docs, "Named to a device copy").
-     named: Vec<Arc<Pending>>,
+@@ -900,6 +900,8 @@ pub(super) struct CopyUse {
+     /// The tiled textures over it that its uses only read, each once, and the bytes each takes
+     /// ([`texture_span`]), which join `reads` at the commit where it owes a take ([`Used::take`]).
+     tiled: Vec<(Arc<TiledOver>, Option<Span>)>,
 +    /// Whether [`take_named`] added explicit `didModifyRange` chunks for this commit.
 +    had_named: bool,
  }
  
  impl CopyUse {
-@@ -899,6 +901,154 @@ impl Ranges {
+@@ -1034,6 +1036,154 @@ impl Ranges {
              None
          })
      }
@@ -245,48 +246,63 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
  }
  
  /// The copies a command buffer uses, each once, with the ranges it can read or write ("Synced
-@@ -935,6 +1085,7 @@ impl Used {
-                     writes: Ranges::EMPTY,
+@@ -1076,6 +1226,7 @@ impl Used {
                      writes_live: true,
                      named: Vec::new(),
+                     tiled: Vec::new(),
 +                    had_named: false,
                  };
                  note(&mut use_);
-                 if !use_.reads.is_empty() || !use_.writes.is_empty() || !use_.named.is_empty() {
-@@ -1255,13 +1406,26 @@ static STORE_OUT_SAID: AtomicBool = AtomicBool::new(false);
- /// its uses reach or the whole of the pages ("Writes dropped"), gives each chunk a use that can
+                 if !use_.is_empty() {
+@@ -1406,10 +1557,23 @@ pub(super) fn store_outs(sel: &'static str, mut blocks: impl Iterator<Item = rt:
  /// write it reaches its base where it has none ("The base"), and counts them: at its commit,
- /// before rt is handed it. Nothing where it uses none.
+ /// before rt is handed it. Nothing where it uses none. [`NoBase`] where the process has no memory
+ /// for the base of one it can write: rt is not to be handed it.
 +#[cfg(test)]
- pub(super) fn copy_in(copies: &[CopyUse]) {
--    sync_in(copies, true);
-+    sync_in_part(copies, true, None, false);
-+}
-+
+ pub(super) fn copy_in(copies: &[CopyUse]) -> Result<(), NoBase> {
+     sync_in(copies, true)
+ }
+ 
 +/// [`copy_in`] for one part of a guest command buffer, reusing read-only [`Kind::Merges`] chunks
 +/// already synced by earlier parts in `synced` and recording newly synced read-only chunks when
 +/// `record` is true (more parts may follow).
-+pub(super) fn copy_in_part(copies: &[CopyUse], synced: &PartSynced, record: bool) {
++pub(super) fn copy_in_part(
++    copies: &[CopyUse],
++    synced: &PartSynced,
++    record: bool,
++) -> Result<(), NoBase> {
 +    let active = (record || !synced.is_empty()).then_some(synced);
-+    sync_in_part(copies, true, active, record);
- }
- 
- /// [`copy_in`] at a commit (`commit`), counted as one, or before a write of the CPU's through rt
- /// ([`before_cpu_write`]), counted as a commit's copy in is, as no commit.
- fn sync_in(copies: &[CopyUse], commit: bool) {
-+    sync_in_part(copies, commit, None, false);
++    sync_in_part(copies, true, active, record)
 +}
 +
-+fn sync_in_part(copies: &[CopyUse], commit: bool, part_synced: Option<&PartSynced>, record: bool) {
+ /// The process has no memory for the base of a copy about to be written ("The base"): the write is
+ /// not to be made, as the bytes it writes would be lost. Counted ([`NO_BASE_CODE`]) as it is made.
+ #[derive(Debug)]
+@@ -1445,6 +1609,15 @@ struct Room(());
+ /// [`copy_in`] at a commit (`commit`), counted as one, or before a write of the CPU's through rt
+ /// ([`before_cpu_write`]), counted as a commit's copy in is, as no commit.
+ fn sync_in(copies: &[CopyUse], commit: bool) -> Result<(), NoBase> {
++    sync_in_part(copies, commit, None, false)
++}
++
++fn sync_in_part(
++    copies: &[CopyUse],
++    commit: bool,
++    part_synced: Option<&PartSynced>,
++    record: bool,
++) -> Result<(), NoBase> {
      if copies.is_empty() {
-         return;
+         return Ok(());
      }
-@@ -1292,9 +1456,42 @@ fn sync_in(copies: &[CopyUse], commit: bool) {
+@@ -1479,12 +1652,45 @@ fn sync_in(copies: &[CopyUse], commit: bool) -> Result<(), NoBase> {
          let at = clock.now_mono();
          // A write needs the pre-submit CPU bytes in the base too. Otherwise merge_back
          // would see those bytes as CPU writes made during the submission.
 -        let chunks = u.reads.chunks(&u.writes, u.copied.len);
-         let writes = u.is_written().then_some(&u.writes);
+         let writes = match u.is_written() {
+             true => Some((&u.writes, u.copied.room()?)),
+             false => None,
+         };
 -        let copied_in = u.copied.copy_in_use(chunks, writes);
 +        let copied_in = if u.copied.kind == Kind::Merges {
 +            if let Some(part) = part_synced {
@@ -326,7 +342,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
          tally.note(&u.copied, copied_in, (&clock, at));
      }
      tally.count(commit);
-@@ -1474,6 +1671,7 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
+@@ -1666,6 +1872,7 @@ pub(super) fn take_named(copies: &mut [CopyUse]) -> Taken {
              for run in list {
                  u.reads.add_chunks(run.clone());
              }
@@ -334,7 +350,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
              taken.push((pending, ranges));
          }
      }
-@@ -3776,4 +3974,146 @@ mod tests {
+@@ -4276,4 +4483,146 @@ mod tests {
          );
          Ok(())
      }
@@ -355,7 +371,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +        let used = Used::default();
 +        used.add_ranges(&copied, false, 0, std::iter::once(0..(2 * CHUNK).to_u64()));
 +        let uses = used.take();
-+        copy_in_part(&uses, &synced, true);
++        copy_in_part(&uses, &synced, true).expect("bases");
 +        // SAFETY: chunk 0 is inside `copied.copy`.
 +        assert_eq!(unsafe { copied.copy.as_ptr().read() }, 0x11);
 +
@@ -369,7 +385,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +        let used = Used::default();
 +        used.add_ranges(&copied, false, 0, std::iter::once(0..(3 * CHUNK).to_u64()));
 +        let uses = used.take();
-+        copy_in_part(&uses, &synced, true);
++        copy_in_part(&uses, &synced, true).expect("bases");
 +        // SAFETY: chunks 0 and 2 lie inside `copied.copy`.
 +        assert_eq!(
 +            unsafe { copied.copy.as_ptr().read() },
@@ -387,7 +403,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +        let used = Used::default();
 +        used.add_ranges(&copied, false, 0, std::iter::once(0..CHUNK.to_u64()));
 +        let uses = used.take();
-+        copy_in_part(&uses, &synced, true);
++        copy_in_part(&uses, &synced, true).expect("bases");
 +        // SAFETY: chunk 0 lies inside `copied.copy`.
 +        assert_eq!(
 +            unsafe { copied.copy.as_ptr().read() },
@@ -401,7 +417,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +        let used = Used::default();
 +        used.add_ranges(&copied, true, 0, std::iter::once(0..CHUNK.to_u64()));
 +        let uses = used.take();
-+        copy_in_part(&uses, &synced, false);
++        copy_in_part(&uses, &synced, false).expect("bases");
 +        // SAFETY: chunk 0 lies inside `copied.copy`.
 +        assert_eq!(unsafe { copied.copy.as_ptr().read() }, 0x44);
 +        assert_eq!(copied.base_bytes(), CHUNK.to_u64());
@@ -429,7 +445,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +            start..start + CHUNK.to_u64()
 +        });
 +        used.add_ranges(&copied, false, 0, part1);
-+        copy_in_part(&used.take(), &synced, true);
++        copy_in_part(&used.take(), &synced, true).expect("bases");
 +
 +        // Part 2 reads 40 more disjoint even chunks: 80, 82, ..., 158.
 +        let used = Used::default();
@@ -438,7 +454,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +            start..start + CHUNK.to_u64()
 +        });
 +        used.add_ranges(&copied, false, 0, part2);
-+        copy_in_part(&used.take(), &synced, true);
++        copy_in_part(&used.take(), &synced, true).expect("bases");
 +
 +        // Cached coverage must stay bounded and never widen to All.
 +        match synced.lookup(&copied) {
@@ -466,7 +482,7 @@ index 2ffc25123550de2635f41719e36a0f4880a5a694..15f3009072a44608ffdad27c4f7d73e3
 +            ]
 +            .into_iter(),
 +        );
-+        copy_in_part(&used.take(), &synced, false);
++        copy_in_part(&used.take(), &synced, false).expect("bases");
 +        // SAFETY: `early_gap` and `late_gap` lie inside `copied.copy`.
 +        assert_eq!(
 +            unsafe { copied.copy.as_ptr().add(early_gap).read() },

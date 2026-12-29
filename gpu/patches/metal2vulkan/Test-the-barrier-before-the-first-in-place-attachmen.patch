@@ -17,10 +17,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/crates/metal2vulkan-runtime/src/tests/fetch.rs b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-index 0730c8f0035cecbb4209a0dd624043d14c27853d..dea62661b2533f64b96f943f6f053cc2f0d41047 100644
+index 494718ec395c6f052e7d08e2355581d1b87266a7..5d24791adaee27212f0d59fa3134d2301332bc0d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/fetch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/fetch.rs
-@@ -613,6 +613,9 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
+@@ -609,6 +609,9 @@ define <{ <4 x i32>, <4 x i32> }> @fetch_mixed(<4 x i32> %in_place, <4 x i32> %s
              }
              let draws = DRAWS[1];
              let form = form(&device, looped, reads);

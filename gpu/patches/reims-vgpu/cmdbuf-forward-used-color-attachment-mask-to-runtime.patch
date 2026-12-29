@@ -8,38 +8,25 @@ Extend render_pass_hints() in cmdbuf decoding to compute the conservative
 union of RenderPipeline::used_color_attachments() across every draw in a
 render pass (bailing out to None on draw without pipeline, unresolved
 pipeline, Unbounded/UnboundedDraw ops, store-action changes, or truncated
-streams), and forward it via RenderPassDescriptor::set_used_color_attachments()
+streams), and forward it via RenderPassDesc::used_color_attachments
 so metal2vulkan-runtime can drop unused trailing Memoryless scratch color
 attachments.
 
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/core/platform/descriptor.rs           |   4 +
  .../src/core/platform/resource.rs             |   5 +
- .../src/rt_platform/descriptor.rs             |   8 ++
+ .../src/core/platform/values.rs               |   3 +
+ .../src/rt_platform/descriptor.rs             |   1 +
  .../src/rt_platform/render_pipeline.rs        |   4 +
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 105 +++++++++++++++---
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 113 +++++++++++++++---
  5 files changed, 112 insertions(+), 14 deletions(-)
 
-diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index 13929aedef807f8bbbf4c073e9306acca7e03136..9044d8b0204d82b67f2048d553ff58e748acd033 100644
---- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-+++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -74,4 +74,8 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
-     /// (`[[color(n)]]`), so a Vulkan backend that defers two-subpass own-inputs setup can open
-     /// directly in its own-inputs form without a mid-pass upgrade.
-     fn set_prefer_own_inputs(&self, _prefer: bool) {}
-+    /// Vulkan hint: bitmask of Metal colour attachment indices (`0..8`) that any draw in this
-+    /// pass may write or read, allowing the backend to drop trailing unused `Memoryless`
-+    /// attachments whose store action is `DontCare`.
-+    fn set_used_color_attachments(&self, _mask: u8) {}
- }
 diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-index 2fce86f170c3553ac7be70d7a42f70a2088c6ceb..ecf5653d2bba0c68c3736e0f3d6cdbb3a83fe4a6 100644
+index 2dcf046a6c7118f20a3876622931d2dcfcfef0f4..1515ab9c34d2cb40df70015570860bd97e2a2eed 100644
 --- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
 +++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
-@@ -747,6 +747,11 @@ pub trait RenderPipeline: Handle {
+@@ -698,6 +698,11 @@ pub trait RenderPipeline: Handle {
      fn uses_own_inputs(&self) -> bool {
          false
      }
@@ -51,51 +38,44 @@ index 2fce86f170c3553ac7be70d7a42f70a2088c6ceb..ecf5653d2bba0c68c3736e0f3d6cdbb3
      /// No Metal counterpart: the second step of the state's make, as
      /// [`ComputePipeline::finish`] is a compute state's, run once on the thread that made it
      /// before the state is stored for the guest's draws, or kept for the display's
-diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index 07adf40bb67d51a840f6269fe1a1103cade17912..516372cd916da3be6d6b1ac4c6e66416a2a86c13 100644
---- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-+++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -371,6 +371,8 @@ struct Pass {
-     render_area_hint: Option<[u32; 4]>,
-     /// Optional Vulkan hint that a draw in this pass reads a colour attachment in place.
-     prefer_own_inputs: bool,
-+    /// Optional Vulkan hint naming which colour attachment indices (`0..8`) any draw touches.
-+    used_color_attachments: Option<u8>,
- }
- 
- impl Default for Pass {
-@@ -400,6 +402,7 @@ impl Default for Pass {
-             visibility_result_type: VISIBILITY_RESET,
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/values.rs b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+index f24f87ea56f89450a0c403a9359e8e118a77c9ca..5492994b7f76cb7ceac2b5c7b1e3240e67fcbddf 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/values.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+@@ -1053,6 +1053,8 @@ pub struct RenderPassDesc<'a, P: Platform> {
+     pub render_area_hint: Option<[u32; 4]>,
+     /// A draw reads a colour attachment in place.
+     pub prefer_own_inputs: bool,
++    /// The union of color slots used by the pass's draws. None if not known.
++    pub used_color_attachments: Option<u8>,
+     /// Each names a texture; an attachment of none is none.
+     pub colors: [Option<AttachmentDesc<'a, P, ClearColor>>; COLOR_ATTACHMENTS],
+     pub depth: Option<AttachmentDesc<'a, P, f64>>,
+@@ -1080,6 +1082,7 @@ impl<P: Platform> Default for RenderPassDesc<'_, P> {
+         RenderPassDesc {
              render_area_hint: None,
              prefer_own_inputs: false,
 +            used_color_attachments: None,
-         }
-     }
- }
-@@ -496,6 +499,7 @@ impl PassFields {
+             colors: [const { None }; COLOR_ATTACHMENTS],
+             depth: None,
+             stencil: None,
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+index 944030d271e1147244eaa5f563e2943a8193cefd..9a172d9e4de5b20cdef6169cc4594d666d3dff7b 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+@@ -297,6 +297,7 @@ impl RenderPassDesc<'_, RtPlatform> {
          };
-         out.render_area_hint = pass.render_area_hint;
-         out.prefer_own_inputs = pass.prefer_own_inputs;
-+        out.used_color_attachments = pass.used_color_attachments;
+         out.render_area_hint = self.render_area_hint;
+         out.prefer_own_inputs = self.prefer_own_inputs;
++        out.used_color_attachments = self.used_color_attachments;
          Ok(out)
      }
  
-@@ -760,6 +764,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
-     fn set_prefer_own_inputs(&self, prefer: bool) {
-         self.lock().prefer_own_inputs = prefer;
-     }
-+
-+    fn set_used_color_attachments(&self, mask: u8) {
-+        self.lock().used_color_attachments = Some(mask);
-+    }
- }
- 
- /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-index caab381f7f80fd11476d9771b85cb6b9a99ed71c..918ee89f45085c0b250087c2591893d0239c3271 100644
+index 88acf3c2ce009114250c16ef767d17f24362f9fe..46c7594707081b6b978e307348097a61e35f0488 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
-@@ -864,6 +864,10 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
+@@ -914,6 +914,10 @@ impl RenderPipeline for RtObj<RtRenderPipeline> {
          self.rt.uses_own_inputs()
      }
  
@@ -107,10 +87,10 @@ index caab381f7f80fd11476d9771b85cb6b9a99ed71c..918ee89f45085c0b250087c2591893d0
      /// class, and the line or point class its `inputPrimitiveTopology` names), which rt's make of
      /// the state (`make`) leaves to `RenderPipelineState::finish_pipeline`, on this thread, as a
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d89e10a3a4 100644
+index ac19440892d160c445a29f808acf5605e2e2316e..06148e0758101d6dd4c15f05c8d196c127e1eae0 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4958,10 +4958,10 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5167,13 +5167,14 @@ impl<P: Platform> GraphicsDecoder<P> {
                  };
                  let hints = render_pass_hints(rest, |id| {
                      use reims_vgpu_vulkan::core::platform::resource::RenderPipeline as _;
@@ -123,19 +103,13 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
 +                        None => (false, None),
 +                    }
                  });
-                 if let Some(hint) = hints.render_area {
-                     pass.set_render_area_hint(hint);
-@@ -4969,6 +4969,9 @@ impl<P: Platform> GraphicsDecoder<P> {
-                 if hints.prefer_own_inputs {
-                     pass.set_prefer_own_inputs(true);
-                 }
-+                if let Some(used) = hints.used_colors {
-+                    pass.set_used_color_attachments(used);
-+                }
+                 pass.render_area_hint = hints.render_area;
+                 pass.prefer_own_inputs = hints.prefer_own_inputs;
++                pass.used_color_attachments = hints.used_colors;
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
-                 *encoder = Some(match cb.render_encoder(ON, &pass)? {
+                 *encoder = Some(match cb.render_encoder(&pass) {
                      Some(enc) => {
-@@ -5383,6 +5386,7 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -5592,6 +5593,7 @@ fn unknown_op(tag: u16) -> Raise {
  struct RenderPassHints {
      render_area: Option<[u32; 4]>,
      prefer_own_inputs: bool,
@@ -143,7 +117,7 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
  }
  
  /// Pre-scans the render ops of one pass (`ops`, immediately after `ENCODER_BEGIN_RENDER`) up to
-@@ -5391,22 +5395,29 @@ struct RenderPassHints {
+@@ -5600,22 +5602,29 @@ struct RenderPassHints {
  ///   rect(s), or `None` if any draw uses the default (unset) scissor, if the pass has no draws
  ///   with a non-empty scissor, if any tile dispatch, ICB, deferred resolve/store-action change,
  ///   unexpected non-render op, or malformed/unterminated stream is encountered.
@@ -176,7 +150,7 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
              };
          };
          if tag == RGFX_OP_ENCODER_END {
-@@ -5420,6 +5431,7 @@ fn render_pass_hints(
+@@ -5629,6 +5638,7 @@ fn render_pass_hints(
              return RenderPassHints {
                  render_area,
                  prefer_own_inputs,
@@ -184,7 +158,7 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
              };
          }
          if matches!(
-@@ -5438,15 +5450,26 @@ fn render_pass_hints(
+@@ -5647,15 +5657,26 @@ fn render_pass_hints(
              return RenderPassHints {
                  render_area: None,
                  prefer_own_inputs,
@@ -212,7 +186,7 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
                  if scissor_valid {
                      match current_scissor {
                          None => scissor_valid = false,
-@@ -5466,15 +5489,20 @@ fn render_pass_hints(
+@@ -5675,15 +5696,20 @@ fn render_pass_hints(
                  if pipeline_fetches {
                      prefer_own_inputs = true;
                  }
@@ -235,7 +209,7 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
              };
          }
          ops = &ops[len..];
-@@ -5482,12 +5510,13 @@ fn render_pass_hints(
+@@ -5691,12 +5717,13 @@ fn render_pass_hints(
      RenderPassHints {
          render_area: None,
          prefer_own_inputs,
@@ -250,12 +224,15 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
  }
  
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
-@@ -18558,26 +18587,74 @@ mod tests {
+@@ -19800,26 +19827,84 @@ pub(super) mod tests {
          ]
          .concat();
          assert_eq!(
 -            render_pass_hints(&mixed_scissored, |id| id == 2),
-+            render_pass_hints(&mixed_scissored, |id| (id == 2, Some(if id == 2 { 0b11 } else { 0b01 }))),
++            render_pass_hints(&mixed_scissored, |id| (
++                id == 2,
++                Some(if id == 2 { 0b11 } else { 0b01 })
++            )),
              RenderPassHints {
                  render_area: Some([10, 20, 60, 70]),
                  prefer_own_inputs: true,
@@ -275,7 +252,10 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
          let bound_without_draw = [set_pipe(1), draw(), set_pipe(2), end.clone()].concat();
          assert_eq!(
 -            render_pass_hints(&bound_without_draw, |id| id == 2),
-+            render_pass_hints(&bound_without_draw, |id| (id == 2, Some(if id == 2 { 0b110 } else { 0b01 }))),
++            render_pass_hints(&bound_without_draw, |id| (
++                id == 2,
++                Some(if id == 2 { 0b110 } else { 0b01 })
++            )),
 +            RenderPassHints {
 +                render_area: None,
 +                prefer_own_inputs: false,
@@ -285,7 +265,11 @@ index 0f9190919c8eccf28ee87e216e2bb89a0243fe49..a80df473382c8e47b111cde385c120d8
 +        // Draw with an unresolved pipeline, or with no pipeline bound yet, stays conservative.
 +        let unresolved_pipe = [set_pipe(1), draw(), set_pipe(99), draw(), end.clone()].concat();
 +        assert_eq!(
-+            render_pass_hints(&unresolved_pipe, |id| if id == 1 { (false, Some(0b01)) } else { (false, None) }),
++            render_pass_hints(&unresolved_pipe, |id| if id == 1 {
++                (false, Some(0b01))
++            } else {
++                (false, None)
++            }),
 +            RenderPassHints {
 +                render_area: None,
 +                prefer_own_inputs: false,

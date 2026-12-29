@@ -13,10 +13,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 27 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 77baeff672e1342a9663e057d0ff596f40995c2b..277ee62474f3d685290495cb38feedc90aa99aea 100644
+index b0d7047b48e033d6b0e37343f8b064035877bd66..579511ac202825b42e947f866817a0a8392cdbe3 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -247,6 +247,8 @@ fn role(core: &Arc<Core>) -> Role {
+@@ -271,6 +271,8 @@ fn role(core: &Core) -> Role {
      }
  }
  
@@ -25,7 +25,7 @@ index 77baeff672e1342a9663e057d0ff596f40995c2b..277ee62474f3d685290495cb38feedc9
  /// The device itself: what the runtime's threads, every block and every object a command buffer
  /// keeps hold.
  pub(crate) struct Core {
-@@ -687,6 +689,8 @@ pub(crate) struct Core {
+@@ -465,6 +467,8 @@ pub(crate) struct Core {
      pub(crate) linear_alignments: Mutex<HashMap<metal2vulkan::metal::PixelFormat, u64>>,
      /// What a texture's plan asks the device, kept for its life (`crate::facts`).
      pub(crate) facts: crate::facts::Facts,
@@ -34,15 +34,15 @@ index 77baeff672e1342a9663e057d0ff596f40995c2b..277ee62474f3d685290495cb38feedc9
      /// What a texture buffer's offset and width take
      /// ([`Device::minimum_texture_buffer_alignment`]).
      pub(crate) texels: crate::texture::TexelLimits,
-@@ -1589,6 +1593,7 @@ impl Device {
+@@ -1217,6 +1221,7 @@ impl Device {
              constexprs: Mutex::new(HashMap::new()),
              linear_alignments: Mutex::new(HashMap::new()),
              facts: crate::facts::Facts::new(),
 +            format_features_cache: Mutex::new(HashMap::new()),
              texels,
              copied_overs: AtomicUsize::new(0),
-             limits,
-@@ -2791,21 +2796,13 @@ impl Core {
+             copied_by_block: crate::over::ByBlock::default(),
+@@ -2692,21 +2697,13 @@ impl Core {
      }
  
      /// The device's features for `format`: its linear tiling's, then its optimal tiling's.
@@ -71,10 +71,10 @@ index 77baeff672e1342a9663e057d0ff596f40995c2b..277ee62474f3d685290495cb38feedc9
          // The device tests' stand-in for a device whose linear tiling of the 32-bit integer
          // formats lacks the image atomic (`linear_atomics_dropped`).
          #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
-@@ -2826,7 +2823,21 @@ impl Core {
-                 }
-                 false => linear,
-             };
+@@ -2729,7 +2726,21 @@ impl Core {
+             }
+             false => linear,
+         };
 -        (linear, three.optimal_tiling_features)
 +        (linear, optimal)
 +    }

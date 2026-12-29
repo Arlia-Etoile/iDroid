@@ -26,26 +26,26 @@ or empty-driverInfo 0x0c401000 builds keep both workarounds active by
 default. Also log applied driver_bugs under M2V_DUMP_SPIRV and update the
 driver_bugs and one_path tests.
 
-RUNTIME_VERSION 2704 -> 2705.
+Bump RUNTIME_VERSION.
 
 Upstream-Status: Pending
 Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/device.rs     |   6 +-
- .../metal2vulkan-runtime/src/driver_bugs.rs   |  75 ++++++---
- .../src/tests/driver_bugs.rs                  | 158 ++++++++++++++++--
+ .../metal2vulkan-runtime/src/driver_bugs.rs   |  74 ++++++--
+ .../src/tests/driver_bugs.rs                  | 162 +++++++++++++++---
  .../src/tests/one_path.rs                     |  14 +-
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- 5 files changed, 209 insertions(+), 46 deletions(-)
+ 5 files changed, 211 insertions(+), 47 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index 71f5cf7556ffa0caf2679d3b622ee8a7efd4cb0f..79ec853b3116f2d858668d04a9e305ac97f27f0c 100644
+index 82e04576ed9a34908f3d5d39e2ea4b09e17d6924..ce6478cd2bb204671c8a3b68310ebc1fdebc5c51 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1454,14 +1454,16 @@ impl Device {
-         let separate_input_stores = separate_input_stores || options.separate_input_stores;
-         if std::env::var_os("M2V_DUMP_SPIRV").is_some() {
+@@ -1149,14 +1149,16 @@ impl Device {
+         );
+         if crate::render::spirv_dump_dir().is_some() {
              eprintln!(
 -                "metal2vulkan: device: driver_id={} driver_version=0x{:08x} feedback_loop={} render_pass_inputs={} tile_image_color_read={} raster_order={} adreno_two_subpasses={}",
 +                "metal2vulkan: device: driver_id={} driver_version=0x{:08x} feedback_loop={} render_pass_inputs={} tile_image_color_read={} raster_order={} adreno_two_subpasses={} driver_bugs={} ({:?})",
@@ -55,23 +55,22 @@ index 71f5cf7556ffa0caf2679d3b622ee8a7efd4cb0f..79ec853b3116f2d858668d04a9e305ac
                  capabilities.render_pass_inputs(),
                  capabilities.tile_image_color_read,
                  capabilities.raster_order,
--                separate_input_stores
-+                separate_input_stores,
+-                capabilities.driver_bugs.contains(&DriverBug::InputAttachmentReads)
++                capabilities.driver_bugs.contains(&DriverBug::InputAttachmentReads),
 +                capabilities.driver_bugs.len(),
 +                capabilities.driver_bugs
              );
          }
-         let drawless_resolve = capabilities
+         let core = Arc::new(Core {
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea02679da8859 100644
+index 555108910d13e2d9919e9f1a020a7cd1e635b911..3120dd1a45eb582073a74dc544222451c1c1f3ab 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -12,20 +12,23 @@ use crate::floor::DriverBug;
- 
+@@ -13,19 +13,23 @@ use crate::floor::DriverBug;
  /// One row of [`ROWS`]: `bug` on the drivers of `driver` from version `first` (Vulkan's
- /// `driverVersion`, in the driver's own encoding) up to and not at `fixed`, or every later version
--/// where no fixed driver exists.
-+/// where no fixed driver exists, optionally excluding exact `driverInfo` byte strings.
+ /// `driverVersion`, in the driver's own encoding) up to and not at `fixed`, the fixed version or the
+ /// first of another driver branch, or every later version where neither exists.
++/// Entries may exclude exact `driverInfo` byte strings.
  struct Row {
      bug: DriverBug,
      driver: vk::DriverId,
@@ -96,7 +95,7 @@ index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea026
  macro_rules! rows {
      (@fixed) => {
          None
-@@ -33,10 +36,17 @@ macro_rules! rows {
+@@ -33,10 +37,17 @@ macro_rules! rows {
      (@fixed $fixed:literal) => {
          Some($fixed)
      };
@@ -114,7 +113,7 @@ index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea026
          repro: $repro:literal,
          $(report: $report:literal,)?
          $(dies: $dies:literal,)?
-@@ -46,6 +56,7 @@ macro_rules! rows {
+@@ -46,6 +57,7 @@ macro_rules! rows {
              driver: $driver,
              first: $first,
              fixed: rows!(@fixed $($fixed)?),
@@ -122,9 +121,9 @@ index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea026
          },)*]
      };
  }
-@@ -234,38 +245,59 @@ const ROWS: &[Row] = rows! {
-         versions: 0x8034_a003..,
-         repro: "crates/metal2vulkan-devtools/examples/drawless_resolve_repro.rs",
+@@ -414,38 +426,59 @@ const ROWS: &[Row] = rows! {
+         repro: "https://github.com/steelbrain/metal2vulkan/issues/154",
+         dies: "each_row_applies_to_its_own_driver_alone",
      },
 -    // ARM Mali proprietary driver (tested on Immortalis-G925 / XRing O1, driverVersion
 -    // 0x0c401000, Android 17): single-sample 2D colour OPTIMAL images with AFBC enabled produce
@@ -195,7 +194,7 @@ index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea026
          .map(|row| row.bug)
          .collect()
  }
-@@ -276,5 +308,8 @@ pub(crate) fn applying(
+@@ -456,5 +489,8 @@ pub(crate) fn applying(
      properties: &vk::PhysicalDeviceProperties,
      vulkan12: &vk::PhysicalDeviceVulkan12Properties<'_>,
  ) -> Vec<DriverBug> {
@@ -206,7 +205,7 @@ index f0a73c5c8c3c8a353f92574a95f743684fccf225..01a231bed2c0a97a2e7345ab400ea026
 +    applying_to(vulkan12.driver_id, properties.driver_version, info)
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
-index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a23bc8cc5 100644
+index 42e8ae51e3a70ce3621bd96a47c6af010da322fc..979876acaa05407a657384b4ef12140b1bbb7a3d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
 @@ -5,10 +5,17 @@
@@ -228,7 +227,32 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
  /// AMDVLK 2025.Q2.1's `driverVersion`, its last release: the driver's major version, 2, above 22
  /// bits of its build, 349 (xgl's `icd/res/ver.h` at the release, `VULKAN_ICD_MAJOR_VERSION` and
  /// `VULKAN_ICD_BUILD_VERSION`).
-@@ -133,7 +140,7 @@ fn each_row_applies_to_its_own_driver_alone() {
+@@ -69,7 +76,7 @@ const NVIDIA_580: u32 = nvidia(580, 0, 0);
+ /// drawless resolve row from [`QUALCOMM_512_842_3`]; the layered input reads row on lavapipe at
+ /// every version; and the shader tile-image colour read row on ARM's proprietary driver at every
+ /// version.
+-fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
++fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverBug] {
+     match driver {
+         vk::DriverId::NVIDIA_PROPRIETARY
+             if NVIDIA_COMPRESSED.contains(&version) && version < NVIDIA_581_29 =>
+@@ -129,6 +136,15 @@ fn rows_of(driver: vk::DriverId, version: u32) -> &'static [DriverBug] {
+         vk::DriverId::QUALCOMM_PROPRIETARY => &[DriverBug::RasterOrderWrites],
+         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
+         vk::DriverId::MESA_LLVMPIPE => &[DriverBug::LayeredInputReads],
++        vk::DriverId::ARM_PROPRIETARY
++            if version == ARM_MALI_R49P1 && !MALI_R49P1_03BET0_VERIFIED.contains(&info) =>
++        {
++            &[
++                DriverBug::ShaderTileImageColorRead,
++                DriverBug::OptimalColorAfbc,
++                DriverBug::DeclaredSharedHeapCoherence,
++            ]
++        }
+         vk::DriverId::ARM_PROPRIETARY => &[DriverBug::ShaderTileImageColorRead],
+         _ => &[],
+     }
+@@ -234,11 +250,11 @@ fn each_row_applies_to_its_own_driver_alone() {
              .into_iter()
              .chain((0..=64).map(vk::DriverId::from_raw))
          {
@@ -237,7 +261,12 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
              let id = driver.as_raw();
              assert_eq!(
                  bugs,
-@@ -206,41 +213,141 @@ fn the_linear_plane_pitch_row_misreads_a_slice_off_its_alignment() {
+-                rows_of(driver, version),
++                rows_of(driver, version, b""),
+                 "driver ID {id} at {version:#x}"
+             );
+         }
+@@ -307,34 +323,135 @@ fn the_linear_plane_pitch_row_misreads_a_slice_off_its_alignment() {
      assert!(misread_pitch(u64::MAX, 2, 4), "a pitch times rows past u64");
  }
  
@@ -252,7 +281,7 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
 -    assert_eq!(applying_to(mali, 0x0c40_0fff), Vec::<DriverBug>::new());
 -    assert!(applying_to(mali, 0x0c40_1000).contains(&DriverBug::OptimalColorAfbc));
 -    assert_eq!(applying_to(mali, 0x0c40_1001), Vec::<DriverBug>::new());
-+    assert_eq!(applying_to(mali, 0x0c40_0fff, b""), Vec::<DriverBug>::new());
++    assert_eq!(applying_to(mali, 0x0c40_0fff, b""), vec![DriverBug::ShaderTileImageColorRead]);
 +    assert!(applying_to(mali, 0x0c40_1000, b"").contains(&DriverBug::OptimalColorAfbc));
 +    assert!(
 +        applying_to(mali, 0x0c40_1000, b"v1.r49p1-01eac0").contains(&DriverBug::OptimalColorAfbc)
@@ -265,10 +294,10 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
 +    for verified in MALI_R49P1_03BET0_VERIFIED {
 +        assert_eq!(
 +            applying_to(mali, 0x0c40_1000, verified),
-+            Vec::<DriverBug>::new()
++            vec![DriverBug::ShaderTileImageColorRead]
 +        );
 +    }
-+    assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
++    assert_eq!(applying_to(mali, 0x0c40_1001, b""), vec![DriverBug::ShaderTileImageColorRead]);
      assert_eq!(
 -        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000),
 +        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000, b""),
@@ -287,7 +316,7 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
 -    assert_eq!(applying_to(mali, 0x0c40_0fff), Vec::<DriverBug>::new());
 -    assert!(applying_to(mali, 0x0c40_1000).contains(&DriverBug::DeclaredSharedHeapCoherence));
 -    assert_eq!(applying_to(mali, 0x0c40_1001), Vec::<DriverBug>::new());
-+    assert_eq!(applying_to(mali, 0x0c40_0fff, b""), Vec::<DriverBug>::new());
++    assert_eq!(applying_to(mali, 0x0c40_0fff, b""), vec![DriverBug::ShaderTileImageColorRead]);
 +    assert!(applying_to(mali, 0x0c40_1000, b"").contains(&DriverBug::DeclaredSharedHeapCoherence));
 +    assert!(applying_to(mali, 0x0c40_1000, b"v1.r49p1-01eac0")
 +        .contains(&DriverBug::DeclaredSharedHeapCoherence));
@@ -298,10 +327,10 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
 +    for verified in MALI_R49P1_03BET0_VERIFIED {
 +        assert_eq!(
 +            applying_to(mali, 0x0c40_1000, verified),
-+            Vec::<DriverBug>::new()
++            vec![DriverBug::ShaderTileImageColorRead]
 +        );
 +    }
-+    assert_eq!(applying_to(mali, 0x0c40_1001, b""), Vec::<DriverBug>::new());
++    assert_eq!(applying_to(mali, 0x0c40_1001, b""), vec![DriverBug::ShaderTileImageColorRead]);
      assert_eq!(
 -        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000),
 +        applying_to(vk::DriverId::MESA_PANVK, 0x0c40_1000, b""),
@@ -335,12 +364,13 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
 +        check_buf(raw)
 +    };
 +    let mali_r49p1_bugs = vec![
++        DriverBug::ShaderTileImageColorRead,
 +        DriverBug::OptimalColorAfbc,
 +        DriverBug::DeclaredSharedHeapCoherence,
 +    ];
 +
 +    for verified in MALI_R49P1_03BET0_VERIFIED {
-+        assert_eq!(check(verified), Vec::<DriverBug>::new());
++        assert_eq!(check(verified), vec![DriverBug::ShaderTileImageColorRead]);
 +    }
 +    assert_eq!(check_buf([0; 256]), mali_r49p1_bugs);
 +    assert_eq!(check_buf([b'v'; 256]), mali_r49p1_bugs);
@@ -384,15 +414,16 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
  /// Every device of the cfg's kind holds the rows of its driver: the pipeline-library row and no
  /// graphics pipeline libraries where Vulkan names AMD's open-source or proprietary driver, the
  /// linear plane pitch row where it names RADV, the capture-replay row and no capture and replay
- /// where it names NVIDIA's proprietary driver or Intel's for Windows, the raster-order writes row
- /// where it names Qualcomm's, the input attachment reads row there from 512.800.64,
+@@ -343,7 +460,7 @@ fn mali_declared_shared_heap_coherence_bug_range() {
  /// the drawless resolve row there from 512.842.3, the indirect
--/// patch instances row where it names KosmicKrisp, and no row elsewhere. Its capabilities line is
-+/// patch instances row where it names KosmicKrisp, both Mali workarounds on affected r49p1 builds, and no row elsewhere. Its capabilities line is
- /// printed, for the leg's log.
+ /// patch instances row where it names KosmicKrisp, the layered input reads row where it names
+ /// lavapipe, the shader tile-image colour read row and no tile-image colour reads where it names
+-/// ARM's proprietary driver, and no row elsewhere. Its capabilities line is printed, for the leg's
++/// ARM's proprietary driver, plus both workarounds for affected r49p1 builds. Its capabilities line is printed, for the leg's
+ /// log.
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  #[test]
-@@ -259,6 +366,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+@@ -362,6 +479,9 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
          // the driver's properties; `driver` lives through the call.
          unsafe { vk_instance.get_physical_device_properties2(physical.raw(), &mut properties) };
          let version = properties.properties.driver_version;
@@ -402,21 +433,11 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
          let capabilities = physical
              .check()
              .unwrap_or_else(|below| panic!("{name}: {below}"));
-@@ -267,11 +377,23 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
+@@ -370,11 +490,13 @@ fn every_device_of_the_cfgs_kind_holds_its_drivers_rows() {
              driver.driver_id,
              vk::DriverId::AMD_OPEN_SOURCE | vk::DriverId::AMD_PROPRIETARY
          );
-+        let mali_r49p1 = driver.driver_id == vk::DriverId::ARM_PROPRIETARY
-+            && version == 0x0c40_1000
-+            && !MALI_R49P1_03BET0_VERIFIED.contains(&info);
-+        let want: &[DriverBug] = if mali_r49p1 {
-+            &[
-+                DriverBug::OptimalColorAfbc,
-+                DriverBug::DeclaredSharedHeapCoherence,
-+            ]
-+        } else {
-+            rows_of(driver.driver_id, version)
-+        };
++        let want = rows_of(driver.driver_id, version, info);
          assert_eq!(
              capabilities.driver_bugs,
 -            rows_of(driver.driver_id, version),
@@ -430,10 +451,10 @@ index 29f66991fa89dbfee7f42c2e8669061172458a5c..ebafc418e75f2e8aca93a4e6e8ad937a
          assert!(
              !(amd_xgl && capabilities.pipeline_libraries),
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index e2fb60df3f7763742111c202b60f0bf6fdc84205..19f3de36c7e98a5a9926e50357e86a3e6e440621 100644
+index 8ba2c51248e3453879e28c4e372874f81b833a70..31269e02aa2d2243dab4ce3d59cd538dcc22f69f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-@@ -113,7 +113,7 @@ const ALLOWED: &[(&str, &str)] = &[
+@@ -114,7 +114,7 @@ const ALLOWED: &[(&str, &str)] = &[
      ),
      (
          "metal2vulkan-runtime/src/device.rs",
@@ -442,7 +463,7 @@ index e2fb60df3f7763742111c202b60f0bf6fdc84205..19f3de36c7e98a5a9926e50357e86a3e
      ),
      ("metal2vulkan-runtime/src/device.rs", "driver_id,"),
      ("metal2vulkan-runtime/src/device.rs", "driver_version,"),
-@@ -137,16 +137,20 @@ const ALLOWED: &[(&str, &str)] = &[
+@@ -147,16 +147,20 @@ const ALLOWED: &[(&str, &str)] = &[
          "metal2vulkan-runtime/src/replay.rs",
          "bytes.extend(of.driver_version.to_le_bytes());",
      ),
@@ -468,15 +489,15 @@ index e2fb60df3f7763742111c202b60f0bf6fdc84205..19f3de36c7e98a5a9926e50357e86a3e
      // The translator's `DeviceDescription`, which carries the identity for reports; nothing that
      // derives reads it (`from_queries_derives_one_profile_whatever_the_identity`).
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 7a4e932805af22c601510d73f8c0ff0ad1449a66..7e987ff095f08b65254711f1d73936d60dde37dd 100644
+index 8bd8e317f375d9fb6a40ba17892481d6ea275f96..d3903dbfc80a9b7b7306a922b2c403991876e9f2 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2704;
-+pub const RUNTIME_VERSION: u32 = 2705;
+-pub const RUNTIME_VERSION: u32 = 2729;
++pub const RUNTIME_VERSION: u32 = 2730;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

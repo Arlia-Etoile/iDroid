@@ -205,3 +205,11 @@ kernel void xr_sample(texture2d<float> src [[texture(0)]], device float4 *o [[bu
   float4 t = src.sample(n, xy);
   o[p.y * 256 + p.x] = float4(r.r, t.r, r.a, t.a);
 }
+
+// metalpvrtc: the centre of each block in the top-left 2 × 2, with no filtering.
+kernel void pvrtc_centres(texture2d<float> t [[texture(0)]], device uchar4* out [[buffer(0)]],
+                          uint i [[thread_position_in_grid]]) {
+    constexpr sampler s(coord::pixel, filter::nearest);
+    float2 p = float2(i % 2, i / 2) * 4.0f + 2.5f;
+    out[i] = uchar4(round(t.sample(s, p) * 255.0f));
+}

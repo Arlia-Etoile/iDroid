@@ -45,10 +45,10 @@ index 33d0199b5593ffa41db59746a3b73e7c3a3bfb34..c2291dee8a403f78e144045cff8b6b94
  		if (named.bySlot.size() < high)
  			named.bySlot.resize(high);
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 30186e90c07a6dea2c3914161ef0adb7d3731cf2..7cbab684b8d63fe396cae577fea9776fab76d9d4 100644
+index 0d36b9ddfbbd3272500b7e5ac4a92c7838327fc3..95555961ceba7a427e343d45929781778a69296b 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -23746,6 +23746,41 @@ void test_commit_order_retry()
+@@ -25412,6 +25412,41 @@ void test_commit_order_retry()
  	CHECK(waits.empty());
  }
  
@@ -90,7 +90,7 @@ index 30186e90c07a6dea2c3914161ef0adb7d3731cf2..7cbab684b8d63fe396cae577fea9776f
  // Two queues posting at once never name each other's buffers both ways: a post reads the other
  // queue's latest before its buffer goes on its ring and raises its own after, so where one waits
  // for the other, the other was on its ring before the read, and its own read came before this
-@@ -28448,6 +28483,7 @@ int main(int argc, char **argv)
+@@ -30324,6 +30359,7 @@ int main(int argc, char **argv)
  		test_plain_signals_noted_where_the_host_ran_them();
  		test_commit_order();
  		test_commit_order_retry();

@@ -9,14 +9,14 @@ Upstream-Status: Pending
 Signed-off-by: Everett <everettjf@live.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/copied.rs                 | 76 +++++++++++++------
- 1 file changed, 53 insertions(+), 23 deletions(-)
+ .../src/rt_platform/copied.rs                 | 77 +++++++++++++------
+ 1 file changed, 54 insertions(+), 23 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f4880a5a694 100644
+index 731640926fb93c3f5428012e74929d7b6ccf7832..d3737afc4596dd27f0351ec89b2b3ee752051cc3 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -1801,22 +1801,29 @@ impl Copied {
+@@ -2079,22 +2079,29 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
@@ -27,7 +27,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
 +            let give =
 +                !base.is_given(chunk) && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
 +            // SAFETY: the chunk lies in the pages and in their copy, both live for the sync.
-             let home = unsafe { self.home.as_ptr().add(at) };
+             let home = unsafe { self.home.chunk_ptr(chunk) };
 -            if let Some(was) = base.of(chunk) {
 -                // SAFETY: home and the locked baseline are readable for CHUNK bytes.
 -                if unsafe { chunk_matches(home, was) } {
@@ -56,7 +56,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
                  // SAFETY: `now` and `was` are both `CHUNK`-byte 8-aligned quiescent slices.
                  if let Some(start) = unsafe {
                      first_diff_words(now.as_ptr().cast::<u8>(), was.as_ptr().cast::<u8>())
-@@ -1832,9 +1839,8 @@ impl Copied {
+@@ -2110,9 +2117,8 @@ impl Copied {
                      }
                  }
              } else {
@@ -68,7 +68,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
                  // SAFETY: `now` is local and `copy_at` is quiescent, both `CHUNK`-byte 8-aligned.
                  if let Some(start) = unsafe { first_diff_words(now.as_ptr().cast::<u8>(), copy_at) }
                  {
-@@ -1847,7 +1853,7 @@ impl Copied {
+@@ -2125,7 +2131,7 @@ impl Copied {
                          }
                      }
                  }
@@ -77,7 +77,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
                      #[cfg(test)]
                      BEFORE_GIVE.with_borrow_mut(|hook| {
                          if let Some(hook) = hook {
-@@ -2128,13 +2134,12 @@ impl Runs {
+@@ -2441,13 +2447,12 @@ impl Runs {
  ///
  /// # Safety
  ///
@@ -93,7 +93,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
          let mut off = 0usize;
          while off < CHUNK {
              // SAFETY: `from` and `b` hold `CHUNK` readable bytes; `off + 64 <= CHUNK`.
-@@ -2155,9 +2160,10 @@ unsafe fn chunk_matches(from: *const u8, was: &[u64; WORDS]) -> bool {
+@@ -2468,9 +2473,10 @@ unsafe fn chunk_matches(from: *const u8, was: &[u64; WORDS]) -> bool {
      #[cfg(not(target_arch = "aarch64"))]
      {
          let src = from.cast::<u64>();
@@ -107,7 +107,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
                  return false;
              }
          }
-@@ -3658,6 +3664,30 @@ mod tests {
+@@ -4157,6 +4163,31 @@ mod tests {
          assert_eq!(runs.whole, Some(0..last + 5));
      }
  
@@ -126,7 +126,8 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
 +        assert_eq!(copied.base_bytes(), 0);
 +        let mut writes = Ranges::EMPTY;
 +        writes.add_chunks(1..2);
-+        assert_eq!(copied.copy_in_use(both(), Some(&writes)).0, 0);
++        let room = copied.room().expect("memory");
++        assert_eq!(copied.copy_in_use(both(), Some((&writes, room))).0, 0);
 +        assert_eq!(copied.base_bytes(), CHUNK.to_u64());
 +        pages[WORDS - 1] ^= 1;
 +        pages[WORDS] ^= 1;
@@ -138,7 +139,7 @@ index 4f8863eb2b52caeb24c80063af927c1be06b8daa..2ffc25123550de2635f41719e36a0f48
      #[test]
      fn chunk_matches_detects_single_byte_diffs_at_any_position() {
          let mut was = [0u64; WORDS];
-@@ -3667,16 +3697,16 @@ mod tests {
+@@ -4166,16 +4197,16 @@ mod tests {
          }
          // SAFETY: the buffer holds one full chunk for each read below.
          unsafe { read_chunk(buf.as_ptr(), &mut was) };

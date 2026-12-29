@@ -480,7 +480,7 @@ void test_cache_warm_and_visibility() {
 
   check(MemWarm::youngest_generation(rt) == "g10", "youngest_generation picks numeric g10 over g1 and ignores gfoo");
 
-  write_bytes(answers + "/ans1", 1024);
+  write_bytes(answers + "/ans1", 1024);           // left by older builds, no longer read
   write_bytes(rt + "/pipelines-abcd", 4096);
   write_bytes(rt + "/pipelines-abcd.tmp", 4096);  // skipped
   write_bytes(rt + "/state", 40);                 // skipped (not pipelines-*)
@@ -492,8 +492,8 @@ void test_cache_warm_and_visibility() {
   MemWarm::Policy policy{};
   std::atomic<bool> cancel{false};
   const auto st = MemWarm::warm_cache_dir(root, policy, &cancel);
-  check(!st.cancelled && st.files == 4 && st.bytes == 1024 + 4096 + 256 + 2048,
-        "warm_cache_dir warms answers + pipelines-* + youngest renders/translations and skips .tmp/old/symlinks");
+  check(!st.cancelled && st.files == 3 && st.bytes == 4096 + 256 + 2048,
+        "warm_cache_dir warms pipelines-* and young renders/translations, skipping obsolete answers, .tmp and symlinks");
 
   // Respect byte cap.
   policy.max_cache_bytes = 2000;

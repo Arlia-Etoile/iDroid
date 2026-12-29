@@ -36,10 +36,10 @@ Upstream-Status: Inappropriate [iDroid's app data directory and replay trigger]
  3 files changed, 442 insertions(+), 36 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index a359d4db8e54bc492a9c796cd89a9e630043242c..1c7cb0fca3ceab08165f150191574e92b53d608e 100644
+index 718a8bdbe985c0faf8b8da9f34fa0ced5580b99b..f46c31e517144e46d6523926cdc070deeb43c837 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -252,7 +252,8 @@ mod walks;
+@@ -267,7 +267,8 @@ pub(crate) use vaapi::try_hevc_encode;
  enum Replayed {
      /// Made, its driver work done.
      Made,
@@ -49,10 +49,10 @@ index a359d4db8e54bc492a9c796cd89a9e630043242c..1c7cb0fca3ceab08165f150191574e92
      Unfinished,
      /// Not made.
      Unmade,
-@@ -6341,17 +6342,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6625,17 +6626,16 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              // The marker is written and cleared inside the admitted entry: a host that is
              // quiescing for its exit waits for both, and one that refuses the entry writes none.
-             let outcome = entry::run(|_| {
+             let outcome = entry::run(|| {
 -                precompile::making(Some(&kept.hash));
                  let decoder = me
                      .decoders
@@ -69,7 +69,7 @@ index a359d4db8e54bc492a9c796cd89a9e630043242c..1c7cb0fca3ceab08165f150191574e92
                  Ok(Replayed::Unfinished) => skipped += 1,
                  Ok(Replayed::Unmade) | Err(_) => {
                      skipped += 1;
-@@ -6415,6 +6415,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6699,6 +6699,9 @@ impl<P: ApiPlatform> GraphicsControl<P> {
                  continue;
              }
              let bytes = precompile::blob(key).ok_or("no bytes kept")?;
@@ -79,7 +79,7 @@ index a359d4db8e54bc492a9c796cd89a9e630043242c..1c7cb0fca3ceab08165f150191574e92
              let id = take_id();
              let job = decoder.prepare_library_bytes(id, 0, bytes, Some(*key));
              let made =
-@@ -6426,8 +6429,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+@@ -6710,8 +6713,13 @@ impl<P: ApiPlatform> GraphicsControl<P> {
              if status != RGFX_STATUS_OK {
                  return Err(format!("library refused ({status})"));
              }
@@ -435,10 +435,10 @@ index 6df4b8cf2a0c3cf2fd04f3df8022f90a4d53b58d..ac09456092eb816a620c1c2167d38b9f
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
-index b11a30e54112f7a1732f128965821474fe749985..c41811ffefbb59ac8c189165c41118ef4bb21c38 100644
+index bb8f2dddb6447d617e1d730f6c75f6b9458389d6..feeac313b354e8bc8f930e01c0384db194402109 100644
 --- a/crates/reims-vgpu/src/graphics/tests.rs
 +++ b/crates/reims-vgpu/src/graphics/tests.rs
-@@ -4049,6 +4049,205 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
+@@ -3469,6 +3469,205 @@ fn compute_pipeline_create(obj_id: u64, library: u64) -> Vec<u8> {
      bytes
  }
  

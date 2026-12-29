@@ -24,10 +24,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 34 insertions(+), 4 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/pipeline.rs
-index e7b9a54a4a1269d1fdf975662ece766702ffa237..5c23dae454eb5e9ac5d29d70c6f1c2d9ceeabcd4 100644
+index 41c2ca1bf8db188209308a7e8e6b84a66d162b65..dcf2efebc571b8ecffc87cf06045162cc9d02a75 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/pipeline.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/pipeline.rs
-@@ -694,7 +694,20 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
+@@ -706,7 +706,20 @@ impl ComputePipeline<RtPlatform> for RtObj<RtComputePipeline> {
      /// here, a Vulkan one, as its text ([`finished`]): rt keeps nothing, and the state's first
      /// dispatch makes the pipeline again.
      fn finish(&self) -> Result<(), String> {
@@ -49,7 +49,7 @@ index e7b9a54a4a1269d1fdf975662ece766702ffa237..5c23dae454eb5e9ac5d29d70c6f1c2d9
      }
  }
  
-@@ -1156,9 +1169,26 @@ mod tests {
+@@ -1144,9 +1157,26 @@ mod tests {
          let tiles = state(&read);
          assert_eq!(made(), before, "the state's make made a VkPipeline");
          assert_eq!(tiles.finish(), Ok(()));

@@ -14,9 +14,9 @@
 // client here as they are, and maps the region's blocks the process is given out of the
 // region's file.
 //
-// Shared events cross processes as the kext carries them (RgfxSharedEventUserClient.hpp): a
-// port's Export and Import are posted here, and the driver takes the device's
-// SHARED_EVENT_NAMES. The display's part in them is here too: a context of this process's own
+// Shared events cross processes through an IOSurface token, or an older bundle's connection.
+// ikernel sends the same Export and Import for either (RgfxSharedEventNames.hpp). The driver
+// takes SHARED_EVENT_NAMES. A display context of this process's own
 // holds each event a swap names, so it learns the values the GPU gives it and sets it once
 // the swap's surface is off the glass (kEventWait, kEventSignal).
 //
@@ -31,11 +31,9 @@
 // own copy of the surface, and the pages and that copy meet only at a CPU lock of the surface
 // (kSurfaceLock) and at the block's release. No frame is copied to or from the pages.
 //
-// What it does not do yet, and answers kIOReturnUnsupported: pages blocks, the Shared pool and
-// Private blocks, scanouts, batches,
-// shared textures, surface blocks that are copies (the three-input form), uncached blocks in
-// place, dormant blocks, a surface's seeds. From bit 3 the driver takes shared events, commit
-// ordering and, for cached surfaces, surface ordering.
+// Unsupported calls include private pages blocks, scanouts, shared textures, surface blocks
+// that are copies (the three-input form), uncached blocks in place and dormant blocks.
+// Device and kext features are negotiated separately at start and when a client connects.
 //
 // The kext's rules it follows are those of reims-vgpu's guest/kext/src (RgfxAccelerator*.cpp),
 // and it builds that tree's plain headers.
@@ -96,7 +94,7 @@
 #include "RgfxPoolBlocks.hpp"
 #include "RgfxQueuePublish.hpp"
 #include "RgfxRegionSpans.hpp"
-#include "RgfxSharedEventPorts.hpp"
+#include "RgfxSharedEventNames.hpp"
 #include "RgfxSharedPipelines.hpp"
 #include "RgfxSharedTextureNames.hpp"
 #include "RgfxSubmitGate.hpp"
@@ -229,6 +227,20 @@ constexpr uint64_t kSurfaceTotal = kSurfaceRunsFrom + 0x1000;
 constexpr uint64_t kSurfaceTaken = (kSurfaceTotal + kPage - 1) & ~(kPage - 1);
 constexpr uint64_t kSurfaceClientsAt = 12, kSurfaceGenAt = 16;  // in the block's header
 constexpr uint32_t kDisplayRing = 0x4000;
+// ikernel builds without reims-vgpu. Check the wire layouts and event selectors it reads
+// directly (kernel/gpu.cpp) against the generated wire header and RgfxUserClientABI.hpp.
+static_assert(RGFX_VERSION == 3 && RGFX_DEVICE_INFO_VERSION == 3);
+static_assert(offsetof(RgfxDeviceInfo, architecture_name_len) == 8);
+static_assert(offsetof(RgfxDeviceInfo, linear_row_alignment) == 0x454);
+static_assert(offsetof(RgfxDeviceInfo, architecture_name) == 0x558);
+static_assert(sizeof(RgfxDeviceInfo::architecture_name) == 64);
+static_assert(sizeof(RgfxMsgHeader) == 16 && sizeof(RgfxObjectDestroy) == 24);
+static_assert(sizeof(RgfxHeapOverHostMemory) == 56 && sizeof(RgfxBufferAtOffset) == 56);
+static_assert(sizeof(RgfxTextureFromBuffer) == 104 && sizeof(RgfxLinearTextureFromBuffer) == 112);
+static_assert(kRgfxSurfaceCacheable == 1 && kRgfxSurfaceCacheableLists == 2);
+static_assert(kRgfxAccelMethodSharedEventTokenExport == 28 && kRgfxAccelMethodSharedEventTokenImport == 29);
+static_assert(kRgfxEventTokenIns == 4 && kRgfxEventTokenExportOuts == 1 && kRgfxEventTokenImportOuts == 2);
+
 // The record ikernel reads a device from (kernel/gpu.cpp).
 struct Record {
   uint32_t magic;
@@ -384,10 +396,6 @@ struct SurfaceBlock {
   SurfaceWrites::List writes;  // (queue, seqno) of the buffers that write it, not retired
 };
 
-// A shared event's port, by its name: what the kext keeps of one (RgfxPortName), and the
-// display's event made of it.
-
-
 // A guest process's client: its context, its blocks and its queues.
 struct Client {
   uint64_t id = 0;
@@ -519,7 +527,11 @@ class Host {
       rvg_android_set_ahb_sink(&ahb_sink);
       config.window = &window;
     }
-    if (ram_size_) config.memory_map = &ram_map;
+    if (ram_size_) {
+      // ram_map holds only the IOSurface RAM slab, not the guest's full RAM (iDroid has no VM).
+      config.memory_map = &ram_map;
+      config.memory_map_is_partial = 1;
+    }
     RvgStatus status = rvg_graphics_device_create(&config, &device_);
     if (status != RVG_OK || !device_) {
       say("no graphics device (status %u)", status);
@@ -559,14 +571,15 @@ class Host {
     // negotiate surface ordering: an import-time wait cannot order later writes to the same
     // texture.
     uint32_t carried = RGFX_FEATURE_SHARED_EVENT_NAMES | RGFX_FEATURE_COMMIT_ORDER |
-                       RGFX_FEATURE_DISPLAY_COLOR;
+                       RGFX_FEATURE_DISPLAY_COLOR | RGFX_FEATURE_SMALL_ID_CHUNKS;
     if (surfaces_in_place_) carried |= RGFX_FEATURE_SURFACE_ORDER | RGFX_FEATURE_SURFACE_DEFERRED;
     if (pool_len_ > 0 && (features_ & RGFX_FEATURE_POOL))
       carried |= RGFX_FEATURE_MANAGED_BUFFER_SLABS;
     write_reg(RGFX_REG_DRIVER_FEATURES_LO, static_cast<uint32_t>(features_) & carried);
-    uint64_t carried_hi = RGFX_FEATURE_PIPELINE_KEYS | RGFX_FEATURE_PIPELINE_ANSWERS;
+    uint64_t carried_hi = RGFX_FEATURE_PIPELINE_KEYS;
     if (pool_len_ > 0) carried_hi |= RGFX_FEATURE_POOL | RGFX_FEATURE_POOL_ADDRESSES;
     write_reg(RGFX_REG_DRIVER_FEATURES_HI, static_cast<uint32_t>((features_ & carried_hi) >> 32));
+    write_reg(RGFX_REG_DRIVER_FEATURES_EXT, features_ext_ & RGFX_FEATURE_EXT_QUEUE_COUNT);
     produced_ = load64(ring0_submit() + kProducer);
     consumed_ = load64(ring0_complete() + kConsumer);
     write_reg(RGFX_REG_STATUS, RGFX_STATUS_DRIVER_READY);
@@ -576,6 +589,7 @@ class Host {
     }
     taken_ = (static_cast<uint64_t>(read_reg(RGFX_REG_DRIVER_FEATURES_HI)) << 32) |
              read_reg(RGFX_REG_DRIVER_FEATURES_LO);
+    taken_ext_ = read_reg(RGFX_REG_DRIVER_FEATURES_EXT);
     const uint64_t deferred_budget =
         (surfaces_in_place_ && (taken_ & RGFX_FEATURE_SURFACE_DEFERRED))
             ? ((static_cast<uint64_t>(read_reg(RGFX_REG_DEFERRED_BUDGET_HI)) << 32) |
@@ -604,8 +618,6 @@ class Host {
       block_worker_ = std::thread([this] { release_loop(); });
       surface_worker_ = std::thread([this] { surface_release_loop(); });
     }
-    if (shared_pipelines_ && (taken_ & RGFX_FEATURE_PIPELINE_ANSWERS))
-      seed_shared_pipelines();
     RgfxDeviceInfo info;
     memcpy(&info, const_cast<uint8_t*>(region_) + RGFX_DEVICE_INFO_OFFSET, sizeof info);
     // A context's units hold twice the device's largest buffer.
@@ -1187,12 +1199,10 @@ class Host {
   using SharedPipelines = RgfxSharedPipelines<256, 8>;
 
   struct Waiter {
-    Waiter(uint32_t type, uint32_t sent_type, bool seed = false, uint32_t seed_order = 0)
-        : type(type), sent_type(sent_type), seed(seed), seed_order(seed_order) {}
+    Waiter(uint32_t type, uint32_t sent_type)
+        : type(type), sent_type(sent_type) {}
     uint32_t type;
     uint32_t sent_type;  // the message's, for the dump
-    bool seed;
-    uint32_t seed_order;
     std::condition_variable changed;
     std::vector<uint8_t> reply;
     bool done = false;
@@ -1361,12 +1371,6 @@ class Host {
             for (auto& msg : pending_replies) {
               auto it = waiters_.find(msg.seqno);
               if (it != waiters_.end()) {
-                if (it->second.seed && msg.type == RGFX_EVT_PIPELINE_REFLECTION) {
-                  if (shared_pipelines_)
-                    shared_pipelines_->seed(msg.bytes.data(), static_cast<uint32_t>(msg.bytes.size()),
-                                            it->second.seed_order++);
-                  continue;
-                }
                 if (it->second.type == msg.type) {
                   it->second.reply = std::move(msg.bytes);
                   it->second.done = true;
@@ -1567,14 +1571,13 @@ class Host {
   }
 
   // post_lock_ held. Even a deferred release publishes its record before the guest returns.
-  uint64_t submit_control(ControlMessage message, uint32_t reply_type, bool is_seed = false,
-                          uint32_t seed_order = 0) {
+  uint64_t submit_control(ControlMessage message, uint32_t reply_type) {
     const uint64_t seqno = ++seqno_;
     const uint64_t pad = wait_ring0_room(message.size);
     const uint32_t type = write_ring0_record(message, seqno, pad);
     if (reply_type != 0) {
       std::lock_guard<std::mutex> hold(lock_);
-      waiters_.try_emplace(seqno, reply_type, type, is_seed, seed_order);
+      waiters_.try_emplace(seqno, reply_type, type);
     }
     publish_ring0();
     return seqno;
@@ -1595,12 +1598,12 @@ class Host {
 
   template <typename Gone>
   int32_t post(ControlMessage message, uint32_t reply_type, std::vector<uint8_t>* reply,
-               uint64_t* out_seqno, Gone gone, bool is_seed = false, uint32_t seed_order = 0,
+               uint64_t* out_seqno, Gone gone,
                const std::atomic<bool>* closed = nullptr) {
     uint64_t seqno;
     {
       std::lock_guard<std::mutex> posting(post_lock_);
-      seqno = submit_control(message, reply_type, is_seed, seed_order);
+      seqno = submit_control(message, reply_type);
     }
     if (out_seqno) *out_seqno = seqno;
     return reply_type ? await_control(seqno, reply, closed, gone) : kIOReturnSuccess;
@@ -1628,37 +1631,6 @@ class Host {
     publish_ring0();
     if (out_seqno) *out_seqno = seqno;
     return kIOReturnSuccess;
-  }
-
-  void seed_shared_pipelines() {
-    constexpr uint32_t kSeedBatch = 64;
-    static_assert(kSeedBatch * SharedPipelines::kKeyedReplyBytes <= RGFX_CONTROL_RING_DATA_SIZE / 4,
-                  "a seed's answers leave the completion ring room");
-    uint32_t handed = 0;
-    while (handed < SharedPipelines::kSeeds) {
-      RgfxPipelineAnswersQuery query = {};
-      query.header.type = RGFX_CMD_PIPELINE_ANSWERS;
-      query.first = handed;
-      query.most = kSeedBatch;
-      std::vector<uint8_t> reply;
-      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      const int32_t r = post(bytes_of(query), RGFX_EVT_COMPLETE, &reply, nullptr,
-                             [&] { return std::chrono::steady_clock::now() >= deadline; },
-                             true, handed);
-      const uint32_t count = reply.size() >= sizeof(RgfxComplete) ? status_of(reply) : 0;
-      if (r != kIOReturnSuccess || reply.size() < sizeof(RgfxComplete) || count > kSeedBatch) {
-        VERBOSE("pipeline answers stopped at %u (result %d, count %u)", handed, r, count);
-        break;
-      }
-      handed += count;
-      if (count < kSeedBatch) break;
-    }
-    uint32_t kept = 0;
-    {
-      std::lock_guard<std::mutex> hold(lock_);
-      kept = shared_pipelines_->size();
-    }
-    VERBOSE("pipeline answers: %u from earlier runs, %u kept", handed, kept);
   }
 
   // Posts `count` whole messages lying back to back at `messages`, each header's type and size
@@ -2253,6 +2225,21 @@ class Host {
     return line;
   }
 
+  // SurfaceWrites and a SubmitBatch that publishes a queue carry the same pairs.
+  // A CPU lock must see the writes before the command buffer's commit returns.
+  void note_surface_writes(uint64_t queue, uint64_t seqno, const void* pairs, uint64_t count) {
+    std::lock_guard<std::mutex> hold(surface_lock_);
+    for (uint64_t i = 0; i < count; ++i) {
+      uint64_t pair[2];
+      memcpy(pair, static_cast<const uint8_t*>(pairs) + i * sizeof pair, sizeof pair);
+      if (pair[1] > UINT32_MAX) continue;
+      auto it = surfaces_.find(static_cast<uint32_t>(pair[1]));
+      if (it == surfaces_.end() || it->second.offset != pair[0]) continue;
+      it->second.written = true;
+      surface_writes_.add(it->second.writes, queue, seqno);
+    }
+  }
+
   int32_t dispatch(Client& c, int fd, const PeerWatcher::Watch* peer, const gpulink::Request& rq,
                    const uint8_t* struct_in, gpulink::Reply& rp, std::vector<uint8_t>& struct_out,
                    int* pass_fd = nullptr, bool* close_pass_fd = nullptr) {
@@ -2279,9 +2266,9 @@ class Host {
         // Safari tiles to private copies that the compositor cannot share with WebKit.
         if (surfaces_in_place_) out[0] |= RGFX_FEATURE_SURFACE_CACHE_EVERY;
         out[1] = kRgfxKextFeatureZeroedBlocks | kRgfxKextFeatureContextSpan | batch_features_ |
-                 kRgfxKextFeatureDeferredAnswers |
+                 kRgfxKextFeatureDeferredAnswers | kRgfxKextFeatureQueueCount |
                  (taken_ & RGFX_FEATURE_PIPELINE_KEYS ? uint64_t{kRgfxKextFeatureSharedPipelines} : 0) |
-                 (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEvents} : 0) |
+                 (taken_ & RGFX_FEATURE_SHARED_EVENT_NAMES ? uint64_t{kRgfxKextFeatureSharedEventTokens} : 0) |
                  (taken_ & RGFX_FEATURE_POOL ? uint64_t{kRgfxKextFeaturePool} : 0) |
                  (taken_ & RGFX_FEATURE_POOL_ADDRESSES ? uint64_t{kRgfxKextFeaturePoolAddresses} : 0);
         out[1] = rgfxShtexKextWord(out[1], features_ext_);
@@ -2387,10 +2374,9 @@ class Host {
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodOpenContext: {
-        // Five outputs, or a sixth of the span. A bundle that asks for five picks through
-        // RGFX_CONTEXT_VA_SPAN, so its context holds that span. The doorbell page is a
-        // feature this kext's word lacks.
-        const bool span_asked = n_out == 6;
+        // The sixth output gives the span. With five the bundle assumes RGFX_CONTEXT_VA_SPAN.
+        // The seventh is zero here, so doorbells go through the accelerator client.
+        const bool span_asked = n_out == 6 || n_out == 7;
         if (n_in != 0 || (n_out != 5 && !span_asked)) return kIOReturnBadArgument;
         std::lock_guard<std::mutex> hold(lock_);
         if (!c.has_context) {
@@ -2417,28 +2403,29 @@ class Host {
         out[3] = 0;  // the window's base: ikernel's, in the process
         out[4] = size_;
         if (span_asked) out[5] = span;
+        if (n_out == 7) out[6] = 0;
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodResourceIds: {
-        if (n_out != 1 && n_out != 2) return kIOReturnBadArgument;
-        RgfxIdGrant g;
+        if (n_in != 0 || (n_out != 1 && n_out != 2)) return kIOReturnBadArgument;
+        int32_t chunk;
         {
           std::lock_guard<std::mutex> hold(lock_);
           if (!c.has_context) return kIOReturnBadArgument;
-          g = rgfxIdChunkGrant(id_owners_, word, &c);
+          chunk = rgfxIdChunkTake(id_owners_, RGFX_RESOURCE_ID_SMALL_CHUNKS, &c);
         }
-        if (g.first < 0) {
+        if (chunk < 0) {
           say("context %u: every resource-id chunk is held", c.context);
           return kIOReturnNoResources;
         }
         // The device learns of the chunk before the process does.
         RgfxResourceIdChunk grant = {};
-        grant.header.type = g.type;
+        grant.header.type = RGFX_CMD_RESOURCE_ID_SMALL_CHUNK;
         grant.context = c.context;
-        grant.chunk = g.chunk;
+        grant.chunk = static_cast<uint32_t>(chunk);
         post(bytes_of(grant));
-        out[0] = g.firstId;
-        if (n_out == 2) out[1] = static_cast<uint64_t>(g.units) * RGFX_RESOURCE_ID_SMALL_CHUNK;
+        out[0] = 1 + static_cast<uint64_t>(chunk) * RGFX_RESOURCE_ID_SMALL_CHUNK;
+        if (n_out == 2) out[1] = RGFX_RESOURCE_ID_SMALL_CHUNK;
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodAlloc: {
@@ -2543,9 +2530,11 @@ class Host {
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodQueueCreate: {
-        const bool flagged = n_in == 7;
+        const bool counted = n_in == 8;
+        const bool flagged = n_in == 7 || counted;
         if ((n_in != 6 && !flagged) || n_out != (flagged ? 2u : 1u)) return kIOReturnBadArgument;
         if (flagged && in[6] > UINT32_MAX) return kIOReturnBadArgument;
+        if (counted && (!in[7] || in[7] > UINT32_MAX)) return kIOReturnBadArgument;
         const uint32_t granted = flagged ? rgfxQueueFlagsGranted(static_cast<uint32_t>(in[6]), word) : 0;
         struct {
           RgfxQueueCreate create;
@@ -2560,7 +2549,7 @@ class Host {
         open.complete_data_size = static_cast<uint32_t>(in[4]);
         open.priority = static_cast<uint32_t>(in[5]);
         open.vector = RGFX_CONTROL_VECTOR;
-        message.tail.flags = granted;
+        message.tail = rgfxQueueTail(granted, taken_ext_, counted ? static_cast<uint32_t>(in[7]) : 0);
         {
           std::lock_guard<std::mutex> hold(lock_);
           // The queue's id is in the context's range, and each of its rings lies in one of
@@ -2576,7 +2565,7 @@ class Host {
           c.queues.push_back(q);
         }
         std::vector<uint8_t> reply;
-        post(granted ? bytes_of(message) : bytes_of(open), RGFX_EVT_COMPLETE, &reply);
+        post(message.tail.flags ? bytes_of(message) : bytes_of(open), RGFX_EVT_COMPLETE, &reply);
         const uint32_t status = status_of(reply);
         if (status != RGFX_STATUS_OK) {
           std::lock_guard<std::mutex> hold(lock_);
@@ -2749,7 +2738,7 @@ class Host {
           }
         }
         if (!deferred && r == kIOReturnSuccess) {
-          r = post({struct_in, size}, reply_type, &reply, &seqno, gone, false, 0, &c.closed);
+          r = post({struct_in, size}, reply_type, &reply, &seqno, gone, &c.closed);
           if (r == kIOReturnSuccess && pipeline && shared_pipelines_) {
             std::lock_guard<std::mutex> hold(lock_);
             shared_pipelines_->learn(reply.data(), static_cast<uint32_t>(reply.size()));
@@ -2846,10 +2835,11 @@ class Host {
       case kRgfxAccelMethodSubmitBatch: {
         // The client's messages no one waits for, in one call (the kext's submitBatchMethod):
         // each checked as Submit checks one, all before any is posted.
-        const bool publishes = n_in == 3;
+        static_assert(4 + 2 * kRgfxPublishWrites <= gpulink::kScalars);
+        const bool publishes = n_in >= 3;
         const uint64_t size = rq.struct_in_size;
-        if (!c.has_context || (n_in != 0 && !publishes) || n_out != (publishes ? 2u : 1u) || size == 0 ||
-            size > kRgfxSubmitBatchBytes || (publishes && (in[2] & ~uint64_t{kRgfxPublishFlags}) != 0))
+        if (!c.has_context || !rgfxAccelCallTakes(rq.selector, n_in, n_out) ||
+            size == 0 || size > kRgfxSubmitBatchBytes || (publishes && (in[2] & ~uint64_t{kRgfxPublishFlags}) != 0))
           return kIOReturnBadArgument;
         auto header_at = [&](uint64_t at) {
           RgfxMsgHeader h;
@@ -2932,6 +2922,7 @@ class Host {
           if (g_trace)
             say("pub %s: producer %llu flags %llu rung %d at %.2f, write took %.2f", c.name.c_str(),
                 (unsigned long long)in[1], (unsigned long long)in[2], rings, before, trace_now_ms() - before);
+          if (kept && n_in > 4) note_surface_writes(in[0], in[3], in + 4, (n_in - 4) / 2);
           out[1] = kept ? 1 : 0;
         }
         out[0] = count;
@@ -2985,15 +2976,7 @@ class Host {
         if (rq.struct_in_size < sizeof words || rq.struct_in_size % 8) return kIOReturnBadArgument;
         memcpy(words, struct_in, sizeof words);
         if (words[2] > (rq.struct_in_size - sizeof words) / 16) return kIOReturnBadArgument;
-        std::lock_guard<std::mutex> hold(surface_lock_);
-        for (uint64_t i = 0; i < words[2]; ++i) {
-          uint64_t pair[2];
-          memcpy(pair, struct_in + sizeof words + i * 16, sizeof pair);
-          auto it = surfaces_.find(static_cast<uint32_t>(pair[1]));
-          if (it == surfaces_.end() || it->second.offset != pair[0]) continue;
-          it->second.written = true;
-          surface_writes_.add(it->second.writes, words[0], words[1]);
-        }
+        note_surface_writes(words[0], words[1], struct_in + sizeof words, words[2]);
         return kIOReturnSuccess;
       }
       case kRgfxAccelMethodSurfaceRetire: {
@@ -3033,7 +3016,7 @@ class Host {
         take.context = context;
         take.length = in[0];
         std::vector<uint8_t> reply;
-        const int32_t r = post(bytes_of(take), RGFX_EVT_POOL_BLOCK, &reply, nullptr, gone, false, 0,
+        const int32_t r = post(bytes_of(take), RGFX_EVT_POOL_BLOCK, &reply, nullptr, gone,
                                &c.closed);
         if (r != kIOReturnSuccess) return r;
         if (!rgfxPoolAnswerWhole(static_cast<uint32_t>(reply.size()))) return kIOReturnInternalError;
@@ -3122,14 +3105,14 @@ class Host {
 
   // ---- shared events' ports -------------------------------------------------------------------
 
-  // A port's Export or Import by the client (the kext's RgfxSharedEventUserClient), posted as
-  // the client's own asks are.
+  // Both a token and a legacy connection carry a shared event name. Post the client's
+  // Export or Import on its control ring (RgfxSharedEventNames.hpp).
   template <typename Gone>
   int32_t event_call(Client& c, const gpulink::Request& rq, gpulink::Reply& rp, Gone gone) {
     const bool exporting = rq.op == gpulink::kEventExport;
     if (rq.scalars_in != 4 || rq.scalars_out != (exporting ? 1u : 2u)) return kIOReturnBadArgument;
     const uint64_t name = rq.in[0], ctx = rq.in[1], event = rq.in[2], listen = rq.in[3];
-    if (!rgfxPortIdsInContext(ctx, event, listen)) return kIOReturnBadArgument;
+    if (!rgfxSharedEventIdsInContext(ctx, event, listen)) return kIOReturnBadArgument;
     {
       std::lock_guard<std::mutex> hold(lock_);
       if (!c.has_context || c.context != ctx ||
@@ -3247,10 +3230,6 @@ class Host {
       RgfxHeapOverHostMemory m;
       memcpy(&m, message, sizeof m);
       return place(obj_id, m.region_offset);
-    } else if (h.type == RGFX_CMD_HEAP_OVER_PAGES && size >= sizeof(RgfxHeapOverPages)) {
-      RgfxHeapOverPages m;
-      memcpy(&m, message, sizeof m);
-      return place(obj_id, m.block_offset);
     } else if (h.type == RGFX_CMD_BUFFER_OVER_HOST_MEMORY && size >= sizeof(RgfxBufferOverHostMemory)) {
       RgfxBufferOverHostMemory m;
       memcpy(&m, message, sizeof m);
@@ -3261,12 +3240,6 @@ class Host {
       return place(obj_id, m.block_offset + m.offset);
     } else if (h.type == RGFX_CMD_BUFFER_AT_OFFSET && size >= sizeof(RgfxBufferAtOffset)) {
       RgfxBufferAtOffset m;
-      memcpy(&m, message, sizeof m);
-      uint64_t heap = 0;
-      if (placed(m.heap_obj_id, &heap)) place(obj_id, heap + m.offset);
-      return;
-    } else if (h.type == RGFX_CMD_BUFFER_MANAGED_AT_OFFSET && size >= sizeof(RgfxBufferManagedAtOffset)) {
-      RgfxBufferManagedAtOffset m;
       memcpy(&m, message, sizeof m);
       uint64_t heap = 0;
       if (placed(m.heap_obj_id, &heap)) place(obj_id, heap + m.offset);
@@ -5285,7 +5258,7 @@ class Host {
   uint64_t size_ = 0;
   int region_fd_ = -1;
   uint64_t features_ = 0, taken_ = 0;
-  uint32_t features_ext_ = 0;
+  uint32_t features_ext_ = 0, taken_ext_ = 0;
 
   std::mutex irq_lock_;  // raised_
   std::condition_variable irq_changed_;

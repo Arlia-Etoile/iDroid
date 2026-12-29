@@ -1,22 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
-Date: Sat, 26 Dec 2026 17:55:05 +0800
+Date: Tue, 29 Dec 2026 09:34:41 +0800
 Subject: [PATCH] Limit compiler pressure for the mono compositor
 
 A fresh scene exhausted Android's mapping table on SM7635 compiling two video stages above weight 48000. Keep the UI stages and limit simultaneous graphics compilers for that workload.
 
 Upstream-Status: Inappropriate [iDroid mono compositor memory budget on Android]
 Signed-off-by: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/src/rt_platform/device.rs | 6 ++++++
  crates/reims-vgpu/src/graphics/compile.rs          | 7 ++++++-
  2 files changed, 12 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 00c8729c40501f438df6e369a26fa0a7044caf77..838ed4a23f23835234e70c9d09e09dffedc1b35d 100644
+index 1a31d414242b0308a7e2e4873403d224f343db7b..28aa8d08e4174d8590d1decc86f718705c33fa12 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -3229,6 +3229,12 @@ pub(crate) fn shared_options(
+@@ -1822,6 +1822,12 @@ pub(crate) fn shared_options(
  ) -> (rt::DeviceOptions, Option<&'static std::ffi::CStr>) {
      let mut options = rt::DeviceOptions::default();
      options.stage_memory_ceiling = crate::os::compile_helper::Limits::of_host().memory;
@@ -30,20 +31,20 @@ index 00c8729c40501f438df6e369a26fa0a7044caf77..838ed4a23f23835234e70c9d09e09dff
      // SAFETY: the instance listed the device and is alive.
      let names =
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index 381a1cb2f9672eba97298117c5719da4010ea0c5..9f33976f024e7e93a134df1f4a2b331f4347bfd7 100644
+index 565280a316bd0d934d62c73dd936fb38fbbf84ee..c6eec9ec86da8755aebf190914132bb7e101c591 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -792,7 +792,12 @@ impl CompilePool {
+@@ -855,7 +855,12 @@ impl CompilePool {
      pub(crate) fn new(now: Now) -> CompilePool {
          let cores = std::thread::available_parallelism().map_or(MIN_THREADS, |n| n.get());
          let room = reims_vgpu_vulkan::os::free_memory_beside_guest;
--        CompilePool::with_threads(compile_pool_threads(cores), now, room)
+-        CompilePool::with_threads(compile_pool_threads(cores).saturating_add(1), now, room)
 +        let workers = if reims_vgpu_vulkan::gpu::mono_display() {
 +            MIN_THREADS
 +        } else {
 +            compile_pool_threads(cores)
 +        };
-+        CompilePool::with_threads(workers, now, room)
++        CompilePool::with_threads(workers.saturating_add(1), now, room)
      }
  
      /// The platform's monotonic clock, as the pool reads it.

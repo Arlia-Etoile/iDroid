@@ -12,15 +12,15 @@ Signed-off-by: Everett <everettjf@live.com>
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/rt_platform/buffer.rs                 | 30 ++++++++-----------
- .../src/graphics/decode/surface_shapes.rs     | 26 +++++++++-------
- 2 files changed, 27 insertions(+), 29 deletions(-)
+ .../src/rt_platform/buffer.rs                 | 30 +++++++-----------
+ .../src/graphics/decode/surface_shapes.rs     | 31 ++++++++++++-------
+ 2 files changed, 32 insertions(+), 29 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index efa293411f097aefb1f3541acf72c75b21015f58..ce6efdb82bda03e10128da18fc9e7184b0738a86 100644
+index a6011bf1773adc406f073d0272f8acfa8b8c9b04..138b4f779da9575861de25b4cb9f7b55cc802922 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -3908,8 +3908,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+@@ -4151,8 +4151,8 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
  /// its offset and pitch, and elsewhere rt's counted copy (`rt-over-copies` and its cause's
  /// `rt-over-copies-<cause>`, `super::device`): on the RTX 2080 and 3090 (NVIDIA 620.70.06),
  /// whose linear images render neither plane's format, both planes of a render target are copied
@@ -31,7 +31,7 @@ index efa293411f097aefb1f3541acf72c75b21015f58..ce6efdb82bda03e10128da18fc9e7184
  /// pixel format that shaders read or a pass renders as its gap `TextureView` of `SecondPlane`; a
  /// view in its own format takes both planes (metal2vulkan 37fb6b7e91). Its sRGB twin,
  /// `RGB10A8_2P_XR10_sRGB` (551), is `None`: rt holds that format raw and makes no texture of it
-@@ -5170,9 +5170,8 @@ mod tests {
+@@ -5559,9 +5559,8 @@ mod tests {
      /// the buffer's. The two-plane XR10 format
      /// (`RGB10A8_2P_XR10`) over plane 0 of a `'b3a8'` surface's two planes is rt's texture over
      /// both, of render-target and shader-read usage (0x5), the guest's: it answers its
@@ -43,7 +43,7 @@ index efa293411f097aefb1f3541acf72c75b21015f58..ce6efdb82bda03e10128da18fc9e7184
      #[test]
      fn textures_over_surface_planes_on_vulkan() {
          use crate::core::platform::blit::{BlitCmd, BlitEncoder as _};
-@@ -5490,20 +5489,15 @@ mod tests {
+@@ -5875,20 +5874,15 @@ mod tests {
              plane_0,
              "plane 0's colour words"
          );
@@ -71,12 +71,12 @@ index efa293411f097aefb1f3541acf72c75b21015f58..ce6efdb82bda03e10128da18fc9e7184
 +        assert_eq!(counted(unbuilt), before + 1, "over plane 1: unbuilt");
      }
  
-     /// `YCBCR8_420_2P` (500) over an 8-bit 4:2:0 surface, `'420v'` or `'420f'`, takes the
+     /// The `_sRGB` twins of `YCBCR8_420_2P`, `YCBCR8_444_2P` and `YCBCR10_420_2P` (520, 523, 525)
 diff --git a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e1024b6a7468 100644
+index bec4c1ee163a9377dd4a22f3486357ae7f184598..54a4a7ec0fcb6fe49a0c5d16b8c9125a48cda166 100644
 --- a/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/surface_shapes.rs
-@@ -569,8 +569,8 @@ pub(super) fn move_usage(image_format: u64, usage: u64, formats: &[u64]) -> Opti
+@@ -446,8 +446,8 @@ pub(super) fn move_usage(image_format: u64, usage: u64, formats: &[u64]) -> Opti
  
  /// The bytes of plane 1 that a read or a render of a surface's `RGB10A8_2P_XR10` reaches.
  /// Over plane 0 the platform makes both planes over the buffer, an alpha byte a texel
@@ -87,7 +87,7 @@ index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e102
  pub(super) fn xr10_alpha(
      m: &RgfxTextureFromIOSurface,
      plane: &super::SurfacePlane,
-@@ -578,8 +578,8 @@ pub(super) fn xr10_alpha(
+@@ -455,8 +455,8 @@ pub(super) fn xr10_alpha(
      let usage = u64::from(m.desc.usage);
      if m.desc.pixel_format != 550
          || plane.plane != 0
@@ -98,7 +98,7 @@ index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e102
      {
          return None;
      }
-@@ -845,10 +845,10 @@ mod tests {
+@@ -725,10 +725,10 @@ mod tests {
              (8, 0, both, true),
              (0x15, 0, both, true),
              (0x10005, 0, both, true),
@@ -112,9 +112,9 @@ index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e102
              (0x25, 0, both, false),
              (5, 1, both, false),
              (5, 0, None, false),
-@@ -946,11 +946,13 @@ mod tests {
+@@ -826,11 +826,18 @@ mod tests {
  
-     /// Each two-plane XR10 texture the per-shape form makes over the buffer with its alpha bytes
+     /// Each two-plane XR10 texture made over the buffer with its alpha bytes
      /// is counted ([`XR10_BOTH_PLANES`]), usage 0x8 alone among them; one over plane 1, or of
 -    /// storage usage, which takes its shape, is not.
 +    /// write-only usage, which takes its shape, is not.
@@ -122,13 +122,18 @@ index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e102
      fn an_xr10_surface_texture_over_both_planes_is_counted() {
          let both = Some((2048, 128));
 -        for (usage, plane, counted) in [(5, 0, 1), (8, 0, 1), (5, 1, 0), (3, 0, 0)] {
-+        for (usage, plane, counted) in
-+            [(5, 0, 1), (8, 0, 1), (5, 1, 0), (3, 0, 1), (0, 0, 1), (2, 0, 0)]
-+        {
++        for (usage, plane, counted) in [
++            (5, 0, 1),
++            (8, 0, 1),
++            (5, 1, 0),
++            (3, 0, 1),
++            (0, 0, 1),
++            (2, 0, 0),
++        ] {
              let mut r = shaped();
              let before = crate::platform::counted(XR10_BOTH_PLANES);
              let message = xr10(usage, plane, both);
-@@ -962,7 +964,7 @@ mod tests {
+@@ -842,7 +849,7 @@ mod tests {
  
      /// A view in its own format of a two-plane XR10 texture over the buffer, and one of that
      /// view, are counted ([`XR10_BOTH_PLANES_VIEWS`]); a view in its own format of the
@@ -137,7 +142,7 @@ index 889f7ebd6180c8fb3f6a452317f464ef184731f8..7a9565aff331767c9e440cd4f955e102
      #[test]
      fn an_xr10_surface_texture_s_own_format_views_are_counted() {
          use reims_vgpu_graphics::wire::{RGFX_CMD_TEXTURE_VIEW, RgfxMsgHeader, RgfxTextureView};
-@@ -982,7 +984,9 @@ mod tests {
+@@ -858,7 +865,9 @@ mod tests {
          let both = Some((2048, 128));
          for (usage, views, counted) in [
              (5, [(31, 30, 550), (32, 31, 550)], 2),

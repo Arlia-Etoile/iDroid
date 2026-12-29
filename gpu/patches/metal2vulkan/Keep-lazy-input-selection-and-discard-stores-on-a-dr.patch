@@ -22,10 +22,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 147 insertions(+), 37 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 450f7df4d88b9570c03595cc35b3405ec484170a..02fce0511320a1d282680fc065ead6ea5043134f 100644
+index decca507f3b0c9c698f434f7a0c5d4fe834e0547..d391ed7437b8b07b43394a2265e21b7a230da6ec 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -8185,13 +8185,39 @@ impl RenderCommandEncoder {
+@@ -10322,13 +10322,39 @@ impl RenderCommandEncoder {
      /// owes one. Until then the encoder's work records ahead of it, and an encoder that owes none
      /// records none (`Metrics::renderings_not_begun`).
      fn rendering(&mut self) {
@@ -66,7 +66,7 @@ index 450f7df4d88b9570c03595cc35b3405ec484170a..02fce0511320a1d282680fc065ead6ea
              // SAFETY: the command buffer records outside any rendering and keeps each texture
              // until it retires. The first barrier or a move to the feedback layout placed
              // each attachment and stand-in in the layout the pass names.
-@@ -8260,7 +8286,7 @@ impl RenderCommandEncoder {
+@@ -10406,7 +10432,7 @@ impl RenderCommandEncoder {
              let discarded = if let Some(objects) = &self.pass.objects {
                  // SAFETY: the primary is outside rendering. The secondary inherited this pass
                  // and framebuffer. The command buffer keeps the objects until retirement.
@@ -75,7 +75,7 @@ index 450f7df4d88b9570c03595cc35b3405ec484170a..02fce0511320a1d282680fc065ead6ea
              } else {
                  // SAFETY: the primary is outside rendering. The ended secondary inherits the
                  // dynamic pass's attachment formats, view mask and sample count.
-@@ -8507,7 +8533,7 @@ impl RenderCommandEncoder {
+@@ -10929,7 +10955,7 @@ impl RenderCommandEncoder {
          if !self.begun {
              let owes = self.pass.clears_any() || self.pass.resolving || self.results.open();
              if owes && !self.resolve_loaded() {
@@ -85,10 +85,10 @@ index 450f7df4d88b9570c03595cc35b3405ec484170a..02fce0511320a1d282680fc065ead6ea
          }
          // Ending the rendering or resolving the images writes the resolve textures.
 diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
-index 5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e..18a1f888467dbe50c9b881cd9584b70016bbed5a 100644
+index 9349e0b09800ecebabfd360bc57044ac098347ba..7d8e52d965d8f0a402120e5987a107d4c83075a2 100644
 --- a/crates/metal2vulkan-runtime/src/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/render_pass.rs
-@@ -898,14 +898,7 @@ pub(crate) fn discarded(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask
+@@ -861,14 +861,7 @@ pub(crate) fn discarded(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask
              stencil: pass.stencil.is_some(),
          };
      }
@@ -104,7 +104,7 @@ index 5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e..18a1f888467dbe50c9b881cd9584b700
  }
  
  /// A pass's render pass object and its compatible twin, framebuffer, clear values by
-@@ -1013,18 +1006,19 @@ impl Begun {
+@@ -976,18 +969,19 @@ impl Begun {
              .framebuffer(self.held.framebuffer.framebuffer)
      }
  
@@ -128,7 +128,7 @@ index 5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e..18a1f888467dbe50c9b881cd9584b700
          discard: DiscardMask,
      ) -> DiscardMask {
          let held = &self.held;
-@@ -1048,9 +1042,14 @@ impl Begun {
+@@ -1009,9 +1003,14 @@ impl Begun {
                  primary,
                  pass,
                  object,
@@ -145,14 +145,14 @@ index 5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e..18a1f888467dbe50c9b881cd9584b700
          }
          if Arc::ptr_eq(object, &held.begin) {
              DiscardMask::EMPTY
-@@ -1255,16 +1254,17 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass, defer: bool) -> Result<Begun,
+@@ -1216,16 +1215,17 @@ pub(crate) fn begun(core: &Arc<Core>, pass: &Pass, defer: bool) -> Result<Begun,
      };
      // On a driver that needs a second subpass for input reads, start an ordinary
      // pass without inputs. A first draw reading in place can still choose the other
 -    // form, or a later one resume in it. Keep transient attachments in one rendering.
 +    // form, or a later one resume in it. Keep transient resolves in one rendering.
      let deferred_inputs = defer
-         && core.separate_input_stores
+         && core.has_bug(crate::floor::DriverBug::InputAttachmentReads)
          && shape.can_separate_stores()
          && pass.planes.is_empty()
 -        && !pass.targets().any(|t| {
@@ -170,10 +170,10 @@ index 5e90beb8f1a1db4bba9d1593d90b47dcb5f22f1e..18a1f888467dbe50c9b881cd9584b700
          shape.inputs = None;
      }
 diff --git a/crates/metal2vulkan-runtime/src/tests/memoryless.rs b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-index 8d50d75bd30bd1c273f928a19162ec187db54980..961510e1d6502de1951f50e689dd686b30c50028 100644
+index 88c3511a568714ab5d4106d49221876ff57dc224..67325a1a76c1a24f718258d42a8b6ba29b092aa0 100644
 --- a/crates/metal2vulkan-runtime/src/tests/memoryless.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/memoryless.rs
-@@ -396,24 +396,13 @@ mod on_device {
+@@ -390,24 +390,13 @@ mod on_device {
              pass.stencil_attachment.load_action = LoadAction::Clear;
              pass.stencil_attachment.store_action = StoreAction::DontCare;
  
@@ -182,7 +182,7 @@ index 8d50d75bd30bd1c273f928a19162ec187db54980..961510e1d6502de1951f50e689dd686b
 -            // eager pass selection for the deferred-store checks.
 -            let mut checked = crate::pass::Pass::default();
 -            checked.check(device.core(), &pass).unwrap();
--            let lazy = !device.core().feedback_loop
+-            let lazy = !device.core().capabilities.feedback_loop
 -                && crate::render_pass::begun(device.core(), &checked, true)
 -                    .unwrap()
 -                    .deferred_inputs;
@@ -202,10 +202,10 @@ index 8d50d75bd30bd1c273f928a19162ec187db54980..961510e1d6502de1951f50e689dd686b
                  encoder.set_render_pipeline_state(&drawn).unwrap();
                  encoder.set_vertex_buffer(Some(&positions), 0, 0).unwrap();
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 11186579545f7a78d6cb3ca2b78de3d0f2333f54..773d6a03eaa9173bb1daf60123dd0a5ce112157f 100644
+index b256a0e561f4288a81e8408c8d5492cfeb820a9e..72fb80e9397d578e318d4bbe9c538f9773ce7ecf 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -952,6 +952,101 @@ mod on_device {
+@@ -956,6 +956,101 @@ mod on_device {
                      "{name}: static framebuffer-fetch pipeline reports uses_own_inputs()"
                  );
              }
@@ -261,7 +261,7 @@ index 11186579545f7a78d6cb3ca2b78de3d0f2333f54..773d6a03eaa9173bb1daf60123dd0a5c
 +                "{name}: memoryless scratch plain pass keeps deferred stores after draw"
 +            );
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            let after = counters.metrics();
 +            assert_eq!(
 +                after.rendering_interrupts - before.rendering_interrupts,
@@ -298,7 +298,7 @@ index 11186579545f7a78d6cb3ca2b78de3d0f2333f54..773d6a03eaa9173bb1daf60123dd0a5c
 +                }
 +            }
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            assert_eq!(
 +                read(&color, 4),
 +                texels(|_, _| [0.0, 1.0, 1.0, 1.0]),
