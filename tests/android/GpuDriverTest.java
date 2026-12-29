@@ -556,6 +556,9 @@ public class GpuDriverTest {
             throw new AssertionError("small-floor GPU still caps Mac Auto refresh");
         if (!Gpu.capsAutoRefreshTo60(Device.MAC, systemFull, ram6g, 1440, false))
             throw new AssertionError("<= 6.5 GiB RAM still caps Mac Auto refresh");
+        // A rate chosen in Settings is kept on a light-tier phone; only Auto is lowered there.
+        if (!Gpu.autoCapsTo60(0, true) || Gpu.autoCapsTo60(120, true) || Gpu.autoCapsTo60(0, false))
+            throw new AssertionError("the light tier's 60 Hz is for Auto only");
         // Remembered small-floor check accepts both "small" and "adapt" (which also runs small=true).
         String stamp = "install fingerprint AUTO";
         if (!Gpu.isRememberedSmallFloor(Arrays.asList("system", stamp, "small"), stamp))

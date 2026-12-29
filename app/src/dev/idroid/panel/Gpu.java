@@ -909,6 +909,9 @@ final class Gpu {
                 a != null && a.small, midLowCpu);
     }
 
+    /** Whether the light tier's 60 Hz holds: `limit` is the rate chosen in Settings, 0 for Auto. */
+    static boolean autoCapsTo60(int limit, boolean lightTier) { return limit <= 0 && lightTier; }
+
     private static int defaultDisplayShortSide(Context c) {
         DisplayManager dm = c.getSystemService(DisplayManager.class);
         Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
@@ -935,12 +938,13 @@ final class Gpu {
         // or mid/low-tier CPUs) and on low-RAM/small-floor non-phone guests so high-refresh
         // panels do not saturate GPU bandwidth or swap.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        boolean cap60 = device == Device.PHONE
+        // Only Auto takes this default: a rate chosen in Settings is a decision of its own.
+        int limit = device == Device.VISION ? 60 : RefreshMode.current(c, false).hz;
+        boolean cap60 = autoCapsTo60(limit, device == Device.PHONE
                 ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
                         defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
-                : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);
+                : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false));
         float allowed = device == Device.VISION ? 60 : allowedRate(c, device, cap60);
-        int limit = device == Device.VISION ? 60 : RefreshMode.current(c, false).hz;
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
