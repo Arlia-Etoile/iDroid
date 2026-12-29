@@ -2082,9 +2082,16 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
 
   if (int e = src.stage(dst.id)) return Sys::fail(e);
   int e = dst.stage(swap ? src.id : 0);
+  const uint32_t moved = dst.id, back = swap ? src.id : 0;
   Sys result = e ? Sys::fail(e) : perform();
   src.finish();
   if (!e) dst.finish();
+  if (!result.err && d::g_ios_fpfs && fsevents::wanted(fsevents::kDocidChanged)) {
+    const int32_t dev = volume_dev(to), pid = proc::self_pid();
+    const uint64_t now = commpage::absolute_time(), a = src.st.st_ino, b = dst.st.st_ino;
+    if (moved) fsevents::post_document(fsevents::kDocidChanged, pid, now, dev, b, a, moved);
+    if (back) fsevents::post_document(fsevents::kDocidChanged, pid, now, dev, a, b, back);
+  }
   return result;
 }
 
@@ -2420,9 +2427,12 @@ void reset_volume_uuid_cache_after_fork() {
 // that a signal ends tells nothing: the count of writes shows those changes to the next look.
 static std::atomic<uint64_t> g_provided_fds[64];
 
+static constexpr const char* kProvidedFolders[] = {"/private/var/mobile/Library/Mobile Documents/",
+                                                   "/private/var/mobile/Library/CloudStorage/",
+                                                   "/private/var/tmp/idroid-fpfs-test/"};
+
 static bool in_provided_folder(const char* guest) {
-  for (const char* f : {"/private/var/mobile/Library/Mobile Documents/",
-                        "/private/var/mobile/Library/CloudStorage/", "/private/var/tmp/idroid-fpfs-test/"})
+  for (const char* f : kProvidedFolders)
     if (!strncmp(guest, f, strlen(f))) return true;
   return false;
 }
@@ -2469,12 +2479,61 @@ void provided_file_closing(int fd) {
   changed.post();
 }
 
+static void post_provided_xattr_event(int32_t type, int fd, const char* host_path) {
+  if (!d::g_ios_fpfs || !fsevents::wanted(type)) return;
+  char guest[path::kMax], host[path::kMax];
+  const char* target = host_path;
+  if (fd >= 0) {
+    if (fd_guest_path(fd, guest) || !in_provided_folder(guest) || path::resolve(guest, false, host)) return;
+    struct stat pinned{}, named{};
+    if (fstat(fd, &pinned) || lstat(host, &named) || named.st_dev != pinned.st_dev || named.st_ino != pinned.st_ino)
+      return;
+    target = host;
+  } else {
+    if (!host_path || !path::strip_root(host_path, guest) || !in_provided_folder(guest)) return;
+  }
+  EventFile(type, target).post();
+}
+
+// Which volume's events a file belongs to, or 0. host may be a /proc/self/fd name.
+static int32_t event_volume(const char* host, int fd) {
+  char guest[path::kMax];
+  if (host && !strncmp(host, "/proc/self/fd/", 14)) fd = atoi(host + 14);
+  if (fd >= 0 ? fd_guest_path(fd, guest) != 0 : !host || !path::strip_root(host, guest)) return 0;
+  return mount_of(guest).fsid;
+}
+
+// Which file had a document ID when it was last seen. Only a hint: document_inode checks it.
+struct Documents {
+  static constexpr uint32_t kSlots = 4096;
+  shm::Lock lock;
+  struct { uint32_t id; uint64_t ino; } slots[kSlots];
+};
+static Documents* g_documents = nullptr;
+
+static void remember_document(uint32_t id, uint64_t ino) {
+  if (!g_documents || !id) return;
+  shm::Hold h(g_documents->lock);
+  g_documents->slots[id % Documents::kSlots] = {id, ino};
+}
+
+static void document_created(const char* host, int fd, uint64_t ino, uint32_t document) {
+  if (!d::g_ios_fpfs) return;
+  remember_document(document, ino);
+  if ( !fsevents::wanted(fsevents::kDocidCreated)) return;
+  if (int32_t dev = event_volume(host, fd))
+    fsevents::post_document(fsevents::kDocidCreated, proc::self_pid(), commpage::absolute_time(), dev, 0, ino,
+                            document);
+}
+
 void init_ino_cache() {
   if (!g_ino_cache) g_ino_cache = shm::make<InoCache>();
   if (!g_attr_stripes) g_attr_stripes = shm::make<AttrStripe>(kAttrStripes + kNameStripes);
   if (!g_symlink_modes) g_symlink_modes = shm::make<SymlinkModeTable>();
   if (!g_volumes) g_volumes = new (shm::alloc(sizeof(Volumes))) Volumes();
+  if (!g_documents && d::g_ios_fpfs) g_documents = shm::make<Documents>();
   d::g_read_only_folders = read_only_folders;
+  d::g_document_created = document_created;
   d::g_on_attached_volume = on_attached_volume;
   d::g_set_symlink_mode = set_symlink_mode;
   d::g_get_symlink_mode = get_symlink_mode;
@@ -4623,6 +4682,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if (r < 0 && errno == ENODATA) *out = Sys::fail(d::ENOATTR_);
       else if (r < 0 && !flags && (errno == ENOTSUP || errno == EOPNOTSUPP)) *out = Sys::ok();
       else *out = host(r);
+      if (r == 0)
+        post_provided_xattr_event(fsevents::kXattrModified, n == B_fsetxattr ? static_cast<int>(a[0]) : -1,
+                                  n == B_fsetxattr ? nullptr : hp);
       return true;
     }
     case B_removexattr: case B_fremovexattr: {
@@ -4744,6 +4806,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       }
       if (r == 0 && fault_key) dataless::note_marker_removed();
       *out = host(r);
+      if (r == 0 && !fault_key)
+        post_provided_xattr_event(fsevents::kXattrRemoved, n == B_fremovexattr ? static_cast<int>(a[0]) : -1,
+                                  n == B_fremovexattr ? nullptr : hp);
       return true;
     }
     case B_listxattr: case B_flistxattr: {
@@ -5354,6 +5419,73 @@ static Sys get_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
   return copy_out(data, out_info, sizeof out_info) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
+// The file below the folder host/guest (both end in '/') that has the document ID, and its name.
+static bool find_document(char* host, size_t hlen, char* guest, size_t glen, int32_t fsid, uint32_t id,
+                          int depth, int* budget, uint64_t* ino) {
+  host[hlen] = guest[glen] = 0;
+  if (!identity_matches(fsid, host)) return false;
+  DIR* dir = opendir(host);
+  if (!dir) return false;
+  bool found = false;
+  while (dirent* de = readdir(dir)) {
+    if (--*budget <= 0) break;
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+    if (de->d_type != DT_REG && de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) continue;
+    const size_t n = strlen(de->d_name);
+    if (hlen + n + 2 > path::kMax || glen + n + 2 > path::kMax) continue;
+    memcpy(host + hlen, de->d_name, n + 1);
+    memcpy(guest + glen, de->d_name, n + 1);
+    struct stat st;
+    if (lstat(host, &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) continue;
+    uint32_t flags = 0, document = 0;
+    if (!d::read_guest_flags(host, -1, false, &flags, &document) && document) {
+      remember_document(document, st.st_ino);
+      if (document == id) {
+        record_inode_path(fsid, st.st_ino, guest);
+        *ino = st.st_ino;
+        found = true;
+        break;
+      }
+    }
+    if (!S_ISDIR(st.st_mode) || depth >= 32) continue;
+    host[hlen + n] = guest[glen + n] = '/';
+    if ((found = find_document(host, hlen + n + 1, guest, glen + n + 1, fsid, id, depth + 1, budget, ino))) break;
+  }
+  closedir(dir);
+  return found;
+}
+
+// The inode of the file in a file provider's folder that has the document ID.
+static bool document_inode(int32_t fsid, uint32_t id, uint64_t* ino) {
+  if (!id) return false;
+  char host[path::kMax], guest[path::kMax];
+  uint64_t seen = 0;
+  if (g_documents) {
+    shm::Hold h(g_documents->lock);
+    const auto& slot = g_documents->slots[id % Documents::kSlots];
+    if (slot.id == id) seen = slot.ino;
+  }
+  struct stat st;
+  uint32_t flags, document;
+  if (seen && lookup_inode_path(fsid, seen, guest, sizeof guest) && !path::resolve(guest, false, host) &&
+      !lstat(host, &st) && st.st_ino == seen && identity_matches(fsid, host) &&
+      !d::read_guest_flags(host, -1, false, &flags, &document) && document == id) {
+    *ino = seen;
+    return true;
+  }
+  int budget = 1 << 16;
+  for (const char* folder : kProvidedFolders) {
+    const size_t glen = strlen(folder);
+    if (path::resolve(folder, true, host)) continue;
+    size_t hlen = strlen(host);
+    if (hlen + 2 > sizeof host) continue;
+    if (host[hlen - 1] != '/') host[hlen++] = '/';
+    memcpy(guest, folder, glen + 1);
+    if (find_document(host, hlen, guest, glen, fsid, id, 0, &budget, ino)) return true;
+  }
+  return false;
+}
+
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
 // Settings > General > iPhone Storage sizing.
 // Interface provenance (CONTRIBUTING.md):
@@ -5372,6 +5504,20 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
   if (d::g_ios_fpfs && fd < 0 && (req == 0xc0284a20u || req == 0x80104a39u)) {
     e = control_path(path_addr, options, nullptr);
     *out = Sys::fail(e ? e : d::ENOTSUP_);
+    return true;
+  }
+  // GenerationalStorage asks the volume which file has a document ID: that is how fileproviderd
+  // opens a file for "Keep Downloaded". It asks revisiond for one that is not found here.
+  if (req == 0xc0104a5du && d::g_ios_fpfs) {
+    *out = [&]() -> Sys {
+      if (int e = fd < 0 ? control_path(path_addr, options, gpath) : fd_guest_path(fd, gpath)) return Sys::fail(e);
+      const Mount& m = mount_of(gpath);
+      struct { uint32_t id, version; uint64_t ino; } arg;
+      if (!copy_in(&arg, data, sizeof arg)) return Sys::fail(d::EFAULT_);
+      if (arg.version != 1 || strcmp(m.on, "/private/var") || !document_inode(m.fsid, arg.id, &arg.ino))
+        return Sys::fail(d::ENOTSUP_);
+      return copy_out(data, &arg, sizeof arg) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }();
     return true;
   }
   // FileProvider compares the low 32 bits of the last field against

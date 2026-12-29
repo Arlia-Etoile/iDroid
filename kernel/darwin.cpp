@@ -282,6 +282,8 @@ int compare_guest_flags(const char* file, uint32_t uid, uint32_t owner, uint32_t
   return set_guest_flags(file, -1, desired);
 }
 
+void (*g_document_created)(const char*, int, uint64_t, uint32_t) = nullptr;
+
 int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) {
   if (host_path ? is_read_only_host_path(host_path) : is_read_only_fd(fd)) return EROFS_;
   struct ::stat st;
@@ -289,11 +291,13 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
   if (r != 0) return err(errno);
   if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return 0;
   uint32_t document = 0;
+  bool created = false;
   if (tracks_documents() && (flags & UF_TRACKED_)) {
     uint32_t before;
     if (int e = read_guest_flags(host_path, fd, follow, &before, &document)) return e;
     if (!document) {
       if (int e = new_document_id(&document)) return e;
+      created = true;
     } else if (flags == before) return 0;
   }
   if (flags == 0 && !g_macos_ssv) {
@@ -302,7 +306,9 @@ int set_guest_flags(const char* host_path, int fd, uint32_t flags, bool follow) 
     if (removed && g_ios_fpfs && errno != ENODATA && errno != ENOTSUP) return err(errno);
     return 0;
   }
-  return write_flags(host_path, fd, follow, {flags, document});
+  int e = write_flags(host_path, fd, follow, {flags, document});
+  if (!e && created && g_document_created) g_document_created(host_path, fd, st.st_ino, document);
+  return e;
 }
 
 namespace {

@@ -33,8 +33,35 @@
 #include <sys/time.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+
+#ifndef UF_TRACKED
+#define UF_TRACKED 0x40
+#endif
+
+// The next record has to be this document ID event, laid out as fseventsd reads it.
+static int next_docid_event(int fd, int32_t type, int32_t dev, uint64_t from, uint64_t to, uint64_t* id) {
+  struct pollfd pf = { fd, POLLIN, 0 };
+  uint8_t b[2048];
+  if (poll(&pf, 1, 1000) != 1) return 0;
+  ssize_t n = read(fd, b, sizeof b);
+  struct __attribute__((packed)) {
+    int32_t type, pid;
+    uint16_t t0, l0; int32_t dev;
+    uint16_t t1, l1; uint64_t from;
+    uint16_t t2, l2; uint64_t to;
+    uint16_t t3, l3; uint64_t id;
+    uint16_t done;
+  } r;
+  if (n != (ssize_t)sizeof r) return 0;
+  memcpy(&r, b, sizeof r);
+  *id = r.id;
+  return r.type == type && r.t0 == 9 && r.l0 == 4 && r.dev == dev && r.t1 == 7 && r.l1 == 8 && r.from == from &&
+         r.t2 == 7 && r.l2 == 8 && r.to == to && r.t3 == 5 && r.l3 == 8 && r.done == 0xb33f;
+}
 
 extern char** environ;
 
@@ -1517,6 +1544,197 @@ static void test_download_materialize(const char* sub) {
           "unpriv clear fault-purgeable expected EPERM");
     close(ufd);
     unlink(ph);
+    // FSE_DOCID_CREATED (11) & FSE_DOCID_CHANGED (12): revisiond follows a document to its new file with these.
+    {
+      int fdev = open("/dev/fsevents", O_RDONLY);
+      CHECK(fdev >= 0, "open /dev/fsevents for document IDs");
+      int8_t elist[15];
+      memset(elist, 0, sizeof elist);
+      elist[11] = elist[12] = 1;
+      int32_t wfd = -1;
+      struct { int8_t* list; int32_t count, depth; int32_t* fd; } cargs = { elist, 15, 64, &wfd };
+      CHECK(ioctl(fdev, _IOW('s', 1, cargs), &cargs) == 0 && wfd >= 0, "FSEVENTS_CLONE document IDs");
+      close(fdev);
+      const char* doc = "/private/var/tmp/fpdir-dl/doc_ev";
+      const char* tmp = "/private/var/tmp/fpdir-dl/doc_ev.tmp";
+      struct stat a, b;
+      uint64_t id = 0, id2 = 0;
+      unlink(doc);
+      unlink(tmp);
+      int f = open(doc, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(f >= 0 && fstat(f, &a) == 0, "create doc_ev");
+      CHECK(fchflags(f, UF_TRACKED) == 0, "track doc_ev");
+      CHECK(next_docid_event(wfd, 11, a.st_dev, 0, a.st_ino, &id) && id, "FSE_DOCID_CREATED for a tracked file");
+      CHECK(fchflags(f, UF_TRACKED) == 0, "track doc_ev again");
+      close(f);
+      // A safe save: the ID goes on to the file that takes the name.
+      f = open(tmp, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(f >= 0 && fstat(f, &b) == 0, "create doc_ev.tmp");
+      close(f);
+      CHECK(rename(tmp, doc) == 0, "save over doc_ev");
+      CHECK(next_docid_event(wfd, 12, a.st_dev, a.st_ino, b.st_ino, &id2) && id2 == id,
+            "FSE_DOCID_CHANGED after a save: id=%llu want=%llu", id2, id);
+      // An ordinary move keeps it on the same file.
+      CHECK(rename(doc, tmp) == 0, "move doc_ev");
+      struct pollfd pf = { wfd, POLLIN, 0 };
+      CHECK(poll(&pf, 1, 100) == 0, "a move or a repeated flag must not emit document ID events");
+      unlink(tmp);
+      close(wfd);
+    }
+
+    // Which file has a document ID, as GenerationalStorage asks the volume.
+    {
+      struct { uint32_t id, version; uint64_t ino; } q = { 0, 1, 0 };
+      const char* top = "/private/var/tmp/idroid-fpfs-test";
+      const char* sub = "/private/var/tmp/idroid-fpfs-test/docs";
+      const char* one = "/private/var/tmp/idroid-fpfs-test/docs/one";
+      const char* two = "/private/var/tmp/idroid-fpfs-test/docs/two";
+      const unsigned long ask = 0xc0104a5dul;
+      int made_top = mkdir(top, 0755) == 0;
+      CHECK(mkdir(sub, 0755) == 0, "mkdir docs");
+      int f = open(one, O_CREAT | O_RDWR | O_EXCL, 0644);
+      struct stat a, b;
+      CHECK(f >= 0 && fstat(f, &a) == 0 && fchflags(f, UF_TRACKED) == 0, "track docs/one");
+      close(f);
+      struct attrlist al = { .bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_DOCUMENT_ID };
+      struct __attribute__((packed)) { uint32_t len, id; } got;
+      CHECK(getattrlist(one, &al, &got, sizeof got, 0) == 0 && got.id, "document ID of docs/one");
+      q.id = got.id;
+      CHECK(fsctl("/private/var", ask, &q, 1) == 0 && q.ino == a.st_ino, "file by document ID: ino=%llu", q.ino);
+      // After a move, and after a safe save gave the ID to another file.
+      CHECK(rename(one, two) == 0, "move docs/one");
+      q.ino = 0;
+      CHECK(fsctl("/private/var", ask, &q, 1) == 0 && q.ino == a.st_ino, "file by document ID after a move");
+      f = open(one, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(f >= 0 && fstat(f, &b) == 0, "create docs/one");
+      close(f);
+      CHECK(rename(one, two) == 0, "save over docs/two");
+      q.ino = 0;
+      CHECK(fsctl("/private/var", ask, &q, 1) == 0 && q.ino == b.st_ino && b.st_ino != a.st_ino,
+            "file by document ID after a save: ino=%llu want=%llu", q.ino, (uint64_t)b.st_ino);
+      errno = 0;
+      CHECK(fsctl("/", ask, &q, 1) < 0 && errno == ENOTSUP, "document ID on another volume");
+      unlink(two);
+      errno = 0;
+      CHECK(fsctl("/private/var", ask, &q, 1) < 0 && errno == ENOTSUP, "document ID of a removed file");
+      rmdir(sub);
+      if (made_top) rmdir(top);
+    }
+
+    // FSE_XATTR_MODIFIED (9) & FSE_XATTR_REMOVED (10) in a file provider folder (e.g. Keep Downloaded pinned#PX).
+    {
+      int fdev = open("/dev/fsevents", O_RDONLY);
+      CHECK(fdev >= 0, "open /dev/fsevents");
+      int8_t elist[15];
+      memset(elist, 0, sizeof elist);
+      elist[9] = 1;   // FSE_XATTR_MODIFIED
+      elist[10] = 1;  // FSE_XATTR_REMOVED
+      int32_t wfd = -1;
+      struct { int8_t* list; int32_t count, depth; int32_t* fd; } cargs = { elist, 15, 64, &wfd };
+      CHECK(ioctl(fdev, _IOW('s', 1, cargs), &cargs) == 0 && wfd >= 0, "FSEVENTS_CLONE xattr");
+      close(fdev);
+
+      const char* pdir = "/private/var/tmp/idroid-fpfs-test";
+      const char* pfile = "/private/var/tmp/idroid-fpfs-test/xev_pin";
+      int made_dir = (mkdir(pdir, 0755) == 0);
+      unlink(pfile);
+      int pfd = open(pfile, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(pfd >= 0, "create xev_pin");
+
+      // Helper to read one fsevents record and check its type and path suffix.
+      uint8_t ebuf[4096];
+      struct pollfd pf = { wfd, POLLIN, 0 };
+      const char* pin_key = "com.apple.fileprovider.pinned#PX";
+      CHECK(fsetxattr(pfd, pin_key, "1", 1, 0, 0) == 0, "fsetxattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected FSE_XATTR_MODIFIED after fsetxattr");
+      ssize_t en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read FSE_XATTR_MODIFIED");
+      int32_t etype = 0;
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 9 && memmem(ebuf, (size_t)en, "xev_pin", 7) != NULL,
+            "fsetxattr event type=%d (want 9)", etype);
+
+      CHECK(fremovexattr(pfd, pin_key, 0) == 0, "fremovexattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected FSE_XATTR_REMOVED after fremovexattr");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read FSE_XATTR_REMOVED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 10 && memmem(ebuf, (size_t)en, "xev_pin", 7) != NULL,
+            "fremovexattr event type=%d (want 10)", etype);
+      close(pfd);
+
+      // Path-based setxattr / removexattr also emit 9 / 10.
+      CHECK(setxattr(pfile, pin_key, "1", 1, 0, 0) == 0, "setxattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected FSE_XATTR_MODIFIED after setxattr");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read path FSE_XATTR_MODIFIED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 9 && memmem(ebuf, (size_t)en, "xev_pin", 7) != NULL,
+            "setxattr event type=%d (want 9)", etype);
+
+      CHECK(removexattr(pfile, pin_key, 0) == 0, "removexattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected FSE_XATTR_REMOVED after removexattr");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read path FSE_XATTR_REMOVED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 10 && memmem(ebuf, (size_t)en, "xev_pin", 7) != NULL,
+            "removexattr event type=%d (want 10)", etype);
+
+      // Directory inside provided folder also emits 9 / 10 (e.g. Keep Downloaded on a folder).
+      const char* psub = "/private/var/tmp/idroid-fpfs-test/xev_dir";
+      rmdir(psub);
+      CHECK(mkdir(psub, 0755) == 0, "mkdir xev_dir");
+      int dfd2 = open(psub, O_RDONLY | O_DIRECTORY);
+      CHECK(dfd2 >= 0, "open xev_dir");
+      CHECK(fsetxattr(dfd2, pin_key, "1", 1, 0, 0) == 0, "dir fsetxattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected dir FSE_XATTR_MODIFIED");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read dir FSE_XATTR_MODIFIED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 9 && memmem(ebuf, (size_t)en, "xev_dir", 7) != NULL,
+            "dir fsetxattr event type=%d (want 9)", etype);
+      CHECK(fremovexattr(dfd2, pin_key, 0) == 0, "dir fremovexattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected dir FSE_XATTR_REMOVED");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read dir FSE_XATTR_REMOVED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 10 && memmem(ebuf, (size_t)en, "xev_dir", 7) != NULL,
+            "dir fremovexattr event type=%d (want 10)", etype);
+      close(dfd2);
+      rmdir(psub);
+
+      // Dataless file inside provided folder emits FSE_XATTR_MODIFIED without materializing.
+      const char* dfile = "/private/var/tmp/idroid-fpfs-test/xev_dl";
+      unlink(dfile);
+      int df = open(dfile, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(df >= 0 && set_decmpfs_hdr(df, 4096, 0x55) == 0, "create dataless xev_dl");
+      CHECK(fsetxattr(df, pin_key, "1", 1, 0, 0) == 0, "dataless fsetxattr pinned#PX");
+      CHECK(poll(&pf, 1, 1000) == 1, "expected dataless FSE_XATTR_MODIFIED");
+      en = read(wfd, ebuf, sizeof ebuf);
+      CHECK(en >= 10, "read dataless FSE_XATTR_MODIFIED");
+      memcpy(&etype, ebuf, 4);
+      CHECK(etype == 9 && memmem(ebuf, (size_t)en, "xev_dl", 6) != NULL,
+            "dataless fsetxattr event type=%d (want 9)", etype);
+      struct stat dst;
+      CHECK(fstat(df, &dst) == 0 && (dst.st_flags & SF_DATALESS) != 0, "dataless xev_dl stayed dataless");
+      close(df);
+      unlink(dfile);
+
+      // Outside provided folders: must not emit xattr events.
+      const char* ofile = "/private/var/tmp/fpdir-dl/outside_xev";
+      unlink(ofile);
+      int ofd = open(ofile, O_CREAT | O_RDWR | O_EXCL, 0644);
+      CHECK(ofd >= 0, "create outside_xev");
+      CHECK(fsetxattr(ofd, pin_key, "1", 1, 0, 0) == 0, "outside fsetxattr");
+      CHECK(fremovexattr(ofd, pin_key, 0) == 0, "outside fremovexattr");
+      close(ofd);
+      unlink(ofile);
+      CHECK(poll(&pf, 1, 100) == 0, "unexpected xattr event outside provided folder");
+
+      unlink(pfile);
+      if (made_dir) rmdir(pdir);
+      close(wfd);
+    }
     printf("LAB dl_purgeable ok\n");
   }
 
@@ -2222,6 +2440,35 @@ static void run_off_tests(void) {
   CHECK(unlinkat(AT_FDCWD, "/private/var/tmp/fpdir-persist/pdir", AT_REMOVEDIR_DATALESS) == 0, "unlinkat pdir");
   CHECK(rmdir("/private/var/tmp/fpdir-persist") == 0, "rmdir persist");
 
+  // OFF mode: /dev/fsevents must not emit xattr or document ID events even inside idroid-fpfs-test.
+  {
+    int fdev = open("/dev/fsevents", O_RDONLY);
+    CHECK(fdev >= 0, "off-mode open /dev/fsevents");
+    int8_t elist[15];
+    memset(elist, 0, sizeof elist);
+    elist[9] = 1;
+    elist[10] = 1;
+    elist[11] = elist[12] = 1;
+    int32_t wfd = -1;
+    struct { int8_t* list; int32_t count, depth; int32_t* fd; } cargs = { elist, 15, 64, &wfd };
+    CHECK(ioctl(fdev, _IOW('s', 1, cargs), &cargs) == 0 && wfd >= 0, "off-mode FSEVENTS_CLONE");
+    close(fdev);
+    const char* pdir = "/private/var/tmp/idroid-fpfs-test";
+    const char* pfile = "/private/var/tmp/idroid-fpfs-test/xev_off";
+    int made_dir = (mkdir(pdir, 0755) == 0);
+    unlink(pfile);
+    int pfd = open(pfile, O_CREAT | O_RDWR | O_EXCL, 0644);
+    CHECK(pfd >= 0, "off-mode create xev_off");
+    CHECK(fsetxattr(pfd, "com.apple.fileprovider.pinned#PX", "1", 1, 0, 0) == 0, "off-mode fsetxattr");
+    CHECK(fremovexattr(pfd, "com.apple.fileprovider.pinned#PX", 0) == 0, "off-mode fremovexattr");
+    CHECK(fchflags(pfd, UF_TRACKED) == 0, "off-mode track");
+    close(pfd);
+    unlink(pfile);
+    if (made_dir) rmdir(pdir);
+    struct pollfd pf = { wfd, POLLIN, 0 };
+    CHECK(poll(&pf, 1, 100) == 0, "off-mode must not emit events");
+    close(wfd);
+  }
   printf("LAB fpdir off ok\n");
 }
 

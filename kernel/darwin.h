@@ -196,6 +196,8 @@ extern bool g_macos_ssv;
 // The Data volume tracks documents, counts writes, and keeps files without their data,
 // which a file provider's own folders need (FPFS). Off unless asked for at boot.
 extern bool g_ios_fpfs;
+// Told of each document ID given to a file, named as in set_guest_flags. Null in host tests.
+extern void (*g_document_created)(const char* host_path, int fd, uint64_t ino, uint32_t document);
 inline bool tracks_documents() { return g_macos_ssv || g_ios_fpfs; }
 // True when a guest path, host path, or open fd targets the read-only sealed macOS System
 // volume (/System outside its writable Data and Hardware mounts, /usr, /bin, /sbin).
