@@ -68,6 +68,7 @@ int main() {
   check(start_order::part_of("/usr/libexec/searchd") == Part::kLater, "an indexer comes later");
   check(start_order::part_of("/System/Library/CoreServices/SpringBoard.app/SpringBoard") == Part::kUsual,
         "SpringBoard is as usual");
+  check(start_order::part_of("/usr/libexec/geod") == Part::kUsual, "one that a server the Home Screen needs waits for stays");
   check(start_order::part_of("/usr/libexec/searchd2") == Part::kUsual &&
             start_order::part_of("/searchd/x") == Part::kUsual,
         "only the whole name counts");

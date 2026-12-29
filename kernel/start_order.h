@@ -52,7 +52,8 @@ inline Part part_of(std::string_view path) {
   static constexpr std::string_view kFirst[] = {
       "notifyd", "runningboardd", "cfprefsd", "backboardd", "lsd", "launchd",
   };
-  // Not here: apsd, whose pushes and calls should come through at once.
+  // Not here: apsd, whose pushes and calls should come through at once, and geod: audiomxd asks
+  // it before it answers anybody, and SpringBoard waits for that through liveactivitiesd.
   static constexpr std::string_view kLater[] = {
       "CallHistorySyncHelper", "IMDPersistenceAgent", "SafariBookmarksSyncAgent",
       "ScreenTimeAgent", "TrustedPeersHelper", "accountsd", "akd", "amsaccountsd",
@@ -60,7 +61,7 @@ inline Part part_of(std::string_view path) {
       "cloudphotod", "contactsd", "contextstored", "coreduetd", "coreidvd", "corespeechd",
       "dataaccessd", "dmd", "duetexpertd", "eligibilityd", "facetimemessagestored",
       "fileproviderd", "financed", "findmydeviced", "findmylocated", "generativeexperiencesd",
-      "geod", "healthd", "homed", "identityservicesd", "imagent", "itunesstored",
+      "healthd", "homed", "identityservicesd", "imagent", "itunesstored",
       "jetpackassetd", "linkd", "localspeechrecognition", "locationd", "mapssyncd",
       "mediaanalysisd", "mobileassetd", "mstreamd", "nsurlsessiond", "passd", "photoanalysisd",
       "rapportd", "remindd", "searchd", "searchpartyd", "sharingd", "siriactionsd", "sirittsd",
