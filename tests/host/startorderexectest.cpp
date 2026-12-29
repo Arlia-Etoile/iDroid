@@ -12,7 +12,7 @@
 
 static pid_t caller;
 static std::atomic<int64_t> began;
-static std::atomic<bool> expire, paused, resume, restored;
+static std::atomic<bool> waiting, expire, paused, resume, restored;
 static uint64_t program;
 static int image;
 
@@ -55,6 +55,7 @@ extern "C" int __wrap_sched_setaffinity(pid_t tid, size_t, const cpu_set_t* set)
 // when end() has to wait for it, or after the new image has chosen its CPUs below.
 extern "C" int __wrap_nanosleep(const timespec* ts, timespec* left) {
   if (caller && gettid() != caller && ts->tv_sec > 1) {
+    waiting = true;
     await(expire);
     return 0;
   }
@@ -63,6 +64,7 @@ extern "C" int __wrap_nanosleep(const timespec* ts, timespec* left) {
 }
 
 static void test_expiry() {
+  await(waiting);  // or it could see the time go by before `expire`, and release without a pause
   began -= start_order::kStartMs;
   expire = true;
   await(paused);
