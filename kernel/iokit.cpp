@@ -37,6 +37,7 @@
 #include "acm.h"
 #include "acm_password.h"
 #include "amfi.h"
+#include "backlight.h"
 #include "battery.h"
 #include "bluetooth.h"
 #include "carplay_touch.h"
@@ -1387,6 +1388,43 @@ bool formatted_container() {
   return formatted;
 }
 
+std::string backlight_file() { return std::string(path::root()) + "/../backlight"; }
+
+void keep_backlight(const Value& display) {
+  const Value* nits = display.get("NitsPhysical");
+  const Value* brightness = display.get("Brightness");
+  if (!nits || !brightness || nits->t != Value::kNumber || brightness->t != Value::kNumber) return;
+  static std::atomic<uint64_t> last{0};
+  backlight::Level now;
+  if (!backlight::level_of(nits->real(), brightness->real(), &now)) return;
+  const uint64_t both = static_cast<uint64_t>(now.milli_nits) << 32 | now.brightness;
+  if (last.exchange(both, std::memory_order_relaxed) == both) return;
+  if (!backlight::keep(backlight_file().c_str(), now)) ILOG(kMissing, "backlight: level not kept: errno %d", errno);
+}
+
+// Puts the level last in use in place of the registry's, which is the middle of the range.
+void restore_backlight() {
+  backlight::Level level;
+  if (!backlight::kept(backlight_file().c_str(), &level)) return;
+  const auto entry = [](Value* v, const char* key) -> Value* {
+    if (v && v->t == Value::kDict)
+      for (auto& kv : v->dict)
+        if (kv.first == key) return &kv.second;
+    return nullptr;
+  };
+  const auto put = [&](Value* param, uint64_t v) {
+    const Value* least = entry(param, "min");
+    const Value* most = entry(param, "max");
+    if (least && most && v >= least->num && v <= most->num) set_prop(*param, "value", make_num(v));
+  };
+  for (auto& n : g_nodes) {
+    if (n.cls != "AppleARMBacklight") continue;
+    Value* params = entry(&n.props, "IODisplayParameters");
+    put(entry(params, "BrightnessMilliNits"), level.milli_nits);
+    put(entry(params, "brightness"), level.brightness);
+  }
+}
+
 // The disk's size is the phone's storage, where the files are: statfs answers that storage's
 // free space, and Settings takes the used space as the disk's size less that. The registry
 // is made ahead of time, maybe on another machine, so its size (128 GB) is replaced here.
@@ -1740,6 +1778,7 @@ void load() {
   sync_display_timing();
   configure_platform();
   size_disk();
+  restore_backlight();
   add_virtual_services();
   // A Mac's authorization sheet needs it too, to check a password (acm_password.h). Login does
   // not wait on it: SecurityAgent's prelogin variables are answered as absent (acm.h).
@@ -4964,6 +5003,7 @@ void service_properties(int node, uint32_t generation, const Request& rq) {
     const Value* level = v.get("DisplayBrightnessSliderPosition");
     if (level && level->t == Value::kNumber && !level->is_float() && level->num <= 65536)
       hostlink::brightness(static_cast<uint32_t>(level->num));
+    if (const Value* display = v.get("DisplayBrightness")) keep_backlight(*display);
     return;
   }
   if (!g_nodes[node].hotplug()) (void)apply_hid_params(v);
