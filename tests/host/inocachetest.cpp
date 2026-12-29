@@ -580,6 +580,73 @@ int main() {
   }
   rm_rf(root2_s);
 
+  // 7b. Every folder right in ~/Library is found, whatever the ones listed before it hold.
+  char root2b[path::kMax];
+  snprintf(root2b, sizeof root2b, "%s/inocachetest2b.XXXXXX", tmp);
+  if (!mkdtemp(root2b)) {
+    perror("mkdtemp");
+    return 2;
+  }
+  const std::string root2b_s(root2b);
+  bool wide_ok = true;
+  for (int i = 0; wide_ok && i < 20; ++i) {
+    const std::string dir = root2b_s + "/private/var/mobile/Library/L" + std::to_string(i);
+    wide_ok = mkdir_p(dir);
+    for (int k = 0; wide_ok && k < 400; ++k) {
+      int fd = open((dir + "/f" + std::to_string(k)).c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+      wide_ok = fd >= 0;
+      if (fd >= 0) close(fd);
+    }
+  }
+  check(wide_ok, "created twenty filled folders in Library");
+  if (wide_ok) {
+    path::set_root(root2b);
+    int found = 0;
+    for (int i = 0; i < 20; ++i) {
+      const std::string want = "/private/var/mobile/Library/L" + std::to_string(i);
+      struct stat st{};
+      if (lstat((root2b_s + want).c_str(), &st) == 0 &&
+          trap::find_inode_path(kVarFsid, static_cast<uint64_t>(st.st_ino), out, sizeof out) && want == out) {
+        ++found;
+      }
+    }
+    check(found == 20, "full siblings do not hide a folder in Library");
+    // A folder met on the way is known from then on, but only for as long as it is there.
+    const std::string lib = root2b_s + "/private/var/mobile/Library";
+    struct stat st{}, other{};
+    const bool moved = lstat((lib + "/L3").c_str(), &st) == 0 && !rename((lib + "/L3").c_str(), (lib + "/M3").c_str()) &&
+                       mkdir_p(lib + "/L3") && lstat((lib + "/L3").c_str(), &other) == 0;
+    check(moved && trap::find_inode_path(kVarFsid, static_cast<uint64_t>(st.st_ino), out, sizeof out) &&
+              !strcmp(out, "/private/var/mobile/Library/M3"),
+          "a renamed folder is not given its old path");
+    check(moved && trap::find_inode_path(kVarFsid, static_cast<uint64_t>(other.st_ino), out, sizeof out) &&
+              !strcmp(out, "/private/var/mobile/Library/L3"),
+          "the folder that took its name is told apart");
+    check(moved && !trap::find_inode_path(kDevFsid, static_cast<uint64_t>(other.st_ino), out, sizeof out),
+          "a known folder is not named on another volume");
+    // One outside every place that is walked shows what the table itself holds.
+    const std::string apart = root2b_s + "/private/var/apart/kept";
+    struct stat kept{};
+    const bool made = mkdir_p(apart) && lstat(apart.c_str(), &kept) == 0;
+    const uint64_t kept_ino = static_cast<uint64_t>(kept.st_ino);
+    auto finds = [&] { return trap::find_inode_path(kVarFsid, kept_ino, out, sizeof out); };
+    check(made && !finds(), "a folder outside the searched places is not found by a walk");
+    trap::record_dir_path(kVarFsid, kept_ino, "/private/var/apart/kept");
+    check(finds() && !strcmp(out, "/private/var/apart/kept"), "a folder seen before is found without one");
+    for (uint64_t i = 1; i <= 200000; ++i) trap::record_dir_path(0x1000001, i + 2, "/System/Library/x");
+    for (uint64_t i = 1; i <= 3; ++i) trap::record_dir_path(kVarFsid, kept_ino + i * 4096, "/private/var/other");
+    check(finds(), "folders of the system volume do not push it out");
+    for (uint64_t i = 4; i <= 6; ++i) trap::record_dir_path(kVarFsid, kept_ino + i * 4096, "/private/var/other");
+    check(finds(), "the one used last is not the one to go");
+    check(!rename(apart.c_str(), (apart + "2").c_str()) && !finds(), "nor is it given once it has moved");
+    const std::string far = std::string("/private/var/apart/") + std::string(120, 'n') + "/" + std::string(120, 'm');
+    const bool deep = mkdir_p(root2b_s + far) && lstat((root2b_s + far).c_str(), &kept) == 0;
+    trap::record_dir_path(kVarFsid, static_cast<uint64_t>(kept.st_ino), far.c_str());
+    check(deep && trap::find_inode_path(kVarFsid, static_cast<uint64_t>(kept.st_ino), out, sizeof out) && far == out,
+          "a folder with a long path is kept too");
+  }
+  rm_rf(root2b_s);
+
   // 8. A stale name may belong to a parent none of the fixed roots reaches. Recover
   // only an immediate sibling on the same volume, even if another file took the name.
   char root3[path::kMax];

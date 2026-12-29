@@ -2478,7 +2478,9 @@ Sys do_getdirentries64(const uint64_t* a) {
           // A firmlink is kept as the folder it names.
           char host[path::kMax], named[path::kMax];
           const bool firm = path::is_data_firmlink(g) && !path::resolve(g, false, host, named);
-          note_inode_path(fsid, e.ino, firm ? named : g);
+          const char* kept = firm ? named : g;
+          note_inode_path(fsid, e.ino, kept);
+          if (e.type == DT_DIR) record_dir_path(fsid, e.ino, kept);
         }
       }
     }
