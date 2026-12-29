@@ -1058,6 +1058,17 @@ static int read_write_generation(const char* proc, WriteGenRecord* r) {
   return 0;
 }
 
+// Is it certain that a file whose count could not be read has none? The names of the attributes
+// can be listed without the permission to read the file.
+static bool has_no_write_generation(const char* proc) {
+  std::vector<char> names(65536);  // XATTR_LIST_MAX
+  const ssize_t n = listxattr(proc, names.data(), names.size());
+  if (n < 0) return errno == ENOTSUP;
+  for (const char *p = names.data(), *end = p + n; p < end; p += strlen(p) + 1)
+    if (!strcmp(p, kWriteGenKey)) return false;
+  return true;
+}
+
 // The host's time stamps move once a tick. A write later in the tick of `st` would leave no trace.
 static constexpr int64_t kWriteTick = 12'000'000;
 
@@ -1259,19 +1270,17 @@ static int set_times_counted(const char* proc, const timespec* ts, const struct 
 // and the time is set: nobody has it open or mapped for writing then. Without the lease a write
 // at the same time cannot be excluded: the call counts as one and the file is not purgeable.
 // The counts outlive the opt-in file, so this holds as long as placeholders may exist.
+// Of a count that cannot be read nothing is known, so the times stay as they are: the edit they
+// might hide would never be counted.
 static int update_mtime_under_hold(int held, const char* proc, const timespec* ts, const struct stat& hint) {
   auto plain = [&] { return utimensat(AT_FDCWD, proc, ts, 0) ? d::err(errno) : 0; };
   const bool sets_mtime = !ts || ts[1].tv_nsec != UTIME_OMIT;
   if (!(d::g_ios_fpfs || dataless::active()) || !sets_mtime || (!S_ISREG(hint.st_mode) && !S_ISDIR(hint.st_mode)))
     return plain();
   WriteGenRecord r;
-  const int unread = read_write_generation(proc, &r);
-  if (!unread && !r.count) return plain();
-  if (S_ISDIR(hint.st_mode)) return unread ? plain() : set_times_counted(proc, ts, hint, r, true);
-  if (unread) {
-    if (int e = forget_purgeable(proc, hint)) return e;
-    return plain();
-  }
+  if (int e = read_write_generation(proc, &r)) return has_no_write_generation(proc) ? plain() : e;
+  if (!r.count) return plain();
+  if (S_ISDIR(hint.st_mode)) return set_times_counted(proc, ts, hint, r, true);
 
   struct Request {
     int held;
@@ -1873,6 +1882,33 @@ int hold_file(int fd) {
   char proc[32];
   path::format_proc_self_fd(proc, sizeof proc, fd);
   return open(proc, O_PATH | O_CLOEXEC);
+}
+
+// removexattr of com.apple.decmpfs, by a descriptor that holds the file. The marker of a
+// placeholder is a provider's to take off, and only once the contents are there (clear_fault).
+// An eviction puts it on under the inode's AttrHold: so what is taken off here is looked at
+// under the same lock. 0 or a Darwin errno.
+int remove_marker(int pin) {
+  char proc[64];
+  path::format_proc_self_fd(proc, sizeof proc, pin);
+  for (;;) {
+    struct stat st{};
+    if (fstat(pin, &st)) return d::err(errno);
+    if (S_ISLNK(st.st_mode)) return d::ENOATTR_;
+    if (dataless::pending_uncached(pin)) {
+      if (!d::g_ios_fpfs || !dataless::caller_is_manipulator()) return d::EBUSY_;
+      const int rc = clear_fault(proc, st);
+      return !rc ? 0 : rc == ENODATA ? d::ENOATTR_ : rc == EIO ? d::EBUSY_ : d::err(rc);
+    }
+    AttrHold hold(st);
+    if (dataless::pending_uncached(pin)) continue;  // evicted since
+    if (dataless::pending_dir_uncached(pin) && !dataless::caller_is_manipulator()) return d::EPERM_;
+    if (!removexattr(proc, dataless::key)) {
+      dataless::note_marker_removed();
+      return 0;
+    }
+    return errno == ENODATA || errno == ENOTSUP ? d::ENOATTR_ : d::err(errno);
+  }
 }
 
 bool guest_may_write(const struct stat& st, const proc::Cred& cr) {
@@ -4854,35 +4890,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         {
           int fd = static_cast<int>(a[0]);
           if (fault_key) {
-            if (dataless::pending_uncached(fd)) {
-              if (!d::g_ios_fpfs || !dataless::caller_is_manipulator()) {
-                *out = Sys::fail(d::EBUSY_);
-                return true;
-              }
-              struct stat st{};
-              if (fstat(fd, &st) != 0) { *out = Sys::fail(d::err(errno)); return true; }
-              char proc[64];
-              path::format_proc_self_fd(proc, sizeof proc, fd);
-              const int rc = clear_fault(proc, st);
-              *out = rc ? Sys::fail(rc == ENODATA ? d::ENOATTR_ : rc == EIO ? d::EBUSY_ : d::err(rc)) : Sys::ok();
-              return true;
-            } else if (dataless::pending_dir_uncached(fd) && !dataless::caller_is_manipulator()) {
-              *out = Sys::fail(d::EPERM_);
-              return true;
-            } else {
-              r = fremovexattr(fd, nm);
-              if (r < 0 && errno == EBADF) {
-                int fl = fcntl(fd, F_GETFL);
-                struct stat st;
-                if (fl >= 0 && (fl & O_PATH) && fstat(fd, &st) == 0 && !S_ISLNK(st.st_mode)) {
-                  char proc[64];
-                  path::format_proc_self_fd(proc, sizeof proc, fd);
-                  r = removexattr(proc, nm);
-                } else {
-                  errno = EBADF;
-                }
-              }
-            }
+            const int pin = hold_file(fd);
+            if (pin < 0) { *out = Sys::fail(errno == ENOENT ? d::EBADF_ : d::err(errno)); return true; }
+            const int err = remove_marker(pin);
+            close(pin);
+            *out = err ? Sys::fail(err) : Sys::ok();
+            return true;
           } else if (pinned_key) {
             int pin = hold_file(fd);
             if (pin < 0) { *out = Sys::fail(errno == ENOENT ? d::EBADF_ : d::err(errno)); return true; }
@@ -4933,35 +4946,10 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           // would publish an apparently complete empty document.
           int pin = open(hp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
           if (pin < 0) { *out = Sys::fail(d::err(errno)); return true; }
-          if (dataless::pending_uncached(pin)) {
-            if (!d::g_ios_fpfs || !dataless::caller_is_manipulator()) {
-              close(pin);
-              *out = Sys::fail(d::EBUSY_);
-              return true;
-            }
-            struct stat st{};
-            if (fstat(pin, &st) != 0) { int e2 = d::err(errno); close(pin); *out = Sys::fail(e2); return true; }
-            char proc[64];
-            path::format_proc_self_fd(proc, sizeof proc, pin);
-            const int rc = clear_fault(proc, st);
-            close(pin);
-            *out = rc ? Sys::fail(rc == ENODATA ? d::ENOATTR_ : rc == EIO ? d::EBUSY_ : d::err(rc)) : Sys::ok();
-            return true;
-          } else {
-            if (dataless::pending_dir_uncached(pin) && !dataless::caller_is_manipulator()) {
-              close(pin);
-              *out = Sys::fail(d::EPERM_);
-              return true;
-            }
-            struct stat st{};
-            if (fstat(pin, &st) || S_ISLNK(st.st_mode)) { close(pin); *out = Sys::fail(d::ENOATTR_); return true; }
-            char proc[64];
-            path::format_proc_self_fd(proc, sizeof proc, pin);
-            r = removexattr(proc, nm);
-          }
-          const int saved = errno;
+          const int err = remove_marker(pin);
           close(pin);
-          errno = saved;
+          *out = err ? Sys::fail(err) : Sys::ok();
+          return true;
         } else if (pinned_key) {
           int pin = open(hp, O_PATH | O_NOFOLLOW | O_CLOEXEC);
           if (pin < 0) { *out = Sys::fail(d::err(errno)); return true; }
@@ -5001,9 +4989,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         if (s == 0 && S_ISLNK(st.st_mode)) { *out = Sys::fail(d::ENOATTR_); return true; }
         errno = saved;
       }
-      if (r == 0 && fault_key) dataless::note_marker_removed();
       *out = host(r);
-      if (r == 0 && !fault_key)
+      if (r == 0)
         post_provided_xattr_event(fsevents::kXattrRemoved, n == B_fremovexattr ? static_cast<int>(a[0]) : -1,
                                   n == B_fremovexattr ? nullptr : hp);
       return true;

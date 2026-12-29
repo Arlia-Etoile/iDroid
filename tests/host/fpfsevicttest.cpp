@@ -54,6 +54,25 @@
 #include "../../kernel/threads.h"
 #include "../../kernel/vm.h"
 
+// Stand between the kernel under test and the host's calls.
+static std::atomic<bool> g_fail_count_reads{false}, g_slow_removal{false}, g_removal_near{false};
+extern "C" ssize_t __real_getxattr(const char* path, const char* name, void* value, size_t size);
+extern "C" ssize_t __wrap_getxattr(const char* path, const char* name, void* value, size_t size) {
+  if (g_fail_count_reads && !strcmp(name, "user.idroid.writegen")) {
+    errno = EIO;
+    return -1;
+  }
+  return __real_getxattr(path, name, value, size);
+}
+extern "C" int __real_removexattr(const char* path, const char* name);
+extern "C" int __wrap_removexattr(const char* path, const char* name) {
+  if (g_slow_removal && !strcmp(name, idroid::dataless::key)) {
+    g_removal_near = true;
+    usleep(20000);
+  }
+  return __real_removexattr(path, name);
+}
+
 namespace idroid {
 uint32_t g_log_mask = 0;
 char g_exe_path[1024] = "/usr/libexec/fileproviderd";
@@ -672,6 +691,24 @@ int main() {
       close(ro);
     }
 
+    ro = evictable();
+    close(edit("NOTREAD"));
+    g_fail_count_reads = true;
+    const int unread = restore();
+    g_fail_count_reads = false;
+    check(unread != 0 && !time_restored(), (call + " fails when the gen cannot be read").c_str());
+    kept(ro, "NOTREAD", call + " without a read gen");
+    close(ro);
+
+    ro = evictable();
+    if (removexattr(hfile.c_str(), "user.idroid.writegen")) fatal("hidden-edit: %s", strerror(errno));
+    close(edit("NOCOUNT"));
+    g_fail_count_reads = true;
+    const int none = restore();
+    g_fail_count_reads = false;
+    check(none == 0 && time_restored(), (call + " of an unreadable file without a gen").c_str());
+    close(ro);
+
     // The host keeps no user.* attribute of a file its owner may not write; root may always.
     if (geteuid()) {
       ro = evictable();
@@ -682,6 +719,47 @@ int main() {
       kept(ro, "NOSPACE", call + " without a kept gen");
       close(ro);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. removexattr of com.apple.decmpfs against an eviction that comes between its look at the
+  // file and the removal.
+  // -------------------------------------------------------------------------
+  for (int use_fd = 0; use_fd < 2; ++use_fd) {
+    const char* gfile = "/private/var/mobile/Library/CloudStorage/test/marker_race";
+    std::string hfile = std::string(root) + gfile;
+    const uint64_t g_path = put_guest(4096, gfile, strlen(gfile) + 1);
+    const uint64_t g_name = put_guest(4608, "com.apple.decmpfs", sizeof "com.apple.decmpfs");
+    bool ok = true;
+    int evicted = 0;
+    for (int i = 0; i < 24 && ok; ++i) {
+      if (!write_pattern(hfile, 8192, 0x5a)) fatal("marker-race: create");
+      const int fd = open(hfile.c_str(), O_RDONLY);
+      mark_evictable(fd, prov_count(fd));
+      if (stage_decmpfs(fd, 8192).err) fatal("marker-race: stage");
+      const int by = open(hfile.c_str(), O_PATH | O_CLOEXEC);
+      g_removal_near = false;
+      g_slow_removal = true;
+      Sys removed{};
+      std::thread remover([&] {
+        removed = use_fd ? call_fs(gen::B_fremovexattr, static_cast<uint64_t>(by), g_name, 0)
+                         : call_fs(gen::B_removexattr, g_path, g_name, 0);
+      });
+      for (int n = 0; n < 2000 && !g_removal_near; ++n) usleep(10);
+      const Sys purged = try_purge(fd);
+      remover.join();
+      g_slow_removal = false;
+      uint8_t whole[8];
+      memset(whole, 0x5a, sizeof whole);
+      evicted += !purged.err;
+      ok = removed.err != 0 && (purged.err ? check_head(hfile, whole, sizeof whole)
+                                           : dataless::has_marker(hfile.c_str()));
+      if (!ok) fprintf(stderr, "marker-race iter %d: removed=%d purged=%d\n", i, removed.err, purged.err);
+      close(by);
+      close(fd);
+    }
+    check(ok && evicted, use_fd ? "marker-race: fremovexattr leaves an evicted file its marker"
+                                : "marker-race: removexattr leaves an evicted file its marker");
   }
 
   std::string rm = std::string("rm -rf ") + root;
