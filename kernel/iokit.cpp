@@ -1394,12 +1394,10 @@ void keep_backlight(const Value& display) {
   const Value* nits = display.get("NitsPhysical");
   const Value* brightness = display.get("Brightness");
   if (!nits || !brightness || nits->t != Value::kNumber || brightness->t != Value::kNumber) return;
-  static std::atomic<uint64_t> last{0};
+  static backlight::Keeper keeper;
   backlight::Level now;
   if (!backlight::level_of(nits->real(), brightness->real(), &now)) return;
-  const uint64_t both = static_cast<uint64_t>(now.milli_nits) << 32 | now.brightness;
-  if (last.exchange(both, std::memory_order_relaxed) == both) return;
-  if (!backlight::keep(backlight_file().c_str(), now)) ILOG(kMissing, "backlight: level not kept: errno %d", errno);
+  if (!keeper.keep(backlight_file().c_str(), now)) ILOG(kMissing, "backlight: level not kept: errno %d", errno);
 }
 
 // Puts the level last in use in place of the registry's, which is the middle of the range.

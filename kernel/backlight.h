@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdint>
 
 namespace idroid::backlight {
@@ -36,6 +37,21 @@ inline bool keep(const char* path, const Level& level) {
   close(fd);
   return whole;
 }
+
+// Writes a level only where it is another than the last one written.
+class Keeper {
+ public:
+  bool keep(const char* path, const Level& level) {
+    uint64_t both = static_cast<uint64_t>(level.milli_nits) << 32 | level.brightness;
+    if (last_.exchange(both, std::memory_order_relaxed) == both) return true;
+    if (backlight::keep(path, level)) return true;
+    last_.compare_exchange_strong(both, 0, std::memory_order_relaxed);  // the same level is to be tried again
+    return false;
+  }
+
+ private:
+  std::atomic<uint64_t> last_{0};  // 0 is no level: one is never dark
+};
 
 inline bool kept(const char* path, Level* out) {
   const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);

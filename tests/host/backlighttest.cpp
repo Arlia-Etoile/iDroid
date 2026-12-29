@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <string>
 
+#include <sys/stat.h>
+
 #include "../../kernel/backlight.h"
 
 using namespace idroid::backlight;
@@ -31,10 +33,10 @@ int main() {
   check(!level_of(-1, 0.5, &l) && !level_of(35, -0.1, &l), "negative rejected");
   check(!level_of(1e9, 0.5, &l) && !level_of(35, 1.5, &l), "out of range rejected");
 
-  char dir[] = "/tmp/backlighttestXXXXXX";
-  char here[] = "./backlighttestXXXXXX";
-  const char* d = mkdtemp(dir);
-  if (!d) d = mkdtemp(here);  // a phone has no /tmp
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  std::string dir = std::string(tmp) + "/backlighttestXXXXXX";
+  const char* d = mkdtemp(dir.data());
   if (!d) return perror("mkdtemp"), 1;
   const std::string file = std::string(d) + "/backlight";
   check(!kept(file.c_str(), &l), "nothing kept yet");
@@ -45,6 +47,17 @@ int main() {
   check(!truncate(file.c_str(), 5) && !kept(file.c_str(), &l), "a short file is not used");
   check(!keep((std::string(d) + "/none/backlight").c_str(), {1, 1}), "a file that cannot be made");
   unlink(file.c_str());
+
+  const std::string later = std::string(d) + "/later";
+  const std::string there = later + "/backlight";
+  Keeper keeper;
+  check(!keeper.keep(there.c_str(), {35250, 9000}), "a level that cannot be kept yet");
+  check(!mkdir(later.c_str(), 0700) && keeper.keep(there.c_str(), {35250, 9000}) && kept(there.c_str(), &l) &&
+            l == Level{35250, 9000},
+        "the same level is tried again");
+  check(!unlink(there.c_str()) && keeper.keep(there.c_str(), {35250, 9000}) && !kept(there.c_str(), &l),
+        "a level already kept is not written again");
+  rmdir(later.c_str());
   rmdir(d);
 
   printf("backlighttest: %s\n", g_fails ? "FAIL" : "PASS");
