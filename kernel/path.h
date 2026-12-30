@@ -184,6 +184,10 @@ void thread_cwd_clear();
 // In a child just forked: the forking thread's own directory becomes the process's.
 void fork_child();
 
+// The real name of a file by volume and inode, for /.vol/FSID/OBJID paths (the kernel sets
+// it; without it such a path names nothing).
+extern bool (*g_path_of_id)(int32_t fsid, uint64_t ino, char* out, size_t cap);
+
 // Resolves a guest path (relative to cwd or dirfd_guest_path if not null, both real names)
 // to a host path. guest_out receives the real name.
 // follow_last: resolve a symbolic link in the last component. Returns 0 or a Darwin
@@ -192,7 +196,8 @@ void fork_child();
 // traversing any symbolic link (ELOOP for intermediate links, and for the last component
 // when follow_last is true), matching XNU's lookup_check_for_resolve_prefix / CN_NOFOLLOW_ANY.
 // no_link_anywhere, when true, applies the same restriction for explicit flags such as
-// FSOPT_NOFOLLOW_ANY.
+// FSOPT_NOFOLLOW_ANY. A path that begins "/.vol/FSID/OBJID" names that object, as XNU's namei
+// reads it (CONFIG_VOLFS); an id that names nothing in the process's root is left as it is.
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out = nullptr,
             const char* base_guest = nullptr, bool no_link_anywhere = false);
 // Like resolve(), and also gives the final component's lstat metadata, where the walk took

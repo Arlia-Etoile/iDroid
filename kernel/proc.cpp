@@ -1395,7 +1395,7 @@ static int validate_exec_image(const char* path_in, const char* base = nullptr) 
     r.error = validate_exec_image_impl(r.path, r.base);
     return 0;
   };
-  constexpr size_t kStack = 128 * 1024;
+  constexpr size_t kStack = 256 * 1024;  // a "#!/.vol/FSID/OBJID" can walk folders to find the object
   void* stack = mmap(nullptr, kStack, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (stack == MAP_FAILED) return d::err(errno);
   int pid = clone(run, static_cast<char*>(stack) + kStack, CLONE_VM | CLONE_VFORK, &request);

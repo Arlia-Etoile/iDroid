@@ -348,6 +348,35 @@ const char* firmlink_root(const char* guest) {
   return nullptr;
 }
 
+bool (*g_path_of_id)(int32_t, uint64_t, char*, size_t) = nullptr;
+
+static constexpr char kVolPrefix[] = "/.vol/";
+
+// Reads the "FSID/OBJID" of a /.vol path. Returns what follows it (a slash or the end), or
+// null where it is not one: XNU takes no volume 0 and none above INT_MAX.
+static const char* volfs_id(const char* s, int32_t* fsid, uint64_t* ino) {
+  auto number = [&s](uint64_t max, uint64_t* out) {
+    const char* const first = s;
+    for (*out = 0; *s >= '0' && *s <= '9'; ++s) {
+      const uint64_t digit = static_cast<uint64_t>(*s - '0');
+      if (*out > (max - digit) / 10) return false;
+      *out = *out * 10 + digit;
+    }
+    return s != first;
+  };
+  uint64_t volume;
+  if (!number(INT32_MAX, &volume) || !volume || *s != '/') return nullptr;
+  while (*s == '/') ++s;
+  if (s[0] == '@' && !s[1]) {  // the volume's root
+    *ino = 2;
+    ++s;
+  } else if (!number(UINT64_MAX, ino) || (*s && *s != '/')) {
+    return nullptr;
+  }
+  *fsid = static_cast<int32_t>(volume);
+  return s;
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st, bool* missing,
@@ -380,6 +409,19 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     memmove(pending + 1, pending + sizeof kNoFollow - 1, plen - (sizeof kNoFollow - 1) + 1);
     pending[0] = '/';
     prefixed = true;
+  }
+  if (!strncmp(pending, kVolPrefix, sizeof kVolPrefix - 1)) {
+    int32_t fsid;
+    uint64_t ino;
+    const char* rest = volfs_id(pending + sizeof kVolPrefix - 1, &fsid, &ino);
+    // As in XNU, the object's name takes the place of its id and is looked up like any other,
+    // and the path is looked up as it is where the id names nothing in the process's root.
+    if (rest && g_path_of_id && g_path_of_id(fsid, ino, tmp, sizeof tmp) && to_process_name(tmp)) {
+      const size_t name = strcmp(tmp, "/") || !*rest ? strlen(tmp) : 0;
+      if (name + strlen(rest) >= kMax) return darwin::ENAMETOOLONG_;
+      memmove(pending + name, rest, strlen(rest) + 1);
+      memcpy(pending, tmp, name);
+    }
   }
   size_t olen;
   const auto start_at_root = [&] {

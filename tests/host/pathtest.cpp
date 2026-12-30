@@ -1513,6 +1513,35 @@ int main() {
     }
   }
 
+  // "/.vol/FSID/OBJID[/NAME...]" (XNU CONFIG_VOLFS): the name of the object takes its place.
+  path::g_path_of_id = [](int32_t fsid, uint64_t ino, char* out, size_t cap) {
+    const char* name = fsid != 5 ? nullptr : ino == 2 ? "/" : ino == 7 ? "/dir" : ino == 8 ? "/dir/file" : ino == 9 ? "/link" : nullptr;
+    if (!name || strlen(name) >= cap) return false;
+    strcpy(out, name);
+    return true;
+  };
+  at("/dir/file", want);
+  expect("/.vol/5/8", 0, want);
+  expect("/.vol/5/7/file", 0, want);
+  expect("/.vol/5//7//file", 0, want);
+  expect("/.vol/5/7/../dir/file", 0, want);
+  expect("/.vol/5/2/dir/file", 0, want);
+  expect("/.vol/5/9/file", 0, want);
+  expect("/.nofollow/.vol/5/8", 0, want);
+  expect("/.nofollow/.vol/5/9/file", darwin::ELOOP_);
+  expect("/.vol/5/8/..", darwin::ENOTDIR_);
+  at("/link", want);
+  expect("/.vol/5/9", 0, want, false);
+  at("/dir/absent", want);
+  expect("/.vol/5/7/absent", 0, want);  // the host call reports it
+  snprintf(want, sizeof want, "%s/", root);
+  expect("/.vol/5/2", 0, want);
+  for (const char* bad : {"/.vol/5/6", "/.vol/6/8", "/.vol/5", "/.vol/5/", "/.vol/", "/.vol/abc", "/.vol/5/8x", "/.vol/5/x",
+                          "/.vol/-5/8", "/.vol/ 5/8", "/.vol/+5/8", "/.vol/5/-8", "/.vol/0/8", "/.vol/4294967301/8",
+                          "/.vol/18446744073709551621/8", "/.vol/5/18446744073709551624"})
+    expect(bad, darwin::ENOENT_);
+  expect(("/.vol/5/7/" + std::string(path::kMax - 12, 'x')).c_str(), darwin::ENAMETOOLONG_);
+
   // chroot(2): absolute names, ".." and absolute link targets stop at the new root.
   {
     at("/jail", p); mkdir(p, 0755);
@@ -1544,6 +1573,15 @@ int main() {
       check(7, path::resolve("/up/..", true, host) == 0 && !strcmp(host, expect));
       snprintf(expect, sizeof expect, "%s/jail/in", root);
       check(8, path::resolve("/up/../in", true, host) == 0 && !strcmp(host, expect));
+      // An object by id is named from the new root, and one outside it is not found.
+      path::g_path_of_id = [](int32_t, uint64_t ino, char* out, size_t) {
+        strcpy(out, ino == 7 ? "/jail/in" : ino == 8 ? "/dir/file" : "/jail");
+        return true;
+      };
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(40, path::resolve("/.vol/5/7/file", true, host) == 0 && !strcmp(host, expect));
+      check(41, path::resolve("/.vol/5/6/in/file", true, host) == 0 && !strcmp(host, expect));
+      check(42, path::resolve("/.vol/5/8", true, host) == darwin::ENOENT_);
       // An absolute link target names a path inside the root as well.
       snprintf(expect, sizeof expect, "%s/jail/dir/file", root);
       check(9, path::resolve("/abs", true, host) == 0 && !strcmp(host, expect));
