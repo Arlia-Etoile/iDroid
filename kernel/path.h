@@ -167,6 +167,9 @@ void thread_cwd_clear();
 // In a child just forked: the forking thread's own directory becomes the process's.
 void fork_child();
 
+// Reads "/.vol/FSID/OBJID[/NAME...]"; `rest` is what follows the id. False for another path.
+bool volfs_name(const char* guest, int32_t* fsid, uint64_t* ino, const char** rest);
+
 // The guest path of a file by volume and inode, for /.vol/FSID/OBJID paths (the kernel sets
 // it; without it such a path names nothing).
 extern bool (*g_path_of_id)(int32_t fsid, uint64_t ino, char* out, size_t cap);

@@ -1679,7 +1679,8 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
           const uint32_t documents =
               ((d::g_macos_ssv && mnt.fsid == kMacData.fsid) || provider) ? 0x80000u : 0u;
           const uint32_t fmt_caps = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | sensitive | 0x200 | 0x400 | 0x800 |
-                                    0x2000 | (path_from_id ? 0x4000u : 0u) | 0x20000 | documents | (provider ? 0x100000u : 0u) |
+                                    0x2000 | (path_from_id ? 0x4000u : 0u) | 0x20000 | documents |
+                                    (provider ? 0x100000u : 0u) |
                                     (joined ? 0x01000000u /*VOL_CAP_FMT_VOL_GROUPS*/ : 0u) |
                                     // VOL_CAP_FMT_CLONE_MAPPING (Darwin <sys/attr.h>)
                                     0x04000000u |

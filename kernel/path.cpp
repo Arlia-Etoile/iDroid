@@ -346,6 +346,20 @@ const char* firmlink_root(const char* guest) {
 
 bool (*g_path_of_id)(int32_t, uint64_t, char*, size_t) = nullptr;
 
+bool volfs_name(const char* guest, int32_t* fsid, uint64_t* ino, const char** rest) {
+  static constexpr char kVol[] = "/.vol/";
+  if (strncmp(guest, kVol, sizeof kVol - 1)) return false;
+  const char* s = guest + sizeof kVol - 1;
+  char* e;
+  *fsid = static_cast<int32_t>(strtoul(s, &e, 10));
+  if (e == s || *e != '/') return false;
+  s = e + 1;
+  *ino = strtoull(s, &e, 10);
+  if (e == s || (*e && *e != '/')) return false;
+  *rest = e;
+  return true;
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st, bool* missing) {
@@ -383,15 +397,11 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     pending[0] = '/';
     prefixed = true;
   }
-  static constexpr char kVol[] = "/.vol/";
-  if (!strncmp(pending, kVol, sizeof kVol - 1)) {
-    char* s = pending + sizeof kVol - 1;
-    char* e;
-    const auto fsid = static_cast<int32_t>(strtoul(s, &e, 10));
-    if (e == s || *e != '/') return darwin::ENOENT_;
-    s = e + 1;
-    const uint64_t ino = strtoull(s, &e, 10);
-    if (e == s || (*e && *e != '/')) return darwin::ENOENT_;
+  if (!strncmp(pending, "/.vol/", 6)) {
+    int32_t fsid;
+    uint64_t ino;
+    const char* e;
+    if (!volfs_name(pending, &fsid, &ino, &e)) return darwin::ENOENT_;
     if (!g_path_of_id || !g_path_of_id(fsid, ino, tmp, sizeof tmp)) return darwin::ENOENT_;
     const size_t tlen = strlen(tmp), rest = strlen(e);
     if (tlen + rest >= kMax) return darwin::ENAMETOOLONG_;
