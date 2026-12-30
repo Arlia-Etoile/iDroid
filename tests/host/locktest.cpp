@@ -739,6 +739,20 @@ int main() {
         printf("swap_pressure_policy(small swap): FAILED\n");
         failures++;
       }
+      // Tight swap expediting must not shrink a larger <= 6.5 GiB idle-exit budget (4 -> 2).
+      {
+        proc::IdleExitPolicy low_iep{};
+        low_iep.budget = 4;
+        proc::IdleExitPolicy zero_iep{};
+        proc::SwapPressurePolicy calm_sp{};
+        if (proc::effective_idle_exit_budget(low_iep, near) != 4 ||
+            proc::effective_idle_exit_budget(zero_iep, near) != 2 ||
+            proc::effective_idle_exit_budget(low_iep, calm_sp) != 4 ||
+            proc::effective_idle_exit_budget(zero_iep, calm_sp) != 0) {
+          printf("effective_idle_exit_budget: FAILED\n");
+          failures++;
+        }
+      }
       // Pudding foreground high swap: 12 GB RAM (ram_gb=11), 19% avail, 60% swap used -> keep 8
       // most-recent user apps (>=180s), at most 1 helper .app, shed clean idle daemons, tighten
       // early_appex_limit to 8, and report elevated pressure.

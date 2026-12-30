@@ -440,6 +440,7 @@ struct IdleExitPolicy {
 };
 IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int live_procs,
                                 bool is_mac, long total_kb = 0);
+int effective_idle_exit_budget(const IdleExitPolicy& iep, const SwapPressurePolicy& sp);
 bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
                            int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex = true);
 // True when a RunningBoard-managed .appex extension (which does not use DirtyState::kIdleExit)

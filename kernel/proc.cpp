@@ -2428,6 +2428,10 @@ IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int li
   return p;
 }
 
+int effective_idle_exit_budget(const IdleExitPolicy& iep, const SwapPressurePolicy& sp) {
+  return sp.expedite_idle_exit ? std::max(iep.budget, 2) : iep.budget;
+}
+
 bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
                            int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex) {
   if (!path || !*path || min_idle_ns <= 0) return false;
@@ -2800,7 +2804,7 @@ void shed_under_pressure() {
                               : SwapPressurePolicy{};
   const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
   // sp is empty for the first minute. Keep normal ages for app extensions.
-  const int idle_budget = sp.expedite_idle_exit ? 2 : iep.budget;
+  const int idle_budget = effective_idle_exit_budget(iep, sp);
   constexpr int64_t kTightIdleNs = 30000000000LL;
   const int orig_budget = shed_budget(total_kb, avail_kb, swap_total_kb, swap_free_kb, early_appex);
   const int swap_tier0_cap =
