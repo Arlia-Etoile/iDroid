@@ -435,6 +435,19 @@ static void test_container_manager_auth() {
 }
 
 static void test_macos_sip_protected_paths() {
+  {
+    const sb::RootlessInstall none, holder = none.after_exec(true, false, true);
+    check("system_installd may write to SIP's paths", holder.may_write);
+    check("so may a system program it starts", holder.after_exec(true, false, false).may_write);
+    check("not a program from elsewhere that it starts", !holder.after_exec(false, false, false).may_write);
+    check("nor one that such a program starts",
+          !holder.after_exec(false, false, false).after_exec(true, false, false).may_write);
+    check("an entitlement in a program's own signature means nothing off the system volume",
+          !none.after_exec(false, true, true).may_write);
+    const sb::RootlessInstall own = none.after_exec(true, true, false);
+    check("the plain entitlement is its holder's alone",
+          own.may_write && !own.after_exec(true, false, false).may_write);
+  }
   check("XProtect.meta.plist under /Library/Apple is SIP-protected",
         sb::is_macos_sip_protected_path(
             "/Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Resources/XProtect.meta.plist"));

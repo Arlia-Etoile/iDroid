@@ -491,6 +491,48 @@ int main() {
     at("/usr/local/link", p);
     symlink("a", p);
 
+    // A Mac's firmlinks: a link of the Data volume to the same path outside it is that folder
+    // itself, followed also where no link may be. Any other link there is a link, and on iOS so
+    // is this one.
+    {
+      char link[path::kMax], other[path::kMax], got[path::kMax], guest[path::kMax];
+      at("/System/Volumes/Data/usr", p);
+      mkdir(p, 0755);
+      at("/System/Volumes/Data/usr/local", link);
+      symlink("/usr/local", link);
+      at("/System/Volumes/Data/other", other);
+      symlink("/usr/local", other);
+      // The same path on both volumes, but no firmlink of a Mac's: unlink takes the link.
+      char plain[path::kMax];
+      at("/System/Volumes/Data/usr/lib", plain);
+      symlink("/usr/lib", plain);
+      at("/usr/local", want);
+      const bool was = darwin::g_macos_ssv;
+      auto same = [&](const char* path, bool follow, bool no_links, const char* host) {
+        return path::resolve(path, follow, got, guest, nullptr, no_links) == 0 && !strcmp(got, host);
+      };
+      darwin::g_macos_ssv = true;
+      const char* firm = "/System/Volumes/Data/usr/local";
+      if (!same(firm, false, false, want) || strcmp(guest, "/usr/local") || !same(firm, true, true, want) ||
+          !same("/.nofollow/System/Volumes/Data/usr/local", true, false, want) ||
+          !same("/System/Volumes/Data/other", false, false, other) ||
+          !same("/System/Volumes/Data/usr/lib", false, false, plain) ||
+          path::resolve("/System/Volumes/Data/other", true, got, nullptr, nullptr, true) != darwin::ELOOP_) {
+        fprintf(stderr, "FAIL firmlinks of a Mac's Data volume\n");
+        ++failures;
+      }
+      darwin::g_macos_ssv = false;
+      if (!same(firm, false, false, link)) {
+        fprintf(stderr, "FAIL a link of iOS taken for a firmlink\n");
+        ++failures;
+      }
+      darwin::g_macos_ssv = was;
+      unlink(link);
+      unlink(other);
+      unlink(plain);
+      rmdir(p);
+    }
+
     // 1. iOS: immutable system prefixes (/System outside Caches/Volumes, /usr outside /usr/local,
     // /bin, /sbin) are cached and invalidated on guest mutation; writable subtrees stay uncached.
     darwin::g_macos_ssv = false;
@@ -620,6 +662,25 @@ int main() {
       ++failures;
     } else {
       printf("ok resolve_stat metadata reuse\n");
+    }
+    // What is missing from the sealed volume is remembered; elsewhere it is looked up each time.
+    for (const char* name : {"/usr/lib/absent", "/usr/lib/absent-dir/x", "/usr/local/absent"}) {
+      const bool sealed = strncmp(name, "/usr/local", 10) != 0;
+      bool first = false, again = false, there = false;
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &first);
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &again);
+      std::string made = std::string(root) + name;
+      const bool nested = strstr(name, "-dir/") != nullptr;
+      const std::string parent = made.substr(0, made.rfind('/'));
+      if (nested) mkdir(parent.c_str(), 0755);
+      if (int fd = open(made.c_str(), O_CREAT | O_WRONLY, 0644); fd >= 0) close(fd);
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &there);
+      unlink(made.c_str());
+      if (nested) rmdir(parent.c_str());
+      path::invalidate_sys_cache();
+      const bool ok = first && again && there == sealed && !have_st == sealed && made == host_buf;
+      printf("%s missing %s\n", ok ? "ok" : "FAIL", name);
+      if (!ok) ++failures;
     }
     // fchdir may use the host's canonical directory only inside the sealed
     // tree. Neither a file nor an invalid fd may change the caller's cwd.

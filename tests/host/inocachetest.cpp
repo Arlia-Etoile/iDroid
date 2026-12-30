@@ -667,7 +667,7 @@ int main() {
     save_checks(root3_s + "/Users/darwin/Downloads");
     check(recover(kSystem, download), "cold Mac Downloads bookmark on the device of /");
     // Its physical identity, the Data volume's own fsid (statfs, ATTR_CMNEXT_REALFSID), names
-    // it too, cold and from the cache; a System volume file is not reached that way.
+    // it too, cold and from the cache.
     check(recover(kData, download), "cold Mac Downloads bookmark by the Data volume's fsid");
     {
       struct stat dst{};
@@ -678,18 +678,19 @@ int main() {
             "the cache answers a firmlinked file by either fsid");
       check(trap::identity_matches(kData, (root3_s + download).c_str()) &&
                 trap::identity_matches(kSystem, (root3_s + download).c_str()) &&
-                !trap::identity_matches(kData, (root3_s + "/System/Library").c_str()),
-            "Data's fsid matches firmlinked files only");
+                trap::identity_matches(kData, (root3_s + "/System/Library").c_str()) &&
+                !trap::identity_matches(kPreboot, (root3_s + "/System/Library").c_str()),
+            "the joined volumes match either fsid, and no other volume's");
     }
     {
-      // A stale shared hint under the device of "/" (another process cached and dropped a
-      // second name) leaves this process's own entry reachable by the Data volume's fsid.
+      // A stale shared hint under the device of the joined volumes (another process cached and dropped a
+      // second name) leaves this process's own entry reachable by the fsid of Data.
       constexpr uint64_t kLibIno = 860001;
       const char* lib = "/Users/darwin/Library/Containers/a/b/deep-note.txt";
-      trap::record_inode_path(kSystem, kLibIno, lib);
+      trap::record_inode_path(kData, kLibIno, lib);
       pid_t hint = fork();
       if (hint == 0) {
-        trap::note_inode_path(kSystem, kLibIno, "/Users/darwin/Library/gone-second-link");
+        trap::note_inode_path(kData, kLibIno, "/Users/darwin/Library/gone-second-link");
         _exit(0);
       }
       int hint_status = 0;
@@ -697,45 +698,55 @@ int main() {
                 WEXITSTATUS(hint_status) == 0,
             "stale Mac hint child exited cleanly");
       char local[512];
-      check(trap::lookup_local_inode_path(kData, kLibIno, local, sizeof local) && strcmp(local, lib) == 0,
-            "the local fallback answers the Data volume's fsid beside a stale shared hint");
-      trap::record_inode_path(kSystem, kLibIno + 1, "/System/Library/not-firmlinked");
-      check(!trap::lookup_local_inode_path(kData, kLibIno + 1, local, sizeof local),
-            "the local fallback keeps Data's fsid to firmlinked paths");
+      check(trap::lookup_local_inode_path(kSystem, kLibIno, local, sizeof local) && strcmp(local, lib) == 0,
+            "the local fallback answers the fsid of / beside a stale shared hint");
       // Another process moves the file within ~/Library and records the new name: a lookup by
-      // Data's fsid takes that shared entry over this process's own older one.
+      // the fsid of "/" takes that shared entry over this process's own older one.
       constexpr uint64_t kMovedIno = 860101;
       const char* before = "/Users/darwin/Library/Containers/a/before.txt";
       const char* after = "/Users/darwin/Library/Containers/b/after.txt";
-      trap::record_inode_path(kSystem, kMovedIno, before);
+      trap::record_inode_path(kData, kMovedIno, before);
       pid_t mover = fork();
       if (mover == 0) {
-        trap::record_inode_path(kSystem, kMovedIno, after);
+        trap::record_inode_path(kData, kMovedIno, after);
         _exit(0);
       }
       int mover_status = 0;
       check(mover > 0 && waitpid(mover, &mover_status, 0) == mover && WIFEXITED(mover_status) &&
                 WEXITSTATUS(mover_status) == 0,
             "moving child exited cleanly");
-      check(trap::lookup_inode_path(kData, kMovedIno, local, sizeof local) && strcmp(local, after) == 0,
-            "a lookup by Data's fsid takes the shared moved name over the local older one");
+      check(trap::lookup_inode_path(kSystem, kMovedIno, local, sizeof local) && strcmp(local, after) == 0,
+            "a lookup by the fsid of / takes the shared moved name over the local older one");
     }
-    // macOS joins the System and Data volumes into one tree: "/" and the firmlinked trees on
-    // Data report one device, and /Users has its parent at that device's object 2, "/".
-    // Finder walks up to it from the home folder; on Data's own device, object 2 would be
-    // /System/Volumes/Data, which has no darwin in it. statfs still names Data (mount_of).
-    check(trap::volume_dev((root3_s + "/private/var/folders").c_str()) == kSystem &&
-              trap::volume_dev((root3_s + "/Users/darwin").c_str()) == kSystem &&
-              trap::volume_dev((root3_s + "/Users").c_str()) == trap::volume_dev(root3_s.c_str()),
-          "the Mac home folder shares the device of /");
-    check(trap::volume_dev((root3_s + "/System/Volumes/Data").c_str()) == kData &&
-              trap::volume_dev((root3_s + "/Users2").c_str()) == kSystem &&
-              trap::volume_dev((root3_s + "/System/Library").c_str()) == kSystem,
-          "the Data mount stays its own volume, lookalikes and system paths stay on /");
+    // macOS joins the System and Data volumes into one tree, which reports one device: "/" is
+    // its object 2, the parent of /Users, to which Finder walks up from the home folder, and the
+    // root of Data has a number of its own (all measured on a Mac). statfs still tells them apart.
+    constexpr uint64_t kDataRoot = 0xfffffff00000002;
+    const char* data = "/System/Volumes/Data";
+    uint64_t root_id = 0, data_id = 0, home_id = 1;
+    check(trap::volume_dev(root3_s.c_str(), &root_id) == kData && root_id == 2 &&
+              trap::volume_dev((root3_s + data).c_str(), &data_id) == kData && data_id == kDataRoot &&
+              trap::volume_dev((root3_s + "/Users/darwin").c_str(), &home_id) == kData && !home_id &&
+              trap::volume_dev((root3_s + "/System/Library").c_str()) == kData &&
+              trap::volume_dev((root3_s + preboot).c_str(), &root_id) == kPreboot && root_id == 2,
+          "/, the home folder and Data share one device, each root under its own number");
+    // fstatat's AT_REALDEV: the volume itself, whose root is 2 (mds compares it with statfs's).
+    check(trap::volume_dev(root3_s.c_str(), &root_id, true) == kSystem && root_id == 2 &&
+              trap::volume_dev((root3_s + data).c_str(), &data_id, true) == kData && data_id == 2 &&
+              trap::volume_dev((root3_s + "/Users/darwin").c_str(), &home_id, true) == kData && !home_id &&
+              trap::volume_dev((root3_s + "/System/Library").c_str(), nullptr, true) == kSystem,
+          "the real device of /, the home folder and Data is each one's own");
+    auto root_is = [](int32_t fsid, uint64_t id, const char* want) {
+      const char* got = trap::volume_root_path(fsid, id);
+      return want ? got && !strcmp(got, want) : !got;
+    };
+    check(root_is(kSystem, 2, "/") && root_is(kData, 2, "/") && root_is(kData, kDataRoot, data) &&
+              root_is(kSystem, kDataRoot, data) && root_is(kPreboot, 2, preboot) && root_is(kPreboot, kDataRoot, nullptr),
+          "the roots of the joined volumes by number");
     check(recover(kSystem, editor) && recover(kSystem, std::string(editor) + "/Contents/MacOS/Editor"),
           "cold references to a Mac utility and its executable");
-    check(!recover(kData, std::string(editor) + "/Contents/MacOS/Editor"),
-          "a System volume file is not found by the Data volume's fsid");
+    check(recover(kData, std::string(editor) + "/Contents/MacOS/Editor"),
+          "a System volume file is found by the fsid of the volume joined to it");
     // Allow the root directory to open, but not its children. An interrupted
     // scan must not poison the shared index for a caller with more descriptors.
     auto limited_child = [&](bool expected) {
@@ -793,7 +804,7 @@ int main() {
       }
       check(trap::set_casefold_volume(mount.c_str()), "configure folded directory");
       const auto dev = trap::volume_dev(folder.c_str());
-      check(dev != kSystem && touch(root3_s + doc) && recover(dev, doc) && !recover(kSystem, doc),
+      check(dev != kSystem && dev != kData && touch(root3_s + doc) && recover(dev, doc) && !recover(kSystem, doc),
             "cold bookmark on a folded volume nested under Documents");
       int fd = open((root3_s + doc).c_str(), O_RDWR);
       check(fd >= 0 && !darwin::set_guest_flags(nullptr, fd, darwin::UF_TRACKED_) && touch(temp),

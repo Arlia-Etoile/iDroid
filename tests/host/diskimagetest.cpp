@@ -1196,9 +1196,9 @@ static void test_fsopt_return_realdev_and_data_flags(const std::string& top) {
   memcpy(&log_len, dbuf, 4);
   memcpy(&log_dev, dbuf + 4, 4);
   memcpy(log_fsid, dbuf + 8, 8);
-  check(!r_log.err && log_len == 16 && log_dev == 0x1000001u && log_fsid[0] == 0x1000001 &&
+  check(!r_log.err && log_len == 16 && log_dev == 0x1000002u && log_fsid[0] == 0x1000002 &&
             log_fsid[1] == 0x1a,
-        "getattrlist on firmlink returns logical / dev/fsid without FSOPT_RETURN_REALDEV");
+        "getattrlist on firmlink returns the joined volumes' dev/fsid without FSOPT_RETURN_REALDEV");
 
   memset(dbuf, 0, 32);
   trap::Sys r_real = trap::getattrlist_path("/Library", reinterpret_cast<uint64_t>(al_dev),
@@ -1211,6 +1211,26 @@ static void test_fsopt_return_realdev_and_data_flags(const std::string& top) {
   check(!r_real.err && real_len == 16 && real_dev == 0x1000002u && real_fsid[0] == 0x1000002 &&
             real_fsid[1] == 0x1a,
         "getattrlist on firmlink returns Data dev/fsid with FSOPT_RETURN_REALDEV");
+
+  // A child of Data names as its parent the number Data's root goes by with the same options.
+  mkdir((root + "/System").c_str(), 0755);
+  mkdir((root + "/System/Volumes").c_str(), 0755);
+  mkdir((root + "/System/Volumes/Data").c_str(), 0755);
+  mkdir((root + "/System/Volumes/Data/usr").c_str(), 0755);
+  auto number = [&](const char* guest, uint32_t attr, uint64_t options) {
+    uint32_t al[6] = {5, attr, 0, 0, 0, 0};
+    memset(gbuf, 0, 32);
+    uint64_t id = 0;
+    if (!trap::getattrlist_path(guest, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(gbuf), 32, options).err)
+      memcpy(&id, gbuf + 4, 8);
+    return id;
+  };
+  constexpr uint32_t kFileId = 0x2000000, kParentId = 0x4000000;
+  const uint64_t joined = number("/System/Volumes/Data", kFileId, 0x1), real = number("/System/Volumes/Data", kFileId, 0x201);
+  check(joined == 0xfffffff00000002 && number("/System/Volumes/Data/usr", kParentId, 0x1) == joined,
+        "a child of Data has the joined root as its parent");
+  check(real == 2 && number("/System/Volumes/Data/usr", kParentId, 0x201) == real,
+        "a child of Data has the volume's root as its parent with FSOPT_RETURN_REALDEV");
 
   uint32_t al_sfe[6] = {5, 0x4u, 0x80080000u, 0, 0, 0};  // ATTR_CMN_FSID | ATTR_VOL_INFO | ATTR_VOL_MOUNTEXTFLAGS
   uint8_t* sbuf = gbuf + 64;
@@ -1232,8 +1252,8 @@ static void test_fsopt_return_realdev_and_data_flags(const std::string& top) {
                                             reinterpret_cast<uint64_t>(cbuf), 64, 0);
   uint32_t fmt_caps = 0;
   memcpy(&fmt_caps, cbuf + 4, 4);
-  check(!r_caps.err && (fmt_caps & 0x01000000u) != 0,
-        "macOS Data volume advertises VOL_CAP_FMT_VOL_GROUPS");
+  check(!r_caps.err && (fmt_caps & 0x01004000u) == 0x01004000u,
+        "macOS Data volume has VOL_CAP_FMT_VOL_GROUPS and VOL_CAP_FMT_PATH_FROM_ID");
 
   // Volume UUID resolver hook overrides synthetic fallback for fixed APFS mounts.
   trap::set_volume_uuid_resolver([](const char* bsd, uint8_t out[16]) -> bool {
@@ -1298,9 +1318,9 @@ static void test_fsopt_return_realdev_and_data_flags(const std::string& top) {
   struct stat vst{};
   char cached_log[path::kMax] = {};
   check(stat(lib.c_str(), &vst) == 0 &&
-            trap::lookup_inode_path(0x1000001, vst.st_ino, cached_log, sizeof cached_log) &&
+            trap::lookup_inode_path(0x1000002, vst.st_ino, cached_log, sizeof cached_log) &&
             strcmp(cached_log, "/Library") == 0,
-        "FSOPT_RETURN_REALDEV keeps inode-path cache indexed under logical / device");
+        "FSOPT_RETURN_REALDEV keeps inode-path cache indexed under the joined device");
 
   munmap(gpage, vm::kPage);
   darwin::g_macos_ssv = was_mac;

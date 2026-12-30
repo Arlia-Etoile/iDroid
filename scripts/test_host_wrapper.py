@@ -43,6 +43,7 @@ EXPECTED_HOST_ORDER = [
     "audiolinktest",
     "torchtest",
     "wifitest",
+    "wifibandtest",
     "fileporttest",
     "sensorstest",
     "batterytest",

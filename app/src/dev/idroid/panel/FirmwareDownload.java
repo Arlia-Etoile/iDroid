@@ -127,7 +127,7 @@ final class FirmwareDownload {
      * How many bytes, from its start, of each chunk of the member's .part are there. A .part
      * without a list is one an earlier build wrote from its start, as far as its length.
      */
-    private static long[] chunksGot(Context c, String member, long size) {
+    private static long[] chunksGot(Context c, String member, long size) throws Failed {
         File part = part(c, member), list = chunks(c, member);
         long[] got = new long[(int) ((size + CHUNK - 1) / CHUNK)];
         if (!part.exists()) return got;
@@ -141,8 +141,10 @@ final class FirmwareDownload {
         try {
             text = new String(readAll(list), StandardCharsets.US_ASCII);
         } catch (IOException e) {
-            Log.w(TAG, "cannot read " + list, e);
-            return got;
+            // Zero progress tells fetch to discard the part and its log.
+            Failed failure = new Failed("cannot read " + list.getName(), isNoSpace(e));
+            failure.initCause(e);
+            throw failure;
         }
         // Only lines ended by a newline: one cut short when the app was ended ("1" of "12",
         // "12+3" of "12+33554432") says more than is there. What it was about is fetched again.
@@ -169,6 +171,13 @@ final class FirmwareDownload {
         return n;
     }
 
+    /** A failed read can leave files to discard even when no bytes can be counted. */
+    static boolean hasDownload(Context c) {
+        for (String m : Device.current(c).members)
+            if (file(c, m).exists() || part(c, m).exists() || chunks(c, m).exists()) return true;
+        return false;
+    }
+
     static boolean downloaded(Context c) {
         for (String m : Device.current(c).members) if (!file(c, m).exists()) return false;
         return true;
@@ -179,7 +188,11 @@ final class FirmwareDownload {
         long n = 0;
         for (String m : Device.current(c).members) {
             long size = sizeOf(c, m);
-            n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
+            try {
+                n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
+            } catch (Failed unreadable) {
+                // Only count known progress here. The download reports the failure.
+            }
         }
         return n;
     }

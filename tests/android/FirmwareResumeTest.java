@@ -56,9 +56,23 @@ public final class FirmwareResumeTest {
         // Raw DEFLATE stored block, one byte 'a'.
         byte[] valid = {1, 1, 0, -2, -1, 97};
         try {
+            member.compressedSize = valid.length;
+            // An unreadable progress log must not discard the bytes it describes.
+            Files.write(part.toPath(), valid);
+            check(list.mkdir());
+            FirmwareDownload unreadable = new FirmwareDownload(context);
+            unreadable.stop();
+            try {
+                unreadable.fetch(member);
+                throw new AssertionError("resumed without reading the chunk log");
+            } catch (IOException expected) {
+                check(expected.getCause() instanceof IOException);
+                check(list.isDirectory() && Arrays.equals(Files.readAllBytes(part.toPath()), valid));
+                check(list.delete());
+            }
+
             // An interrupted write left a shorter part than the progress log says.
             // Pausing after re-extension must not let stale records come back next time.
-            member.compressedSize = valid.length;
             Files.write(part.toPath(), Arrays.copyOf(valid, 3));
             Files.write(list.toPath(), new byte[]{'0', '\n'});
             for (int attempt = 0; attempt < 2; attempt++) {
@@ -110,6 +124,17 @@ public final class FirmwareResumeTest {
             new FirmwareDownload(context).fetch(member);
             check(Arrays.equals(Files.readAllBytes(whole.toPath()), new byte[]{97}));
             check(!part.exists() && !list.exists() && other.exists());
+            // An unreadable log for the only part must still allow explicit cancellation.
+            File only = FirmwareDownload.file(context, Device.current(context).members[0]);
+            File partial = new File(only + ".part");
+            File unreadableLog = new File(partial + ".chunks");
+            check(!FirmwareDownload.hasDownload(context));
+            Files.write(partial.toPath(), valid);
+            check(unreadableLog.mkdir());
+            check(FirmwareDownload.have(context) == 0 && FirmwareDownload.hasDownload(context));
+            FirmwareDownload.delete(context);
+            check(!partial.exists() && !unreadableLog.exists() && !FirmwareDownload.hasDownload(context));
+            check(whole.exists() && other.exists());
             System.out.println("FirmwareResumeTest passed");
         } finally {
             for (File f : new File[]{whole, part, list, output, other, dir, home}) f.delete();

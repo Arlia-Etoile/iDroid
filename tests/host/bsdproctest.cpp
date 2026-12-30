@@ -227,7 +227,7 @@ namespace trap {
 Sys proc_info(Ctx&, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
 
-int32_t volume_dev(const char*, bool*) { return -1; }
+int32_t volume_dev(const char*, uint64_t*, bool) { return -1; }
 bool is_open_receiver(int) { return false; }
 bool net_is_internal_fd(int) { return false; }
 bool entitlement(const char* path, const char* key, char*, size_t) {

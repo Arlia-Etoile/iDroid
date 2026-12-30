@@ -546,6 +546,26 @@ static void test_grade_cputype() {
   vm::g_guest_hi = old_hi;
 }
 
+// A Mac says that its system is on a read-only volume beside a Data volume; iOS has no such name.
+static void test_read_only_system_volume() {
+  using namespace idroid::trap;
+  constexpr char kName[] = "vfs.generic.apfs.rosp";
+  const uint64_t old_hi = idroid::vm::g_guest_hi;
+  const uint32_t old_platform = idroid::loader::g_platform;
+  idroid::vm::g_guest_hi = UINT64_MAX;
+  idroid::loader::g_platform = 2;
+  check(!by_name(kName, sizeof kName - 1), "vfs.generic.apfs.rosp is absent on iOS");
+  idroid::loader::g_platform = 1;
+  const Entry* e = by_name(kName, sizeof kName - 1);
+  int32_t v = 0;
+  uint64_t len = sizeof v;
+  check(e && !read_value(*e, reinterpret_cast<uint64_t>(&v), reinterpret_cast<uint64_t>(&len)).err &&
+            len == 4 && v == 2,
+        "vfs.generic.apfs.rosp is 2 on macOS");
+  idroid::loader::g_platform = old_platform;
+  idroid::vm::g_guest_hi = old_hi;
+}
+
 int main() {
   struct sigaction sa{};
   sa.sa_sigaction = fault_handler;
@@ -554,6 +574,7 @@ int main() {
   sigaction(SIGBUS, &sa, nullptr);
   test_boot_time();
   test_hw_optional_features();
+  test_read_only_system_volume();
   auto make_copy_in = [](GuestMem* m) {
     return [m](void* dst, uint64_t src, size_t n) -> bool {
       if (m->fail_copy_in || src != kLenAddr || n != sizeof(uint64_t)) return false;

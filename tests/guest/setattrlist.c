@@ -249,22 +249,24 @@ int main(void) {
   CHECK(chmod(dir, 0777) == 0);
   g_dir = open(dir, O_RDONLY | O_DIRECTORY);
   CHECK(g_dir >= 0);
-  struct attrlist caps = {.bitmapcount = ATTR_BIT_MAP_COUNT,
-                          .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES};
-  struct { uint32_t len; vol_capabilities_attr_t volume; } info;
-  CHECK(!fgetattrlist(g_dir, &caps, &info, sizeof info, 0) && info.len == sizeof info);
   char machine[64];
   size_t len = sizeof machine;
   CHECK(!sysctlbyname("hw.machine", machine, &len, NULL, 0));
   int ios = !strncmp(machine, "iPhone", 6) || !strncmp(machine, "iPad", 4);
-  if (ios) {
+  if (access("/System/Volumes/Data", F_OK) == 0 || ios) {
+    // The test directory is on the Data volume, which assigns and keeps document IDs; the
+    // sealed system volume has none, and says so.
+    struct attrlist caps = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+                            .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES};
+    struct {
+      uint32_t len;
+      vol_capabilities_attr_t volume;
+    } info;
+    CHECK(fgetattrlist(g_dir, &caps, &info, sizeof info, 0) == 0 && info.len == sizeof info);
     CHECK(info.volume.valid[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
     CHECK(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
-    // The test directory lives on Data. Its document IDs do not extend to the system volume.
-    CHECK(!getattrlist("/", &caps, &info, sizeof info, 0) && info.len == sizeof info);
+    CHECK(getattrlist("/", &caps, &info, sizeof info, 0) == 0 && info.len == sizeof info);
     CHECK(!(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID));
-  }
-  if (access("/System/Volumes/Data", F_OK) == 0 || ios) {
     write_only_document();
     track_document();
     safe_save();

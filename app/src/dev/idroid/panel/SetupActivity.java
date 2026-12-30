@@ -401,7 +401,7 @@ public final class SetupActivity extends Activity {
             // A download given up on may be what takes the room: it can go from here, as the
             // firmware's step, which this one keeps the user from, would let it.
             if (onlySpace && !DownloadService.running() && !Kernel.hasFirmware(this)
-                    && FirmwareDownload.have(this) > 0)
+                    && FirmwareDownload.hasDownload(this))
                 button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
         }
         next.setEnabled(ok);
@@ -455,7 +455,7 @@ public final class SetupActivity extends Activity {
      * the firmware's step, which this one keeps the user from, would let it.
      */
     private void offerCancelDownload() {
-        if (!DownloadService.running() && !Kernel.hasFirmware(this) && FirmwareDownload.have(this) > 0)
+        if (!DownloadService.running() && !Kernel.hasFirmware(this) && FirmwareDownload.hasDownload(this))
             button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
     }
 
@@ -762,7 +762,7 @@ public final class SetupActivity extends Activity {
         return Kernel.hasFirmware(this) + "/" + FirmwareDownload.downloaded(this) + "/" + DownloadService.running()
                 + "/" + (s.phase == FirmwareDownload.Phase.FAILED) + "/" + DownloadService.installing()
                 + "/" + FirmwareInstall.status.phase + "/" + DownloadService.localRunning()
-                + "/" + (FirmwareDownload.have(this) == 0) + "/" + hasStaging();
+                + "/" + FirmwareDownload.hasDownload(this) + "/" + hasStaging();
     }
 
     private boolean hasStaging() {
@@ -868,7 +868,7 @@ public final class SetupActivity extends Activity {
             button(body, getString(R.string.firmware_pause), v -> DownloadService.pause(this));
             return;
         }
-        boolean started = FirmwareDownload.have(this) > 0;
+        boolean started = FirmwareDownload.hasDownload(this);
         if (!Setup.storageOk(this)) {
             text(body, getString(R.string.device_storage_low, Setup.bytes(Setup.freeStorage(this)),
                     Setup.bytes(Setup.storageNeeded(this))), 15, RED);
@@ -894,9 +894,11 @@ public final class SetupActivity extends Activity {
      * so, and the download starts from nothing next time. Not while it runs: pause it first.
      */
     private void cancelDownload() {
+        long have = FirmwareDownload.have(this);
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.firmware_cancel))
-                .setMessage(getString(R.string.firmware_cancel_detail, Setup.bytes(FirmwareDownload.have(this))))
+                .setMessage(have > 0 ? getString(R.string.firmware_cancel_detail, Setup.bytes(have))
+                        : getString(R.string.firmware_delete))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.firmware_cancel_confirm, (dialog, which) -> {
                     if (!DownloadService.running()) FirmwareDownload.delete(this);

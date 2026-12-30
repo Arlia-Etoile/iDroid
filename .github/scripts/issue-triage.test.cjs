@@ -944,6 +944,59 @@ test('Logs as text counts in the report and in reporter replies without an attac
     assert.deepEqual((await other.discover()).noLogs, [1700]);
 });
 
+test('the snapshot keeps the device and the last complete lines of a long Logs as text paste', async t => {
+    for (const nl of ['\n', '\r\n']) {
+        const device = 'Device: test phone' + nl;
+        const gpu = '--- gpu-probe.log ---' + nl + ('gpu-host: probe ' + 'a'.repeat(100) + nl).repeat(70);
+        const kernel = '--- ikernel.log ---' + nl + ('ikernel: ' + '🟢'.repeat(65) + nl).repeat(90);
+        const end = 'ikernel: guest process ends on signal 11' + nl + 'This was after the update.';
+        const logs = device + gpu + kernel + end;
+        assert.ok(logs.length > 20000);
+        const h = harness(t, {
+            issueOverrides: { body: FORM(logs) },
+            comments: [comment('reporter', logs), comment('someone', logs)],
+        });
+        const snapshot = await h.prepare();
+        assert.equal(snapshot.has_logs, true);
+        assert.equal(snapshot.issue.body, FORM(logs).slice(0, 20000) + `\n[… ${FORM(logs).length - 20000} more characters]`);
+        for (const text of [snapshot.fields.logs, snapshot.comments[0].body]) {
+            assert.ok(text.endsWith(end));
+            assert.ok(text.startsWith(device));
+            assert.ok(text.length <= 8000);
+            const [head, heading, tail] = text.split('[… omitted …]\n');
+            assert.equal(heading, '--- ikernel.log ---' + nl);
+            assert.ok(head.endsWith(nl) && logs.startsWith(head));
+            assert.ok(tail.startsWith('ikernel: ') && logs.endsWith(tail));
+        }
+        assert.equal(snapshot.comments[1].body, logs.slice(0, 8000) + `\n[… ${logs.length - 8000} more characters]`);
+    }
+});
+
+test('the kernel heading appears once when it already fits at either end', async t => {
+    const heading = '--- ikernel.log ---\n';
+    const reply = 'ikernel: end\nikernel: done';
+    const long = 'ikernel: line\n'.repeat(650);
+    const replies = [heading + long + reply, 'gpu-host: probe\n'.repeat(600) + heading + reply];
+    const h = harness(t, { comments: replies.map(body => comment('reporter', body)) });
+    for (const { body } of (await h.prepare()).comments) {
+        assert.equal(body.split(heading).length, 2);
+        assert.ok(body.endsWith(reply));
+        assert.ok(body.length <= 8000);
+    }
+});
+
+test('short log replies, ordinary prose and a single overlong final line use the usual clip', async t => {
+    const prefix = '--- ikernel.log ---\nikernel: one\nikernel: two\n';
+    const exact = prefix.padEnd(8000, 'x');
+    const prose = 'I mentioned --- ikernel.log --- in a sentence.\n'.repeat(200);
+    const long = prefix + 'x'.repeat(9000);
+    const replies = [exact, prose, long, long + '\n'];
+    const h = harness(t, { comments: replies.map(body => comment('reporter', body)) });
+    const snapshot = await h.prepare();
+    assert.deepEqual(snapshot.comments.map(c => c.body), replies.map(body =>
+        body.length <= 8000 ? body : body.slice(0, 8000) + `\n[… ${body.length - 8000} more characters]`));
+});
+
 test('named fenced excerpts count in Logs and reporter replies', async t => {
     const kernel = '`ikernel.log` (tail, last boot)\n\n```\n  detail\nikernel: one\nikernel: two\n```';
     const gpu = '`gpu-probe.log`\r\n\r\n```\r\nother: detail\r\ngpu-host: one\r\nlibidroid_vulkan: two\r\n```';

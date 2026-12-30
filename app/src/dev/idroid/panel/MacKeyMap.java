@@ -151,6 +151,14 @@ final class MacKeyMap {
         return text.length() == 1 && text.charAt(0) < 128 && charKey(text.charAt(0)) != 0;
     }
 
+    // Direct key input needs a mapping for every character before sending the first one.
+    // Check CR and LF separately here. The send loop folds CRLF into one Return.
+    static boolean canTypeKeys(CharSequence text) {
+        for (int i = 0; i < text.length(); i++)
+            if (charKey(text.charAt(i)) == 0) return false;
+        return true;
+    }
+
     static boolean canTypeText(CharSequence text) {
         for (int i = 0; i < text.length(); i++)
             if (!canType(text.charAt(i))) return false;

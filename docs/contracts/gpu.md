@@ -87,7 +87,11 @@ is built and is tested: [gpu/README.md](../../gpu/README.md).
   token with no backing block in surface RAM.
 - **G5. Presentation has two paths.** With a presenter (`kPresent`, `kSwap`), the swap's
   picture goes to the screen from the GPU with no copy and the host reports when it was on
-  the glass (`kShown`). The guest's display colour matrix (`IOMobileFramebufferSetMatrix`)
+  the glass (`kShown`). While the picture on the screen is the host's, `SwapEnd` of a swap
+  with events returns with at most `kSwapsPending` swaps, its own among them, still without
+  the host's reply (or after a second), so a host slower than the guest's refresh is not given
+  ever more stale pictures to show.
+  The guest's display colour matrix (`IOMobileFramebufferSetMatrix`)
   also reaches the host over `kDisplayColor` (op 24) so the presenter can apply it on linear
   RGB in its own display pass when the host backend defers display colour to the GPU layer
   (`kDisplayDefersColor` / `kDisplayColorApplied` in `kernel/display_link.h`). Without a

@@ -421,6 +421,12 @@ func TestMacAPFSPhysicalStores(t *testing.T) {
 		if p := parent[scheme]; !isMedia(p) || p != byBSD[store] {
 			t.Errorf("%s's physical store: %v, want %s", disk, p, store)
 		}
+		// DiskManagement's partitionChildrenForDisk passes over a partition without these.
+		base, _ := byBSD[store].props.get("Base")
+		id, _ := byBSD[store].props.get("Partition ID")
+		if n, ok := base.(vNum); !ok || n == 0 || id != vNum(store[len(store)-1]-'0') {
+			t.Errorf("%s: Base %v, Partition ID %v", store, base, id)
+		}
 		if len(d.children) != 1 || d.children[0].class != "AppleAPFSContainer" {
 			t.Errorf("%s holds %v, want its AppleAPFSContainer", disk, d.children)
 		}

@@ -98,6 +98,23 @@ function clip(text, limit) {
     return value.length > limit ? `${value.slice(0, limit)}\n[… ${value.length - limit} more characters]` : value;
 }
 
+// Logs as text puts the device first, then the GPU probe, then the newest ikernel
+// lines. A prefix alone can stop in the probe. Keep whole lines at both ends.
+function logContext(text) {
+    const limit = MAX_COMMENT_CONTEXT;
+    if (!text || text.length <= limit) return text ?? '';
+    const kernel = /^--- ikernel\.log ---\r?\n/m.exec(text);
+    if (!kernel) return clip(text, limit);
+    const gap = '[… omitted …]\n';
+    const head = text.lastIndexOf('\n', limit / 4 - 1) + 1;
+    // Keep the section label even if both the probe and the kernel log are cut.
+    const budget = limit - head - kernel[0].length - 2 * gap.length;
+    const tail = text.indexOf('\n', text.length - budget - 1) + 1;
+    if (!head || !tail || tail === text.length) return clip(text, limit);
+    const middle = head <= kernel.index && kernel.index < tail ? gap + kernel[0] + gap : gap;
+    return text.slice(0, head) + middle + text.slice(tail);
+}
+
 // The reporter's own words are what a new triage answers; others' comments are context only.
 function authorComments(issue, comments) {
     return comments.filter(comment => !isBot(comment.user) && comment.user?.login === issue.user?.login);
@@ -251,7 +268,8 @@ function parseFields(body) {
     const fields = {};
     for (const [key, heading] of Object.entries(FIELDS)) {
         const value = fieldValue(body, heading);
-        fields[key] = value ? clip(value, MAX_COMMENT_CONTEXT) : null;
+        if (!value) fields[key] = null;
+        else fields[key] = key === 'logs' ? logContext(value) : clip(value, MAX_COMMENT_CONTEXT);
     }
     return fields;
 }
@@ -643,7 +661,8 @@ async function prepareTriage({ github, context, core, env = process.env }) {
             by_reporter: comment.user?.login === issue.user?.login,
             association: comment.author_association,
             created_at: comment.created_at,
-            body: clip(comment.body, MAX_COMMENT_CONTEXT),
+            body: comment.user?.login === issue.user?.login
+                ? logContext(comment.body) : clip(comment.body, MAX_COMMENT_CONTEXT),
         })),
         previous_triage: previous ? { created_at: previous.created_at, body: clip(previous.body, MAX_COMMENT_CONTEXT) } : null,
         releases: await listReleases(github, context.repo),

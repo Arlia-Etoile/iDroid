@@ -193,6 +193,10 @@ const Entry kEntries[] = {
     // The booted volume's UUID: apfs_boot_util finds the boot device by it, and AppSSODaemon
     // aborts where it is missing (+[NSString stringWithUTF8String:]: NULL cString).
     {"kern.bootuuid", {0}, [] { return str(iokit::boot_volume_uuid()); }},
+    // APFS's answer on a Mac started from a sealed, read-only System volume beside a Data volume
+    // (measured on one). mds keeps its index under /System/Volumes/Data only where it is set, and
+    // elsewhere writes one its own path check refuses, so it began a new index at every start.
+    {"vfs.generic.apfs.rosp", {0}, [] { return i32(2); }},
     {"kern.osvariant_status", {0}, [] { return i64(0); }},
     {"kern.dyld_system_flags", {0}, [] { return i64(0); }},
     {"kern.monotonicclock", {0}, [] { return i32(1); }},
@@ -309,6 +313,7 @@ constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
 constexpr int kSyntheticBase = 0x1000;  // OIDs {kSyntheticBase + index}
 
 bool entry_visible(const Entry& e) {
+  if (!loader::is_macos() && !strcmp(e.name, "vfs.generic.apfs.rosp")) return false;
   return cpu_topo::info().heterogeneous || strncmp(e.name, "hw.perflevel1.", 14) != 0;
 }
 

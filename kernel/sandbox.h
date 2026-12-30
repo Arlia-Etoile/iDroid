@@ -632,8 +632,7 @@ bool fd_denied(int fd, bool need_write);
 // (/Library/Apple where XProtect.bundle lives, and /private/var/protected/xprotect where
 // XProtect updates live). Both sandbox_check() queries and actual write syscalls deny
 // mutations here (even for euid == 0) so rootless_check_trusted() and filesystem enforcement
-// share one policy. Authorized Apple rootless updates are not bypassed until signature-checked
-// rootless entitlements exist.
+// share one policy. Apple's installers are let through by their signature (RootlessInstall).
 inline bool is_macos_sip_protected_path(const char* guest_path) {
   if (!guest_path || guest_path[0] != '/') return false;
   char norm[kMaxSubjectLen];
@@ -646,6 +645,21 @@ inline bool is_macos_sip_protected_path(const char* guest_path) {
   return pfx("/Library/Apple", 14) || pfx("/private/var/protected/xprotect", 31) ||
          pfx("/var/protected/xprotect", 23);
 }
+
+// com.apple.rootless.install and its .heritable form, as XNU's: the right to write to what System
+// Integrity Protection guards. Only a program of the sealed system volume has it by its
+// signature, for anybody can sign a program of their own with any entitlement here. The
+// heritable one goes on to the system's programs that its holder starts (system_installd's shove
+// and the packages' scripts), and ends at the first program from elsewhere.
+struct RootlessInstall {
+  bool may_write = false;
+  bool heritable = false;
+  RootlessInstall after_exec(bool sealed_program, bool install, bool install_heritable) const {
+    if (!sealed_program) return {};
+    const bool passes = heritable || install_heritable;
+    return {passes || install, passes};
+  }
+};
 
 inline bool should_deny_macos_sip_write(bool macos_ssv, const char* guest_path, bool need_write) {
   return macos_ssv && need_write && is_macos_sip_protected_path(guest_path);

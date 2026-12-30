@@ -9,4 +9,5 @@
     <string name="settings_logs_help">Chạm Chia sẻ nhật ký để tạo tệp ZIP trên thiết bị và chọn nơi chia sẻ. Tệp có thể chứa thông tin thiết bị, tên tệp và báo cáo lỗi. Hãy kiểm tra thông tin cá nhân trước khi đăng công khai. Tệp ZIP có thể kèm 64 KiB cuối của nhật ký lần khởi động trước.</string>
     <string name="rebuild_icons">Tạo lại biểu tượng ứng dụng</string>
     <string name="rebuild_icons_detail">Dùng khi biểu tượng bị trống hoặc hiển thị sai. Ở lần khởi động GPU đầy đủ tiếp theo, hệ thống sẽ xóa bộ nhớ đệm biểu tượng và vẽ lại biểu tượng trên CPU một lần. Quá trình mất vài phút. Ứng dụng và dữ liệu được giữ nguyên.</string>
+    <string name="battery_help">Tắt tối ưu hóa pin giúp Android không bóp hiệu năng, không thu hồi bộ nhớ quá mạnh và không tắt hệ thống khách khi bạn chuyển ứng dụng hoặc khóa màn hình, nhờ đó giảm giật và khởi động lại bất ngờ. Trên điện thoại Xiaomi, Huawei, OPPO, vivo và các hãng tương tự, hãy cho phép thêm tự khởi động và hoạt động nền không giới hạn trong cài đặt ứng dụng hệ thống.</string>
 </resources>

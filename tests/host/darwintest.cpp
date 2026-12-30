@@ -103,6 +103,8 @@ void test_open_flags() {
 
   int sym = d::open_flags_to_linux(d::O_SYMLINK_);
   check((sym & O_PATH) && (sym & O_NOFOLLOW), "O_SYMLINK maps to O_PATH|O_NOFOLLOW");
+  check(d::open_flags_to_linux(d::O_EVTONLY_, "/proc/self/exe") == d::open_flags_to_linux(d::O_RDONLY_),
+        "O_EVTONLY opens as O_RDONLY does");
 }
 
 void test_filesec_and_dev() {

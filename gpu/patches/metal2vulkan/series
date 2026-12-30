@@ -113,3 +113,5 @@ Runtime-probe-coherent-Shared-DMA_BUF-pool-on-non-co.patch
 Runtime-allow-transient-Memoryless-colour-attachment.patch
 Runtime-prefer-samples_beside-over-feedback-loop-in-.patch
 Runtime-disable-bufferDeviceAddressCaptureReplay-on-.patch
+Track-sampled-and-second-plane-fetch-tail-slots-in-t.patch
+Runtime-compact-Store-Private-and-Store-Buffers-sizi.patch
