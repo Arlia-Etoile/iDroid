@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Не знайдено ядра з необхідними функціями PAC.</string>
     <string name="device_memory">Пам’ять</string>
     <string name="device_memory_supported">%1$s підтримується. Рекомендуємо 8 GB.</string>
-    <string name="device_memory_experimental">Підтримка %1$s є експериментальною. Увімкніть розширення пам’яті, якщо доступно. Android може зупинити iOS за нестачі пам’яті.</string>
     <string name="device_memory_low">%1$s: рекомендується 8 GB. iOS може працювати повільно, або Android може її зупинити.</string>
     <string name="device_storage">Вільне місце</string>
     <string name="device_storage_ok">%1$s вільно</string>
@@ -105,6 +104,7 @@
     <string name="firmware_speed">%1$s/с · залишилося приблизно %2$s</string>
     <string name="firmware_connecting">Підключення до Apple…</string>
     <string name="firmware_waiting">З’єднання втрачено. Повторна спроба через %1$d с…</string>
+    <string name="firmware_waiting_wifi">Очікування Wi-Fi: це підключення лімітне. Щоб усе одно використати його, натисніть «Призупинити», а потім «%1$s».</string>
     <string name="firmware_verifying">Перевірка завантаження…</string>
     <string name="firmware_paused">Призупинено</string>
     <string name="firmware_cancel">Скасувати завантаження</string>
@@ -312,18 +312,17 @@
     <string name="settings_mac_resolution_desktop_override">Перевизначено режимом «Робочий стіл на комп’ютері»</string>
     <string name="settings_refresh">Частота оновлення</string>
     <string name="settings_refresh_auto">Авто</string>
-    <string name="settings_refresh_auto_detail">Авто: відтворює настільки часто, наскільки оновлюється екран</string>
+    <string name="settings_refresh_auto_detail">Відтворює настільки часто, наскільки оновлюється екран</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: стабільніший рух і менше споживання батареї</string>
+    <string name="settings_refresh_60_detail">Стабільніший рух і менше споживання батареї</string>
     <string name="settings_refresh_30">30 Hz (слабкі пристрої)</string>
-    <string name="settings_refresh_30_detail">30 Hz: найменше навантаження на повільний процесор</string>
+    <string name="settings_refresh_30_detail">Найменше навантаження на повільний процесор</string>
     <string name="settings_gpu_driver">Драйвер GPU</string>
     <string name="settings_gpu_driver_auto">Авто</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Системний</string>
     <string name="settings_turnip_mode">Режим Turnip GPU</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Безпечний (без UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC увімк. + підказка прапора</string>
     <string name="settings_turnip_ubwc">UBWC увімк.</string>

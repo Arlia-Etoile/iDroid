@@ -403,6 +403,7 @@ struct SwapPressurePolicy {
   int keep_suspended_apps = -1;     // -1: do not shed user apps; >=0: keep N most-recent LRU
   int keep_suspended_helpers = -1;  // -1: do not shed helper .apps; >=0: keep N most-recent LRU
   int64_t min_suspended_ns = 0;     // minimum continuous suspension age before shedding an app
+  bool expedite_idle_exit = false;  // shorten only the clean idle-exit window on a crowded guest
   bool shed_idle_daemons = false;   // shed clean non-core idle daemons even above severe_pct
   int early_appex_limit = 16;       // tighter cap on early-shed extensions under swap/background pressure
   int swap_budget = 0;              // per-tick cap for swap/background shedding
@@ -439,6 +440,7 @@ struct IdleExitPolicy {
 };
 IdleExitPolicy idle_exit_policy(int64_t uptime_ns, int64_t hidden_for_ns, int live_procs,
                                 bool is_mac, long total_kb = 0);
+int effective_idle_exit_budget(const IdleExitPolicy& iep, const SwapPressurePolicy& sp);
 bool is_reapable_idle_exit(const char* path, const DirtyState& dirty, const MemoryStatus& memstat,
                            int64_t now_ns, int64_t min_idle_ns, bool allow_early_appex = true);
 // True when a RunningBoard-managed .appex extension (which does not use DirtyState::kIdleExit)
@@ -532,6 +534,9 @@ DiskIO disk_io(int host_pid);
 // Track the process-wide virtual working directory in the shared process table for cross-process queries.
 void set_cwd(const char* guest_cwd);
 bool cwd_of(int32_t pid, char* out, size_t cap);
+void set_root();
+void sync_root();
+bool root_of(int32_t pid, char* out, size_t cap);
 
 bool coalition_of_pid(int32_t pid, uint64_t (&ids)[2]);
 struct CoalitionEntry {

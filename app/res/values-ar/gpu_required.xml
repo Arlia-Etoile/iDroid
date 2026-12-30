@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">الاستخدام رغم ذلك (%1$d)</string>
     <string name="settings_cpu_rendering">السماح باستخدام CPU كبديل (غير مدعوم)</string>
     <string name="settings_cpu_rendering_detail">إذا تعذّر العرض باستخدام GPU، يمكن تشغيل iOS باستخدام CPU. العرض باستخدام CPU بطيء وقد تظهر مشاكل في الصورة.</string>
-    <string name="settings_cpu_rendering_lighter">عند استخدام CPU للعرض، يستخدم iPhone مقياس 2× ويفعّل خيار «تقليل الشفافية». يسري التغيير عند تشغيل iPhone في المرة التالية.</string>
+    <string name="settings_cpu_rendering_lighter">عند استخدام CPU للعرض، يستخدم iPhone مقياس 2× ويفعّل خيار «تقليل الشفافية».</string>
 </resources>

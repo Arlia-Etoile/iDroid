@@ -491,6 +491,48 @@ int main() {
     at("/usr/local/link", p);
     symlink("a", p);
 
+    // A Mac's firmlinks: a link of the Data volume to the same path outside it is that folder
+    // itself, followed also where no link may be. Any other link there is a link, and on iOS so
+    // is this one.
+    {
+      char link[path::kMax], other[path::kMax], got[path::kMax], guest[path::kMax];
+      at("/System/Volumes/Data/usr", p);
+      mkdir(p, 0755);
+      at("/System/Volumes/Data/usr/local", link);
+      symlink("/usr/local", link);
+      at("/System/Volumes/Data/other", other);
+      symlink("/usr/local", other);
+      // The same path on both volumes, but no firmlink of a Mac's: unlink takes the link.
+      char plain[path::kMax];
+      at("/System/Volumes/Data/usr/lib", plain);
+      symlink("/usr/lib", plain);
+      at("/usr/local", want);
+      const bool was = darwin::g_macos_ssv;
+      auto same = [&](const char* path, bool follow, bool no_links, const char* host) {
+        return path::resolve(path, follow, got, guest, nullptr, no_links) == 0 && !strcmp(got, host);
+      };
+      darwin::g_macos_ssv = true;
+      const char* firm = "/System/Volumes/Data/usr/local";
+      if (!same(firm, false, false, want) || strcmp(guest, "/usr/local") || !same(firm, true, true, want) ||
+          !same("/.nofollow/System/Volumes/Data/usr/local", true, false, want) ||
+          !same("/System/Volumes/Data/other", false, false, other) ||
+          !same("/System/Volumes/Data/usr/lib", false, false, plain) ||
+          path::resolve("/System/Volumes/Data/other", true, got, nullptr, nullptr, true) != darwin::ELOOP_) {
+        fprintf(stderr, "FAIL firmlinks of a Mac's Data volume\n");
+        ++failures;
+      }
+      darwin::g_macos_ssv = false;
+      if (!same(firm, false, false, link)) {
+        fprintf(stderr, "FAIL a link of iOS taken for a firmlink\n");
+        ++failures;
+      }
+      darwin::g_macos_ssv = was;
+      unlink(link);
+      unlink(other);
+      unlink(plain);
+      rmdir(p);
+    }
+
     // 1. iOS: immutable system prefixes (/System outside Caches/Volumes, /usr outside /usr/local,
     // /bin, /sbin) are cached and invalidated on guest mutation; writable subtrees stay uncached.
     darwin::g_macos_ssv = false;
@@ -620,6 +662,25 @@ int main() {
       ++failures;
     } else {
       printf("ok resolve_stat metadata reuse\n");
+    }
+    // What is missing from the sealed volume is remembered; elsewhere it is looked up each time.
+    for (const char* name : {"/usr/lib/absent", "/usr/lib/absent-dir/x", "/usr/local/absent"}) {
+      const bool sealed = strncmp(name, "/usr/local", 10) != 0;
+      bool first = false, again = false, there = false;
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &first);
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &again);
+      std::string made = std::string(root) + name;
+      const bool nested = strstr(name, "-dir/") != nullptr;
+      const std::string parent = made.substr(0, made.rfind('/'));
+      if (nested) mkdir(parent.c_str(), 0755);
+      if (int fd = open(made.c_str(), O_CREAT | O_WRONLY, 0644); fd >= 0) close(fd);
+      path::resolve_stat(name, true, host_buf, &rst, &have_st, nullptr, nullptr, &there);
+      unlink(made.c_str());
+      if (nested) rmdir(parent.c_str());
+      path::invalidate_sys_cache();
+      const bool ok = first && again && there == sealed && !have_st == sealed && made == host_buf;
+      printf("%s missing %s\n", ok ? "ok" : "FAIL", name);
+      if (!ok) ++failures;
     }
     // fchdir may use the host's canonical directory only inside the sealed
     // tree. Neither a file nor an invalid fd may change the caller's cwd.
@@ -1164,6 +1225,89 @@ int main() {
     } else {
       printf("ok path::strip_root root-boundary check\n");
     }
+  }
+
+  // chroot(2): absolute names, ".." and absolute link targets stop at the new root.
+  {
+    at("/jail", p); mkdir(p, 0755);
+    at("/jail/in", p); mkdir(p, 0755);
+    at("/jail/in/file", p); if (FILE* f = fopen(p, "w")) fclose(f);
+    at("/jail/dir", p); mkdir(p, 0755);
+    at("/jail/dir/file", p); if (FILE* f = fopen(p, "w")) fclose(f);
+    at("/jail/up", p); if (symlink("..", p) != 0) ++failures;
+    at("/jail/abs", p); if (symlink("/dir/file", p) != 0) ++failures;
+    const pid_t pid = fork();
+    if (pid == 0) {
+      int failed = 0;
+      auto check = [&](int step, bool cond) {
+        if (!cond && !failed) failed = step;
+        return cond;
+      };
+      char host[path::kMax], fdpath[path::kMax], expect[path::kMax];
+      int fd;
+      // A file and a missing name are not roots: ENOTDIR and ENOENT.
+      check(1, path::chroot("/dir/file") == darwin::ENOTDIR_);
+      check(2, path::chroot("/missing") == darwin::ENOENT_);
+      check(3, path::chroot("/jail") == 0);
+      // An absolute name is inside the root; ".." at the root is the root itself.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(4, path::resolve("/in/file", true, host) == 0 && !strcmp(host, expect));
+      check(5, path::resolve("/../in/file", true, host) == 0 && !strcmp(host, expect));
+      check(6, path::resolve("/in/../../in/file", true, host) == 0 && !strcmp(host, expect));
+      snprintf(expect, sizeof expect, "%s/jail", root);
+      check(7, path::resolve("/up/..", true, host) == 0 && !strcmp(host, expect));
+      snprintf(expect, sizeof expect, "%s/jail/in", root);
+      check(8, path::resolve("/up/../in", true, host) == 0 && !strcmp(host, expect));
+      // An absolute link target names a path inside the root as well.
+      snprintf(expect, sizeof expect, "%s/jail/dir/file", root);
+      check(9, path::resolve("/abs", true, host) == 0 && !strcmp(host, expect));
+      // Relative names start from the working directory, inside the root.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(10, path::chdir("/in") == 0);
+      check(11, path::resolve("file", true, host) == 0 && !strcmp(host, expect));
+      check(12, path::resolve("../in/file", true, host) == 0 && !strcmp(host, expect));
+      // An open file and directory have real names, which to_process_name() turns into what
+      // the process sees, and a lookup under that directory stays inside the root.
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      fd = open(expect, O_RDONLY);
+      check(13, fd >= 0 && path::fd_guest_path(fd, fdpath) == 0 && !strcmp(fdpath, "/jail/in/file") &&
+                    path::resolve_real(fdpath, true, host) == 0 && !strcmp(host, expect) &&
+                    path::to_process_name(fdpath) && !strcmp(fdpath, "/in/file"));
+      if (fd >= 0) close(fd);
+      snprintf(expect, sizeof expect, "%s/jail/in", root);
+      fd = open(expect, O_RDONLY | O_DIRECTORY);
+      check(14, fd >= 0 && path::fd_guest_path(fd, fdpath) == 0 && !strcmp(fdpath, "/jail/in"));
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(15, path::resolve("file", true, host, nullptr, fdpath) == 0 && !strcmp(host, expect));
+      check(16, path::resolve("../../in/file", true, host, nullptr, fdpath) == 0 && !strcmp(host, expect));
+      // What resolve() found has a real name too, and a file outside the root no other.
+      char real[path::kMax];
+      check(17, path::resolve("/abs", true, host, real) == 0 && !strcmp(real, "/jail/dir/file"));
+      strcpy(real, "/jailed");
+      check(18, !path::to_process_name(real) && !strcmp(real, "/jailed"));
+      if (fd >= 0) close(fd);
+      if (failed) {
+        fprintf(stderr, "FAIL chroot path resolution (step %d)\n", failed);
+        _exit(1);
+      }
+      _exit(0);
+    }
+    int status = 0;
+    const bool child_ok = pid >= 0 && waitpid(pid, &status, 0) == pid &&
+                          WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!child_ok) {
+      if (pid < 0) fprintf(stderr, "FAIL chroot path resolution (fork)\n");
+      ++failures;
+    } else {
+      printf("ok chroot keeps absolute names, \"..\" and link targets inside the root\n");
+    }
+    at("/jail/in/file", p); unlink(p);
+    at("/jail/dir/file", p); unlink(p);
+    at("/jail/up", p); unlink(p);
+    at("/jail/abs", p); unlink(p);
+    at("/jail/in", p); rmdir(p);
+    at("/jail/dir", p); rmdir(p);
+    at("/jail", p); rmdir(p);
   }
 
   // Clean up.

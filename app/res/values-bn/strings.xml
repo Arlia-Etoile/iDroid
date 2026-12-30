@@ -34,7 +34,6 @@
     <string name="device_kernel_bad_pac">প্রয়োজনীয় PAC বৈশিষ্ট্যযুক্ত কোনো কার্নেল পাওয়া যায়নি।</string>
     <string name="device_memory">মেমোরি</string>
     <string name="device_memory_supported">%1$s সমর্থিত। আমরা 8 GB সুপারিশ করি।</string>
-    <string name="device_memory_experimental">%1$s-এর সমর্থন পরীক্ষামূলক। উপলব্ধ থাকলে মেমোরি এক্সপানশন চালু করুন। মেমোরি কমে গেলে Android iOS বন্ধ করে দিতে পারে।</string>
     <string name="device_memory_low">%1$s: 8 GB সুপারিশ করা হয়। iOS ধীর হতে পারে, অথবা Android এটি বন্ধ করে দিতে পারে।</string>
     <string name="device_storage">খালি স্টোরেজ</string>
     <string name="device_storage_ok">%1$s খালি</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/সে · প্রায় %2$s বাকি</string>
     <string name="firmware_connecting">Apple-এর সাথে সংযোগ করা হচ্ছে…</string>
     <string name="firmware_waiting">সংযোগ বিচ্ছিন্ন হয়েছে। %1$d সেকেন্ড পরে আবার চেষ্টা করা হচ্ছে…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi-এর জন্য অপেক্ষা করা হচ্ছে: এই সংযোগটি মিটারযুক্ত। তবুও এটি ব্যবহার করতে “বিরতি”, তারপর “%1$s” ট্যাপ করুন।</string>
     <string name="firmware_verifying">ডাউনলোড পরীক্ষা করা হচ্ছে…</string>
     <string name="firmware_paused">বিরতি দেওয়া হয়েছে</string>
     <string name="firmware_cancel">ডাউনলোড বাতিল করুন</string>
@@ -306,18 +306,17 @@
     <string name="settings_mac_resolution_desktop_override">কম্পিউটারে ডেস্কটপ দ্বারা প্রতিস্থাপিত</string>
     <string name="settings_refresh">রিফ্রেশ রেট</string>
     <string name="settings_refresh_auto">স্বয়ংক্রিয়</string>
-    <string name="settings_refresh_auto_detail">স্বয়ংক্রিয়: এই স্ক্রিন যত দ্রুত রিফ্রেশ হয় তত দ্রুত রেন্ডার করে</string>
+    <string name="settings_refresh_auto_detail">এই স্ক্রিন যত দ্রুত রিফ্রেশ হয় তত দ্রুত রেন্ডার করে</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: স্থির অ্যানিমেশন ও কম ব্যাটারি খরচ</string>
+    <string name="settings_refresh_60_detail">স্থির অ্যানিমেশন ও কম ব্যাটারি খরচ</string>
     <string name="settings_refresh_30">30 Hz (লো-এন্ড ডিভাইস)</string>
-    <string name="settings_refresh_30_detail">30 Hz: ধীর প্রসেসরের জন্য সর্বনিম্ন কাজ</string>
+    <string name="settings_refresh_30_detail">ধীর প্রসেসরের জন্য সর্বনিম্ন কাজ</string>
     <string name="settings_gpu_driver">GPU ড্রাইভার</string>
     <string name="settings_gpu_driver_auto">স্বয়ংক্রিয়</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">সিস্টেম</string>
     <string name="settings_turnip_mode">Turnip GPU মোড</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC চালু + ফ্ল্যাগ হিন্ট</string>
     <string name="settings_turnip_ubwc">UBWC চালু</string>

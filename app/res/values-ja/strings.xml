@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">必要な PAC 機能を備えたカーネルが見つかりませんでした。</string>
     <string name="device_memory">メモリ</string>
     <string name="device_memory_supported">%1$s に対応しています。8 GB 以上を推奨します。</string>
-    <string name="device_memory_experimental">%1$s のサポートは実験的です。利用可能であればメモリ拡張を有効にしてください。メモリ不足時に Android が iOS を終了する場合があります。</string>
     <string name="device_memory_low">%1$s：8 GB 以上を推奨します。動作が遅くなったり、Android が iOS を終了したりする場合があります。</string>
     <string name="device_storage">空きストレージ</string>
     <string name="device_storage_ok">空き %1$s</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/秒 · 残り約 %2$s</string>
     <string name="firmware_connecting">Apple に接続中…</string>
     <string name="firmware_waiting">接続が切れました。%1$d 秒後に再試行します…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi を待っています：現在は従量制接続です。このまま使うには「一時停止」、次に「%1$s」をタップしてください。</string>
     <string name="firmware_verifying">ダウンロード内容を検証中…</string>
     <string name="firmware_paused">一時停止中</string>
     <string name="firmware_cancel">ダウンロードをキャンセル</string>
@@ -293,17 +293,16 @@
     <string name="mac_bar_handle_desc">Mac コントロールバーを開く</string>
     <string name="settings_refresh">リフレッシュレート</string>
     <string name="settings_refresh_auto">自動</string>
-    <string name="settings_refresh_auto_detail">自動：この画面のリフレッシュレートに合わせて描画します</string>
+    <string name="settings_refresh_auto_detail">この画面のリフレッシュレートに合わせて描画します</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz：安定した動作と省電力</string>
+    <string name="settings_refresh_60_detail">安定した動作と省電力</string>
     <string name="settings_refresh_30">30 Hz（低スペック端末向け）</string>
-    <string name="settings_refresh_30_detail">30 Hz：性能の低いプロセッサの負荷を最小限に抑えます</string>
+    <string name="settings_refresh_30_detail">性能の低いプロセッサの負荷を最小限に抑えます</string>
     <string name="settings_gpu_driver">GPU ドライバー</string>
     <string name="settings_gpu_driver_auto">自動</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_system">システム標準</string>
     <string name="settings_turnip_mode">Turnip GPU モード</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">セーフ（UBWC オフ）</string>
     <string name="settings_turnip_ubwc_hint">UBWC オン + フラグヒント</string>
     <string name="settings_turnip_ubwc">UBWC オン</string>

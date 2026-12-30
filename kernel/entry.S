@@ -299,11 +299,14 @@ idroid_signal_entry:
     mov x29, sp
     mov x9, sp
     and x9, x9, #~(0x40000 - 1)         // ThreadHost at the 256 KiB-aligned stack base
-    ldr x10, [x9, #TH_MAGIC]
+    mov x3, xzr                         // 1 iff interrupted TPIDR_EL0 == ThreadHost*
+    ldr x12, [x9, #TH_MAGIC]
     movz x11, #0x4944
     movk x11, #0x524f, lsl #16
-    cmp x10, x11
+    cmp x12, x11
     b.ne 1f
+    cmp x10, x9
+    cset x3, eq
     ldr x18, [x9, #TH_X18]
     ldr x10, [x9, #TH_TPIDR]
     msr tpidr_el0, x10

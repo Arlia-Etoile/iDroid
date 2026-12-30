@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Tetap gunakan (%1$d)</string>
     <string name="settings_cpu_rendering">Izinkan fallback CPU (tidak didukung)</string>
     <string name="settings_cpu_rendering_detail">Jika rendering GPU tidak tersedia, iOS dapat dimulai menggunakan CPU. Rendering CPU lambat dan dapat menimbulkan masalah tampilan.</string>
-    <string name="settings_cpu_rendering_lighter">Saat CPU merender layar iPhone, iOS menggunakan resolusi 2× dan mengaktifkan Kurangi Transparansi. Perubahan berlaku saat iPhone dimulai lagi.</string>
+    <string name="settings_cpu_rendering_lighter">Saat CPU merender layar iPhone, iOS menggunakan resolusi 2× dan mengaktifkan Kurangi Transparansi.</string>
 </resources>

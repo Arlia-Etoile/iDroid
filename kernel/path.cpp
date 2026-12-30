@@ -38,6 +38,11 @@ char g_cwd[kMax] = "/";
 // A thread's own working directory (__pthread_chdir, __pthread_fchdir), or empty: the
 // process's. Relative paths the thread names are taken from it while it has one.
 thread_local std::string t_cwd;
+// The process's root directory once chroot(2) moved it (a resolved guest path, never
+// ending in a slash), or null while it is the guest's own "/". Absolute names, ".." and
+// absolute symbolic link targets stop there. A root is never changed or freed once it is
+// published, so a lookup on another thread keeps the one it began with.
+std::atomic<const std::string*> g_chroot{nullptr};
 
 // Appends component c (length n) to the guest path buffer p (length *len).
 bool append(char* p, size_t* len, const char* c, size_t n) {
@@ -67,11 +72,12 @@ constexpr size_t kSysCacheSlots = 1024;
 struct alignas(64) SysCacheSlot {
   std::atomic_flag busy{};
   bool valid{false};
-  uint8_t kind{0};  // 1 = dir, 2 = symlink
+  uint8_t kind{0};  // 1 = dir, 2 = symlink, 3 = nothing there (a Mac's sealed volume only)
   uint16_t klen{0};
   uint16_t tlen{0};
   uint32_t gen{0};
   uint64_t hash{0};
+  uint64_t dir_ino{0};
   char key[256];
   char target[256];
 };
@@ -112,21 +118,28 @@ bool is_cacheable_system_prefix(const char* guest, size_t len) {
 }
 
 bool is_cacheable_system_path(const char* guest, size_t len) {
+  // Of what is mounted under /System/Volumes only the cryptexes are sealed too, with the two
+  // folders that lead to them. dyld looks there for each library of the shared cache.
+  if (darwin::g_macos_ssv && len < 256 && has_prefix(guest, len, "/System/Volumes", 15) &&
+      (len == 15 || has_prefix(guest, len, "/System/Volumes/Preboot/Cryptexes", 33) ||
+       (len == 23 && !memcmp(guest, "/System/Volumes/Preboot", 23))))
+    return darwin::is_macos_sealed_guest_path(guest);
   if (!is_cacheable_system_prefix(guest, len)) return false;
   return !darwin::g_macos_ssv || darwin::is_macos_sealed_guest_path(guest);
 }
 
 bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t* kind_out,
-                      char* target_out, size_t* tlen_out) {
+                      char* target_out, size_t* tlen_out, uint64_t* dir_ino = nullptr) {
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return false;
   bool hit = false;
   if (slot.valid && slot.gen == gen && slot.hash == h && slot.klen == klen &&
       memcmp(slot.key, key, klen) == 0) {
-    if (slot.kind == 1) {
-      *kind_out = 1;
+    if (slot.kind == 1 || slot.kind == 3) {
+      *kind_out = slot.kind;
+      if (dir_ino && slot.kind == 1) *dir_ino = slot.dir_ino;
       hit = true;
-    } else if (slot.kind == 2 && slot.tlen < 256) {
+    } else if (slot.kind == 2 && target_out && slot.tlen < 256) {
       *kind_out = 2;
       if (tlen_out) *tlen_out = slot.tlen;
       memcpy(target_out, slot.target, slot.tlen + 1);
@@ -138,7 +151,7 @@ bool sys_cache_lookup(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
 }
 
 void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, uint8_t kind,
-                      const char* target, size_t tlen) {
+                      const char* target, size_t tlen, uint64_t dir_ino = 0) {
   if (klen >= 256 || (kind == 2 && tlen >= 256)) return;
   SysCacheSlot& slot = g_sys_cache[h & (kSysCacheSlots - 1)];
   if (slot.busy.test_and_set(std::memory_order_acquire)) return;
@@ -147,6 +160,7 @@ void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
   slot.hash = h;
   slot.klen = static_cast<uint16_t>(klen);
   slot.kind = kind;
+  slot.dir_ino = dir_ino;
   memcpy(slot.key, key, klen + 1);
   if (kind == 2) {
     slot.tlen = static_cast<uint16_t>(tlen);
@@ -159,6 +173,16 @@ void sys_cache_insert(const char* key, size_t klen, uint64_t h, uint32_t gen, ui
 }
 
 }  // namespace
+
+uint64_t cached_sealed_directory_inode(const char* guest) {
+  if (!darwin::g_macos_ssv) return 0;
+  const size_t len = strlen(guest);
+  if (!is_cacheable_system_path(guest, len)) return 0;
+  uint8_t kind;
+  uint64_t ino = 0;
+  sys_cache_lookup(guest, len, fnv1a(guest, len), current_sys_cache_gen(), &kind, nullptr, nullptr, &ino);
+  return ino;
+}
 
 void set_root(const char* r_in) {
   // Absolute: host paths read back from /proc/self/fd are matched against it.
@@ -295,10 +319,41 @@ static bool direct_lookup(const char* path, size_t n, bool follow_last, char* ho
 #endif
 }
 
+const char* firmlink_root(const char* guest) {
+  // The same names as macFirmlinkRoots in tools/fwprep/macos.go. Whole components only.
+  for (const char* root : {
+           "/Users",
+           "/private",
+           "/Applications",
+           "/Library",
+           "/opt",
+           "/AppleInternal",
+           "/cores",
+           "/pkg",
+           "/System/Library/Caches",
+           "/System/Library/Assets",
+           "/System/Library/PreinstalledAssets",
+           "/System/Library/AssetsV2",
+           "/System/Library/PreinstalledAssetsV2",
+           "/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+           "/System/Library/Speech",
+           "/usr/local",
+           "/usr/libexec/cups",
+           "/usr/share/snmp",
+       }) {
+    if (guest[0] != '/' || guest[1] != root[1]) continue;
+    const size_t len = strlen(root);
+    if (!strncmp(guest, root, len) && (!guest[len] || guest[len] == '/')) return root;
+  }
+  return nullptr;
+}
+
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
-                        struct stat* st_out, bool* have_st) {
+                        struct stat* st_out, bool* have_st, bool* missing,
+                        const std::string* croot) {
   if (have_st) *have_st = false;
+  if (missing) *missing = false;
   if (!guest) return darwin::EFAULT_;
   // pending: the rest of the path still to walk; out: the resolved guest prefix.
   char pending[kMax], out[kMax], link[kMax], tmp[kMax];
@@ -307,7 +362,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (plen == 0) return darwin::ENOENT_;
   memcpy(pending, guest, plen);
   pending[plen] = 0;
-  if (g_direct_lookup && !no_link_anywhere &&
+  if (g_direct_lookup && !no_link_anywhere && !croot &&
       direct_lookup(pending, plen, follow_last, tmp, st_out, have_st)) {
     if (guest_out) memcpy(guest_out, pending, plen + 1);
     memcpy(host_out, tmp, g_root_len + plen + 1);
@@ -327,8 +382,12 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     prefixed = true;
   }
   size_t olen;
+  const auto start_at_root = [&] {
+    olen = croot ? croot->size() : 1;
+    memcpy(out, croot ? croot->c_str() : "/", olen + 1);
+  };
   if (guest[0] == '/') {
-    out[0] = '/'; out[1] = 0; olen = 1;
+    start_at_root();
   } else {
     const char* b = base ? base : cwd();
     olen = strlen(b);
@@ -352,19 +411,22 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       struct stat st;
       if (lstat(tmp, &st) != 0) return darwin::err(errno);
       if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
-      if (n == 2) pop(out, &olen);
+      // ".." of the chroot root is the root itself.
+      if (n == 2 && !(croot && *croot == std::string_view(out, olen))) pop(out, &olen);
       pos = end;
       continue;
     }
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
     pos = end;
-    if (last && !follow_last) break;
+    const bool firmlink = is_data_firmlink(out);
+    if (last && !follow_last && !firmlink) break;
     // A lookup that may pass through no link is left to the walk below, which answers it.
     const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
     uint64_t ch = 0;
     uint32_t cgen = 0;
     ssize_t ln = 0;
+    bool gone = false;
     if (cacheable) {
       ch = fnv1a(out, olen);
       // Sample generation before any lookup or lstat so a concurrent mutation that bumps
@@ -374,20 +436,29 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       size_t clen = 0;
       if (sys_cache_lookup(out, olen, ch, cgen, &ckind, link, &clen)) {
         if (ckind == 1 && (!last || !st_out)) continue;
+        gone = ckind == 3;
         if (ckind == 2) {
           ln = static_cast<ssize_t>(clen);
+          link[ln] = 0;
           goto follow_link;
         }
       }
     }
     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
     struct stat st;
-    if (lstat(tmp, &st) != 0) {
+    if (gone || lstat(tmp, &st) != 0) {
+      // Nothing can appear on a Mac's sealed volume, so what is missing there stays so: dyld
+      // asks for every library of the shared cache by name, at each launch.
+      if (!gone && errno == ENOENT) {
+        gone = true;
+        if (cacheable && darwin::g_macos_ssv) sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
+      }
+      if (last && missing) *missing = gone;
       // Once an intermediate component does not exist (ENOENT), none of its
       // descendants can be symlinks. Append the remaining normalized components
       // without issuing redundant lstat() calls unless "." or ".." appears,
       // which keeps existing traversal semantics intact.
-      if (!last && errno == ENOENT) {
+      if (!last && gone) {
         size_t rp = pos;
         bool has_dot = false;
         while (pending[rp]) {
@@ -412,13 +483,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
             if (!append(out, &olen, pending + pos, re - pos)) return darwin::ENAMETOOLONG_;
             pos = re;
           }
+          if (missing) *missing = true;
           break;
         }
       }
       continue;
     }
     if (!S_ISLNK(st.st_mode)) {
-      if (cacheable && S_ISDIR(st.st_mode)) sys_cache_insert(out, olen, ch, cgen, 1, nullptr, 0);
+      if (cacheable && S_ISDIR(st.st_mode))
+        sys_cache_insert(out, olen, ch, cgen, 1, nullptr, 0, st.st_ino);
       if (last && follow_last && st_out && have_st) {
         *st_out = st;
         *have_st = true;
@@ -429,28 +502,34 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     // the middle of the path, the way XNU's namei answers FSOPT_NOFOLLOW_ANY. A path
     // under "/.nofollow/" (that prefix taken off above) passes through none: that is
     // XNU's own rule (vfs_lookup.c), and the one main's resolver keeps as well.
-    if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
+    if ((prefixed || no_link_anywhere) && !firmlink) return darwin::ELOOP_;
     ln = readlink(tmp, link, sizeof link - 1);
     if (ln <= 0) continue;
     link[ln] = 0;
     if (cacheable) sys_cache_insert(out, olen, ch, cgen, 2, link, static_cast<size_t>(ln));
-    goto do_rewrite;
   follow_link:
-    if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
-  do_rewrite:
+    if (!firmlink || strcmp(link, out + sizeof kMacData - 1) != 0) {
+      if (last && !follow_last) break;
+      if (prefixed || no_link_anywhere || ++links > 32) return darwin::ELOOP_;
+    }
     // New pending = link target + rest of the old pending.
     size_t rest = strlen(pending + pos);
     if (static_cast<size_t>(ln) + rest + 1 >= kMax) return darwin::ENAMETOOLONG_;
     memmove(pending + ln, pending + pos, rest + 1);
     memcpy(pending, link, ln);
     pos = 0;
-    if (link[0] == '/') { out[0] = '/'; out[1] = 0; olen = 1; }
-    else { olen = saved; out[olen] = 0; if (olen == 0) { out[0] = '/'; out[1] = 0; olen = 1; } }
+    if (link[0] == '/') {
+      start_at_root();
+    } else {
+      olen = saved; out[olen] = 0;
+      if (olen == 0) { out[0] = '/'; out[1] = 0; olen = 1; }
+    }
   }
   if (guest_out) memcpy(guest_out, out, olen + 1);
   // Device nodes are the host's (null, zero, random, urandom, tty, ...).
   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
     if (have_st) *have_st = false;
+    if (missing) *missing = false;
     // Darwin names a PTY slave /dev/ttysNNN; the host's is /dev/pts/N.
     // (The master, /dev/ptmx, and a slave named /dev/pts/N already pass
     // through unchanged.) The guest name stays /dev/ttysNNN.
@@ -472,6 +551,13 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (!to_host(out, host_out)) return darwin::ENAMETOOLONG_;
   ILOG(kPath, "path %s -> %s", guest, host_out);
   return 0;
+}
+
+static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
+                        const char* base, bool no_link_anywhere,
+                        struct stat* st_out, bool* have_st, bool* missing) {
+  return resolve_impl(guest, follow_last, host_out, guest_out, base, no_link_anywhere,
+                      st_out, have_st, missing, g_chroot.load(std::memory_order_acquire));
 }
 
 int fd_guest_path(int fd, char* out, char* sealed_host) {
@@ -498,6 +584,33 @@ int fd_guest_path(int fd, char* out, char* sealed_host) {
   return 0;
 }
 
+int resolve_real(const char* real, bool follow_last, char* host_out, char* guest_out) {
+  const std::string* const croot = g_chroot.load(std::memory_order_acquire);
+  if (!real || real[0] != '/' || !croot)
+    return resolve_impl(real, follow_last, host_out, guest_out, nullptr, false, nullptr, nullptr,
+                        nullptr, croot);
+  while (*real == '/') ++real;
+  return resolve_impl(*real ? real : ".", follow_last, host_out, guest_out, "/", false, nullptr,
+                      nullptr, nullptr, croot);
+}
+
+bool to_process_name(char* real) {
+  const std::string* const croot = g_chroot.load(std::memory_order_acquire);
+  if (!croot) return true;
+  const size_t n = croot->size();
+  if (strncmp(real, croot->c_str(), n) != 0 || (real[n] && real[n] != '/')) return false;
+  if (real[n]) memmove(real, real + n, strlen(real + n) + 1);
+  else strcpy(real, "/");
+  return true;
+}
+
+bool chrooted() { return g_chroot.load(std::memory_order_acquire) != nullptr; }
+
+const char* process_root() {
+  const std::string* const croot = g_chroot.load(std::memory_order_acquire);
+  return croot ? croot->c_str() : "/";
+}
+
 static int set_cwd(const char* resolved, const struct stat& st, bool thread) {
   if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
   if (thread) t_cwd = resolved;
@@ -508,8 +621,13 @@ static int set_cwd(const char* resolved, const struct stat& st, bool thread) {
 int chdir_fd(int fd, bool thread) {
   char guest[kMax], sealed[kMax];
   if (int e = fd_guest_path(fd, guest, sealed)) return e;
-  if (!sealed[0]) return chdir(guest, thread);
   struct stat st;
+  if (!sealed[0]) {
+    char host[kMax], resolved[kMax];
+    if (int e = resolve_real(guest, true, host, resolved)) return e;
+    if (stat(host, &st) != 0) return darwin::err(errno);
+    return set_cwd(resolved, st, thread);
+  }
   // The caller can replace fd after the path read. Check that same sealed path.
   if (stat(sealed, &st) != 0) return darwin::err(errno);
   return set_cwd(guest, st, thread);
@@ -519,20 +637,41 @@ int chdir(const char* guest, bool thread) {
   char host[kMax], resolved[kMax];
   struct stat st;
   bool have_st;
-  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st)) return e;
+  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st, nullptr))
+    return e;
   if (!have_st && stat(host, &st) != 0) return darwin::err(errno);
   return set_cwd(resolved, st, thread);
+}
+
+// chroot(2): moves the process's root to the directory guest names paths from now on.
+// The working directory stays where it was, as XNU leaves it (and a relative name can
+// still walk out of the root from there, as on any system). The caller's privilege is
+// the syscall's check.
+int chroot(const char* guest) {
+  char host[kMax], resolved[kMax];
+  struct stat st{};
+  bool have_st = false;
+  if (int e = resolve_impl(guest, true, host, resolved, nullptr, false, &st, &have_st, nullptr))
+    return e;
+  if (!have_st && stat(host, &st) != 0) return darwin::err(errno);
+  if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
+  size_t n = strlen(resolved);
+  while (n > 1 && resolved[n - 1] == '/') --n;
+  // "/" is the guest's own root: no root of the process's own to keep.
+  g_chroot.store(n == 1 ? nullptr : new std::string(resolved, n), std::memory_order_release);
+  return 0;
 }
 
 int resolve(const char* guest, bool follow_last, char* host_out, char* guest_out,
             const char* base, bool no_link_anywhere) {
   return resolve_impl(guest, follow_last, host_out, guest_out, base, no_link_anywhere,
-                      nullptr, nullptr);
+                      nullptr, nullptr, nullptr);
 }
 
 int resolve_stat(const char* guest, bool follow_last, char* host_out, struct stat* st_out,
-                 bool* have_st, const char* base, char* guest_out) {
-  return resolve_impl(guest, follow_last, host_out, guest_out, base, false, st_out, have_st);
+                 bool* have_st, const char* base, char* guest_out, bool* missing) {
+  return resolve_impl(guest, follow_last, host_out, guest_out, base, false, st_out, have_st,
+                      missing);
 }
 
 namespace {

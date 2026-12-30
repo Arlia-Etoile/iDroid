@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Jádro s požadovanými funkcemi PAC nebylo nalezeno.</string>
     <string name="device_memory">Paměť</string>
     <string name="device_memory_supported">%1$s je podporováno. Doporučujeme 8 GB.</string>
-    <string name="device_memory_experimental">Podpora pro %1$s je experimentální. Pokud je k dispozici rozšíření paměti, zapněte jej. Při nedostatku paměti může Android iOS zastavit.</string>
     <string name="device_memory_low">%1$s: doporučuje se 8 GB. iOS může být pomalý nebo jej Android může zastavit.</string>
     <string name="device_storage">Volné úložiště</string>
     <string name="device_storage_ok">%1$s volného</string>
@@ -105,6 +104,7 @@
     <string name="firmware_speed">%1$s/s · zbývá asi %2$s</string>
     <string name="firmware_connecting">Připojování k Apple…</string>
     <string name="firmware_waiting">Spojení bylo přerušeno. Další pokus za %1$d s…</string>
+    <string name="firmware_waiting_wifi">Čeká se na Wi-Fi: toto připojení je účtované. Chcete-li ho přesto použít, klepněte na „Pozastavit“ a pak na „%1$s“.</string>
     <string name="firmware_verifying">Kontrola stažených dat…</string>
     <string name="firmware_paused">Pozastaveno</string>
     <string name="firmware_cancel">Zrušit stahování</string>
@@ -312,18 +312,17 @@
     <string name="settings_mac_resolution_desktop_override">Přepsáno nastavením Plocha na počítači</string>
     <string name="settings_refresh">Obnovovací frekvence</string>
     <string name="settings_refresh_auto">Automaticky</string>
-    <string name="settings_refresh_auto_detail">Automaticky: vykresluje tak rychle, jak se tato obrazovka obnovuje</string>
+    <string name="settings_refresh_auto_detail">Vykresluje tak rychle, jak se tato obrazovka obnovuje</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: plynulejší pohyb a nižší spotřeba baterie</string>
+    <string name="settings_refresh_60_detail">Plynulejší pohyb a nižší spotřeba baterie</string>
     <string name="settings_refresh_30">30 Hz (méně výkonná zařízení)</string>
-    <string name="settings_refresh_30_detail">30 Hz: nejmenší zátěž pro pomalý procesor</string>
+    <string name="settings_refresh_30_detail">Nejmenší zátěž pro pomalý procesor</string>
     <string name="settings_gpu_driver">Ovladač GPU</string>
     <string name="settings_gpu_driver_auto">Automaticky</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Systémový</string>
     <string name="settings_turnip_mode">Režim GPU Turnip</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Bezpečný (bez UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC zapnuto + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC zapnuto</string>

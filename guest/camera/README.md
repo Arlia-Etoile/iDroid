@@ -69,6 +69,8 @@ CameraZoom.m also forwards rear `AVCaptureFigVideoDevice` zoom changes over
 ultra-wide). Mode 10 opens with a 4-byte max-zoom handshake so unsupported devices keep
 iOS digital zoom and requests above the host limit retain only the residual digital crop.
 Timed ramps step exponentially on a dedicated background queue and honor cancellation.
+Camera asks for a short ramp on every move of the zoom dial, as for a tap on a zoom button:
+those that follow each other within 100 ms are applied at once, so the zoom keeps up with the finger.
 
 With the phone stationary, switch Video from 720p to 4K and back at
 30 fps. Check both the framing and the zoom label at 1×, then repeat

@@ -275,7 +275,8 @@ struct MockHost {
             } else {
               rp.result = static_cast<int32_t>(0xE00002C2);  // kIOReturnBadArgument
             }
-          } else if (rq.selector == 0x105 && rq.scalars_out == 1 && rq.struct_in_size == 16) {
+          } else if (rq.selector == 0x105 && rq.scalars_out == 1 &&
+                     (rq.struct_in_size == 16 || rq.struct_in_size == 120)) {
             rp.scalars_out = 1;
             rp.out[0] = next_seqno.fetch_add(1) + 1;
           } else if (rq.selector == 0x105 && rq.scalars_out == 1 && rq.struct_in_size == 24) {
@@ -421,6 +422,8 @@ struct MockHost {
                   memset(rpc->reply_struct, 0x5a, 16);
                 } else if (srq.selector == 5 && srq.scalars_out >= 1) {
                   srp.out[0] = srq.struct_in_size;
+                } else if (srq.selector == 0x105 && srq.scalars_out == 1) {
+                  srp.out[0] = next_seqno.fetch_add(1) + 1;
                 }
                 memcpy(&rpc->reply, &srp, sizeof srp);
                 rpc->reply_seq.store(head.seq, std::memory_order_seq_cst);
@@ -865,15 +868,52 @@ int main() {
           return gpu::method(gpu::kBundleClient, 8, rel_in, "", 0, none, bytes);
         });
     check_no_deadlock_with_doorbell(
-        "Submit(TEXTURE_FROM_IOSURFACE) does not block concurrent Doorbell on shm RPC", [] {
-          std::string msg(16, '\0');
-          uint32_t hdr[2] = {521, 16};
+        "Submit(TEXTURE_FROM_IOSURFACE) shader-read does not block concurrent Doorbell on shm RPC",
+        [] {
+          std::string msg(120, '\0');
+          uint32_t hdr[2] = {521, 120};
+          uint32_t usage = 1;  // kShaderRead
           memcpy(msg.data(), hdr, sizeof hdr);
+          memcpy(msg.data() + 96, &usage, sizeof usage);
           std::vector<uint64_t> out1(1, 0);
           std::vector<uint8_t> bytes;
           return gpu::method(gpu::kBundleClient, 0x105, {}, msg, 0, out1, bytes);
         });
     host.gate_blocking_calls.store(false, std::memory_order_release);
+    // Non-shader-read TEXTURE_FROM_IOSURFACE views (render target usage=4, combined usage=5)
+    // do not wait on surface writers in gpu-host and stay on the ordered ShmRpc channel
+    // without triggering a synchronous Features (selector 3) drain barrier.
+    for (uint32_t usage : {4u, 5u}) {
+      {
+        std::lock_guard<std::mutex> hold(host.log_lock);
+        host.seen.clear();
+      }
+      const uint32_t before = host.shm_calls.load(std::memory_order_relaxed);
+      const uint64_t bell_in[] = {1};
+      std::vector<uint64_t> none;
+      std::vector<uint8_t> bytes;
+      check(gpu::method(gpu::kBundleClient, 0, bell_in, "", 0, none, bytes) == 0,
+            "one-way Doorbell before non-shader-read TEXTURE_FROM_IOSURFACE");
+      std::string msg(120, '\0');
+      uint32_t hdr[2] = {521, 120};
+      memcpy(msg.data(), hdr, sizeof hdr);
+      memcpy(msg.data() + 96, &usage, sizeof usage);
+      std::vector<uint64_t> out1(1, 0);
+      const int32_t rc = gpu::method(gpu::kBundleClient, 0x105, {}, msg, 0, out1, bytes);
+      const std::vector<std::pair<uint32_t, uint32_t>> want_seq = {
+          {gpulink::kMethodNoReply, 0},
+          {gpulink::kMethod, 0x105},
+      };
+      bool seq_ok = false;
+      {
+        std::lock_guard<std::mutex> hold(host.log_lock);
+        seq_ok = (host.seen == want_seq);
+      }
+      check(rc == 0 && out1[0] > 0 &&
+                host.shm_calls.load(std::memory_order_relaxed) == before + 2 && seq_ok,
+            usage == 4u ? "render-target TEXTURE_FROM_IOSURFACE stays on ordered ShmRpc without barrier"
+                        : "combined-usage TEXTURE_FROM_IOSURFACE stays on ordered ShmRpc without barrier");
+    }
   }
   gpu::close(gpu::kBundleClient);
 

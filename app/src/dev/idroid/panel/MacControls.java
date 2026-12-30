@@ -345,11 +345,12 @@ final class MacControls extends FrameLayout {
         updateTrackpadChip();
         if (available) {
             if (active) {
-                externalBtn.setText(label != null && !label.isEmpty() ? label : "External");
+                externalBtn.setText(label != null && !label.isEmpty() ? label
+                        : getContext().getString(R.string.mac_external_display));
                 externalBtn.setTextColor(0xFFF5F5F7);
                 externalBtn.setBackground(pill(0x991C1C1E, dp(18)));
             } else {
-                externalBtn.setText("Use external");
+                externalBtn.setText(R.string.mac_use_external_display);
                 externalBtn.setTextColor(0xFFAEAEB2);
                 externalBtn.setBackground(pill(0x992C2C2E, dp(18)));
             }
@@ -473,6 +474,7 @@ final class MacControls extends FrameLayout {
             inputSink.clearFocus();
             inputSink.setFocusable(false);
             inputSink.setFocusableInTouchMode(false);
+            getRootView().requestFocus();  // the panel's again (MainActivity.onCreate)
             scheduleBlackout();
         }
         if (onBarChange != null) onBarChange.run();
@@ -896,11 +898,12 @@ final class MacControls extends FrameLayout {
     }
 
     private boolean typeText(CharSequence text) {
+        boolean supported = unicode ? MacKeyMap.canTypeText(text) : MacKeyMap.canTypeKeys(text);
+        if (!supported) {
+            Toast.makeText(getContext(), R.string.mac_unicode_unsupported, Toast.LENGTH_LONG).show();
+            return false;
+        }
         if (unicode) {
-            if (!MacKeyMap.canTypeText(text)) {
-                Toast.makeText(getContext(), R.string.mac_unicode_unsupported, Toast.LENGTH_LONG).show();
-                return false;
-            }
             if (latched.size() == 0 && !pressedKeys.hasModifier()) {
                 PanelLink link = linkSupplier.get();
                 if (link != null && link.macText(text.toString())) return true;

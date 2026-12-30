@@ -121,6 +121,7 @@ def parse_zip_plan(url: str, expected_members: dict[str, int]) -> list[dict]:
     cd = http_range(url, cd_offset, cd_offset + cd_size - 1)
 
     plan = []
+    missing = set(expected_members)
     pos = 0
     while pos + 46 <= len(cd) and cd[pos : pos + 4] == b"PK\x01\x02":
         method = struct.unpack_from("<H", cd, pos + 10)[0]
@@ -146,6 +147,9 @@ def parse_zip_plan(url: str, expected_members: dict[str, int]) -> list[dict]:
             ep += 4 + esz
 
         if name in expected_members:
+            if name not in missing:
+                raise RuntimeError(f"duplicate member {name}")
+            missing.remove(name)
             if csize != expected_members[name] or method not in (0, 8):
                 raise RuntimeError(f"unexpected member metadata for {name}: csize={csize} method={method}")
             plan.append(
@@ -161,9 +165,7 @@ def parse_zip_plan(url: str, expected_members: dict[str, int]) -> list[dict]:
             )
         pos += 46 + nlen + elen + clen
 
-    if len(plan) != len(expected_members):
-        found = {m["name"] for m in plan}
-        missing = set(expected_members) - found
+    if missing:
         raise RuntimeError(f"archive missing expected members: {missing}")
 
     plan.sort(key=lambda m: m["csize"])
@@ -192,8 +194,12 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
     part = whole + ".part"
     if os.path.exists(whole):
         if os.path.getsize(whole) == m["usize"]:
-            print(f"[fetch] already present: {m['basename']} ({m['usize']:,} bytes)", flush=True)
-            return
+            # A failed install can leave a full-sized but corrupt member for every retry.
+            print(f"[fetch] verifying CRC32 of cached {m['basename']}...", flush=True)
+            if file_crc32(whole) == m["crc"]:
+                print(f"[fetch] already present: {m['basename']} ({m['usize']:,} bytes)", flush=True)
+                return
+            print(f"[fetch] {m['basename']}: cached CRC mismatch, fetching again", flush=True)
         os.remove(whole)
 
     have = os.path.getsize(part) if os.path.exists(part) else 0

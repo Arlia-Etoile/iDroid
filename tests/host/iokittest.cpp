@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -88,14 +89,14 @@ int create_host_thread(pthread_t* thread, const pthread_attr_t* attr, void* (*fn
 
 namespace vm {
 int map_anon(uint64_t* addr, uint64_t size, uint64_t, uint32_t, int) {
-  static uint32_t queues[8][0x10000 / sizeof(uint32_t)];
+  static uint32_t queues[16][0x10000 / sizeof(uint32_t)];
   static unsigned used;
   static uint32_t frame_info_queue[0x4000 / sizeof(uint32_t)];
   if (size == sizeof frame_info_queue) {
     *addr = reinterpret_cast<uint64_t>(frame_info_queue);
     return 0;
   }
-  if (size != sizeof queues[0] || used == 8) return 1;
+  if (size != sizeof queues[0] || used == 16) return 1;
   *addr = reinterpret_cast<uint64_t>(queues[used++]);
   return 0;
 }
@@ -2947,6 +2948,30 @@ static void test_apfs_space_info() {
   expect("APFS space info has the Data volume",
          ool.find("<key>disk1s2</key>") != std::string::npos && ool.find("<key>fs_used</key>") != std::string::npos, 1);
   expect("APFS other selectors unsupported", call(9, &ool) != 0, 1);
+
+  // The iSC container has its disk's 512 MB, all free, not the host's storage.
+  std::string isc;
+  for (uint64_t c = node; c != ~0ull && isc.empty(); c = ask_port(2802, mig::Kobj::kIoIterator, iter)) {
+    const uint64_t other = ask_port(2862, mig::Kobj::kIoObject, c, type);
+    std::string req, reply;
+    put32(req, 8);
+    req.append(32, '\0');
+    if (other != ~0ull &&
+        ask(2872, static_cast<uint32_t>(other), req, nullptr, mig::Kobj::kIoConnect, nullptr, &reply) == 0 &&
+        reply.find("<key>disk2</key>") != std::string::npos)
+      isc = reply;
+  }
+  auto number = [&](const char* key) -> uint64_t {
+    size_t at = isc.find(std::string("<key>") + key + "</key>");
+    if (at == std::string::npos || (at = isc.find("<integer", at)) == std::string::npos ||
+        (at = isc.find('>', at)) == std::string::npos)
+      return ~0ull;
+    return strtoull(isc.c_str() + at + 1, nullptr, 0);
+  };
+  expect("iSC container's size", number("size") == uint64_t{512} << 20, 1);
+  expect("iSC container's free space", number("free") == uint64_t{512} << 20, 1);
+  expect("iSC container's used space", number("used") == 0, 1);
+  expect("iSC volume's size", number("fs_size") == uint64_t{512} << 20, 1);
 }
 
 // AppleKeyStore selector 17 (aks_get_device_state) and 35 (aks_get_extended_device_state, read by
@@ -3289,15 +3314,29 @@ int main() {
       {"name", Val("Container")}, {"class", Val("IOMedia")},
       {"chain", Val::arrOf({Val("IOMedia"), Val("IOStorage"), Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
       {"id", Val(16)}, {"planes", Val(1)},
-      {"props", Val::dictOf({{"BSD Name", Val("disk0s1")}, {"Whole", Val(false)}, {"Size", Val(uint64_t{128} << 30)}})},
+      {"props", Val::dictOf({{"BSD Name", Val("disk0s1")}, {"Whole", Val(false)}, {"Size", Val(uint64_t{128} << 30)},
+                             {"Base", Val(uint64_t{24576} + (512 << 20))}})},
       {"children", Val::arrOf({apfsScheme})},
+  });
+  Val iscMedia = Val::dictOf({
+      {"name", Val("iSCContainer")}, {"class", Val("IOMedia")},
+      {"chain", Val::arrOf({Val("IOMedia"), Val("IOStorage"), Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
+      {"id", Val(46)}, {"planes", Val(1)},
+      {"props", Val::dictOf({{"BSD Name", Val("disk0s2")}, {"Whole", Val(false)}, {"Size", Val(uint64_t{512} << 20)},
+                             {"Base", Val(uint64_t{24576})}})},
+      {"children", Val::arrOf({apfs_node("AppleAPFSContainerScheme", 47, Val::dictOf({}), Val::arrOf({
+          apfs_node("AppleAPFSMedia", 48, Val::dictOf({{"BSD Name", Val("disk2")}, {"Whole", Val(true)},
+                                                       {"Size", Val(uint64_t{512} << 20)}}), Val::arrOf({
+              apfs_node("AppleAPFSContainer", 49, Val::dictOf({}), Val::arrOf({
+                  apfs_node("AppleAPFSVolume", 50, Val::dictOf({{"BSD Name", Val("disk2s1")}}),
+                            Val::arrOf({}))}))}))}))})},
   });
   Val physicalDisk = Val::dictOf({
       {"name", Val("APPLE SSD")}, {"class", Val("IOMedia")},
       {"chain", Val::arrOf({Val("IOMedia"), Val("IOStorage"), Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
       {"id", Val(15)}, {"planes", Val(1)},
       {"props", Val::dictOf({{"BSD Name", Val("disk0")}, {"Whole", Val(true)}, {"Size", Val(uint64_t{128} << 30)}})},
-      {"children", Val::arrOf({containerMedia})},
+      {"children", Val::arrOf({containerMedia, iscMedia})},
   });
   Val rootVal = Val::dictOf({
       {"name", Val("Root")},
@@ -3306,7 +3345,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs})},
+      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs, hid_node("als", 23, 0xFF00, 0x04)})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -4438,6 +4477,75 @@ int main() {
         check_child("resumed swap 181 completed on host with pace_hidden=false",
                     wait_sig(603) && g_case_m_last_pace.load() == 0);
 
+        // A display that shows its pictures but takes longer for each than the compositor draws
+        // them: here each waits until it is let go. SwapEnd returns with kSwapsPending swaps
+        // unshown, no more, and long before the second it waits at most.
+        static std::vector<uint32_t> g_slow_shown;
+        static size_t g_slow_allowed = 0;
+        const auto case_m_hook = g_present_hidden_hook;
+        g_present_hidden_hook = [](uint32_t surface, bool* copied, bool* hidden, bool) -> bool {
+          if (surface == 0) return false;
+          std::unique_lock<std::mutex> lock(g_swap_test_lock);
+          g_swap_test_cv.wait_for(lock, std::chrono::seconds(4),
+                                  [] { return g_slow_shown.size() < g_slow_allowed; });
+          g_slow_shown.push_back(surface);
+          if (copied) *copied = true;
+          if (hidden) *hidden = false;
+          return true;
+        };
+        auto slow_shown = [] {
+          std::lock_guard<std::mutex> lock(g_swap_test_lock);
+          return g_slow_shown.size();
+        };
+        auto slow_allow = [](size_t pictures) {
+          {
+            std::lock_guard<std::mutex> lock(g_swap_test_lock);
+            g_slow_allowed = pictures;
+          }
+          g_swap_test_cv.notify_all();
+        };
+        // SwapEnd with two swaps before it, the first of which is let go 100 ms later: whether it
+        // returned only then, and not for the second it waits at most.
+        auto third_waited = [&](uint32_t surf, uint64_t sig, size_t pictures) {
+          std::atomic<bool> let_go{false};
+          std::thread host([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            let_go.store(true);
+            slow_allow(pictures);
+          });
+          int64_t elapsed_ms = 0;
+          const bool sent = send_ms(surf, sig, &elapsed_ms) == 0;
+          const bool waited = let_go.load();
+          host.join();
+          return sent && waited && elapsed_ms < 900;
+        };
+        int64_t slow_ms[2] = {};
+        check_child("enqueue swap 185 on a slow display", send_ms(185, 610, &slow_ms[0]) == 0);
+        check_child("enqueue swap 186 behind it", send_ms(186, 611, &slow_ms[1]) == 0);
+        check_child("SwapEnd returned at once with one swap before it, or none",
+                    slow_ms[0] < 900 && slow_ms[1] < 900 && slow_shown() == 0);
+        check_child("SwapEnd of 187 waited for the first of two swaps before it, and no longer",
+                    third_waited(187, 612, 1) && slow_shown() == 1);
+        slow_allow(3);
+        check_child("every swap of the slow display was released",
+                    wait_sig(610) && wait_sig(611) && wait_sig(612));
+
+        // An eventless swap that another replaced is none that waits: behind 188 and 190,
+        // SwapEnd of 191 returns once 188 is shown.
+        check_child("enqueue swap 188 on the slow display", send_ms(188, 613, &slow_ms[0]) == 0);
+        check_child("enqueue eventless swap 189", sendFrame(189, 189) == 0);
+        check_child("enqueue eventless swap 190 in its place", sendFrame(190, 190) == 0);
+        check_child("SwapEnd of 191 did not count the replaced swap",
+                    third_waited(191, 614, 4) && slow_shown() == 4);
+        slow_allow(6);
+        check_child("the swaps around the replaced one were released", wait_sig(613) && wait_sig(614));
+        {
+          std::lock_guard<std::mutex> lock(g_swap_test_lock);
+          check_child("the slow display showed every swap but the replaced one, in order",
+                      g_slow_shown == std::vector<uint32_t>({185, 186, 187, 188, 190, 191}));
+        }
+        g_present_hidden_hook = case_m_hook;
+
         // N: Combined kSwap hide transition and swaps_blank() early wakeup.
         static std::atomic<int> g_case_n_swaps{0};
         static std::atomic<bool> g_case_n_entered_sleep{false};
@@ -4452,7 +4560,7 @@ int main() {
           if (hidden) *hidden = true;
           return gpulink::SwapResult::Panel;
         };
-        // After Case M's copied swap 181, g_front_on_host is true and shown is empty,
+        // After the slow display's copied swap 191, g_front_on_host is true and shown is empty,
         // so 1 wait + 1 signal takes the combined kSwap path. IOSurface token 0x3212
         // and the legacy connection 0x3008 both name host event 8.
         check_child("enqueue first hidden swap 182 via combined kSwap",
@@ -4483,6 +4591,45 @@ int main() {
           g_case_n_exited_sleep.store(true);
           return false;
         };
+
+        // One eventless swap replaces two that wait on the hidden display, the second of them
+        // with a picture that cannot be shown. Both their SwapEnds return with it, and not after
+        // the two seconds they wait at most.
+        {
+          auto held = [&](uint32_t surf_id, int holds) {
+            for (int i = 0; i < 400 && holds_of(surf_id) != holds; ++i)
+              std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // SwapEnd holds the surface just before it queues the swap.
+            if (holds) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return holds_of(surf_id) == holds;
+          };
+          std::atomic<int> returned{0};
+          std::vector<std::thread> callers;
+          auto call = [&](uint32_t swap_id, uint32_t surf_id) {
+            callers.emplace_back([&returned, &sendFrame, swap_id, surf_id] {
+              sendFrame(swap_id, surf_id);
+              returned.fetch_add(1);
+            });
+          };
+          call(192, 192);
+          for (int i = 0; i < 400 && !g_case_n_entered_sleep.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          call(193, 193);
+          check_child("hidden swap 193 waits behind 192", held(193, 1));
+          call(194, kInvalidLayoutSurf);
+          check_child("hidden swap 194 waits behind 193", held(kInvalidLayoutSurf, 1));
+          call(195, 195);
+          check_child("hidden swap 195 replaced both", held(193, 0) && held(kInvalidLayoutSurf, 0));
+          check_child("no SwapEnd returned before a picture was let go", returned.load() == 0);
+          const auto t0 = std::chrono::steady_clock::now();
+          g_case_n_release_sleep.store(true);
+          for (std::thread& caller : callers) caller.join();
+          check_child("every SwapEnd returned with the swap that replaced its own",
+                      std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1000));
+        }
+        g_case_n_entered_sleep.store(false);
+        g_case_n_release_sleep.store(false);
+        g_case_n_exited_sleep.store(false);
         std::thread blanker([&] {
           for (int i = 0; i < 100 && !g_case_n_entered_sleep.load(); ++i)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -5483,6 +5630,32 @@ auto test_compass_motion = []() {
       expect("non-recursive parent iterator yields only immediate IOMedia parent",
              first_par != ~0ull && conforms_to(first_par, "IOMedia") && second_par == ~0ull, 1);
 
+      // The disk ends with its last partition; the iSC one keeps its own size.
+      auto disk_number = [&](uint64_t node, const char* key) -> uint64_t {
+        std::string req, reply;
+        putCStr(req, key);
+        put32(req, 16);
+        uint64_t v = 0;
+        if (node == ~0ull || ask(2812, static_cast<uint32_t>(node), req, &reply) != 0 || reply.size() < 12) return 0;
+        memcpy(&v, reply.data() + 4, 8);
+        return v;
+      };
+      std::string isc_match;
+      putCStr(isc_match, "<dict><key>BSD Name</key><string>disk0s2</string></dict>");
+      const uint64_t isc = ask_port(2873, mig::Kobj::kIoObject, 0, isc_match);
+      const uint64_t part_base = disk_number(disk0s1, "Base"), part_size = disk_number(disk0s1, "Size");
+      struct statfs storage{};
+      char storage_path[path::kMax];
+      path::resolve("/private/var", true, storage_path);
+      expect("statfs of the storage", statfs(storage_path, &storage), 0);
+      // Compared whole: expect() takes 32 bits.
+      expect("disk0s1 has the storage's size",
+             part_size != 0 && part_size == uint64_t{storage.f_blocks} * storage.f_bsize, 1);
+      expect("disk0s2 keeps its size", disk_number(isc, "Size") == uint64_t{512} << 20, 1);
+      expect("disk0s1 starts where disk0s2 ends",
+             part_base != 0 && part_base == disk_number(isc, "Base") + disk_number(isc, "Size"), 1);
+      expect("disk0 ends with disk0s1", disk_number(first_par, "Size") == part_base + part_size, 1);
+
       if (blk_dev != ~0ull) {
         std::string req_down;
         putCStr(req_down, "IOService");
@@ -5812,6 +5985,49 @@ auto test_compass_motion = []() {
     expect("xml paired boolean matches", match_xml(kPaired) != ~0ull, 1);
     expect("xml mismatched boolean rejected", match_xml(kMismatch) == ~0ull, 1);
     expect("xml unclosed boolean rejected", match_xml(kUnclosed) == ~0ull, 1);
+  }
+
+  {
+    std::string match;
+    putCStr(match, "<dict><key>PrimaryUsagePage</key><integer>65280</integer>"
+                   "<key>PrimaryUsage</key><integer>4</integer></dict>");
+    uint64_t als_obj = ask_port(2873, mig::Kobj::kIoMain, 0, match);
+    expect("ambient light service matched", als_obj != ~0ull, 1);
+    uint64_t als_conn = 0;
+    uint32_t* q = als_obj == ~0ull ? nullptr : open_hid_queue(als_obj, als_conn);
+    expect("ambient light queue opened", q != nullptr, 1);
+    if (q) {
+      expect("ambient light notify port registered", hid_request(2818, mig::Kobj::kIoConnect, als_conn).ret, 0);
+      auto send_als = [&](float x, float y, float z, uint64_t t_ns, uint32_t& out_level, double& out_cct) {
+        const uint32_t off = q[2];
+        hostlink::deliver_input({.kind = hostlink::Input::kSensor, .a = hostlink::kAmbientLight,
+                                 .x = x, .y = y, .z = z, .time_ns = t_ns});
+        const uint32_t end = q[2];
+        if (end <= off || off + 4 + 28 + 80 > end) return false;
+        const uint8_t* entry = reinterpret_cast<const uint8_t*>(q) + 12 + off;
+        uint32_t entry_size = 0;
+        memcpy(&entry_size, entry, 4);
+        if (entry_size != 28 + 80) return false;
+        const uint8_t* data = entry + 4 + 28;
+        memcpy(&out_level, data + 16, 4);
+        memcpy(&out_cct, data + 72, 8);
+        return true;
+      };
+      uint32_t level = 999;
+      double cct = -1.0;
+      const float nan = std::numeric_limits<float>::quiet_NaN();
+      expect("ambient light D65 event enqueued", send_als(95.047f, 100.0f, 108.883f, 9'000'000'000ull, level, cct), 1);
+      expect("ambient light D65 level", level, 100);
+      expect("ambient light D65 CCT near 6503K", cct > 6400.0 && cct < 6600.0, 1);
+      expect("ambient light pole event enqueued", send_als(0.5f, 0.1858f, 0.3142f, 9'010'000'000ull, level, cct), 1);
+      expect("ambient light pole CCT stays 0", cct == 0.0, 1);
+      expect("ambient light NaN event enqueued", send_als(nan, nan, nan, 9'020'000'000ull, level, cct), 1);
+      expect("ambient light NaN level clamped to 0", level, 0);
+      expect("ambient light NaN CCT stays 0", cct == 0.0, 1);
+      expect("ambient light negative Y event enqueued", send_als(1.0f, -1.0f, 0.0f, 9'030'000'000ull, level, cct), 1);
+      expect("ambient light negative Y level clamped to 0", level, 0);
+      expect("ambient light negative Y CCT stays 0", cct == 0.0, 1);
+    }
   }
 
   std::string rm = std::string("rm -rf ") + root;

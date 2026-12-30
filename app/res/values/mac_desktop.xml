@@ -123,4 +123,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS is already running from an earlier session. Restart it now so %1$s takes effect?</string>
     <string name="mac_desktop_restart_now">Restart &amp; Start</string>
     <string name="mac_desktop_open_without_restart">Open current session</string>
+    <string name="mac_external_display">External</string>
+    <string name="mac_use_external_display">Use external</string>
 </resources>

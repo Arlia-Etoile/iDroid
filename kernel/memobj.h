@@ -100,6 +100,11 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr);
 // host kernel syscalls (read/pread/recv/madvise) write into it. Returns true if any range
 // was unprotected.
 bool prepare_write(uint64_t addr, uint64_t len);
+// The first byte of [addr, addr + len) that is write-protected here though the guest may write
+// it (what prepare_write would change), or addr + len. Changes nothing.
+uint64_t first_protected(uint64_t addr, uint64_t len);
+// How many ranges that looks through for a copy.
+uint32_t ranges_to_search();
 
 // What mach_vm_region answers: the first region of the guest's that ends above `at`, with its
 // logical protection. False: nothing above.

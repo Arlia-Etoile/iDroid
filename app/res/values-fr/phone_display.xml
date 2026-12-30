@@ -6,7 +6,7 @@
     <string name="phone_quality">Qualité de rendu</string>
     <string name="phone_pixel_perfect">Affichage pixel perfect</string>
     <string name="phone_pixel_perfect_detail">Centre l’affichage de l’iPhone à l’échelle 1:1 avec des bandes noires quand il tient. Le réduit pour s’adapter aux fenêtres plus petites.</string>
-    <string name="phone_points">%1$d pt de large · moins de points agrandissent l’interface</string>
+    <string name="phone_zoom_detail">Moins de points agrandissent l’interface</string>
     <string name="phone_points_native">%1$d pt de large · correspond à la résolution de cet écran en 3×</string>
     <string name="phone_points_auto">Auto · %1$d pt (%2$s en %3$d×, tient à l’écran)</string>
     <string name="phone_points_auto_native">Auto · %1$d pt (%2$s en %3$d×, natif 1:1)</string>

@@ -103,6 +103,7 @@ bool stale_carplay_socket(int fd);
 int net_lo_closing(int fd);
 void net_lo_closed(int port);
 bool local_dgram(int fd);
+bool prepare_datagram(int fd, const iovec* iov, int count, int flags);
 Sys net_dgram_write(int fd, iovec* iov, int count);
 bool net_tcp_unconnected(int fd);
 bool net_route_fd(int fd);
@@ -111,7 +112,6 @@ bool net_ctl_fd(int fd);
 Sys net_ctl_write(int fd, const void* buf, size_t len);
 bool net_ioctl(int fd, uint32_t cmd, uint64_t arg, Sys* out);
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out);
-const char* mount_point(int32_t fsid);
 bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out);
 Sys csops(Ctx& c, const uint64_t* a, bool with_audit_token);
 
@@ -364,8 +364,12 @@ Sys open_camera(int flags, uint8_t stream) {
 }
 
 Sys open_camera_zoom(int flags) {
+  // The system Camera itself, not any executable whose path ends the same way: an app can
+  // create a directory of that shape inside a bundle it can write and reach the zoom stream
+  // from there. An installed app's bundle lives under
+  // /private/var/containers/Bundle/Application/<UUID>/, so the system path is the whole check.
   bool allowed = !strcmp(g_exe_path, "/usr/libexec/cameracaptured") ||
-                 std::string_view(g_exe_path).ends_with("/Camera.app/Camera");
+                 !strcmp(g_exe_path, "/Applications/Camera.app/Camera");
   if (!allowed || (flags & O_ACCMODE) == O_RDONLY) return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", 10);
 }
@@ -465,7 +469,7 @@ template<class F>
 int change_fd(int fd, F change) {
   {
     Hold hold(g_open_lock);
-    if (fd >= 0 && fd == g_collector_fd) {
+    if (fd >= 0 && (fd == g_collector_fd || fd == g_clock_fd)) {
       errno = EBADF;
       return -1;
     }
@@ -1213,12 +1217,21 @@ int access_guest(const char* host_path, int mode, bool use_effective) {
 }
 
 // Match ATTR_CMN_FILEID on each mount, including a root found by openbyid_np.
-void stat_volume(const char* host, d::stat64_* st) {
-  bool root;
-  if (int32_t dev = volume_dev(host, &root); dev >= 0) {
+void stat_volume(const char* host, d::stat64_* st, bool real = false) {
+  uint64_t root;
+  if (int32_t dev = volume_dev(host, &root, real); dev >= 0) {
     st->dev = dev;
-    if (root && S_ISDIR(st->mode)) st->ino = 2;
+    if (root && S_ISDIR(st->mode)) st->ino = root;
   }
+}
+
+// fstatat's AT_REALDEV: the answer at `out` with the volume the file is on (macOS joins two).
+Sys stat_real_volume(Sys r, const char* host, uint64_t out) {
+  d::stat64_ st;
+  if (r.err) return r;
+  if (!copy_in(&st, out, sizeof st)) return Sys::fail(d::EFAULT_);
+  stat_volume(host, &st, true);
+  return copy_out(out, &st, sizeof st) ? r : Sys::fail(d::EFAULT_);
 }
 
 Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat* pre_st = nullptr) {
@@ -1714,6 +1727,11 @@ Sys do_fcntl(const uint64_t* a) {
       const bool on = static_cast<int>(arg) != 0;
       return host(fcntl(fd, F_SETFL, on ? flags | O_NOATIME : flags & ~O_NOATIME));
     }
+    case 58: {  // F_CHECK_OPENEVT: report opens of this file to the Mac's AV hooks, which do not exist
+      struct stat st;  // here. The answer is the mark it had: none.
+      if (fstat(fd, &st) != 0) return Sys::fail(d::err(errno));
+      return fd_of_a_file(fd, st) ? Sys::ok() : Sys::fail(d::EBADF_);
+    }
     case 0: return duplicated(fd, fcntl(fd, F_DUPFD, static_cast<int>(arg)));
     case 67: {
       int copy;
@@ -1774,7 +1792,12 @@ Sys do_fcntl(const uint64_t* a) {
           if (marked()) len -= suffix;
         }
       }
-      if (const char* prefix = cmd == 102 ? firmlink_mount(guest) : nullptr) {
+      guest[len] = '\0';
+      // Inside a chroot the name starts at the process's root, not at a volume's.
+      const bool inside_root = path::chrooted() && path::to_process_name(guest);
+      if (inside_root) len = strlen(guest);
+      const char* prefix = cmd == 102 && !inside_root ? firmlink_mount(guest) : nullptr;
+      if (prefix) {
         size_t offset = strlen(prefix);
         if (len + offset >= 1024) return Sys::fail(d::ENAMETOOLONG_);
         memmove(guest + offset, guest, len);
@@ -2299,33 +2322,41 @@ Sys do_getdirentries64(const uint64_t* a) {
     const size_t base_len = dlen + 1;
     size_t at = 0;
     bsd_fd::Listed e;
-    const uint64_t root_id = 2;
     while (at < static_cast<size_t>(bytes)) {
       size_t record = at;
       if (!bsd_fd::listed_at(stage, static_cast<size_t>(bytes), &at, &e)) break;
       if (!e.namlen) continue;
       if (bsd_fd::listed_is_dot(e)) {
         // Match stat(".") and stat(".."), even at the guest root.
-        bool root = volume_root(dir);
+        uint64_t root = volume_root_id(dir);
         if (e.namlen == 2 && dlen) {
           char* slash = strrchr(dir, '/');
-          root = slash == dir;
+          root = slash == dir ? 2 : 0;
           if (slash && !root) {
             *slash = 0;
-            root = volume_root(dir);
+            root = volume_root_id(dir);
             *slash = '/';
           }
         }
-        if (root) memcpy(stage + record, &root_id, sizeof root_id);
+        if (root) memcpy(stage + record, &root, sizeof root);
         continue;
       }
       if (base_len + e.namlen < sizeof g) {
         memcpy(g + base_len, e.name, e.namlen);
         g[base_len + e.namlen] = '\0';
         struct stat entry;
-        if (volume_root(g) && !fstatat(static_cast<int>(a[0]), e.name, &entry, AT_SYMLINK_NOFOLLOW) &&
-            S_ISDIR(entry.st_mode))
-          memcpy(stage + record, &root_id, sizeof root_id);
+        if (const uint64_t root = volume_root_id(g);
+            root && !fstatat(static_cast<int>(a[0]), e.name, &entry, AT_SYMLINK_NOFOLLOW) && S_ISDIR(entry.st_mode))
+          memcpy(stage + record, &root, sizeof root);
+        // A firmlink of the Data volume is the folder it names (path::resolve).
+        uint8_t& type = stage[record + 20];
+        char host[path::kMax];
+        if (type == DT_LNK && path::is_data_firmlink(g) && !path::resolve(g, false, host) && !lstat(host, &entry) &&
+            S_ISDIR(entry.st_mode)) {
+          const uint64_t id = entry.st_ino;
+          memcpy(stage + record, &id, sizeof id);
+          type = DT_DIR;
+        }
       }
     }
   };
@@ -2448,7 +2479,13 @@ Sys do_getdirentries64(const uint64_t* a) {
         if (base_len + e.namlen < sizeof g) {
           memcpy(g + base_len, e.name, e.namlen);
           g[base_len + e.namlen] = '\0';
-          if (e.ino != 2 || !volume_root(g)) note_inode_path(fsid, e.ino, g);
+          if (volume_root_id(g) == e.ino) continue;
+          // A firmlink is kept as the folder it names.
+          char host[path::kMax], named[path::kMax];
+          const bool firm = path::is_data_firmlink(g) && !path::resolve(g, false, host, named);
+          const char* kept = firm ? named : g;
+          note_inode_path(fsid, e.ino, kept);
+          if (e.type == DT_DIR) record_dir_path(fsid, e.ino, kept);
         }
       }
     }
@@ -2981,6 +3018,10 @@ void open_after_fork(bool child) {
       close(g_collector_fd);
       g_collector_fd = -1;
     }
+    if (g_clock_fd >= 0) {
+      close(g_clock_fd);
+      g_clock_fd = -1;
+    }
     // A concurrent dup3 may already have installed its pipe while the old
     // socket lingers. Only the child knows which slot it actually inherited.
     for (int fd : g_pending_pipe_dups) note_exec_pipe(fd);
@@ -3084,7 +3125,7 @@ Sys checked_truncate(const char* name, int64_t length) {
 bool is_open_receiver(int fd) {
   if (fd < fileport::kPrivate) return false;
   Hold hold(g_open_lock);
-  if (fd >= 0 && fd == g_collector_fd) return true;
+  if (fd == g_collector_fd || fd == g_clock_fd) return true;
   for (int pending : g_pending_opens)
     if (pending == fd) return true;
   return false;
@@ -3926,6 +3967,36 @@ __attribute__((noinline)) static Sys fsevents_ioctl(int fd, uint32_t req, uint64
   return e ? Sys::fail(e) : Sys::ok();
 }
 
+// Before a read of a file, at *offset or at the file's own position: Linux ends the read short at
+// a protected page (memobj.h), which looks like the file's end. So the protected pages it will
+// store to are let go first, and nothing where the call cannot store: at the end of the file, or
+// on a descriptor not open for reading. A second call for the rest instead could begin at a
+// position another reader has moved, or read what dup2 has put at fd meanwhile. Only regular
+// files, as others may end a read short anywhere; procfs says 0 for a file's size.
+static void prepare_file_read(int fd, const iovec* iov, int count, const off_t* offset) {
+  // Within one page the read fails whole, with EFAULT, and is then made again.
+  const uint64_t first = reinterpret_cast<uint64_t>(iov->iov_base);
+  if (count == 1 && (!iov->iov_len || !((first ^ (first + iov->iov_len - 1)) & ~uint64_t{4095}))) return;
+  bool held = false;
+  for (int i = 0; i < count && !held; ++i) {
+    const uint64_t at = reinterpret_cast<uint64_t>(iov[i].iov_base), len = iov[i].iov_len;
+    held = len && memobj::first_protected(at, len) < at + len;
+  }
+  if (__builtin_expect(!held, 1)) return;
+  const int flags = fcntl(fd, F_GETFL);
+  struct stat st;
+  if (flags < 0 || (flags & O_PATH) || (flags & O_ACCMODE) == O_WRONLY || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+    return;
+  const off_t from = offset ? *offset : lseek(fd, 0, SEEK_CUR);
+  if (from < 0 || from >= st.st_size) return;
+  uint64_t left = static_cast<uint64_t>(st.st_size - from);
+  for (int i = 0; i < count && left; ++i) {
+    const uint64_t len = std::min<uint64_t>(left, iov[i].iov_len);
+    memobj::prepare_write(reinterpret_cast<uint64_t>(iov[i].iov_base), len);
+    left -= len;
+  }
+}
+
 // put(at, from, n) stores n bytes of the read at at, counted from addr.
 template <typename Put>
 __attribute__((noinline)) static Sys read_watcher(uint64_t watcher, int fd, uint64_t addr, size_t len, Put&& put) {
@@ -3979,6 +4050,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
+      const iovec iov{gp<void>(a[1]), a[2]};
+      if (!prepare_datagram(fd, &iov, 1, 0)) return Sys::fail(d::EAGAIN_);
+      prepare_file_read(fd, &iov, 1, nullptr);
       auto do_read = [&] {
         return pthread_cancel::use_cancel_syscall()
                    ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
@@ -4047,6 +4121,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_pread: case B_pread_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
+      const iovec iov{gp<void>(a[1]), a[2]};
+      const off_t offset = static_cast<off_t>(a[3]);
+      prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
         r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
@@ -4060,6 +4137,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+      const off_t offset = static_cast<off_t>(a[3]);
+      prepare_file_read(static_cast<int>(a[0]), iovs, cnt, &offset);
       ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
       if (r < 0 && errno == EFAULT) {
         bool hit = false;
@@ -4088,6 +4167,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
+      if (!prepare_datagram(fd, iovs, cnt, 0)) return Sys::fail(d::EAGAIN_);
+      prepare_file_read(fd, iovs, cnt, nullptr);
       auto do_readv = [&] {
         return pthread_cancel::use_cancel_syscall()
                    ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
@@ -4369,11 +4450,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (int e = copy_in_str(a[0], gpth, sizeof gpth)) return Sys::fail(e);
       bool follow = n == B_stat64 || n == B_stat64_extended;
       struct stat st;
-      bool have_st = false;
-      if (int e = follow ? path::resolve_stat(gpth, true, hp, &st, &have_st)
+      bool have_st = false, missing = false;
+      if (int e = follow ? path::resolve_stat(gpth, true, hp, &st, &have_st, nullptr, nullptr,
+                                              &missing)
                          : path::resolve(gpth, false, hp))
         return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
+      if (missing && vm::range_in_guest(a[1], sizeof(d::stat64_))) return Sys::fail(d::ENOENT_);
       Sys r = do_stat(hp, follow, a[1], have_st ? &st : nullptr);
       if (r.err || n == B_stat64 || n == B_lstat64) return r;
       return give_acl(hp, -1, follow, a[2], a[3]);
@@ -4392,7 +4475,14 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[3] & 0x400) {
         if (static_cast<int32_t>(a[0]) == -2 /*AT_FDCWD*/) return Sys::fail(d::EBADF_);
         uint64_t args[2] = {a[0], a[2]};
-        return bsd(c, B_fstat64, args);
+        Sys r = bsd(c, B_fstat64, args);
+        if (r.err || !(a[3] & 0x200 /*AT_REALDEV*/)) return r;
+        char proc[64];
+        path::format_proc_self_fd(proc, sizeof proc, static_cast<int>(a[0]));
+        const ssize_t len = readlink(proc, hp, sizeof hp - 1);
+        if (len <= 0) return r;
+        hp[len] = 0;
+        return stat_real_volume(r, hp, a[2]);
       }
       if (int e = copy_in_str(a[1], gpth, sizeof gpth)) return Sys::fail(e);
       // ditto and a bundle's copyfile ask with AT_SYMLINK_NOFOLLOW_ANY: a last link they are
@@ -4408,7 +4498,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       struct stat dst;
       if (as_dir && stat(hp, &dst) == 0 && !S_ISDIR(dst.st_mode)) return Sys::fail(d::ENOTDIR_);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);
-      return do_stat(hp, follow, a[2], have_st ? &st : nullptr);
+      Sys r = do_stat(hp, follow, a[2], have_st ? &st : nullptr);
+      return a[3] & 0x200 /*AT_REALDEV*/ ? stat_real_volume(r, hp, a[2]) : r;
     }
     case B_access: case B_faccessat: {
       char asked[path::kMax], hp[path::kMax];
@@ -5649,10 +5740,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!copy_in(fsid_pair, a[0], sizeof fsid_pair) || !copy_in(&ino, a[1], sizeof ino))
         return Sys::fail(d::EFAULT_);
       const int32_t fsid = fsid_pair[0];
-      int dflags = static_cast<int>(a[2]);
-      // O_EVTONLY opens a descriptor to be told of changes to; only its number is used
-      // afterwards (fstat, kevent, close), which a plain read-only descriptor answers.
-      dflags &= ~d::O_EVTONLY_;
+      const int dflags = static_cast<int>(a[2]);
       // The flags are open(2)'s, with O_SYMLINK and O_NOFOLLOW_ANY already among them.
       const int lflags = d::open_flags_to_linux(dflags);
       // The descriptor is the call's result, and it is answered only if it is the file that was
@@ -5668,7 +5756,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       // getattrlist returns object 2 for a volume root. revisiond reopens
       // that directory by ID before it will store a document version. It
       // has no entry in the inode cache and its Linux inode need not be 2.
-      const char* root = ino == 2 ? mount_point(fsid) : nullptr;
+      const char* root = volume_root_path(fsid, ino);
       if (ino == 2 && !root) return Sys::fail(d::ENOENT_);
       char guest[path::kMax], local[path::kMax];
       auto try_open = [&](const char* guest, int* err_out, bool* stale_out) -> int {
@@ -5720,7 +5808,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         // come from a call that answers with one of this kernel's own (stat's st_dev,
         // getattrlist's ATTR_CMN_FSID, statfs's f_fsid).
         struct stat got;
-        if (fstat(fd, &got) != 0 || (root ? volume_dev(host) != fsid : !identity_matches(fsid, host)) ||
+        if (fstat(fd, &got) != 0 || !identity_matches(fsid, host) ||
             (root ? !S_ISDIR(got.st_mode) || !fd_guest_path(fd, local) || strcmp(local, root) != 0
                   : static_cast<uint64_t>(got.st_ino) != ino)) {
           close(fd);
@@ -5776,7 +5864,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       };
       char cached[path::kMax], local[path::kMax];
       // APFS object 2 names the mount itself. Don't walk its contents.
-      const char* known = a[3] == 2 ? mount_point(dev) : loader::known_path(fsid[0], a[3]);
+      const char* known = volume_root_path(dev, a[3]);
+      if (!known && a[3] != 2) known = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), a[3]);
       if (!known && lookup_inode_path(dev, a[3], cached, sizeof cached)) {
         if (matches_live(cached)) {
           known = cached;
@@ -5839,6 +5928,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           copy_in,
           vm::range_in_guest,
           memobj::prepare_write,
+          prepare_file_read,
           proc::signal_self,
           kLogFd,
       };

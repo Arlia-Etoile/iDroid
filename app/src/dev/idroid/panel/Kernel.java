@@ -181,6 +181,7 @@ final class Kernel {
         reattachedCpu = false;
         File home = home(c);
         Device device = Device.current(c);
+        if (!safe) BootedSettings.remember(c);
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         // Before the options below are taken out: any kernel option makes this a custom boot.
         boolean customArgs = !extra.isEmpty();

@@ -395,6 +395,7 @@ int main() {
                 "void pool_watch_note_message_locked(",
                 "bool handle_pool_write_fault(",
                 "bool prepare_write(",
+                "uint64_t first_protected(",
                 "bool is_watched_writable(",
                 "void pool_watch_invalidate_guest_range(",
                 "void on_protect(",
@@ -626,7 +627,14 @@ int main() {
     pool_watch_flush_pending_locked();
     assert(((rpc->pool_prot[p_shared >> 6].load() >> (p_shared & 63)) & 1) == 1);
     if (i == 1) {
+      // Asking for the first protected byte changes nothing and counts no fault.
+      const uint8_t faults = g_watch_page_faults[p_shared].load();
+      assert(first_protected(va + hp + 8, va + hp + 16) == va + hp + 8);
+      assert(first_protected(va + hp - 8, va + hp + 16) <= va + hp);
+      assert(g_watch_page_state[p_shared].load() == kPoolPageProtected);
+      assert(g_watch_page_faults[p_shared].load() == faults);
       assert(prepare_write(va + hp, 64));
+      assert(first_protected(va + hp, va + hp + 64) == va + hp + 64);
     } else {
       *shared_ptr = 0x1000u + static_cast<uint32_t>(i);
     }

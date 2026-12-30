@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Nu a fost găsit un kernel cu funcțiile PAC necesare.</string>
     <string name="device_memory">Memorie</string>
     <string name="device_memory_supported">%1$s este acceptat. Recomandăm 8 GB.</string>
-    <string name="device_memory_experimental">Suportul pentru %1$s este experimental. Activează extinderea memoriei dacă este disponibilă. Android poate opri iOS când memoria scade.</string>
     <string name="device_memory_low">%1$s: se recomandă 8 GB. iOS poate fi lent sau Android îl poate opri.</string>
     <string name="device_storage">Stocare liberă</string>
     <string name="device_storage_ok">%1$s liberi</string>
@@ -105,6 +104,7 @@
     <string name="firmware_speed">%1$s/s · timp rămas: aprox. %2$s</string>
     <string name="firmware_connecting">Se conectează la Apple…</string>
     <string name="firmware_waiting">Conexiunea s-a întrerupt. Se reîncearcă în %1$d s…</string>
+    <string name="firmware_waiting_wifi">Se așteaptă Wi-Fi: această conexiune este contorizată. Pentru a o folosi totuși, atinge „Pauză”, apoi „%1$s”.</string>
     <string name="firmware_verifying">Se verifică descărcarea…</string>
     <string name="firmware_paused">În pauză</string>
     <string name="firmware_cancel">Anulează descărcarea</string>
@@ -318,18 +318,17 @@
     <string name="settings_mac_resolution_desktop_override">Suprascris de Desktop pe un computer</string>
     <string name="settings_refresh">Rată de reîmprospătare</string>
     <string name="settings_refresh_auto">Auto</string>
-    <string name="settings_refresh_auto_detail">Auto: randează la fel de repede pe cât se reîmprospătează ecranul</string>
+    <string name="settings_refresh_auto_detail">Randează la fel de repede pe cât se reîmprospătează ecranul</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: mișcare mai constantă și consum mai mic de baterie</string>
+    <string name="settings_refresh_60_detail">Mișcare mai constantă și consum mai mic de baterie</string>
     <string name="settings_refresh_30">30 Hz (dispozitive modeste)</string>
-    <string name="settings_refresh_30_detail">30 Hz: cea mai mică sarcină pentru un procesor lent</string>
+    <string name="settings_refresh_30_detail">Cea mai mică sarcină pentru un procesor lent</string>
     <string name="settings_gpu_driver">Driver GPU</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Sistem</string>
     <string name="settings_turnip_mode">Mod GPU Turnip</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Sigur (fără UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC activat + indicator flag</string>
     <string name="settings_turnip_ubwc">UBWC activat</string>

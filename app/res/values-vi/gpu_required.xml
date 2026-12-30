@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Vẫn sử dụng (%1$d)</string>
     <string name="settings_cpu_rendering">Cho phép dùng CPU dự phòng (không được hỗ trợ)</string>
     <string name="settings_cpu_rendering_detail">Nếu không thể kết xuất bằng GPU, iOS có thể khởi động bằng CPU. Kết xuất bằng CPU chậm và có thể gây lỗi hiển thị.</string>
-    <string name="settings_cpu_rendering_lighter">Khi kết xuất bằng CPU, iPhone dùng tỷ lệ 2× và bật Giảm độ trong suốt. Thay đổi có hiệu lực vào lần khởi động iPhone tiếp theo.</string>
+    <string name="settings_cpu_rendering_lighter">Khi kết xuất bằng CPU, iPhone dùng tỷ lệ 2× và bật Giảm độ trong suốt.</string>
 </resources>

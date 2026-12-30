@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">Gerekli PAC özelliklerine sahip bir çekirdek bulunamadı.</string>
     <string name="device_memory">Bellek</string>
     <string name="device_memory_supported">%1$s destekleniyor. 8 GB önerilir.</string>
-    <string name="device_memory_experimental">%1$s için destek deneysel. Varsa bellek genişletmeyi etkinleştirin. Bellek azaldığında Android iOS\'u durdurabilir.</string>
     <string name="device_memory_low">%1$s: 8 GB önerilir. iOS yavaş olabilir veya Android onu durdurabilir.</string>
     <string name="device_storage">Boş depolama</string>
     <string name="device_storage_ok">%1$s boş</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/sn · yaklaşık %2$s kaldı</string>
     <string name="firmware_connecting">Apple\'a bağlanılıyor…</string>
     <string name="firmware_waiting">Bağlantı kesildi. %1$d sn sonra yeniden denenecek…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi bekleniyor: bu bağlantı ölçümlü. Yine de kullanmak için “Duraklat”, ardından “%1$s” düğmesine dokunun.</string>
     <string name="firmware_verifying">İndirme denetleniyor…</string>
     <string name="firmware_paused">Duraklatıldı</string>
     <string name="firmware_cancel">İndirmeyi iptal et</string>
@@ -299,18 +299,17 @@
     <string name="mac_bar_handle_desc">Mac denetim çubuğunu aç</string>
     <string name="settings_refresh">Yenileme hızı</string>
     <string name="settings_refresh_auto">Otomatik</string>
-    <string name="settings_refresh_auto_detail">Otomatik: bu ekranın yenileme hızı kadar hızlı çizer</string>
+    <string name="settings_refresh_auto_detail">Bu ekranın yenileme hızı kadar hızlı çizer</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: daha kararlı hareket ve daha az pil kullanımı</string>
+    <string name="settings_refresh_60_detail">Daha kararlı hareket ve daha az pil kullanımı</string>
     <string name="settings_refresh_30">30 Hz (düşük seviye aygıtlar)</string>
-    <string name="settings_refresh_30_detail">30 Hz: yavaş bir işlemci için en az iş yükü</string>
+    <string name="settings_refresh_30_detail">Yavaş bir işlemci için en az iş yükü</string>
     <string name="settings_gpu_driver">GPU sürücüsü</string>
     <string name="settings_gpu_driver_auto">Otomatik</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Sistem</string>
     <string name="settings_turnip_mode">Turnip GPU modu</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Güvenli (UBWC yok)</string>
     <string name="settings_turnip_ubwc_hint">UBWC açık + bayrak ipucu</string>
     <string name="settings_turnip_ubwc">UBWC açık</string>

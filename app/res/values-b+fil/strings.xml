@@ -34,7 +34,6 @@
     <string name="device_kernel_bad_pac">Hindi nakakita ng kernel na may kinakailangang feature na PAC.</string>
     <string name="device_memory">Memory</string>
     <string name="device_memory_supported">Sinusuportahan ang %1$s. Inirerekomenda namin ang 8 GB.</string>
-    <string name="device_memory_experimental">Eksperimental ang suporta para sa %1$s. I-enable ang memory expansion kung magagamit. Maaaring ihinto ng Android ang iOS kapag mababa na ang memory.</string>
     <string name="device_memory_low">%1$s: inirerekomenda ang 8 GB. Maaaring bumagal ang iOS, o ihinto ito ng Android.</string>
     <string name="device_storage">Libreng storage</string>
     <string name="device_storage_ok">%1$s ang libre</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/s · humigit-kumulang %2$s na lang</string>
     <string name="firmware_connecting">Kumokonekta sa Apple…</string>
     <string name="firmware_waiting">Naputol ang koneksyon. Susubukan muli sa loob ng %1$d s…</string>
+    <string name="firmware_waiting_wifi">Naghihintay ng Wi-Fi: metered ang koneksyong ito. Para gamitin pa rin ito, i-tap ang “I-pause”, pagkatapos ang “%1$s”.</string>
     <string name="firmware_verifying">Sinusuri ang pag-download…</string>
     <string name="firmware_paused">Naka-pause</string>
     <string name="firmware_cancel">Kanselahin ang pag-download</string>
@@ -307,18 +307,17 @@
     <string name="settings_mac_resolution_desktop_override">Na-override ng Desktop sa computer</string>
     <string name="settings_refresh">Refresh rate</string>
     <string name="settings_refresh_auto">Auto</string>
-    <string name="settings_refresh_auto_detail">Auto: gumuguhit nang kasingbilis ng pag-refresh ng screen na ito</string>
+    <string name="settings_refresh_auto_detail">Gumuguhit nang kasingbilis ng pag-refresh ng screen na ito</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: mas matatag na paggalaw at mas kaunting paggamit ng baterya</string>
+    <string name="settings_refresh_60_detail">Mas matatag na paggalaw at mas kaunting paggamit ng baterya</string>
     <string name="settings_refresh_30">30 Hz (mga low-end na device)</string>
-    <string name="settings_refresh_30_detail">30 Hz: pinakamababang trabaho para sa mabagal na processor</string>
+    <string name="settings_refresh_30_detail">Pinakamababang trabaho para sa mabagal na processor</string>
     <string name="settings_gpu_driver">GPU Driver</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">System</string>
     <string name="settings_turnip_mode">Mode ng Turnip GPU</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Ligtas (Walang UBWC)</string>
     <string name="settings_turnip_ubwc_hint">Naka-on ang UBWC + Flag Hint</string>
     <string name="settings_turnip_ubwc">Naka-on ang UBWC</string>

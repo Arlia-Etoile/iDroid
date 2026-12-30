@@ -120,14 +120,16 @@ final class MacApps {
     }
 
     static int unpack(File tool, File home, String name) {
+        Process p = null;
         try {
-            Process p = new ProcessBuilder(Pin.wrap(tool.getPath(), "mac-apps", home.getPath(), name))
+            p = new ProcessBuilder(Pin.wrap(tool.getPath(), "mac-apps", home.getPath(), name))
                     .redirectErrorStream(true).start();
-            String status;
+            String status = null;
             try (BufferedReader in = new BufferedReader(
                     new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                status = in.readLine();
-                while (in.readLine() != null) { }
+                for (String line; (line = in.readLine()) != null; ) {
+                    if (status == null && line.startsWith("dmg ")) status = line;
+                }
             }
             if (p.waitFor() == 0) return R.string.mac_dmg_done;
             if ("dmg exists".equals(status)) return R.string.mac_dmg_exists;
@@ -137,6 +139,8 @@ final class MacApps {
         } catch (IOException ignored) {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            if (p != null) p.destroy();
         }
         return R.string.mac_dmg_failed;
     }

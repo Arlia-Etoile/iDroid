@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">لم يُعثر على نواة تتضمن ميزات PAC المطلوبة.</string>
     <string name="device_memory">الذاكرة</string>
     <string name="device_memory_supported">%1$s مدعومة. نوصي بـ 8 غيغابايت.</string>
-    <string name="device_memory_experimental">دعم %1$s تجريبي. فعّل توسيع الذاكرة إن كان متاحًا. قد يوقف Android نظام iOS عند انخفاض الذاكرة.</string>
     <string name="device_memory_low">%1$s: يُنصح بـ 8 غيغابايت. قد يكون iOS بطيئًا، أو قد يوقفه Android.</string>
     <string name="device_storage">مساحة التخزين الحرة</string>
     <string name="device_storage_ok">%1$s متاحة</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/ث · يتبقى نحو %2$s</string>
     <string name="firmware_connecting">جارٍ الاتصال بـ Apple…</string>
     <string name="firmware_waiting">انقطع الاتصال. إعادة المحاولة بعد %1$d ث…</string>
+    <string name="firmware_waiting_wifi">في انتظار شبكة Wi-Fi: هذا الاتصال محدود. لاستخدامه مع ذلك، اضغط على «إيقاف مؤقت» ثم «%1$s».</string>
     <string name="firmware_verifying">جارٍ فحص التنزيل…</string>
     <string name="firmware_paused">متوقف مؤقتًا</string>
     <string name="firmware_cancel">إلغاء التنزيل</string>
@@ -294,17 +294,16 @@
     <string name="mac_bar_handle_desc">فتح شريط عناصر تحكم Mac</string>
     <string name="settings_refresh">معدل التحديث</string>
     <string name="settings_refresh_auto">تلقائي</string>
-    <string name="settings_refresh_auto_detail">تلقائي: يرسم بأسرع ما تتحدّث به هذه الشاشة</string>
+    <string name="settings_refresh_auto_detail">يرسم بأسرع ما تتحدّث به هذه الشاشة</string>
     <string name="settings_refresh_60">60 هرتز</string>
-    <string name="settings_refresh_60_detail">60 هرتز: حركة أكثر ثباتًا واستهلاك أقل للبطارية</string>
+    <string name="settings_refresh_60_detail">حركة أكثر ثباتًا واستهلاك أقل للبطارية</string>
     <string name="settings_refresh_30">30 هرتز (للأجهزة الضعيفة)</string>
-    <string name="settings_refresh_30_detail">30 هرتز: أقل عبء على المعالج البطيء</string>
+    <string name="settings_refresh_30_detail">أقل عبء على المعالج البطيء</string>
     <string name="settings_gpu_driver">برنامج تشغيل معالج الرسوميات</string>
     <string name="settings_gpu_driver_auto">تلقائي</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_system">النظام</string>
     <string name="settings_turnip_mode">وضع Turnip لمعالج الرسوميات</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">آمن (بدون UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC مفعّل + تلميح العلامة</string>
     <string name="settings_turnip_ubwc">UBWC مفعّل</string>

@@ -12,7 +12,6 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.net.ConnectivityManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -62,7 +61,7 @@ public final class SetupActivity extends Activity {
     private ProgressBar progress;
     private TextView progressText, progressDetail;
     private String firmwareShape;
-    private boolean shownCleaning, shownStaging;
+    private boolean shownCleaning, shownStaging, shownDeleting;
     /** A device chosen on the welcome step is being made the app's (Kernel.switchTo takes a moment). */
     private boolean switching;
     /** 向导页同样使用粘性全屏；null 仅在 attach 前。 */
@@ -195,7 +194,9 @@ public final class SetupActivity extends Activity {
         public void run() {
             if (shownCleaning != DownloadService.cleaning()
                     || (!shownCleaning && DownloadService.running() && step != Step.FIRMWARE)
-                    || (!shownCleaning && step == Step.DEVICE && shownStaging != hasStaging())) {
+                    || (!shownCleaning && step == Step.DEVICE && shownStaging != hasStaging())
+                    // A system's deletion ended: there may be room now.
+                    || (shownDeleting != SettingsActivity.deleting && (step == Step.DEVICE || step == Step.FIRMWARE))) {
                 render();
             } else if (step == Step.FIRMWARE && !shownCleaning) {
                 if (!firmwareShape().equals(firmwareShape)) render();
@@ -223,6 +224,7 @@ public final class SetupActivity extends Activity {
         progress = null;
         // 解包已经占用空间，返回向导时直接显示进度，不再要求第二份安装空间。
         shownCleaning = DownloadService.cleaning();
+        shownDeleting = SettingsActivity.deleting;
         if (DownloadService.running() && !shownCleaning) step = Step.FIRMWARE;
         // No firmware is fetched for a device iOS would not start on: a guide opened at the
         // firmware's step (Settings, after a system is deleted) has the GPU answer first,
@@ -381,7 +383,8 @@ public final class SetupActivity extends Activity {
                     Setup.kernelMinVersion(cpu.pauth));
         item(R.string.device_kernel, kernelText, kernel ? GREEN : RED);
 
-        memory();
+        boolean memory = memory();
+        ok &= memory;
 
         // Enough for a download, or only for an IPSW already on the phone (amber), or neither.
         boolean storage = Setup.storageOk(this), storageLocal = Setup.storageOkLocal(this);
@@ -395,46 +398,45 @@ public final class SetupActivity extends Activity {
         offerCleanup();
 
         if (!ok) {
-            boolean onlySpace = missing == null && kernel;
+            boolean onlySpace = missing == null && kernel && memory;
             if (onlySpace) button(body, getString(R.string.retry), v -> render());
             else text(body, getString(R.string.device_unsupported), 16, RED);
-            // A download given up on may be what takes the room: it can go from here, as the
-            // firmware's step, which this one keeps the user from, would let it.
-            if (onlySpace && !DownloadService.running() && !Kernel.hasFirmware(this)
-                    && FirmwareDownload.have(this) > 0)
-                button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
+            // A download given up on may be what takes the room, or was left over from a build
+            // before a hardware check stopped setup: it can go from here, as the firmware's step,
+            // which this one keeps the user from, would let it.
+            offerCancelDownload();
         }
         next.setEnabled(ok);
     }
 
-    /** The device's memory as sold: what Android reports, rounded up to the nearest size sold. */
-    private int soldMemory() {
-        long total = Setup.totalMemory(this);
-        for (int gb : new int[] {2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24})
-            if (total <= ((long) gb << 30)) return gb;
-        return 32;
-    }
-
     /** Whether memory is at what the guide recommends: 8 GB (6 GB is supported on the iPhone). */
-    private boolean memoryOk() {
-        int sold = soldMemory();
-        return sold >= 8 || (sold == 6 && Device.current(this) == Device.PHONE);
+    private boolean memoryOk(int sold) {
+        return sold == 0 || sold >= 8 || (sold == 6 && Device.current(this) == Device.PHONE);
     }
 
     /** The device step's memory line. */
-    private String memoryText() {
-        int sold = soldMemory();
+    private String memoryText(long total, int sold, boolean supported) {
+        if (sold == 0) return Setup.bytes(total);
         String size = sold + " GB";
-        boolean phone = Device.current(this) == Device.PHONE;
+        if (!supported) return getString(R.string.device_memory_bad, size);
         if (sold >= 8) return size;
-        if (phone && sold == 6) return getString(R.string.device_memory_supported, size);
-        return getString(phone && sold == 4 ? R.string.device_memory_experimental : R.string.device_memory_low, size);
+        if (Device.current(this) == Device.PHONE && sold == 6)
+            return getString(R.string.device_memory_supported, size);
+        return getString(R.string.device_memory_low, size);
     }
 
-    /** Memory is advisory. Android reports less than the capacity sold, so use the same
-     * rounded size for the check and its label. Only the iPhone has been tested at 6 GB. */
-    private void memory() {
-        item(R.string.device_memory, memoryText(), memoryOk() ? GREEN : AMBER);
+    /**
+     * Android reports less than the capacity sold, so use the same rounded size for the check
+     * and its label. Devices with less than 6 GB cannot run iOS and stop setup (red); 6 GB is
+     * supported on the iPhone (green) and advisory on the other systems (amber).
+     */
+    private boolean memory() {
+        long total = Setup.totalMemory(this);
+        int sold = DeviceTier.soldMemoryGb(total);
+        boolean supported = DeviceTier.memorySupported(total);
+        item(R.string.device_memory, memoryText(total, sold, supported),
+                !supported ? RED : memoryOk(sold) ? GREEN : AMBER);
+        return supported;
     }
 
     private java.util.List<Step> steps() {
@@ -455,7 +457,7 @@ public final class SetupActivity extends Activity {
      * the firmware's step, which this one keeps the user from, would let it.
      */
     private void offerCancelDownload() {
-        if (!DownloadService.running() && !Kernel.hasFirmware(this) && FirmwareDownload.have(this) > 0)
+        if (!DownloadService.running() && !Kernel.hasFirmware(this) && FirmwareDownload.hasDownload(this))
             button(body, getString(R.string.firmware_cancel), v -> cancelDownload());
     }
 
@@ -762,7 +764,7 @@ public final class SetupActivity extends Activity {
         return Kernel.hasFirmware(this) + "/" + FirmwareDownload.downloaded(this) + "/" + DownloadService.running()
                 + "/" + (s.phase == FirmwareDownload.Phase.FAILED) + "/" + DownloadService.installing()
                 + "/" + FirmwareInstall.status.phase + "/" + DownloadService.localRunning()
-                + "/" + (FirmwareDownload.have(this) == 0) + "/" + hasStaging();
+                + "/" + FirmwareDownload.hasDownload(this) + "/" + hasStaging();
     }
 
     private boolean hasStaging() {
@@ -839,7 +841,7 @@ public final class SetupActivity extends Activity {
                 updateProgress();
             } else {
                 button(body, getString(R.string.install_start), v -> {
-                    DownloadService.start(this);
+                    DownloadService.start(this, false);
                     FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING;
                     main.postDelayed(this::render, 100);
                 });
@@ -851,7 +853,8 @@ public final class SetupActivity extends Activity {
             return;
         }
         boolean running = DownloadService.running();
-        if (!running && getSystemService(ConnectivityManager.class).isActiveNetworkMetered())
+        boolean warned = !running && FirmwareDownload.metered(this);  // as at the tap below
+        if (warned)
             text(body, getString(R.string.firmware_metered, total), 15, AMBER);
 
         progress = ui.progress(body, dp(20));
@@ -868,7 +871,7 @@ public final class SetupActivity extends Activity {
             button(body, getString(R.string.firmware_pause), v -> DownloadService.pause(this));
             return;
         }
-        boolean started = FirmwareDownload.have(this) > 0;
+        boolean started = FirmwareDownload.hasDownload(this);
         if (!Setup.storageOk(this)) {
             text(body, getString(R.string.device_storage_low, Setup.bytes(Setup.freeStorage(this)),
                     Setup.bytes(Setup.storageNeeded(this))), 15, RED);
@@ -878,7 +881,9 @@ public final class SetupActivity extends Activity {
                 if (Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                     requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
-                DownloadService.start(this);
+                // Asked again here: the page can be older than the network. Without the line above
+                // it, or on Wi-Fi by now, the download waits rather than use mobile data.
+                DownloadService.start(this, warned && FirmwareDownload.metered(this));
                 FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING;
                 // The last install's failure is acted on now: do not show it beside the download.
                 FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
@@ -894,9 +899,11 @@ public final class SetupActivity extends Activity {
      * so, and the download starts from nothing next time. Not while it runs: pause it first.
      */
     private void cancelDownload() {
+        long have = FirmwareDownload.have(this);
         Dialogs.danger(Dialogs.builder(this)
                 .setTitle(getString(R.string.firmware_cancel))
-                .setMessage(getString(R.string.firmware_cancel_detail, Setup.bytes(FirmwareDownload.have(this))))
+                .setMessage(have > 0 ? getString(R.string.firmware_cancel_detail, Setup.bytes(have))
+                        : getString(R.string.firmware_delete))
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.firmware_cancel_confirm, (dialog, which) -> {
                     if (!DownloadService.running()) FirmwareDownload.delete(this);
@@ -942,7 +949,11 @@ public final class SetupActivity extends Activity {
                 if (s.speed > 0) detail = getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
                         Setup.duration(this, (long) ((FirmwareDownload.total(this) - done) / s.speed)));
                 break;
-            case WAITING: detail = getString(R.string.firmware_waiting, s.retryIn); color = AMBER; break;
+            case WAITING:
+                detail = s.metered ? Setup.waitingForWifi(this)
+                        : getString(R.string.firmware_waiting, s.retryIn);
+                color = AMBER;
+                break;
             case VERIFYING: detail = getString(R.string.firmware_verifying); break;
             case PAUSED: detail = getString(R.string.firmware_paused); break;
             case FAILED:

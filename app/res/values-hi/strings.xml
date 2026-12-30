@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">आवश्यक PAC सुविधाओं वाला कर्नेल नहीं मिला।</string>
     <string name="device_memory">मेमोरी</string>
     <string name="device_memory_supported">%1$s समर्थित है। हम 8 GB की अनुशंसा करते हैं।</string>
-    <string name="device_memory_experimental">%1$s के लिए समर्थन प्रयोगात्मक है। यदि उपलब्ध हो तो मेमोरी विस्तार सक्षम करें। मेमोरी कम होने पर Android iOS को बंद कर सकता है।</string>
     <string name="device_memory_low">%1$s: 8 GB की अनुशंसा की जाती है। iOS धीमा हो सकता है, या Android इसे बंद कर सकता है।</string>
     <string name="device_storage">खाली स्टोरेज</string>
     <string name="device_storage_ok">%1$s खाली</string>
@@ -105,6 +104,7 @@
     <string name="firmware_speed">%1$s/से · लगभग %2$s शेष</string>
     <string name="firmware_connecting">Apple से कनेक्ट हो रहा है…</string>
     <string name="firmware_waiting">कनेक्शन टूट गया। %1$d सेकंड में फिर से प्रयास किया जा रहा है…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi का इंतज़ार है: यह कनेक्शन मीटर्ड है। फिर भी इसका उपयोग करने के लिए “रोकें”, फिर “%1$s” पर टैप करें।</string>
     <string name="firmware_verifying">डाउनलोड की जांच हो रही है…</string>
     <string name="firmware_paused">रोका गया</string>
     <string name="firmware_cancel">डाउनलोड रद्द करें</string>
@@ -312,18 +312,17 @@
     <string name="settings_mac_resolution_desktop_override">कंप्यूटर पर डेस्कटॉप द्वारा ओवरराइड किया गया</string>
     <string name="settings_refresh">रिफ़्रेश रेट</string>
     <string name="settings_refresh_auto">ऑटो</string>
-    <string name="settings_refresh_auto_detail">ऑटो: जितनी तेज़ी से यह स्क्रीन रिफ़्रेश होती है उतनी तेज़ी से ड्रॉ करता है</string>
+    <string name="settings_refresh_auto_detail">जितनी तेज़ी से यह स्क्रीन रिफ़्रेश होती है उतनी तेज़ी से ड्रॉ करता है</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: अधिक स्थिर गति और कम बैटरी उपयोग</string>
+    <string name="settings_refresh_60_detail">अधिक स्थिर गति और कम बैटरी उपयोग</string>
     <string name="settings_refresh_30">30 Hz (लो-एंड डिवाइस)</string>
-    <string name="settings_refresh_30_detail">30 Hz: धीमे प्रोसेसर के लिए सबसे कम काम</string>
+    <string name="settings_refresh_30_detail">धीमे प्रोसेसर के लिए सबसे कम काम</string>
     <string name="settings_gpu_driver">GPU ड्राइवर</string>
     <string name="settings_gpu_driver_auto">ऑटो</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">सिस्टम</string>
     <string name="settings_turnip_mode">Turnip GPU मोड</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">सुरक्षित (बिना UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC चालू + फ़्लैग हिंट</string>
     <string name="settings_turnip_ubwc">UBWC चालू</string>

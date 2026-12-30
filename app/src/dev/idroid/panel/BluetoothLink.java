@@ -252,9 +252,14 @@ final class BluetoothLink {
                 // Only an accepted, foreground Inquiry can start an iAP
                 // listener. This second socket survives Inquiry Complete.
                 synchronized (this) {
-                    if (closed || classic == null || !Kernel.carPlayBluetooth() || Os.poll(fds, 0) != 0)
+                    if (closed || classic == null || !Kernel.carPlayBluetooth() || Os.poll(fds, 0) != 0) {
+                        Log.w(TAG, "CarPlay listener request ignored: closed=" + closed
+                                + " inquiry=" + (classic != null)
+                                + " carPlay=" + Kernel.carPlayBluetooth());
                         return false;
+                    }
                 }
+                Log.i(TAG, "CarPlay listener request accepted");
                 activity.runOnUiThread(() -> {
                     if (!closed) pairing.startCarInquiry(peer);
                     else try { peer.close(); } catch (IOException ignored) { }

@@ -200,6 +200,19 @@ int main(void) {
   g_dir = open(dir, O_RDONLY | O_DIRECTORY);
   CHECK(g_dir >= 0);
   if (access("/System/Volumes/Data", F_OK) == 0) {
+    // The test directory is on the Data volume, which assigns and keeps document IDs; the
+    // sealed system volume has none, and says so.
+    struct attrlist caps = {.bitmapcount = ATTR_BIT_MAP_COUNT,
+                            .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES};
+    struct {
+      uint32_t len;
+      vol_capabilities_attr_t volume;
+    } info;
+    CHECK(fgetattrlist(g_dir, &caps, &info, sizeof info, 0) == 0 && info.len == sizeof info);
+    CHECK(info.volume.valid[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
+    CHECK(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID);
+    CHECK(getattrlist("/", &caps, &info, sizeof info, 0) == 0 && info.len == sizeof info);
+    CHECK(!(info.volume.capabilities[VOL_CAPABILITIES_FORMAT] & VOL_CAP_FMT_DOCUMENT_ID));
     mac_safe_save();
     mac_lookup_race(dir);
   }

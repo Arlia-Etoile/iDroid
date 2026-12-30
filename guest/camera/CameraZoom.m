@@ -619,8 +619,22 @@ static void hookedRampToVideoZoomFactorRateD(id self, SEL cmd, double factor, do
   }
 }
 
+// Camera asks for a tuned ramp both for a tap on a zoom button and for every move of the zoom
+// dial. The dial's come about every 10 ms, sooner than a ramp's first step: each would cancel
+// the last ramp before it moved, and the zoom would stand still until the finger slowed. So one
+// that soon follows another is applied at once, and only one on its own is eased.
+static double tunedRampDuration(void) {
+  static uint64_t lastNs = 0;
+  uint64_t now = zoomNowNs();
+  pthread_mutex_lock(&rampLock);
+  BOOL dragging = lastNs != 0 && now - lastNs < 100000000ULL;
+  lastNs = now;
+  pthread_mutex_unlock(&rampLock);
+  return dragging ? 0.0 : 0.18;
+}
+
 static void hookedRampToVideoZoomFactorTuningF(id self, SEL cmd, float factor, NSInteger tuning) {
-  if (startHardwareRamp(self, (double)factor, 0.18) == ZoomSendUnsupported) {
+  if (startHardwareRamp(self, (double)factor, tunedRampDuration()) == ZoomSendUnsupported) {
     clearHardwareZoom(self);
     origRampToVideoZoomFactorTuningF(self, cmd, factor, tuning);
   }

@@ -16,5 +16,7 @@ inline std::vector<int> g_pending_opens;
 // Active /proc/<pid>/maps fd held by memobj's background collector (guarded by g_open_lock):
 // protected from guest close/dup2 and closed in forked children by open_after_fork(true).
 inline int g_collector_fd = -1;
+// The same for the first process's timer that hears the host's clock being set (calendar::watch).
+inline int g_clock_fd = -1;
 
 }  // namespace idroid::trap

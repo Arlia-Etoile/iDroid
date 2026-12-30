@@ -387,6 +387,29 @@ int main(void) {
     assertNear(wideDev.nativeZoom, 1.0);
     fakeHandshakeMax = 20.0f;
 
+    // 7. The zoom dial asks for a tuned ramp on every move, sooner than a ramp's first step: the
+    // zoom follows each of them. One on its own (a zoom button) is eased, before and after a drag.
+    resetFakeZoomState();
+    wideDev.nativeZoom = 1.0;
+    [wideDev setVideoZoomFactor:1.0];
+    hookedRampToVideoZoomFactorTuningF(wideDev, NULL, 2.0f, 0);
+    assert([wideDev isRampingVideoZoom] == YES);
+    for (int i = 1; i <= 20; ++i) {
+      usleep(5000);
+      float want = 2.0f + 0.1f * i;
+      hookedRampToVideoZoomFactorTuningF(wideDev, NULL, want, 0);
+      assertNear([wideDev videoZoomFactor], want);
+      assert([wideDev isRampingVideoZoom] == NO);
+    }
+    drainPeerPackets(fakePeerFd, &lastSent);
+    assertNear(lastSent, 4.0);
+    usleep(150000);
+    hookedRampToVideoZoomFactorTuningF(wideDev, NULL, 1.0f, 0);
+    assert([wideDev isRampingVideoZoom] == YES);
+    for (int i = 0; i < 100 && [wideDev isRampingVideoZoom]; ++i) usleep(10000);
+    dispatch_sync(getRampQueue(), ^{});
+    assertNear([wideDev videoZoomFactor], 1.0);
+
     [wideDev removeObserver:obs forKeyPath:@"rampingVideoZoom"];
     resetFakeZoomState();
   }

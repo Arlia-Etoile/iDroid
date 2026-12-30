@@ -13,6 +13,7 @@
 #include <linux/filter.h>
 #include <linux/tcp.h>
 #include <net/if.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
@@ -285,6 +286,10 @@ struct SocketMeta {
   std::atomic<int32_t> buf_size[2]{};
   // SO_SNDLOWAT, SO_RCVLOWAT as XNU keeps them (0: never set; socket_lowat).
   std::atomic<int32_t> lowat[2]{};
+  // TCP_CONNECTIONTIMEOUT in seconds as the guest set it (0: the default; connection_timeout).
+  std::atomic<int32_t> connection_timeout{0};
+  // The host's TCP_SYNCNT from before the first such limit (0: none was set).
+  std::atomic<int32_t> host_syn_retries{0};
   // Allocated only for ICMPv4/ICMPv6 sockets; guarded by g_meta_lock (also held across fork).
   std::unique_ptr<IcmpState> icmp;
 };
@@ -1610,6 +1615,39 @@ bool local_dgram(int fd) {
     if (state == kLocalDgramOther) return false;
   }
   return local_dgram_probe(fd);
+}
+
+// Before a receive into iov: Linux drops a datagram whose copy faults, so on any socket but a
+// stream the buffer's protected pages (memobj.h) are let go first. False: nothing is queued and
+// the call does not wait, so its answer is EAGAIN and the pages stay protected. That is not left
+// to the host's call, which would lose a datagram that comes in between.
+bool prepare_datagram(int fd, const iovec* iov, int count, int flags) {
+  auto datagrams = [fd] {
+    int type = 0;
+    socklen_t len = sizeof type;
+    return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type != SOCK_STREAM;
+  };
+  auto held = [&] {
+    for (int i = 0; i < count; ++i) {
+      const uint64_t at = reinterpret_cast<uint64_t>(iov[i].iov_base), len = iov[i].iov_len;
+      if (len && memobj::first_protected(at, len) < at + len) return true;
+    }
+    return false;
+  };
+  // The cheaper question first: with many ranges to look through, that is the host call.
+  const bool many = memobj::ranges_to_search() > 100;
+  if (many ? !datagrams() || !held() : __builtin_expect(!held(), 1) || !datagrams()) return true;
+  // MSG_OOB is an error on all of them but UDP, whose receive does not look at it.
+  int protocol = 0;
+  socklen_t size = sizeof protocol;
+  if ((flags & MSG_OOB) && (getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &protocol, &size) != 0 || protocol != IPPROTO_UDP))
+    return true;
+  // Not a peek, which would take the socket's pending error from the call.
+  pollfd queued{fd, POLLIN, 0};
+  if (poll(&queued, 1, 0) == 0 && ((flags & MSG_DONTWAIT) || (fcntl(fd, F_GETFL) & O_NONBLOCK))) return false;
+  for (int i = 0; i < count; ++i)
+    memobj::prepare_write(reinterpret_cast<uint64_t>(iov[i].iov_base), iov[i].iov_len);
+  return true;
 }
 
 // Local datagram sockets. Darwin puts a datagram straight into its receiver's buffer: where
@@ -3512,6 +3550,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
                        SYS_recvmsg, fd, reinterpret_cast<long>(&msg), flags))
                  : recvmsg(fd, &msg, flags);
     };
+    if (!prepare_datagram(fd, iovs.data(), h.count, flags)) return Sys::fail(d::EAGAIN_);
     r = do_recvmsg();
     if (r < 0 && errno == EFAULT) {
       bool prepared = false;
@@ -3998,6 +4037,45 @@ Sys socket_lowat(int fd, const uint64_t* a, bool get, int which) {
   if (which && setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &value, sizeof value))
     return Sys::fail(d::err(errno));
   if (m && socket_meta(fd, false) == m) m->lowat[which].store(value, std::memory_order_relaxed);
+  return Sys::ok();
+}
+
+// TCP_CONNECTIONTIMEOUT: the seconds a connect may go unanswered before it fails (ETIMEDOUT),
+// 0 for the system's own limit. XNU keeps it apart from the limits of a made connection
+// (tcp_usrreq.c, t_keepinit); Network.framework sets an app's connectionTimeout with it.
+// Linux can only limit the SYNs it sends again (TCP_SYNCNT): the first after 1 second, each
+// next one after twice the time, at most 120 s. Take the first count whose time is not below the
+// guest's: 3, 7, 15, 31, 63, 127, 247... seconds (up to 4 more from Linux 6.5 on, which sends
+// some more at first). Linux allows 127 at most, so a limit above 14,647 seconds (four hours)
+// ends there. TCP_USER_TIMEOUT is exact, but goes on to limit the made connection.
+Sys connection_timeout(int fd, const uint64_t* a, bool get) {
+  constexpr int32_t kMax = UINT32_MAX / 1000;  // XNU keeps it in milliseconds
+  constexpr int kMaxRetries = 127;             // MAX_TCP_SYNCNT
+  int32_t value = 0;
+  if (get) {
+    if (auto m = socket_meta(fd, false)) value = m->connection_timeout.load(std::memory_order_relaxed);
+    return option_result(a, value);
+  }
+  if (a[4] < sizeof value) return Sys::fail(d::EINVAL_);
+  if (!copy_in(&value, a[3], sizeof value)) return Sys::fail(d::EFAULT_);
+  if (value < 0 || value > kMax) return Sys::fail(d::EINVAL_);
+  int retries = 1;
+  for (int limit = 3, wait = 2; limit < value && retries < kMaxRetries; ++retries) {
+    wait = std::min(2 * wait, 120);
+    limit += wait;
+  }
+  auto m = socket_meta(fd, true);
+  int host = m ? m->host_syn_retries.load(std::memory_order_relaxed) : 0;
+  if (!value) {
+    if (!host) return Sys::ok();  // never limited: the host's own count is still there
+    retries = host;
+  } else if (m && !host) {
+    socklen_t size = sizeof host;
+    if (getsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &host, &size)) return Sys::fail(d::err(errno));
+    m->host_syn_retries.store(host, std::memory_order_relaxed);
+  }
+  if (setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &retries, sizeof retries)) return Sys::fail(d::err(errno));
+  if (m && socket_meta(fd, false) == m) m->connection_timeout.store(value, std::memory_order_relaxed);
   return Sys::ok();
 }
 
@@ -4591,11 +4669,12 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case 0x10: opt = TCP_KEEPIDLE; break;  // TCP_KEEPALIVE: idle seconds before probes
       case 0x101: opt = TCP_KEEPINTVL; break;
       case 0x102: opt = TCP_KEEPCNT; break;
-      case 0x106: case 0x200: case 0x201: {
+      case 0x20: case 0x106: case 0x200: case 0x201: {
         int type;
         socklen_t size = sizeof type;
         if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size)) return Sys::fail(d::err(errno));
         if (type != SOCK_STREAM) return Sys::fail(d::EINVAL_);
+        if (opt == 0x20) return connection_timeout(fd, a, get);
         if (opt != 0x201) {
           if (!get) return Sys::fail(d::ENOPROTOOPT_);
           return tcp_info_option(fd, a, opt == 0x106);
@@ -4612,9 +4691,9 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         if (getsockopt(fd, level, TCP_NOTSENT_LOWAT, &value, &size)) return Sys::fail(d::err(errno));
         return option_result(a, value);
       }
-      // TCP_NOPUSH, TCP_NOOPT, TCP_CONNECTIONTIMEOUT, TCP_RXT_CONNDROPTIME, TCP_KEEPALIVE_OFFLOAD,
+      // TCP_NOPUSH, TCP_NOOPT, TCP_RXT_CONNDROPTIME, TCP_KEEPALIVE_OFFLOAD,
       // TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_FASTOPEN, TCP_NOTSENT_LOWAT extras
-      case 4: case 8: case 0x20: case 0x80: case 0x81: case 0x100:
+      case 4: case 8: case 0x80: case 0x81: case 0x100:
       case 0x103: case 0x104: case 0x105: case 0x108: case 0x202: case 0x203:
         if (!get) return Sys::ok();
         policy = true;
@@ -6108,6 +6187,12 @@ Sys dns4(const uint64_t* a) {
 // the sockaddr payload itself is native. Drains ai_canonname and non-IPv4 records cleanly.
 bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* stage,
                             size_t stage_cap, size_t* out_len) {
+  // Android asks the local network (mDNS) only for names that end in ".local" (setMdnsFlag in its
+  // DnsResolver), so not for a Bonjour host's, which has the root's dot: "box.local.". A longer
+  // one, "www.corp.local.", keeps its dot: that is a company's DNS server's as a rule.
+  constexpr std::string_view kLocal = ".local.";
+  const std::string_view asked(name, name_len);
+  if (asked.ends_with(kLocal) && asked.find('.') == name_len - kLocal.size()) --name_len;
   char query[320];
   int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", static_cast<int>(name_len), name) + 1;
   if (n <= 0 || static_cast<size_t>(n) > sizeof query) return false;
@@ -6388,6 +6473,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
           };
           {
             threads::BlockingGuard bg(!(rflags & MSG_DONTWAIT) && threads::fd_may_block(fd));
+            const iovec iov{reinterpret_cast<void*>(a[1]), a[2]};
+            if (!prepare_datagram(fd, &iov, 1, rflags)) {
+              *out = Sys::fail(d::EAGAIN_);
+              return true;
+            }
             r = receive();
             if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
           }

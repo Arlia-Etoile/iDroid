@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">ไม่พบเคอร์เนลที่มีฟีเจอร์ PAC ที่จำเป็น</string>
     <string name="device_memory">หน่วยความจำ</string>
     <string name="device_memory_supported">รองรับ %1$s แนะนำ 8 GB</string>
-    <string name="device_memory_experimental">การรองรับ %1$s ยังอยู่ในขั้นทดลอง โปรดเปิดใช้การขยายหน่วยความจำหากมี Android อาจหยุด iOS เมื่อหน่วยความจำเหลือน้อย</string>
     <string name="device_memory_low">%1$s: แนะนำ 8 GB ระบบ iOS อาจช้าหรือ Android อาจหยุดการทำงาน</string>
     <string name="device_storage">พื้นที่เก็บข้อมูลว่าง</string>
     <string name="device_storage_ok">ว่าง %1$s</string>
@@ -105,6 +104,7 @@
     <string name="firmware_speed">%1$s/วิ · เหลือเวลาอีกประมาณ %2$s</string>
     <string name="firmware_connecting">กำลังเชื่อมต่อกับ Apple…</string>
     <string name="firmware_waiting">การเชื่อมต่อขาดหาย กำลังลองอีกครั้งใน %1$d วินาที…</string>
+    <string name="firmware_waiting_wifi">กำลังรอ Wi-Fi: การเชื่อมต่อนี้คิดค่าบริการตามปริมาณข้อมูล หากต้องการใช้ต่อ ให้แตะ “หยุดชั่วคราว” แล้วแตะ “%1$s”</string>
     <string name="firmware_verifying">กำลังตรวจสอบการดาวน์โหลด…</string>
     <string name="firmware_paused">หยุดชั่วคราวแล้ว</string>
     <string name="firmware_cancel">ยกเลิกการดาวน์โหลด</string>
@@ -312,18 +312,17 @@
     <string name="settings_mac_resolution_desktop_override">ถูกแทนที่โดยเดสก์ท็อปบนคอมพิวเตอร์</string>
     <string name="settings_refresh">อัตรารีเฟรช</string>
     <string name="settings_refresh_auto">อัตโนมัติ</string>
-    <string name="settings_refresh_auto_detail">อัตโนมัติ: วาดภาพเร็วเท่ากับที่หน้าจอนี้รีเฟรช</string>
+    <string name="settings_refresh_auto_detail">วาดภาพเร็วเท่ากับที่หน้าจอนี้รีเฟรช</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: ภาพเคลื่อนไหวสม่ำเสมอขึ้นและใช้แบตเตอรี่น้อยลง</string>
+    <string name="settings_refresh_60_detail">ภาพเคลื่อนไหวสม่ำเสมอขึ้นและใช้แบตเตอรี่น้อยลง</string>
     <string name="settings_refresh_30">30 Hz (อุปกรณ์สเปกต่ำ)</string>
-    <string name="settings_refresh_30_detail">30 Hz: ลดภาระการทำงานมากที่สุดสำหรับโปรเซสเซอร์ที่ช้า</string>
+    <string name="settings_refresh_30_detail">ลดภาระการทำงานมากที่สุดสำหรับโปรเซสเซอร์ที่ช้า</string>
     <string name="settings_gpu_driver">ไดรเวอร์ GPU</string>
     <string name="settings_gpu_driver_auto">อัตโนมัติ</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">ระบบ</string>
     <string name="settings_turnip_mode">โหมด GPU Turnip</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">ปลอดภัย (ไม่ใช้ UBWC)</string>
     <string name="settings_turnip_ubwc_hint">เปิด UBWC + Flag Hint</string>
     <string name="settings_turnip_ubwc">เปิด UBWC</string>

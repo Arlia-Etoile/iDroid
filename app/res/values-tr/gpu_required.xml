@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Yine de kullan (%1$d)</string>
     <string name="settings_cpu_rendering">Yedek olarak CPU kullanımına izin ver (desteklenmiyor)</string>
     <string name="settings_cpu_rendering_detail">GPU ile çizim yapılamazsa iOS, CPU ile başlatılabilir. CPU ile çizim yavaştır ve görüntü sorunlarına yol açabilir.</string>
-    <string name="settings_cpu_rendering_lighter">CPU ile çizim yapıldığında iPhone 2× ölçek kullanır ve Saydamlığı Azalt seçeneğini açar. Değişiklik bir sonraki iPhone başlangıcında uygulanır.</string>
+    <string name="settings_cpu_rendering_lighter">CPU ile çizim yapıldığında iPhone 2× ölçek kullanır ve Saydamlığı Azalt seçeneğini açar.</string>
 </resources>

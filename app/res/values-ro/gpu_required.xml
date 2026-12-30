@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Folosește totuși (%1$d)</string>
     <string name="settings_cpu_rendering">Permite randarea de rezervă pe CPU (neacceptat)</string>
     <string name="settings_cpu_rendering_detail">Dacă randarea pe GPU nu este disponibilă, iOS poate porni folosind CPU-ul. Randarea pe CPU este lentă și poate cauza probleme de afișare.</string>
-    <string name="settings_cpu_rendering_lighter">Când CPU-ul randează ecranul iPhone-ului, iOS folosește rezoluția 2× și activează Reduce transparența. Modificările se aplică la următoarea pornire a iPhone-ului.</string>
+    <string name="settings_cpu_rendering_lighter">Când CPU-ul randează ecranul iPhone-ului, iOS folosește rezoluția 2× și activează Reduce transparența.</string>
 </resources>

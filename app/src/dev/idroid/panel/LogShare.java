@@ -202,10 +202,22 @@ final class LogShare {
     /** A file's last bytes, with a line that says what was left out. */
     static void tail(ZipOutputStream out, String name, File f, long max) throws IOException {
         if (!f.isFile()) return;
-        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
-            long len = r.length(), from = Math.max(0, len - max);
+        RandomAccessFile opened;
+        try {
+            opened = new RandomAccessFile(f, "r");
+        } catch (IOException ignored) {
+            return;  // (one unreadable file does not spoil the rest)
+        }
+        try {
+            long len;
+            try {
+                len = opened.length();
+            } catch (IOException ignored) {
+                return;
+            }
+            long from = Math.max(0, len - max);
             ZipEntry entry = new ZipEntry(name);
-            long time = modified(r);
+            long time = modified(opened);
             if (time > 0) entry.setLastModifiedTime(FileTime.fromMillis(time));
             out.putNextEntry(entry);
             if (from > 0) out.write(("[the first " + from + " of " + len + " bytes are left out]\n").getBytes("UTF-8"));
@@ -214,10 +226,20 @@ final class LogShare {
             // so a line starting exactly at the limit is kept.
             boolean skip = from > 0;
             long start = skip ? from - 1 : from;
-            r.seek(start);
+            boolean readable = true;
+            try {
+                opened.seek(start);
+            } catch (IOException ignored) {
+                readable = false;
+            }
             byte[] buf = new byte[64 << 10];
-            for (long left = len - start; left > 0; ) {
-                int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+            for (long left = len - start; readable && left > 0; ) {
+                int n;
+                try {
+                    n = opened.read(buf, 0, (int) Math.min(buf.length, left));
+                } catch (IOException ignored) {
+                    break;  // (one unreadable file does not spoil the rest)
+                }
                 if (n <= 0) break;
                 left -= n;
                 int i = 0;
@@ -225,8 +247,11 @@ final class LogShare {
                 if (i < n) out.write(buf, i, n - i);
             }
             out.closeEntry();
-        } catch (IOException e) {
-            out.closeEntry();  // (one unreadable file does not spoil the rest)
+        } finally {
+            try {
+                opened.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 

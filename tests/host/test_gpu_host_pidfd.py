@@ -120,7 +120,7 @@ void forget_exec_fd(int, uint64_t) {}
 int spawn_open(const char*, int, unsigned) { std::abort(); }
 Lock g_open_lock, g_pipe_exec_lock, fd_slots[256];
 std::vector<int> g_pending_opens, g_pending_pipe_dups;
-int g_collector_fd = -1;
+int g_collector_fd = -1, g_clock_fd = -1;
 ''' + function(bsd, "struct FdWatch {") + ";\nFdWatch* fd_watches[std::size(fd_slots)];\n" + function(bsd, "FdWatch*& fd_watch_list(") + "\n" + function(bsd, "void fd_replaced(") + "\n" + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
 }
 namespace proc {

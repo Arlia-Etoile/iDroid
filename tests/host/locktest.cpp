@@ -721,6 +721,38 @@ int main() {
         printf("swap_pressure_policy(calm): FAILED\n");
         failures++;
       }
+      // Small swap: tighten the idle window before the general swap policy can run.
+      auto tight = [](long free, long avail, int live, bool mac = false, int64_t hidden = 0) {
+        return proc::swap_pressure_policy(7504588, avail, 3752288, free, hidden, mac, live);
+      };
+      const auto near = tight(938072, 1250700, 180);
+      if (!near.expedite_idle_exit || near.shed_idle_daemons ||
+          tight(938073, 1250700, 180).expedite_idle_exit ||
+          tight(800000, 1250700, 140).expedite_idle_exit ||
+          tight(800000, 1250700, 180, true).expedite_idle_exit ||
+          tight(800000, 1250700, 180, false, kSec).expedite_idle_exit ||
+          tight(800000, 1700000, 180).expedite_idle_exit ||
+          tight(-1, 1250700, 180).expedite_idle_exit ||
+          proc::swap_pressure_policy(7504588, 1250700, 0, 0, 0, false, 180).expedite_idle_exit ||
+          proc::swap_pressure_policy(7504588, 1250700, 1024000, 5000, 0, false, 180).expedite_idle_exit ||
+          !tight(222184, 651148, 180).shed_idle_daemons) {
+        printf("swap_pressure_policy(small swap): FAILED\n");
+        failures++;
+      }
+      // Tight swap expediting must not shrink a larger <= 6.5 GiB idle-exit budget (4 -> 2).
+      {
+        proc::IdleExitPolicy low_iep{};
+        low_iep.budget = 4;
+        proc::IdleExitPolicy zero_iep{};
+        proc::SwapPressurePolicy calm_sp{};
+        if (proc::effective_idle_exit_budget(low_iep, near) != 4 ||
+            proc::effective_idle_exit_budget(zero_iep, near) != 2 ||
+            proc::effective_idle_exit_budget(low_iep, calm_sp) != 4 ||
+            proc::effective_idle_exit_budget(zero_iep, calm_sp) != 0) {
+          printf("effective_idle_exit_budget: FAILED\n");
+          failures++;
+        }
+      }
       // Pudding foreground high swap: 12 GB RAM (ram_gb=11), 19% avail, 60% swap used -> keep 8
       // most-recent user apps (>=180s), at most 1 helper .app, shed clean idle daemons, tighten
       // early_appex_limit to 8, and report elevated pressure.

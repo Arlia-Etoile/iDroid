@@ -63,6 +63,21 @@ final class LocationLink {
         return (nowNs > 0 && fixTimeNs > nowNs) ? nowNs : fixTimeNs;
     }
 
+    static boolean isValidAccuracy(boolean hasAccuracy, float accuracyM) {
+        return hasAccuracy && Float.isFinite(accuracyM) && accuracyM > 0f;
+    }
+
+    static float filterAltitude(boolean hasAltitude, double altitudeM) {
+        if (!hasAltitude || !Double.isFinite(altitudeM)) return Float.NaN;
+        float f = (float) altitudeM;
+        return Float.isFinite(f) ? f : Float.NaN;
+    }
+
+    static float filterVerticalAccuracy(boolean hasVerticalAccuracy, float verticalAccuracyM) {
+        return (hasVerticalAccuracy && Float.isFinite(verticalAccuracyM) && verticalAccuracyM >= 0f)
+                ? verticalAccuracyM : -1f;
+    }
+
     /**
      * Rejects out-of-order older fixes (e.g. delayed Fused callbacks arriving behind a newer GNSS
      * fix) and suppresses coarse cell/Wi-Fi jumps (> 60 m) for 3 s after a fresh high-precision
@@ -72,7 +87,7 @@ final class LocationLink {
         if (lastHighAccNs <= 0 || fixTimeNs <= 0) return true;
         if (fixTimeNs < lastHighAccNs) return false;
         if (fixTimeNs - lastHighAccNs > HIGH_ACCURACY_HOLD_NS) return true;
-        return hasAccuracy && accuracyM > 0f && accuracyM <= COARSE_REJECT_MIN_M;
+        return isValidAccuracy(hasAccuracy, accuracyM) && accuracyM <= COARSE_REJECT_MIN_M;
     }
 
     private static boolean carPlayNavigationActive(Context c) {
@@ -292,8 +307,10 @@ final class LocationLink {
     private static void sendLocked(Context app, Location loc) {
         if (loc == null) return;
         long fixNs = clampFixTimeNs(loc.getElapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos());
-        boolean hasAcc = loc.hasAccuracy() && loc.getAccuracy() > 0f;
-        float acc = hasAcc ? loc.getAccuracy() : 65f;
+        boolean rawHasAcc = loc.hasAccuracy();
+        float rawAcc = rawHasAcc ? loc.getAccuracy() : 0f;
+        boolean hasAcc = isValidAccuracy(rawHasAcc, rawAcc);
+        float acc = hasAcc ? rawAcc : 65f;
         if (!shouldAcceptFix(hasAcc, acc, fixNs, lastPreciseFixNs)) return;
         if (hasAcc && acc <= HIGH_ACCURACY_MAX_M && fixNs > lastPreciseFixNs) {
             lastPreciseFixNs = fixNs;
@@ -302,9 +319,11 @@ final class LocationLink {
         b.putInt(MAGIC);
         b.putDouble(loc.getLatitude());
         b.putDouble(loc.getLongitude());
-        b.putFloat(loc.hasAltitude() ? (float) loc.getAltitude() : Float.NaN);
+        boolean hasAlt = loc.hasAltitude();
+        b.putFloat(filterAltitude(hasAlt, hasAlt ? loc.getAltitude() : Double.NaN));
         b.putFloat(acc);
-        b.putFloat(Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy() ? loc.getVerticalAccuracyMeters() : -1f);
+        boolean hasVertAcc = Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy();
+        b.putFloat(filterVerticalAccuracy(hasVertAcc, hasVertAcc ? loc.getVerticalAccuracyMeters() : -1f));
         boolean hasSpeed = loc.hasSpeed();
         float rawSpeed = hasSpeed ? loc.getSpeed() : -1f;
         b.putFloat(MotionAxes.filterSpeed(hasSpeed, rawSpeed));

@@ -8,7 +8,6 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
@@ -54,7 +53,8 @@ public final class SettingsActivity extends Activity {
     static final String SOURCE = "https://github.com/" + UpdateCheck.REPO;
 
     private static final String EXTRA_PAGE = "page";
-    private static final String EXTRA_FOCUS = "focus";
+    /** The title of the setting to show first: a result of the search. */
+    static final String EXTRA_FOCUS = "focus";
     private static final String EXTRA_TEXT_ASSET = "text";
 
     private Page page = Page.MAIN;
@@ -70,7 +70,6 @@ public final class SettingsActivity extends Activity {
     private boolean appliedMonet;
     private String appliedModel;
     private String textAsset;  // the TEXT page's: an asset of the APK (the licenses)
-    private String hint;       // a choice just made, said under the card it belongs to
     private boolean showDesktopSetup;
     private boolean resumedOnce;
     private boolean micEnabled, cellularGranted, shownBattery;
@@ -184,9 +183,6 @@ public final class SettingsActivity extends Activity {
             else recreate();
             return;
         }
-        new Thread(() -> {
-            if (Kernel.recallCpuDisplay(this)) runOnUiThread(this::render);
-        }, "display-renderer").start();
         if (rebuildIcons != null && rebuildIcons.isChecked() != panelPrefs.getBoolean(
                 IconCache.REBUILD + Device.current(this).model, false)) render();
         if (resumedOnce && page == Page.DEVICE) {
@@ -237,6 +233,13 @@ public final class SettingsActivity extends Activity {
             buildSearchIndex();
             filterHome(homeQuery);
         }
+        if (page == Page.MAIN) new Thread(() -> {
+            if (Kernel.recallCpuDisplay(this)) runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || page != Page.MAIN) return;
+                buildSearchIndex();
+                filterHome(homeQuery);
+            });
+        }, "display-renderer").start();
         resumedOnce = true;
     }
 
@@ -402,16 +405,14 @@ public final class SettingsActivity extends Activity {
         setContentView(root);
 
         if (saved != null) {
-            page = parsePage(saved.getString("page", Page.MAIN.name()));
-            if (!available(page)) page = Page.MAIN;
+            page = shown(saved.getString("page"));
             textAsset = saved.getString("text");
             showDesktopSetup = saved.getBoolean("desktop_setup", false);
             homeQuery = saved.getString("home_query", "");
         } else {
             Intent intent = getIntent();
             if (intent != null && intent.hasExtra(EXTRA_PAGE)) {
-                page = parsePage(intent.getStringExtra(EXTRA_PAGE));
-                if (!available(page)) page = Page.MAIN;
+                page = shown(intent.getStringExtra(EXTRA_PAGE));
                 textAsset = intent.getStringExtra(EXTRA_TEXT_ASSET);
                 focusSetting = intent.getStringExtra(EXTRA_FOCUS);
                 intent.removeExtra(EXTRA_FOCUS);
@@ -456,7 +457,7 @@ public final class SettingsActivity extends Activity {
             finish();
             return;
         }
-        Intent intent = new Intent(this, SettingsActivity.class);
+        Intent intent = new Intent(this, p == Page.DISPLAY ? DisplayActivity.class : SettingsActivity.class);
         intent.putExtra(EXTRA_PAGE, p.name());
         if (focusTitle != null) intent.putExtra(EXTRA_FOCUS, focusTitle);
         if (p == Page.TEXT && textAsset != null) intent.putExtra(EXTRA_TEXT_ASSET, textAsset);
@@ -557,7 +558,6 @@ public final class SettingsActivity extends Activity {
         switch (page) {
             case MAIN: main(); break;
             case DEVICE: device(); break;
-            case DISPLAY: display(); break;
             case CONTROLS: controls(); break;
             case APPS: apps(); break;
             case HARDWARE: hardware(); break;
@@ -613,6 +613,12 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    /** The page to show here: the first one where this has none by that name, or it is another activity's. */
+    private Page shown(String name) {
+        Page p = parsePage(name);
+        return available(p) && p != Page.DISPLAY ? p : Page.MAIN;
+    }
+
     /** The categories, a page each: a control has one home, on the page of what it is for. */
     private void main() {
         title.setText(R.string.settings_title);
@@ -658,8 +664,7 @@ public final class SettingsActivity extends Activity {
         ui.leadingRow(g, R.drawable.ic_ui_home_update, neutral,
                 getString(R.string.settings_cat_about), getString(R.string.settings_version, version()), null,
                 v -> go(Page.ABOUT));
-        if (!deleting && Kernel.trash(this).exists())
-            finishDeleting(null);  // what a deletion the app was ended in left
+        resumeDeleting(this);
         g = group(null);
         ui.leadingRow(g, R.drawable.ic_ui_home_vm, destructive,
                 getString(R.string.settings_shutdown_all),
@@ -1117,11 +1122,11 @@ public final class SettingsActivity extends Activity {
             indexSetting(R.string.phone_quality,
                     "quality render scale resolution 画质 渲染 分辨率", Page.DISPLAY,
                     R.drawable.ic_ui_home_display, indigo);
-            indexSetting(R.string.phone_immersive,
+            if (Device.offersImmersive(this)) indexSetting(R.string.phone_immersive,
                     "tall screen immersive tall screen aspect black bars vertical room "
                             + searchTranslations(R.string.phone_immersive_detail),
                     Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
-            if (pixelPerfectDisplay() != null) {
+            if (Device.phoneDisplay(this).pixelPerfectWidth(Gpu.cpuDisplay(this)) != null) {
                 indexSetting(R.string.phone_pixel_perfect,
                         "pixel perfect alignment 像素 精确 对齐", Page.DISPLAY,
                         R.drawable.ic_ui_home_display, indigo);
@@ -1163,14 +1168,14 @@ public final class SettingsActivity extends Activity {
                     Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
         }
         indexSetting(R.string.settings_refresh,
-                "refresh hz 120hz 90hz 60hz 30hz pro motion 刷新率 高刷 卡顿 自动 限帧 "
+                "refresh hz 60hz 30hz pro motion 刷新率 高刷 卡顿 自动 限帧 "
                         + searchTranslations(R.string.settings_refresh_auto,
                                 R.string.settings_refresh_60, R.string.settings_refresh_30),
                 Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
         String refreshTitle = getString(R.string.settings_refresh);
-        for (Gpu.RefreshMode mode : Gpu.RefreshMode.supported(this)) {
+        for (Gpu.RefreshMode mode : Gpu.RefreshMode.supported(this, Device.current(this), Gpu.cpuDisplay(this))) {
             indexOption(getString(mode.label), Page.DISPLAY, refreshTitle,
-                    "refresh display screen hz " + searchTranslations(mode.label)
+                    "refresh display screen hz " + (mode.hz > 0 ? mode.hz + "hz " : "") + searchTranslations(mode.label)
                             + " " + searchTranslations(mode.detail),
                     R.drawable.ic_ui_home_display, indigo);
         }
@@ -2111,185 +2116,6 @@ public final class SettingsActivity extends Activity {
                 .show();
     }
 
-    /** Return the effective frame when it fits now or Auto can match the panel exactly. */
-    private PhoneDisplay pixelPerfectDisplay() {
-        android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-        int scale = Gpu.cpuDisplay(this) ? 2 : prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE);
-        PhoneDisplay frame = Device.phoneDisplay(this,
-                prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH), scale);
-        return frame.fitsPhysicalPanel() || Device.phoneDisplay(this, PhoneDisplay.AUTO, scale).nativeFit()
-                ? frame : null;
-    }
-
-    private void display() {
-        title.setText(R.string.settings_cat_display);
-        // Appearance belongs to this page, as in iOS/HyperOS: the rest of the page changes
-        // iDroid's rendering, while these three choices only repaint the Android UI.
-        LinearLayout appearance = group(getString(R.string.settings_appearance));
-        themePicker(appearance);
-        if (Build.VERSION.SDK_INT >= 31) {
-            ui.switchRow(appearance, getString(R.string.settings_color_style),
-                    getString(R.string.settings_color_style_detail),
-                    ThemePrefs.monet(this),
-                    (button, checked) -> {
-                        if (ThemePrefs.monet(this) == checked) return;
-                        ThemePrefs.setMonet(this, checked);
-                        recreate();
-                    });
-        }
-        Device current = Device.current(this);
-        LinearLayout g;
-        if (Device.current(this) == Device.PHONE) {
-            android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-            PhoneDisplay display = Device.phoneDisplay(this,
-                    prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH),
-                    prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
-            LinearLayout screen = group(getString(R.string.phone_display));
-            row(screen, getString(R.string.phone_zoom), pointsLabel(display.requestedWidth, display),
-                    v -> chooseDisplay(prefs, display, true));
-            ui.row(screen, getString(R.string.phone_quality), qualityLabel(display),
-                    R.string.phone_quality_auto, v -> chooseDisplay(prefs, display, false));
-            ui.switchRow(screen, getString(R.string.phone_immersive),
-                    getString(R.string.phone_immersive_detail),
-                    prefs.getBoolean(PhoneDisplay.IMMERSIVE, false),
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(PhoneDisplay.IMMERSIVE, checked).apply();
-                        hint = getString(R.string.phone_next_boot);
-                        render();
-                    });
-            // The default is worth knowing only while these still are; a choice just made says what it takes.
-            ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
-            PhoneDisplay frame = pixelPerfectDisplay();
-            if (frame != null) {
-                ui.switchRow(group(null), getString(R.string.phone_pixel_perfect),
-                        getString(R.string.phone_pixel_perfect_detail),
-                        prefs.getBoolean(PhoneDisplay.PIXEL_PERFECT, false),
-                        (button, checked) -> {
-                            android.content.SharedPreferences.Editor ed = prefs.edit()
-                                    .putBoolean(PhoneDisplay.PIXEL_PERFECT, checked);
-                            if (checked && !frame.fitsPhysicalPanel()) {
-                                ed.putInt(PhoneDisplay.WIDTH, PhoneDisplay.AUTO);
-                                hint = getString(R.string.phone_next_boot);
-                            }
-                            ed.apply();
-                            render();
-                        });
-            }
-            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
-            String islandLabel = getString(R.string.settings_dynamic_island);
-            String[] islands = {getString(R.string.settings_dynamic_island_off),
-                    getString(R.string.settings_dynamic_island_activities),
-                    getString(R.string.settings_dynamic_island_always)};
-            String[] islandModes = {"off", "activities", "always"};
-            int islandNow = Math.max(0, java.util.Arrays.asList(islandModes)
-                    .indexOf(panelPrefs.getString(Kernel.DYNAMIC_ISLAND, "off")));
-            LinearLayout islandGroup = group(null);
-            row(islandGroup, islandLabel, islands[islandNow], v -> {
-                ui.choose(islandLabel, islands, islandNow, which -> {
-                    if (which == islandNow) return;
-                    panelPrefs.edit().putString(Kernel.DYNAMIC_ISLAND, islandModes[which]).apply();
-                    render();
-                });
-            });
-            ui.footer(islandGroup, getString(R.string.settings_dynamic_island_detail));
-            ui.switchRow(group(null), getString(R.string.settings_lock_screen),
-                    getString(R.string.settings_lock_screen_detail),
-                    panelPrefs.getBoolean(LockScreen.LOCK_PREF, false),
-                    (button, checked) -> panelPrefs.edit()
-                            .putBoolean(LockScreen.LOCK_PREF, checked).apply());
-        }
-        g = group(getString(R.string.panel_brightness));
-        android.widget.SeekBar brightness = new android.widget.SeekBar(this);
-        android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
-        follow.setText(null);
-        LinearLayout brightnessBlock = new LinearLayout(this);
-        brightnessBlock.setOrientation(LinearLayout.VERTICAL);
-        brightnessBlock.addView(ui.createRow(getString(R.string.panel_brightness_follow), null, follow, dp(10), dp(16), null));
-        LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        bar.leftMargin = bar.rightMargin = dp(16);
-        bar.bottomMargin = dp(12);
-        brightnessBlock.addView(brightness, bar);
-        ui.addGroupItem(g, brightnessBlock);
-        if (current == Device.PHONE) {
-            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            ui.switchRow(g, getString(R.string.panel_guest), getString(R.string.panel_guest_detail),
-                    prefs.getBoolean(WindowBrightness.GUEST, false),
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(WindowBrightness.GUEST, checked).apply();
-                        MainActivity.refreshBrightnessFromPrefs();
-                    });
-        }
-        Gpu.RefreshMode refresh = Gpu.RefreshMode.current(this, Gpu.cpuDisplay(this));
-        LinearLayout rate = group(null);
-        if (current == Device.MAC) {
-            boolean desktopOverride = MacDesktopPrefs.load(this).enabled;
-            Device.MacOrientation macOrientation = Device.MacOrientation.current(this);
-            boolean portrait = macOrientation == Device.MacOrientation.PORTRAIT;
-            TextView orientDetailView = ui.row(rate, getString(R.string.settings_mac_orientation),
-                    desktopOverride ? getString(R.string.settings_mac_resolution_desktop_override)
-                            : getString(macOrientation.label),
-                    desktopOverride ? null : v -> chooseMacOrientation(macOrientation));
-            if (desktopOverride && orientDetailView != null) {
-                LinearLayout rowView = (LinearLayout) orientDetailView.getParent().getParent();
-                rowView.setAlpha(0.55f);
-                if (rowView.getChildCount() > 1) rowView.getChildAt(1).setVisibility(View.GONE);
-            }
-            Device.MacResolutionCap cap = Device.MacResolutionCap.current(this);
-            int[] dm = Device.macLocalDisplayMetrics(this);
-            int[] geom = MacDesktop.resolveLocalGeometry(cap.maxWidth, dm[0], dm[1], dm[2], portrait);
-            String dims = geom[0] + "\u00d7" + geom[1];
-            String detail = desktopOverride
-                    ? getString(R.string.settings_mac_resolution_desktop_override)
-                    : cap == Device.MacResolutionCap.AUTO
-                            ? getString(R.string.settings_mac_resolution_auto_detail, dims) : dims;
-            TextView detailView = ui.row(rate, getString(R.string.settings_mac_resolution), detail,
-                    R.string.settings_mac_resolution_help,
-                    desktopOverride ? null : v -> chooseMacResolution(cap, dm, portrait));
-            if (desktopOverride && detailView != null) {
-                LinearLayout rowView = (LinearLayout) detailView.getParent().getParent();
-                rowView.setAlpha(0.55f);
-                if (rowView.getChildCount() > 1) rowView.getChildAt(1).setVisibility(View.GONE);
-            }
-        }
-        ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
-                R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
-        ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
-        if (Gpu.cpuChosen(this)) {
-            // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
-            LinearLayout cpu = group(null);
-            ui.switchRow(cpu, getString(R.string.settings_cpu_rendering),
-                    Device.current(this).words(getString(R.string.settings_cpu_rendering_detail)).toString(), true,
-                    (button, checked) -> {
-                        Gpu.chooseCpu(this, checked);
-                        render();
-                    });
-            // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
-            // (Locales.reduceTransparency); the quality row above stays the GPU's.
-            ui.footer(cpu, Device.current(this) == Device.PHONE ? getString(R.string.settings_cpu_rendering_lighter)
-                    : Device.current(this).words(getString(R.string.display_next_boot)));
-        }
-        g = group(null);
-        ui.switchRow(g, getString(R.string.settings_performance),
-                getString(R.string.settings_performance_detail), PerformanceOverlay.enabled(this),
-                (button, checked) -> PerformanceOverlay.setEnabled(this, checked));
-        if (Gpu.carriesBundledDriver(this)) {
-            List<Gpu.DriverMode> modes = Gpu.driverModes(this);
-            Gpu.DriverMode driver = Gpu.DriverMode.current(this);
-            if (!modes.contains(driver)) driver = Gpu.DriverMode.AUTO;
-            Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
-            LinearLayout gpu = group(getString(R.string.settings_advanced_graphics));
-            final Gpu.DriverMode shown = driver;
-            row(gpu, getString(R.string.settings_gpu_driver), getString(shown.label),
-                    v -> chooseDriverMode(shown));
-            if (Gpu.carriesTurnip(this))
-                ui.row(gpu, getString(R.string.settings_turnip_mode),
-                        getString(R.string.settings_turnip_detail, getString(mode.label)),
-                        R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
-            ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
-        }
-    }
-
     private void controls() {
         title.setText(R.string.settings_cat_controls);
         Device current = Device.current(this);
@@ -2637,210 +2463,6 @@ public final class SettingsActivity extends Activity {
     }
 
     /** Inline three-way theme control: System, Light, Dark. */
-    private void themePicker(LinearLayout card) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(12), dp(16), dp(14));
-        box.setTag("setting:" + getString(R.string.settings_theme));
-        TextView themeHeader = ui.label(box, getString(R.string.settings_theme), 16, ui.textPrimary);
-        themeHeader.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-
-        String[] labels = {
-                getString(R.string.theme_system),
-                getString(R.string.theme_light),
-                getString(R.string.theme_dark)
-        };
-        final int current = ThemePrefs.mode(this);
-
-        android.widget.FrameLayout segments = new android.widget.FrameLayout(this);
-        segments.setClipToOutline(true);
-        GradientDrawable track = new GradientDrawable();
-        track.setColor(ui.bg);
-        track.setCornerRadius(dp(20));
-        segments.setBackground(track);
-
-        View thumb = new View(this);
-        GradientDrawable pill = new GradientDrawable();
-        pill.setCornerRadius(dp(17));
-        pill.setColor(ui.accent);
-        thumb.setBackground(pill);
-        android.widget.FrameLayout.LayoutParams thumbParams =
-                new android.widget.FrameLayout.LayoutParams(dp(100), dp(34), Gravity.START | Gravity.CENTER_VERTICAL);
-        segments.addView(thumb, thumbParams);
-
-        LinearLayout labelRow = new LinearLayout(this);
-        labelRow.setOrientation(LinearLayout.HORIZONTAL);
-        labelRow.setPadding(dp(3), dp(3), dp(3), dp(3));
-        labelRow.setElevation(dp(1));
-        TextView[] items = new TextView[labels.length];
-        int rippleColor = (ui.textPrimary & 0x00FFFFFF) | 0x1F000000;
-
-        for (int i = 0; i < labels.length; i++) {
-            final int mode = i;
-            TextView item = new TextView(this);
-            item.setText(labels[i]);
-            item.setGravity(Gravity.CENTER);
-            item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            item.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            item.setContentDescription(labels[i]);
-            item.setTextColor(i == current ? ui.onAccent : ui.textSecondary);
-            android.graphics.drawable.RippleDrawable ripple = new android.graphics.drawable.RippleDrawable(
-                    ColorStateList.valueOf(rippleColor), null,
-                    new android.graphics.drawable.ColorDrawable(Color.WHITE));
-            item.setBackground(ripple);
-            item.setPadding(dp(6), dp(8), dp(6), dp(8));
-            item.setMinimumHeight(dp(34));
-            item.setOnClickListener(v -> {
-                if (ThemePrefs.mode(this) == mode || !thumb.isEnabled()) return;
-                thumb.setEnabled(false);
-                animateThemeThumb(thumb, items[mode]);
-                animateThemeText(items, mode);
-                ThemePrefs.setMode(this, mode);
-                // Let the thumb finish sliding before the activity is rebuilt with the new
-                // resources; the stored mode is applied by attachBaseContext on recreate.
-                segments.postDelayed(this::recreate, 170);
-            });
-            items[i] = item;
-
-            LinearLayout.LayoutParams itemParams =
-                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
-            itemParams.gravity = Gravity.CENTER_VERTICAL;
-            itemParams.leftMargin = i == 0 ? 0 : dp(2);
-            itemParams.rightMargin = i == labels.length - 1 ? 0 : dp(2);
-            labelRow.addView(item, itemParams);
-        }
-        segments.addView(labelRow, new android.widget.FrameLayout.LayoutParams(
-                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER_VERTICAL));
-
-        segments.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b,
-                                       int ol, int ot, int or, int ob) {
-                if (current < 0 || current >= items.length) {
-                    segments.removeOnLayoutChangeListener(this);
-                    return;
-                }
-                View selected = items[current];
-                if (selected.getWidth() > 0 && selected.getHeight() > 0) {
-                    segments.removeOnLayoutChangeListener(this);
-                    int innerHeight = labelRow.getHeight()
-                            - labelRow.getPaddingTop() - labelRow.getPaddingBottom();
-                    android.view.ViewGroup.LayoutParams lp = thumb.getLayoutParams();
-                    lp.width = selected.getWidth();
-                    lp.height = Math.max(selected.getHeight(), innerHeight);
-                    pill.setCornerRadius(lp.height / 2f);
-                    track.setCornerRadius(segments.getHeight() / 2f);
-                    thumb.setLayoutParams(lp);
-                    thumb.setX(selected.getLeft());
-                }
-            }
-        });
-
-        segments.setMinimumHeight(dp(40));
-        LinearLayout.LayoutParams trackParams =
-                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-        trackParams.topMargin = dp(12);
-        box.addView(segments, trackParams);
-        ui.addGroupItem(card, box);
-    }
-
-    private void animateThemeThumb(View thumb, View target) {
-        thumb.animate().cancel();
-        thumb.animate()
-                .x(target.getLeft())
-                .setDuration(160)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.2f))
-                .start();
-        android.view.ViewGroup.LayoutParams lp = thumb.getLayoutParams();
-        View row = target.getParent() instanceof View ? (View) target.getParent() : null;
-        int fullHeight = row != null
-                ? row.getHeight() - row.getPaddingTop() - row.getPaddingBottom()
-                : target.getHeight();
-        int targetHeight = Math.max(target.getHeight(), fullHeight);
-        if (lp.width != target.getWidth() || lp.height != targetHeight) {
-            lp.width = target.getWidth();
-            lp.height = targetHeight;
-            thumb.setLayoutParams(lp);
-        }
-    }
-
-    private void animateThemeText(TextView[] items, int selected) {
-        for (int i = 0; i < items.length; i++) {
-            final TextView item = items[i];
-            int target = i == selected ? ui.onAccent : ui.textSecondary;
-            android.animation.ValueAnimator color = android.animation.ValueAnimator.ofArgb(
-                    item.getCurrentTextColor(), target);
-            color.setDuration(130);
-            color.addUpdateListener(animator ->
-                    item.setTextColor((Integer) animator.getAnimatedValue()));
-            color.start();
-        }
-    }
-
-    private void chooseMacOrientation(Device.MacOrientation current) {
-        Device.MacOrientation[] orientations = Device.MacOrientation.values();
-        String[] labels = new String[orientations.length];
-        for (int i = 0; i < orientations.length; i++) labels[i] = getString(orientations[i].label);
-        ui.choose(getString(R.string.settings_mac_orientation), labels, current.ordinal(), which -> {
-            orientations[which].save(this);
-            render();
-        });
-    }
-
-    private void chooseMacResolution(Device.MacResolutionCap current, int[] dm, boolean portrait) {
-        Device.MacResolutionCap[] all = Device.MacResolutionCap.values();
-        int[] allCaps = new int[all.length];
-        for (int i = 0; i < all.length; i++) allCaps[i] = all[i].maxWidth;
-        int[] choiceCaps = MacDesktop.localResolutionChoiceCaps(allCaps, dm[0], dm[1], dm[2]);
-        String[] labels = new String[choiceCaps.length];
-        for (int i = 0; i < choiceCaps.length; i++) {
-            int[] g = MacDesktop.resolveLocalGeometry(choiceCaps[i], dm[0], dm[1], dm[2], portrait);
-            String dims = g[0] + "\u00d7" + g[1];
-            labels[i] = choiceCaps[i] == 0
-                    ? getString(R.string.settings_mac_resolution_auto_detail, dims) : dims;
-        }
-        int checked = MacDesktop.selectedLocalResolutionIndex(choiceCaps, current.maxWidth, dm[0], dm[1], dm[2]);
-        ui.choose(getString(R.string.settings_mac_resolution), labels, checked, which -> {
-            Device.MacResolutionCap.fromMaxWidth(choiceCaps[which]).save(this);
-            render();
-        });
-    }
-
-    private void chooseRefreshMode(Gpu.RefreshMode current) {
-        List<Gpu.RefreshMode> modes = Gpu.RefreshMode.supported(this);
-        String[] labels = new String[modes.size()];
-        for (int i = 0; i < modes.size(); i++) labels[i] = getString(modes.get(i).label);
-        int selected = Math.max(0, modes.indexOf(current));
-        ui.choose(getString(R.string.settings_refresh), labels, selected, which -> {
-            modes.get(which).save(this);
-            render();
-        });
-    }
-
-    private void chooseDriverMode(Gpu.DriverMode current) {
-        List<Gpu.DriverMode> modes = Gpu.driverModes(this);
-        String[] labels = new String[modes.size()];
-        for (int i = 0; i < modes.size(); i++) labels[i] = getString(modes.get(i).label);
-        int selected = Math.max(0, modes.indexOf(current));
-        ui.choose(getString(R.string.settings_gpu_driver), labels, selected, which -> {
-            modes.get(which).save(this);
-            render();
-        });
-    }
-
-    private void chooseTurnipMode(Gpu.TurnipMode current) {
-        Gpu.TurnipMode[] modes = Gpu.TurnipMode.values();
-        String[] labels = new String[modes.length];
-        for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
-        ui.choose(getString(R.string.settings_turnip_mode), labels, current.ordinal(), which -> {
-            modes[which].save(this);
-            render();
-        });
-    }
-
     /** Edits the serial number reported to the guest OS (Settings > General > About). */
     private void editSerial() {
         String system = Device.current(this).system;
@@ -3049,7 +2671,7 @@ public final class SettingsActivity extends Activity {
     }
 
     /** Whether a system is being deleted (deleteSystem), on the main thread. */
-    private static boolean deleting;
+    static boolean deleting;
 
     /**
      * A device's system deleted, to free its storage (tiann/iDroid#1291): one of those
@@ -3121,20 +2743,24 @@ public final class SettingsActivity extends Activity {
                                 render();
                             }
                             deleting = false;
-                            finishDeleting(all ? null : app.getString(R.string.settings_delete_system_failed));
+                            finishDeleting(app, all ? null : app.getString(R.string.settings_delete_system_failed));
                         });
                     }, "delete system").start();
                 })
                 .show());
     }
 
+    /** Frees what a deletion the app was ended in left. In the main process, whose `deleting` it reads. */
+    static void resumeDeleting(android.content.Context c) {
+        if (!deleting && Kernel.trash(c).exists()) finishDeleting(c.getApplicationContext(), null);
+    }
+
     /**
      * Frees what Kernel.deleteSystem moved aside, in the background (some gigabytes of
      * files take a while), and says how much when it is done; `failed`, if not null, is said instead.
      */
-    private void finishDeleting(String failed) {
+    private static void finishDeleting(android.content.Context app, String failed) {
         deleting = true;
-        final android.content.Context app = getApplicationContext();
         final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         new Thread(() -> {
             long before = Setup.freeStorage(app);
@@ -3150,61 +2776,6 @@ public final class SettingsActivity extends Activity {
         }, "delete system files").start();
     }
 
-    /** A width in points, or Auto (fit to this screen's real resolution without supersampling). */
-    private String pointsLabel(int requested, PhoneDisplay current) {
-        if (requested == PhoneDisplay.IPHONE_14) return getString(R.string.phone_points_iphone14);
-        if (requested == PhoneDisplay.AUTO) {
-            if (Gpu.cpuDisplay(this)) {
-                PhoneDisplay cpuFit = Device.phoneDisplay(this, PhoneDisplay.AUTO, 2);
-                return getString(R.string.phone_points_auto_cpu, cpuFit.points, cpuFit.mode());
-            }
-            PhoneDisplay fit = Device.phoneDisplay(this, PhoneDisplay.AUTO, current.quality);
-            int res;
-            switch (fit.autoFit()) {
-                case NATIVE: res = R.string.phone_points_auto_native; break;
-                case FITS: res = R.string.phone_points_auto; break;
-                case MIN_WIDTH: res = R.string.phone_points_auto_min; break;
-                default: res = R.string.phone_points_auto_fallback; break;
-            }
-            return getString(res, fit.points, fit.mode(), fit.scale);
-        }
-        return getString(Device.phoneDisplay(this, requested, 3).nativeFit()
-                ? R.string.phone_points_native : R.string.phone_points, requested);
-    }
-
-    /** A backing scale and its pixels; Auto shows the resolved scale. */
-    private String qualityLabel(PhoneDisplay mode) {
-        if (mode.quality == PhoneDisplay.AUTO) {
-            return getString(R.string.phone_quality_auto_resolved, mode.scale, mode.mode());
-        }
-        return mode.scale + "× · " + mode.mode();
-    }
-
-    private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
-        int[] choices;
-        if (zoom) {
-            choices = new int[PhoneDisplay.WIDTHS.length + 2];
-            choices[0] = PhoneDisplay.AUTO;
-            choices[1] = PhoneDisplay.IPHONE_14;
-            System.arraycopy(PhoneDisplay.WIDTHS, 0, choices, 2, PhoneDisplay.WIDTHS.length);
-        } else {
-            choices = new int[]{PhoneDisplay.AUTO, 2, 3};
-        }
-        String[] labels = new String[choices.length];
-        int checked = 0;
-        for (int i = 0; i < choices.length; i++) {
-            int n = choices[i];
-            if (n == (zoom ? current.requestedWidth : current.quality)) checked = i;
-            labels[i] = zoom ? pointsLabel(n, current)
-                    : qualityLabel(Device.phoneDisplay(this, current.requestedWidth, n));
-        }
-        ui.choose(getString(zoom ? R.string.phone_zoom : R.string.phone_quality), labels, checked, which -> {
-            prefs.edit().putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which]).apply();
-            hint = getString(R.string.phone_next_boot);
-            render();
-        });
-    }
-
     // ---- Desktop on a computer ----
 
     private int[] currentTargetDisplayMetrics() {
@@ -3212,7 +2783,7 @@ public final class SettingsActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
-    private static String describeDisplay(Display d) {
+    private String describeDisplay(Display d) {
         if (d == null) return "";
         DisplayMetrics dm = new DisplayMetrics();
         d.getRealMetrics(dm);
@@ -3223,7 +2794,7 @@ public final class SettingsActivity extends Activity {
         if (name != null) name = name.trim();
         if (name != null && !name.isEmpty() && !res.isEmpty()) return name + " (" + res + ")";
         if (!res.isEmpty()) return res;
-        return name != null && !name.isEmpty() ? name : "External";
+        return name != null && !name.isEmpty() ? name : getString(R.string.mac_external_display);
     }
 
     private String desktopSummary() {

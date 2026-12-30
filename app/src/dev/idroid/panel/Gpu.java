@@ -808,7 +808,7 @@ final class Gpu {
     private static boolean listens(Process p, File log, long from, String socket)
             throws InterruptedException {
         String ready = "gpu-host: listening on " + socket + "\n";
-        return BootWait.await(p, 15, () -> says(log, from, ready));
+        return BootWait.await(p, 15, BootWait.logMarker(log, from, ready));
     }
 
     /**
@@ -867,6 +867,16 @@ final class Gpu {
         // Otherwise the press highlight turns a light button and its glyph white together.
         if (device.ios() && (a.probe == Probe.YES || a.probe == Probe.EXPERIMENTAL))
             Collections.addAll(o, "--system-env", "CA_VIBRANT_CLAMP_LIMIT=1");
+        // iOS/iPadOS boots present SDR (ADATASPACE_SRGB) directly to Android with no Apple DCP
+        // hardware display-pipeline compensation LUT: pin EDR headroom to 1.0 (LCD panels like
+        // iPad14,1 lack DeviceTree EDRPotentialHeadroom/EDRReferenceHeadroom keys and otherwise
+        // climb above 1.0 during HDR media, dimming SDR UI by 1/headroom) and disable HDR
+        // display-pipeline pre-compensation so HDRProcessing does not burn an uninverted shadow
+        // lift into SDR tone-mapped frames.
+        if (device.ios()) {
+            Collections.addAll(o, "--system-env", "CA_DISPLAY_EDR_HEADROOM=1.0",
+                    "--system-env", "CA_DISABLE_HDR_DISPLAY_COMPENSATION=1");
+        }
         String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
         Collections.addAll(o, "--system-env", rbDisable,
                 "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
@@ -909,8 +919,10 @@ final class Gpu {
                 a != null && a.small, midLowCpu);
     }
 
-    /** Whether the light tier's 60 Hz holds: `limit` is the rate chosen in Settings, 0 for Auto. */
-    static boolean autoCapsTo60(int limit, boolean lightTier) { return limit <= 0 && lightTier; }
+    /** Only on phones can an explicit choice override the light tier's Auto default. */
+    static boolean autoCapsTo60(Device device, int limit, boolean lightTier) {
+        return lightTier && (device != Device.PHONE || limit <= 0);
+    }
 
     private static int defaultDisplayShortSide(Context c) {
         DisplayManager dm = c.getSystemService(DisplayManager.class);
@@ -938,12 +950,12 @@ final class Gpu {
         // or mid/low-tier CPUs) and on low-RAM/small-floor non-phone guests so high-refresh
         // panels do not saturate GPU bandwidth or swap.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        // Only Auto takes this default: a rate chosen in Settings is a decision of its own.
-        int limit = device == Device.VISION ? 60 : RefreshMode.current(c, false).hz;
-        boolean cap60 = autoCapsTo60(limit, device == Device.PHONE
+        int limit = device == Device.VISION ? 60 : RefreshMode.forRenderer(c, device, false).hz;
+        boolean light = device == Device.PHONE
                 ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
                         defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
-                : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false));
+                : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);
+        boolean cap60 = autoCapsTo60(device, limit, light);
         float allowed = device == Device.VISION ? 60 : allowedRate(c, device, cap60);
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
@@ -956,10 +968,10 @@ final class Gpu {
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
-        HZ240(R.string.settings_refresh_240, R.string.settings_refresh_240_detail, 240),
-        HZ144(R.string.settings_refresh_144, R.string.settings_refresh_144_detail, 144),
-        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_120_detail, 120),
-        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
+        HZ240(R.string.settings_refresh_240, R.string.settings_refresh_high_detail, 240),
+        HZ144(R.string.settings_refresh_144, R.string.settings_refresh_high_detail, 144),
+        HZ120(R.string.settings_refresh_120, R.string.settings_refresh_high_detail, 120),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_high_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -978,24 +990,41 @@ final class Gpu {
             this.hz = hz;
         }
 
-        static RefreshMode current(Context c, boolean cpu) {
-            String saved = WatchSettings.string(c, PREF, null);
-            if (saved == null) return WatchSettings.flag(c, LEGACY_CAP_60, false) ? HZ60 : AUTO;
-            return effective(saved, supportedForRates(supportedDisplayRates(c, Device.current(c)), cpu), cpu);
+        static RefreshMode resolve(String saved, boolean legacyCap60, Device device, boolean external) {
+            if (saved == null) {
+                if (legacyCap60) return HZ60;
+                return device == Device.TV && !external ? HZ60 : AUTO;
+            }
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        // BootedSettings compares the preference even if this renderer cannot offer it.
+        static RefreshMode current(Context c) {
+            return selected(c, Device.current(c));
+        }
+
+        static RefreshMode selected(Context c, Device device) {
+            boolean external = device == Device.TV && ExternalDisplay.pickDisplay(c) != null;
+            return resolve(WatchSettings.string(c, PREF, null),
+                    WatchSettings.flag(c, LEGACY_CAP_60, false), device, external);
+        }
+
+        static RefreshMode forRenderer(Context c, Device device, boolean cpu) {
+            RefreshMode mode = selected(c, device);
+            if (mode.hz <= 60) return mode;
+            return effective(mode, supported(c, device, cpu), cpu);
         }
 
         // Keep the stored cap for when the original display or renderer returns.
-        static RefreshMode effective(String saved, List<RefreshMode> choices, boolean cpu) {
-            RefreshMode mode;
-            try { mode = valueOf(saved); }
-            catch (IllegalArgumentException e) { return AUTO; }
+        static RefreshMode effective(RefreshMode mode, List<RefreshMode> choices, boolean cpu) {
             if (cpu && mode.hz > 60) mode = HZ60;
             return choices.contains(mode) ? mode : AUTO;
         }
 
         /** Refresh modes supported by the host Android display at its current physical resolution. */
-        static List<RefreshMode> supported(Context c) {
-            return supportedForRates(supportedDisplayRates(c, Device.current(c)), cpuDisplay(c));
+        static List<RefreshMode> supported(Context c, Device device, boolean cpu) {
+            return supportedForRates(cpu || device == Device.VISION ? null : supportedDisplayRates(c, device), cpu);
         }
 
         static List<RefreshMode> supportedForRates(float[] rates, boolean cpu) {
@@ -1056,7 +1085,7 @@ final class Gpu {
      * selected ceiling bounded by the screen, including equality; Auto remains 0.
      */
     static int limitedRate(Context c) {
-        int limit = RefreshMode.current(c, true).hz;
+        int limit = RefreshMode.forRenderer(c, Device.current(c), true).hz;
         if (limit <= 0) return 0;
         float rate = Math.min(60, Math.min(limit, allowedRate(c, false)));
         return rate >= 10 ? Math.round(rate) : 0;
@@ -1067,7 +1096,9 @@ final class Gpu {
      * connected presentation display, uses that external display's active mode rate
      * (capped at 60 Hz under battery saver); otherwise uses DEFAULT_DISPLAY's highest
      * mode at its current resolution at or under the peak the system allows (`saver`:
-     * capped at 60 Hz). 0 with no display.
+     * capped at 60 Hz). Rates above 120 Hz are taken only once the active mode is
+     * already above 120 Hz, so per-app 120 Hz caps do not push the guest to 144/165 Hz
+     * while idle 60 Hz modes still allow 120 Hz. 0 with no display.
      */
     static float allowedRate(Context c, boolean saver) {
         return allowedRate(c, Device.current(c), saver);
@@ -1096,6 +1127,10 @@ final class Gpu {
                     && (peak == 0 || m.getRefreshRate() <= peak + 1))
                 allowed = Math.max(allowed, m.getRefreshRate());
         if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
+        // Vendor per-app policies can advertise 144/165 Hz modes and peak_refresh_rate
+        // while keeping this app capped at 120 Hz; match the active mode unless it is
+        // already above 120 Hz, without letting an idle 60 Hz mode clamp 120 Hz panels.
+        if (allowed > 121f) allowed = Math.min(allowed, Math.max(120f, active));
         return allowed;
     }
 

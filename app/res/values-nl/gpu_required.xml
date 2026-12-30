@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Toch gebruiken (%1$d)</string>
     <string name="settings_cpu_rendering">CPU-terugval toestaan (niet ondersteund)</string>
     <string name="settings_cpu_rendering_detail">Als GPU-rendering niet beschikbaar is, kan iOS opstarten met de CPU. CPU-rendering is traag en kan weergaveproblemen veroorzaken.</string>
-    <string name="settings_cpu_rendering_lighter">Wanneer de CPU het iPhone-scherm rendert, gebruikt iOS 2×-resolutie en schakelt het Verminder doorzichtigheid in. Wijzigingen worden toegepast bij de volgende herstart van de iPhone.</string>
+    <string name="settings_cpu_rendering_lighter">Wanneer de CPU het iPhone-scherm rendert, gebruikt iOS 2×-resolutie en schakelt het Verminder doorzichtigheid in.</string>
 </resources>

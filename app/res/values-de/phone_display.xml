@@ -6,7 +6,7 @@
     <string name="phone_quality">Darstellungsqualität</string>
     <string name="phone_pixel_perfect">Pixelgenaue Anzeige</string>
     <string name="phone_pixel_perfect_detail">Zentriert die iPhone-Anzeige 1:1 mit schwarzen Balken, wenn sie passt. Skaliert sie herunter, um in kleinere Fenster zu passen.</string>
-    <string name="phone_points">%1$d pt breit · weniger Punkte vergrößern die Oberfläche</string>
+    <string name="phone_zoom_detail">Weniger Punkte vergrößern die Oberfläche</string>
     <string name="phone_points_native">%1$d pt breit · entspricht der Auflösung dieses Bildschirms bei 3×</string>
     <string name="phone_points_auto">Auto · %1$d pt (%2$s bei %3$d×, passt auf den Bildschirm)</string>
     <string name="phone_points_auto_native">Auto · %1$d pt (%2$s bei %3$d×, nativ 1:1)</string>

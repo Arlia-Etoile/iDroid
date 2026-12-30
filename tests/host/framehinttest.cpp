@@ -2478,6 +2478,42 @@ void test_active_gpu_client_outranks_sleeping_queues() {
         "active gpu-client-4 displaces sleeping rvg-queue without displacing core kFrame threads");
 }
 
+void test_pineboard_and_needs_snapshot() {
+  Fake fake;
+  g = &fake;
+  fake.self = 10;
+  fake.threads = {10, 11};
+  fake.guests[200] = "backboardd";
+  fake.guests[201] = "PineBoard";  // seam_guest_comm appends '\n'
+  for (int32_t tid = 202; tid < 240; ++tid) fake.guests[tid] = "App";
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.add_guest(200, true);
+  hint.add_guest(201, false);
+  for (int32_t tid = 202; tid < 240; ++tid) hint.add_guest(tid, false);
+  hint.report(4000000, 16666666, true, true);
+  const auto& gmade = fake.made.back();
+  check(std::find(gmade.begin(), gmade.end(), 200) != gmade.end() &&
+            std::find(gmade.begin(), gmade.end(), 201) != gmade.end(),
+        "capped guest session keeps compositor and PineBoard");
+  check(!hint.needs_snapshot(2000000), "needs_snapshot is false before kThreadRefreshNs");
+  fake.now += 2000000000;
+  check(hint.needs_snapshot(2000000), "needs_snapshot asks for a fresh placement scan once overdue");
+  check(!hint.needs_snapshot(2000000), "needs_snapshot throttles duplicate requests within kThreadRefreshNs");
+  hint.offer_threads({{10, "reporter"}, {11, "worker"}});
+  // Sustained cheap 10 Hz idle updates (>2s) must not trigger periodic placement scans.
+  bool idle_requested = false;
+  for (int i = 0; i < 25; ++i) {
+    fake.now += 100000000;  // 100 ms (10 Hz)
+    if (hint.needs_snapshot(2000000)) idle_requested = true;
+    hint.report(2000000, 16666666, true, true);
+  }
+  check(!idle_requested, "needs_snapshot stays suppressed during >2s of cheap 10 Hz idle frames");
+  // Resumed active rendering (16 ms gap) immediately triggers an overdue snapshot scan.
+  fake.now += 16000000;
+  check(hint.needs_snapshot(2000000), "needs_snapshot re-triggers when active rendering resumes");
+  check(!hint.needs_snapshot(2000000), "needs_snapshot throttles immediately after resumed trigger");
+}
+
 int main() {
   test_frame_policy();
   test_timeout_samples();
@@ -2525,6 +2561,7 @@ int main() {
   test_no_import_workers_and_fresh_other_priority();
   test_guest_cold_launch_boost();
   test_active_gpu_client_outranks_sleeping_queues();
+  test_pineboard_and_needs_snapshot();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

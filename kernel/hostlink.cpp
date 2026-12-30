@@ -1504,6 +1504,67 @@ void volume_after_fork(bool child) {
   g_volume_fds_lock.unlock();
 }
 
+// Tracks one outbound 8-byte SOCK_STREAM volume record so short writes and
+// EAGAIN never split or desynchronize fixed-size 'IDVL'/'IDVR' frames. While
+// the tail of a partially written record is still pending, newer updates wait
+// in `queued` so only complete frames reach the stream.
+struct VolumeOut {
+  uint8_t pending[8]{};
+  size_t pending_off = 0;
+  bool have_pending = false;
+  uint8_t queued[8]{};
+  bool have_queued = false;
+
+  void reset() {
+    pending_off = 0;
+    have_pending = false;
+    have_queued = false;
+  }
+
+  // Returns false if the client socket suffered a fatal error and must be closed.
+  bool send_bytes(int fd) {
+    while (have_pending && pending_off < sizeof pending) {
+      ssize_t w = send(fd, pending + pending_off, sizeof pending - pending_off,
+                       MSG_DONTWAIT | MSG_NOSIGNAL);
+      if (w > 0) {
+        pending_off += static_cast<size_t>(w);
+        continue;
+      }
+      if (w < 0 && errno == EINTR) continue;
+      if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+      return false;
+    }
+    pending_off = 0;
+    have_pending = false;
+    return true;
+  }
+
+  bool flush(int fd) {
+    if (!send_bytes(fd)) return false;
+    if (!have_pending && have_queued) {
+      memcpy(pending, queued, sizeof pending);
+      pending_off = 0;
+      have_pending = true;
+      have_queued = false;
+      return send_bytes(fd);
+    }
+    return true;
+  }
+
+  bool enqueue(int fd, const uint8_t record[8]) {
+    if (have_pending && pending_off > 0) {
+      memcpy(queued, record, sizeof queued);
+      have_queued = true;
+      return flush(fd);
+    }
+    memcpy(pending, record, sizeof pending);
+    pending_off = 0;
+    have_pending = true;
+    have_queued = false;
+    return send_bytes(fd);
+  }
+};
+
 // The guest's records, to the app that plays the sound: nothing comes back.
 void* volume_main(void* arg) {
   const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
@@ -1566,14 +1627,19 @@ void* volume_main(void* arg) {
   uint8_t record[8];
   uint8_t last[8];  // the guest's latest, for a client that comes
   bool have_last = false;
-  uint8_t pending[8];  // what the app's socket could not take yet
-  bool have_pending = false;
+  VolumeOut out;
   uint8_t inrec[8];    // from the app, kept while it is partial
   int have_in = 0;
+  auto drop_client = [&]() {
+    if (client >= 0) close(client);
+    client = -1;
+    out.reset();
+    have_in = 0;
+  };
   while (true) {
     polled_client = client;
     pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0},
-                     {client, static_cast<short>(POLLIN | POLLHUP | POLLERR | (have_pending ? POLLOUT : 0)), 0}};
+                     {client, static_cast<short>(POLLIN | POLLHUP | POLLERR | (out.have_pending ? POLLOUT : 0)), 0}};
     if (poll(fds, 3, -1) < 0) {
       if (errno == EINTR) continue;
       break;
@@ -1587,10 +1653,8 @@ void* volume_main(void* arg) {
         if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
           close(fd);
         } else {
-          if (client >= 0) close(client);
+          drop_client();
           client = fd;
-          have_pending = false;  // what the last client could not take is not this one's
-          have_in = 0;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
           // What iOS has now: a link that comes back must not wait for a change. Marked as
           // the replay, for the app to drop it if the phone's volume is the newer one.
@@ -1599,7 +1663,7 @@ void* volume_main(void* arg) {
             memcpy(replay, &kVolumeReplayMagic, sizeof kVolumeReplayMagic);
             memcpy(replay + sizeof kVolumeReplayMagic, last + sizeof kVolumeReplayMagic,
                    sizeof replay - sizeof kVolumeReplayMagic);
-            send(client, replay, sizeof replay, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (!out.enqueue(client, replay)) drop_client();
           }
         }
       }
@@ -1614,21 +1678,9 @@ void* volume_main(void* arg) {
         if (magic == kVolumeMagic) {
           memcpy(last, record, sizeof last);
           have_last = true;
-        }
-        // Never wait on the app: a record it cannot take now is the app's to miss, not the
-        // driver's to stall on.
-        if (magic == kVolumeMagic) {
-          if (send(client, record, sizeof record, MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-              memcpy(pending, record, sizeof pending);  // sent when the socket takes it
-              have_pending = true;
-            } else {
-              close(client);
-              client = -1;
-            }
-          } else {
-            have_pending = false;  // this one is newer than what waited
-          }
+          // Never wait on the app: a record it cannot take now is the app's to miss, not the
+          // driver's to stall on, but never split an 8-byte frame across the stream.
+          if (client >= 0 && !out.enqueue(client, record)) drop_client();
         }
       }
     }
@@ -1650,20 +1702,17 @@ void* volume_main(void* arg) {
           have_in = 0;
         }
       } else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
-        close(client);
-        client = -1;
-        have_in = 0;
+        drop_client();
       }
     }
-    if (client >= 0 && client == polled_client && have_pending && (fds[2].revents & POLLOUT)) {
-      if (send(client, pending, sizeof pending, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) have_pending = false;
+    if (client >= 0 && client == polled_client && out.have_pending && (fds[2].revents & POLLOUT)) {
+      if (!out.flush(client)) drop_client();
     }
     if (client >= 0 && client == polled_client && (fds[2].revents & (POLLHUP | POLLERR))) {
-      close(client);  // the client the poll looked at, not one taken since
-      client = -1;
+      drop_client();  // the client the poll looked at, not one taken since
     }
   }
-  if (client >= 0) close(client);
+  drop_client();
   {
     std::lock_guard<std::mutex> hold(g_volume_fds_lock);
     if (g_volume_listener == ls) g_volume_listener = -1;

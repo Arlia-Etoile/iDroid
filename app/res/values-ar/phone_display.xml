@@ -6,7 +6,7 @@
     <string name="phone_quality">جودة العرض</string>
     <string name="phone_pixel_perfect">عرض مطابق للبكسل</string>
     <string name="phone_pixel_perfect_detail">يوسّط شاشة iPhone بنسبة 1:1 مع أشرطة سوداء عندما تتسع لها. ويصغّرها لتناسب النوافذ الأصغر.</string>
-    <string name="phone_points">العرض %1$d نقطة · عدد نقاط أقل يكبّر الواجهة</string>
+    <string name="phone_zoom_detail">عدد نقاط أقل يكبّر الواجهة</string>
     <string name="phone_points_native">العرض %1$d نقطة · يطابق دقة هذه الشاشة عند 3×</string>
     <string name="phone_points_auto">تلقائي · %1$d نقطة (%2$s بتكبير %3$d×، ملائم للشاشة)</string>
     <string name="phone_points_auto_native">تلقائي · %1$d نقطة (%2$s بتكبير %3$d×، بالحجم الأصلي 1:1)</string>

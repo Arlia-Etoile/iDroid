@@ -36,7 +36,6 @@
     <string name="device_kernel_bad_pac">Kernel dengan fitur PAC yang diperlukan tidak ditemukan.</string>
     <string name="device_memory">Memori</string>
     <string name="device_memory_supported">%1$s didukung. Disarankan 8 GB.</string>
-    <string name="device_memory_experimental">Dukungan untuk %1$s bersifat eksperimental. Aktifkan perluasan memori jika tersedia. Android dapat menghentikan iOS saat memori menipis.</string>
     <string name="device_memory_low">%1$s: disarankan 8 GB. iOS mungkin berjalan lambat, atau Android dapat menghentikannya.</string>
     <string name="device_storage">Penyimpanan tersedia</string>
     <string name="device_storage_ok">%1$s tersedia</string>
@@ -110,6 +109,7 @@
     <string name="firmware_speed">%1$s/dtk · tersisa sekitar %2$s</string>
     <string name="firmware_connecting">Menghubungkan ke Apple…</string>
     <string name="firmware_waiting">Koneksi terputus. Mencoba lagi dalam %1$d dtk…</string>
+    <string name="firmware_waiting_wifi">Menunggu Wi-Fi: koneksi ini terukur. Untuk tetap menggunakannya, ketuk “Jeda”, lalu “%1$s”.</string>
     <string name="firmware_verifying">Memeriksa unduhan…</string>
     <string name="firmware_paused">Dijeda</string>
     <string name="firmware_cancel">Batalkan unduhan</string>
@@ -327,18 +327,17 @@
     <string name="settings_mac_resolution_desktop_override">Digantikan oleh Desktop di komputer</string>
     <string name="settings_refresh">Kecepatan refresh</string>
     <string name="settings_refresh_auto">Otomatis</string>
-    <string name="settings_refresh_auto_detail">Otomatis: merender mengikuti kecepatan refresh layar ini</string>
+    <string name="settings_refresh_auto_detail">Merender mengikuti kecepatan refresh layar ini</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: gerakan lebih stabil dan hemat baterai</string>
+    <string name="settings_refresh_60_detail">Gerakan lebih stabil dan hemat baterai</string>
     <string name="settings_refresh_30">30 Hz (perangkat kelas bawah)</string>
-    <string name="settings_refresh_30_detail">30 Hz: beban paling ringan untuk prosesor yang lambat</string>
+    <string name="settings_refresh_30_detail">Beban paling ringan untuk prosesor yang lambat</string>
     <string name="settings_gpu_driver">Driver GPU</string>
     <string name="settings_gpu_driver_auto">Otomatis</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Driver sistem</string>
     <string name="settings_turnip_mode">Mode GPU Turnip</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Aman (Tanpa UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC Aktif + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC Aktif</string>

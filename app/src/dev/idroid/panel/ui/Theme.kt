@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.idroid.panel.ui
+
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.fonts.FontStyle
+import android.os.Build
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import dev.idroid.panel.R
+import kotlinx.coroutines.launch
+
+/** The colours of the app's own screens, once for a light and once for a dark one. */
+@Immutable
+class Palette(
+    val dark: Boolean,
+    val background: Color,
+    val card: Color,
+    val ink: Color,
+    val secondary: Color,
+    val separator: Color,
+    /** Text and signs that can be tapped. */
+    val tint: Color,
+    val danger: Color,
+    /** A track, a quiet button, a row while a finger is on it. */
+    val fill: Color,
+    /** Laid over what glass shows through it, so that its text can be read. */
+    val glass: Color,
+    /** Glass where nothing shows through ([GlassTier.SOLID]). */
+    val solidGlass: Color,
+) {
+    companion object {
+        val Light = Palette(
+            dark = false,
+            background = Color(0xFFF2F2F7),
+            card = Color(0xFFFFFFFF),
+            ink = Color(0xFF0B0B0F),
+            secondary = Color(0xFF62626A),
+            separator = Color(0x243C3C43),
+            tint = Color(0xFF0060D6),
+            danger = Color(0xFFC9001A),
+            fill = Color(0x24767680),
+            glass = Color(0xFFFFFFFF),
+            solidGlass = Color(0xFFF9F9FB),
+        )
+        val Dark = Palette(
+            dark = true,
+            background = Color(0xFF000000),
+            card = Color(0xFF1C1C1F),
+            ink = Color(0xFFF5F5F7),
+            secondary = Color(0xFFA3A3AB),
+            separator = Color(0x1FFFFFFF),
+            tint = Color(0xFF62B2FF),
+            danger = Color(0xFFFF7A70),
+            fill = Color(0x52767680),
+            glass = Color(0xFF2C2C32),
+            solidGlass = Color(0xFF2C2C32),
+        )
+        /** The one filled button of a screen, and a switch that is on: the same in both. */
+        val Action = Color(0xFF0A64DC)
+        val DangerAction = Color(0xFFD0021B)
+        val On = Color(0xFF30B653)
+    }
+}
+
+val LocalPalette = staticCompositionLocalOf { Palette.Light }
+
+/**
+ * Inter for the scripts it has (app/res/font/inter.ttf); the system's fonts have the others. From
+ * Android 10 on the typeface says its weight itself: by it the system picks, or makes, a bold for
+ * those others too, which Compose asks of the font it was given alone.
+ */
+private class Fonts(c: Context) {
+    private val regular = family(c, FontWeight.Normal)
+    private val semibold = family(c, FontWeight.SemiBold)
+    private val bold = family(c, FontWeight.Bold)
+
+    fun of(weight: FontWeight?) = when (weight) {
+        FontWeight.SemiBold -> semibold
+        FontWeight.Bold -> bold
+        else -> regular
+    }
+
+    @OptIn(ExperimentalTextApi::class)
+    private fun family(c: Context, weight: FontWeight): FontFamily {
+        val w = weight.weight
+        if (Build.VERSION.SDK_INT < 29) {
+            return FontFamily(Font(R.font.inter, weight, variationSettings = FontVariation.Settings(FontVariation.weight(w))))
+        }
+        val font = android.graphics.fonts.Font.Builder(c.resources, R.font.inter)
+            .setWeight(w).setFontVariationSettings("'wght' $w").build()
+        return FontFamily(
+            Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(font).build())
+                .setStyle(FontStyle(w, FontStyle.FONT_SLANT_UPRIGHT)).setSystemFallback("sans-serif").build(),
+        )
+    }
+
+    companion object {
+        private var made: Fonts? = null
+        fun get(c: Context) = made ?: Fonts(c.applicationContext).also { made = it }
+    }
+}
+
+private val LocalFonts = staticCompositionLocalOf<Fonts> { error("no IdroidTheme") }
+
+private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, spacing: Double = 0.0) = TextStyle(
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = line.sp,
+    letterSpacing = spacing.sp,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+)
+
+/** The sizes text comes in. */
+object Type {
+    val largeTitle = style(34, 42, FontWeight.Bold, -.6)
+    val title = style(29, 36, FontWeight.Bold, -.3)
+    val alertTitle = style(18, 25, FontWeight.Bold)
+    val headline = style(17, 24, FontWeight.SemiBold)
+    val body = style(17, 23)
+    val callout = style(16, 22)
+    val button = style(16, 22, FontWeight.SemiBold)
+    val subhead = style(15, 21)
+    val section = style(15, 20, FontWeight.SemiBold)
+    val footnote = style(13, 18)
+}
+
+@Composable
+fun Text(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = Type.body,
+    color: Color = LocalPalette.current.ink,
+    align: TextAlign = TextAlign.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+) = BasicText(
+    text, modifier, style.merge(fontFamily = LocalFonts.current.of(style.fontWeight), textAlign = align), color = { color },
+    maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+fun IdroidTheme(dark: Boolean, content: @Composable () -> Unit) = CompositionLocalProvider(
+    LocalPalette provides if (dark) Palette.Dark else Palette.Light,
+    LocalFonts provides Fonts.get(LocalContext.current),
+    LocalIndication provides Press(if (dark) Palette.Dark.fill else Palette.Light.fill),
+    content = content,
+)
+
+/** What a finger does to a row or a button: grey at once, and gone softly. No ripple. */
+private data class Press(val color: Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource, color)
+
+    private class Node(val source: InteractionSource, val color: Color) : Modifier.Node(), DrawModifierNode {
+        private val shown = Animatable(0f)
+
+        override fun onAttach() {
+            coroutineScope.launch {
+                source.interactions.collect {
+                    when (it) {
+                        is PressInteraction.Press -> launch { shown.animateTo(1f, snap()) }
+                        is PressInteraction.Release, is PressInteraction.Cancel ->
+                            launch { shown.animateTo(0f, tween(260)) }
+                    }
+                }
+            }
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            if (shown.value > 0f) drawRect(color, alpha = shown.value)
+        }
+    }
+}

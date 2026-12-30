@@ -44,6 +44,27 @@ final class WindowBrightness {
         set(a.getWindow(), followsSystem(p) ? -1 : p.getInt(KEY, 50));
     }
 
+    // The same choice for a page that draws its own switch and slider (DisplayActivity).
+
+    static boolean follows(Activity a) {
+        return followsSystem(prefs(a));
+    }
+
+    static void follow(Activity a, boolean system) {
+        prefs(a).edit().putBoolean(FOLLOW, system).apply();
+        apply(a);
+    }
+
+    /** The user's own brightness, 0 to 100; it stays known while the system's is followed. */
+    static int level(Activity a) {
+        return prefs(a).getInt(KEY, 50);
+    }
+
+    static void level(Activity a, int value) {
+        prefs(a).edit().putInt(KEY, value).apply();
+        apply(a);
+    }
+
     /** Dims only the phone window to minimum during external-display OLED blackout, or restores it. */
     static void setBlackout(Activity a, boolean blackout) {
         if (!blackout) {

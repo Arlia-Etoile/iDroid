@@ -58,6 +58,11 @@ int special_port_set(int task, int which, uint32_t name);
 // Host special ports (HOST_PORT 1, HOST_PRIV_PORT 2, others set by launchd).
 int host_special_get(int which, uint32_t* name);
 int host_special_set(int which, uint32_t name);
+// host_request_notification: the send-once right `name` makes with `disposition` hears the
+// next change of the calendar of this type (calendar.h). A kern_return_t.
+int host_request_notification(int type, uint32_t name, uint32_t disposition);
+// Tells everyone who asked, once.
+void host_notify(int type);
 // Registered ports (mach_ports_register/lookup, posix_spawn PSPA_REGISTERED_PORTS).
 int registered_get(int task, int which, uint32_t* name);
 int registered_set(int task, int which, uint32_t name);

@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">それでも使う（%1$d）</string>
     <string name="settings_cpu_rendering">代替の CPU レンダリングを許可（サポート対象外）</string>
     <string name="settings_cpu_rendering_detail">GPU で描画できない場合に、CPU での描画を許可して iOS を起動します。CPU での描画は遅く、表示が乱れることがあります。</string>
-    <string name="settings_cpu_rendering_lighter">CPU で描画する場合、iPhone の表示倍率は 2× になり、「透明度を下げる」がオンになります。変更は次回の iPhone 起動時に反映されます。</string>
+    <string name="settings_cpu_rendering_lighter">CPU で描画する場合、iPhone の表示倍率は 2× になり、「透明度を下げる」がオンになります。</string>
 </resources>

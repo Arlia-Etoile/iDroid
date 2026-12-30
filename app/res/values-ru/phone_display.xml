@@ -8,6 +8,6 @@
     <string name="phone_pixel_perfect">Попиксельный экран</string>
     <string name="phone_pixel_perfect_detail">Центрирует экран iPhone 1:1 с чёрными полосами, когда помещается. Масштабирует вниз для меньших окон.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt, если клавиатура закрывает поле ввода</string>
-    <string name="phone_points">%1$d pt в ширину · меньше точек — крупнее интерфейс</string>
+    <string name="phone_zoom_detail">Меньше точек — крупнее интерфейс</string>
     <string name="phone_points_native">%1$d pt в ширину · при масштабе 3× соответствует разрешению этого экрана</string>
 </resources>

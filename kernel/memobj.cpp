@@ -2202,6 +2202,15 @@ bool uniform_logical_prot(uint64_t lo, uint64_t hi, int host_prot, int* out_prot
   return true;
 }
 
+uint64_t first_protected(uint64_t addr, uint64_t len) {
+  const uint64_t hi = addr + len;
+  return hi <= addr ? hi : unwritten_copy(addr, gpu::first_protected(addr, hi));
+}
+
+uint32_t ranges_to_search() {
+  return g_cow_count.load(std::memory_order_relaxed) ? g_local_count.load(std::memory_order_relaxed) : 0;
+}
+
 int zero(uint64_t addr, uint64_t size) {
   // In steps: can_store brings memory in that nobody touched yet, and the step gives it back.
   constexpr uint64_t kStep = 256 * vm::kPage;

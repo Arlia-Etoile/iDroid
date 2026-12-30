@@ -113,6 +113,10 @@ constexpr uint32_t kRgfxBufferAtOffsetSize = 56;
 constexpr uint32_t kRgfxHeapOverPoolSize = 56;
 constexpr uint32_t kRgfxTextureFromBufferMinSize = 104;
 constexpr uint32_t kRgfxLinearTextureFromBufferMinSize = 112;
+// RgfxTextureFromIOSurface (reims_graphics_wire.h, wire v3): 120 bytes, desc.usage (u32) at offset 96.
+constexpr uint32_t kRgfxTextureFromIOSurfaceSize = 120;
+constexpr uint32_t kRgfxTextureFromIOSurfaceUsageOffset = 96;
+constexpr uint32_t kRgfxTextureUsageShaderRead = 1;
 constexpr uint32_t kRgfxWireVersion = 3;
 constexpr uint64_t kRgfxAllocationsOffset = 4ull << 20;
 constexpr uint32_t kRgfxContextObjIdShift = 40;
@@ -1332,7 +1336,14 @@ bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string&
     uint32_t type = 0;
     memcpy(&type, struct_in.data(), sizeof type);
     switch (type) {
-      case kRgfxCmdTextureFromIOSurface:
+      case kRgfxCmdTextureFromIOSurface: {
+        // gpu-host only waits on other contexts' surface writers when desc.usage == kShaderRead.
+        // Keep non-shader-read views (e.g. render targets) on the ordered ShmRpc channel.
+        if (struct_in.size() < kRgfxTextureFromIOSurfaceSize) return true;
+        uint32_t usage = 0;
+        memcpy(&usage, struct_in.data() + kRgfxTextureFromIOSurfaceUsageOffset, sizeof usage);
+        return usage == kRgfxTextureUsageShaderRead;
+      }
       case kRgfxCmdLibraryCreate:
       case kRgfxCmdRenderPipelineCreate:
       case kRgfxCmdComputePipelineCreate:
@@ -2316,6 +2327,29 @@ bool prepare_write(uint64_t addr, uint64_t len) {
     }
   }
   return changed;
+}
+
+uint64_t first_protected(uint64_t lo, uint64_t hi) {
+  if (lo >= hi || g_pool_watch_active.load(std::memory_order_relaxed) == 0) return hi;
+  struct Guard {
+    Guard() { g_watch_fault_inflight.fetch_add(1, std::memory_order_acq_rel); }
+    ~Guard() { g_watch_fault_inflight.fetch_sub(1, std::memory_order_release); }
+  } inflight;
+  if (!g_watch_rpc.load(std::memory_order_acquire)) return hi;
+  const uint64_t host_page = static_cast<uint64_t>(pool_watch_host_step()) << 12;
+  for (const auto& b : g_watch_blocks) {
+    if (b.active.load(std::memory_order_acquire) != 1) continue;
+    const uint64_t end = std::min(hi, b.end);
+    for (uint64_t va = std::max(lo, b.va) & ~(host_page - 1ull); va < end; va += host_page) {
+      const uint64_t pool_page = (b.pool_offset + (va - b.va)) >> 12;
+      if (pool_page >= gpulink::kPoolWatchPages) break;
+      const uint8_t st = g_watch_page_state[pool_page].load(std::memory_order_acquire);
+      if (st == kPoolPageNone || st == kPoolPageRestored || st == kPoolPageGuestBlocked) continue;
+      hi = std::max(va, lo);
+      break;
+    }
+  }
+  return hi;
 }
 
 bool is_watched_writable(uint64_t lo, uint64_t hi) {

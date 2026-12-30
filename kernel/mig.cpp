@@ -2,6 +2,9 @@
 
 #include "mig.h"
 
+#include "statusmem.h"
+
+#include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
 #include <sched.h>
@@ -447,23 +450,46 @@ uint64_t host_page_size() {
   return cached;
 }
 
+// The self-query cache behind read_task_mem, at namespace scope so a fork can reset it. Self
+// queries cache RSS, peak and the split for 50 ms keyed by host PID, so a guest polling its own
+// footprint does not open procfs every time. One sample at a time: the counters are published
+// and read under s_cache_lock, so a reply never mixes one sample's resident set with another
+// sample's split. A thread that cannot take the lock reads procfs instead, or leaves the cache
+// as it was; both are correct, only slower.
+std::atomic<pid_t> s_cached_pid{0};
+std::atomic<uint64_t> s_last_ms{0};
+std::atomic<uint64_t> s_rss{0};
+std::atomic<uint64_t> s_rss_peak{0};
+std::atomic<uint64_t> s_anon{0};
+std::atomic<uint64_t> s_file{0};
+std::atomic<uint64_t> s_swap{0};
+std::atomic<unsigned> s_split{0};  // which of RssAnon, RssFile, VmSwap were reported
+std::atomic_flag s_cache_lock;
+
+// A child that forked while a thread held the cache lock inherits the flag set and not the
+// thread that would have cleared it: every later query would fail to take it and read procfs
+// for the rest of its life. after_fork() clears it here and drops the parent's PID with it, so
+// the child's first sample is its own.
+void reset_task_mem_cache() {
+  s_cache_lock.clear(std::memory_order_release);
+  s_cached_pid.store(0, std::memory_order_relaxed);
+  s_last_ms.store(0, std::memory_order_relaxed);
+}
+
 // Stack-only /proc/<pid>/status reader for RSS and peak RSS (VmHWM), paired with
 // vm::mapped_bytes() for guest virtual_size (excluding vm::reserve_all()'s PROT_NONE
-// reservation). Self queries cache RSS/peak for 50 ms keyed by host PID (reset on fork).
-void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_t* rss_peak_out) {
-  static std::atomic<pid_t> s_cached_pid{0};
-  static std::atomic<uint64_t> s_last_ms{0};
-  static std::atomic<uint64_t> s_rss{0};
-  static std::atomic<uint64_t> s_rss_peak{0};
+// reservation).
+void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_t* rss_peak_out,
+                   statusmem::Counts* counts_out = nullptr) {
   const pid_t self_pid = hpid <= 0 ? getpid() : 0;
   uint64_t now_ms = 0;
   if (hpid <= 0) {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
     now_ms = static_cast<uint64_t>(ts.tv_sec) * 1000ull + static_cast<uint64_t>(ts.tv_nsec) / 1000000ull;
-    if (s_cached_pid.load(std::memory_order_relaxed) == self_pid) {
+    if (!s_cache_lock.test_and_set(std::memory_order_acquire)) {
       uint64_t prev = s_last_ms.load(std::memory_order_relaxed);
-      if (prev && now_ms - prev < 50) {
+      if (s_cached_pid.load(std::memory_order_relaxed) == self_pid && prev && now_ms - prev < 50) {
         uint64_t rss = s_rss.load(std::memory_order_relaxed);
         uint64_t peak = s_rss_peak.load(std::memory_order_relaxed);
         uint64_t vsize = vm::mapped_bytes();
@@ -471,34 +497,48 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
         *vsize_out = vsize;
         *rss_out = rss;
         *rss_peak_out = peak;
+        if (counts_out) {
+          const unsigned split = s_split.load(std::memory_order_relaxed);
+          statusmem::Counts c;
+          c.resident = rss;
+          c.peak = peak;
+          c.anon = s_anon.load(std::memory_order_relaxed);
+          c.file = s_file.load(std::memory_order_relaxed);
+          c.swap = s_swap.load(std::memory_order_relaxed);
+          c.have_anon = (split & 1u) != 0;
+          c.have_file = (split & 2u) != 0;
+          c.have_swap = (split & 4u) != 0;
+          *counts_out = c;
+        }
+        s_cache_lock.clear(std::memory_order_release);
         return;
       }
+      s_cache_lock.clear(std::memory_order_release);
     }
   }
   uint64_t host_vsize = 0, rss = 0, hwm = 0;
+  statusmem::Counts counts;
   char path[48];
   if (hpid > 0) path::format_proc_pid(path, sizeof path, hpid, "/status");
   else memcpy(path, "/proc/self/status", 18);
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd >= 0) {
-    char buf[2048];
-    ssize_t n = read(fd, buf, sizeof buf - 1);
-    close(fd);
-    if (n > 0) {
-      buf[n] = '\0';
-      auto parse_kb = [&](const char* key) -> uint64_t {
-        const char* p = strstr(buf, key);
-        if (!p) return 0;
-        p += strlen(key);
-        while (*p == ' ' || *p == '\t') ++p;
-        uint64_t kb = 0;
-        while (*p >= '0' && *p <= '9') kb = kb * 10 + static_cast<uint64_t>(*p++ - '0');
-        return kb * 1024ull;
-      };
-      host_vsize = parse_kb("\nVmSize:");
-      hwm = parse_kb("\nVmHWM:");
-      rss = parse_kb("\nVmRSS:");
+    // RssAnon, RssFile and VmSwap come after VmRSS, so the whole body is read, not its first
+    // page.
+    char buf[4096];
+    size_t used = 0;
+    while (used < sizeof buf - 1) {
+      ssize_t n = read(fd, buf + used, sizeof buf - 1 - used);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      used += static_cast<size_t>(n);
     }
+    close(fd);
+    buf[used] = '\0';
+    counts = statusmem::read(buf);
+    host_vsize = counts.vsize;
+    hwm = counts.peak;
+    rss = counts.resident;
   }
   if (!rss) {
     if (hpid > 0) path::format_proc_pid(path, sizeof path, hpid, "/statm");
@@ -526,18 +566,33 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
     }
   }
   uint64_t peak = hwm > rss ? hwm : rss;
+  // A body that could not be read, or an RSS that only statm could recover, leaves no split:
+  // the resident set is then taken as the task's own pages, as it was before there was a
+  // split to report.
+  counts.resident = rss;
+  counts.peak = peak;
   uint64_t vsize = 0;
   if (hpid <= 0) {
-    if (s_cached_pid.exchange(self_pid, std::memory_order_relaxed) != self_pid) {
-      s_rss_peak.store(peak, std::memory_order_relaxed);
-    } else {
-      uint64_t prev_peak = s_rss_peak.load(std::memory_order_relaxed);
-      while (peak > prev_peak &&
-             !s_rss_peak.compare_exchange_weak(prev_peak, peak, std::memory_order_relaxed)) {}
-      if (prev_peak > peak) peak = prev_peak;
+    if (!s_cache_lock.test_and_set(std::memory_order_acquire)) {
+      if (s_cached_pid.load(std::memory_order_relaxed) != self_pid) {
+        s_rss_peak.store(peak, std::memory_order_relaxed);
+      } else {
+        uint64_t prev_peak = s_rss_peak.load(std::memory_order_relaxed);
+        while (peak > prev_peak &&
+               !s_rss_peak.compare_exchange_weak(prev_peak, peak, std::memory_order_relaxed)) {}
+        if (prev_peak > peak) peak = prev_peak;
+      }
+      s_cached_pid.store(self_pid, std::memory_order_relaxed);
+      s_rss.store(rss, std::memory_order_relaxed);
+      s_anon.store(counts.anon, std::memory_order_relaxed);
+      s_file.store(counts.file, std::memory_order_relaxed);
+      s_swap.store(counts.swap, std::memory_order_relaxed);
+      s_split.store((counts.have_anon ? 1u : 0u) | (counts.have_file ? 2u : 0u) |
+                        (counts.have_swap ? 4u : 0u),
+                    std::memory_order_relaxed);
+      s_last_ms.store(now_ms, std::memory_order_relaxed);
+      s_cache_lock.clear(std::memory_order_release);
     }
-    s_rss.store(rss, std::memory_order_relaxed);
-    s_last_ms.store(now_ms, std::memory_order_relaxed);
     vsize = vm::mapped_bytes();
     if (vsize < rss) vsize = rss;
   } else {
@@ -546,6 +601,7 @@ void read_task_mem(int32_t hpid, uint64_t* vsize_out, uint64_t* rss_out, uint64_
     vsize = host_vsize > reserved ? host_vsize - reserved : rss;
     if (vsize < rss) vsize = rss;
   }
+  if (counts_out) *counts_out = counts;
   *vsize_out = vsize;
   *rss_out = rss;
   *rss_peak_out = peak;
@@ -845,7 +901,8 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
     case 22: case 23: {  // TASK_VM_INFO[_PURGEABLE] (osfmk/mach/task_info.h, 93 words / 372 bytes, pack(4))
       int32_t hpid = (pid > 0 && pid != proc::self_pid()) ? proc::host_pid_of(pid) : 0;
       uint64_t vsize = 0, rss = 0, rss_peak = 0;
-      read_task_mem(hpid, &vsize, &rss, &rss_peak);
+      statusmem::Counts mem{};
+      read_task_mem(hpid, &vsize, &rss, &rss_peak, &mem);
       uint64_t remaining = limit_bytes_remaining_for_rss(rss);
       uint8_t raw[372] = {};
       auto put64 = [&](size_t off, uint64_t val) { memcpy(raw + off, &val, 8); };
@@ -855,12 +912,22 @@ uint32_t task_info(int32_t pid, int32_t flavor, int32_t* out, uint32_t cap) {
       put32(12, vm::kPage);       // page_size
       put64(16, rss);             // resident_size
       put64(24, rss_peak);        // resident_size_peak
-      put64(48, rss);             // internal
-      put64(56, rss_peak);        // internal_peak
-      put64(144, rss);            // phys_footprint
+      // VmRSS is the whole resident set, the shared file pages in it too: the dyld cache is
+      // resident in every process. Darwin reports those as external and counts only the
+      // task's own pages, resident or swapped, as its footprint. Each peak is kept at or above
+      // its own value: only the resident peak is tracked, so the split's peaks carry the value
+      // it is at now.
+      const uint64_t internal = statusmem::internal_bytes(mem);
+      const uint64_t external = statusmem::external_bytes(mem);
+      const uint64_t footprint = statusmem::footprint_bytes(mem);
+      put64(48, internal);                                      // internal
+      put64(56, statusmem::peak_at_least(rss_peak, internal));  // internal_peak
+      put64(64, external);                                      // external
+      put64(72, statusmem::peak_at_least(0, external));         // external_peak
+      put64(144, footprint);                                    // phys_footprint
       put64(152, vm::kGuestLo);   // min_address
       put64(160, vm::guest_hi()); // max_address
-      put64(168, rss_peak);       // ledger_phys_footprint_peak
+      put64(168, statusmem::peak_at_least(rss_peak, footprint));  // ledger_phys_footprint_peak
       put64(336, remaining);      // limit_bytes_remaining
       uint32_t n = cap < 93 ? cap : 93;
       memcpy(out, raw, n * 4);
@@ -2142,8 +2209,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
                                                  arg<uint32_t>(rq, 0), arg<int32_t>(rq, 4), info, cnt));
       return 0;
     }
-    case gen::MIG_host_request_notification:  // calendar changes: never sent here
-      n = r.simple(KERN_SUCCESS);
+    case gen::MIG_host_request_notification:  // calendar changes (kernel/calendar.h)
+      if (rq.nports != 1 || rq.data_size < 4) n = r.simple(-304 /*MIG_BAD_ARGUMENTS*/);
+      else if (kind != Kobj::kHost && kind != Kobj::kHostPriv) n = r.simple(KERN_INVALID_ARGUMENT);
+      else n = r.simple(ipc::host_request_notification(arg<int32_t>(rq, 0), rq.ports[0], rq.port_disps[0]));
       return 0;
     case gen::MIG_clock_get_time: {
       struct timespec ts;
@@ -2508,7 +2577,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
 void before_fork() { g_cpuidle_mu.lock(); }
 
 void after_fork(bool child) {
-  if (child) g_cpuidle_track.clear();
+  if (child) {
+    g_cpuidle_track.clear();
+    // The parent may have forked while a thread held the memory-sample cache lock, and only the
+    // child's thread survived the fork: without this the child would never take it again.
+    reset_task_mem_cache();
+  }
   g_cpuidle_mu.unlock();
 }
 

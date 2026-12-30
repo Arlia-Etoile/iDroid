@@ -15,6 +15,7 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/epoll.h>
@@ -201,6 +202,8 @@ int resolve(const char* guest, bool, char* host_out, char*, const char*, bool) {
 }  // namespace path
 namespace memobj {
 bool prepare_write(uint64_t, uint64_t) { return false; }
+uint64_t first_protected(uint64_t addr, uint64_t len) { return addr + len; }
+uint32_t ranges_to_search() { return 0; }
 }  // namespace memobj
 namespace kevent {
 bool watch_network(int fd) {
@@ -1991,6 +1994,98 @@ static void socket_buffer_sizes() {
         phantom == 0);
 }
 
+// A connect that gets no answer fails with ETIMEDOUT near the TCP_CONNECTIONTIMEOUT the guest
+// set, not after Linux's two minutes. A listener whose queue is full lets every SYN drop.
+static void connection_timeout() {
+  constexpr uint64_t kTcp = 6, kTimeout = 0x20;
+  auto set = [](int fd, int32_t v) {
+    *P<int32_t>(kData) = v;
+    return call(B_setsockopt, {static_cast<uint64_t>(fd), kTcp, kTimeout, G(kData), 4}).err;
+  };
+  auto get = [](int fd) {
+    *P<uint32_t>(kLen) = 4;
+    *P<int32_t>(kData) = -1;
+    call(B_getsockopt, {static_cast<uint64_t>(fd), kTcp, kTimeout, G(kData), G(kLen)});
+    return *P<int32_t>(kData);
+  };
+  auto retries = [](int fd) {
+    int count = 0;
+    socklen_t size = sizeof count;
+    getsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &count, &size);
+    return count;
+  };
+  int listener = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t n = sizeof to;
+  bind(listener, reinterpret_cast<sockaddr*>(&to), n);
+  listen(listener, 1);
+  getsockname(listener, reinterpret_cast<sockaddr*>(&to), &n);
+  int fill[8], filled = 0;
+  bool full = false;
+  while (filled < 8 && !full) {
+    int fd = fill[filled++] = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    connect(fd, reinterpret_cast<sockaddr*>(&to), sizeof to);
+    pollfd p{fd, POLLOUT, 0};
+    full = poll(&p, 1, 300) == 0;
+  }
+  check("a listener's queue fills up", full);
+
+  int fd = static_cast<int>(call(B_socket, {2, SOCK_STREAM, 0}).v0);
+  check("TCP_CONNECTIONTIMEOUT is 0 until set", get(fd) == 0);
+  // A count of its own stands for a host whose net.ipv4.tcp_syn_retries is not 6.
+  const int own = 4;
+  setsockopt(fd, IPPROTO_TCP, TCP_SYNCNT, &own, sizeof own);
+  check("TCP_CONNECTIONTIMEOUT 0 leaves a new socket alone", set(fd, 0) == 0 && retries(fd) == own);
+  check("TCP_CONNECTIONTIMEOUT below 0 is EINVAL", set(fd, -1) == darwin::EINVAL_ && get(fd) == 0);
+  check("TCP_CONNECTIONTIMEOUT reads back", set(fd, 30) == 0 && get(fd) == 30);
+  // The longest wait of n SYNs sent again: 1 + 2 + 4... seconds, each at most 120.
+  bool enough = true, tight = true;
+  for (int32_t asked : {1, 3, 4, 7, 8, 30, 31, 32, 60, 127, 128, 247, 248, 300, 500, 3600}) {
+    set(fd, asked);
+    const int count = retries(fd);
+    int limit = 0, before = 0;
+    for (int i = 0; i <= count; ++i) {
+      before = limit;
+      limit += std::min(1 << std::min(i, 7), 120);
+    }
+    if (limit < asked) enough = false;
+    if (before >= asked && count > 1) tight = false;
+  }
+  check("TCP_CONNECTIONTIMEOUT is never cut short", enough);
+  check("TCP_CONNECTIONTIMEOUT takes the next step up", tight);
+  // The end of Linux's range: 127 SYNs sent again, 14,647 seconds.
+  check("TCP_CONNECTIONTIMEOUT within Linux's range", set(fd, 14527) == 0 && retries(fd) == 126);
+  check("TCP_CONNECTIONTIMEOUT at the end of it", set(fd, 14647) == 0 && retries(fd) == 127);
+  check("TCP_CONNECTIONTIMEOUT of weeks takes the most Linux has",
+        set(fd, 4294967) == 0 && get(fd) == 4294967 && retries(fd) == 127);
+  check("TCP_CONNECTIONTIMEOUT past XNU's milliseconds is EINVAL",
+        set(fd, 4294968) == darwin::EINVAL_ && get(fd) == 4294967);
+  check("TCP_CONNECTIONTIMEOUT 0 is the host's own count again",
+        set(fd, 0) == 0 && get(fd) == 0 && retries(fd) == own);
+  check("TCP_CONNECTIONTIMEOUT 2", set(fd, 2) == 0 && get(fd) == 2);
+  fcntl(fd, F_SETFL, O_NONBLOCK);
+  darwin_in(kAddr, to.sin_port, htonl(INADDR_LOOPBACK));
+  timespec from{}, till{};
+  clock_gettime(CLOCK_MONOTONIC, &from);
+  call(B_connect, {static_cast<uint64_t>(fd), G(kAddr), 16});
+  pollfd p{fd, POLLOUT, 0};
+  int ready = poll(&p, 1, 15000);
+  clock_gettime(CLOCK_MONOTONIC, &till);
+  double took = (till.tv_sec - from.tv_sec) + (till.tv_nsec - from.tv_nsec) / 1e9;
+  int error = 0;
+  n = sizeof error;
+  getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &n);
+  printf("  (asked for 2 s: ready %d, errno %d after %.1f s)\n", ready, error, took);
+  check("an unanswered connect fails with ETIMEDOUT, not before its limit",
+        ready == 1 && error == ETIMEDOUT && took >= 1.9);
+  close(fd);
+  trap::net_fd_closed(fd);
+  for (int i = 0; i < filled; ++i) close(fill[i]);
+  close(listener);
+}
+
 static thread_local unsigned route_opens;
 extern "C" FILE* __real_fopen(const char*, const char*);
 extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
@@ -2031,6 +2126,7 @@ int main() {
   ipv4_control_prefix();
   rights_control_truncation();
   socket_buffer_sizes();
+  connection_timeout();
 
   carplay_callbacks();
   carplay_unfiltered();
@@ -3441,6 +3537,24 @@ int main() {
             qok && out_bytes == 8 &&
             memcmp(out_ips, &sa4_1.sin_addr, 4) == 0 &&
             memcmp(out_ips + 4, &sa4_2.sin_addr, 4) == 0);
+    }
+
+    // A Bonjour host's name has the root's dot; Android tells an mDNS name by its end, ".local".
+    for (auto [name, asked] : {std::pair{"box.local.", "getaddrinfo box.local ^ 0 2 1 6 0"},
+                               {"box.local", "getaddrinfo box.local ^ 0 2 1 6 0"},
+                               {"www.corp.local.", "getaddrinfo www.corp.local. ^ 0 2 1 6 0"},
+                               {"local.", "getaddrinfo local. ^ 0 2 1 6 0"},
+                               {"idroid.run.", "getaddrinfo idroid.run. ^ 0 2 1 6 0"}}) {
+      int pair[2];
+      char got[64] = {};
+      uint8_t none[4];
+      size_t found = 0;
+      bool ok = socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 && send(pair[1], "401", 4, 0) == 4 &&
+                !trap::query_dnsproxyd_stream(pair[0], name, strlen(name), none, sizeof none, &found) &&
+                recv(pair[1], got, sizeof got - 1, 0) > 0;
+      check("only a Bonjour host's name is asked of Android without its last dot", ok && !strcmp(got, asked));
+      close(pair[0]);
+      close(pair[1]);
     }
 
     // Verify global IPv6 reachability probe never masks EBADF, ENOTSOCK, or EAFNOSUPPORT.

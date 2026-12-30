@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">仍然使用（%1$d）</string>
     <string name="settings_cpu_rendering">允許改用 CPU 算繪（不受支援）</string>
     <string name="settings_cpu_rendering_detail">如果 GPU 無法算繪，允許 iOS 使用 CPU 啟動。CPU 算繪速度慢，可能出現顯示異常。</string>
-    <string name="settings_cpu_rendering_lighter">使用 CPU 算繪時，iPhone 會以 2× 倍率顯示，並開啟「降低透明度」。變更在下次啟動 iPhone 時生效。</string>
+    <string name="settings_cpu_rendering_lighter">使用 CPU 算繪時，iPhone 會以 2× 倍率顯示，並開啟「降低透明度」。</string>
 </resources>

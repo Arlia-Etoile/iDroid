@@ -102,6 +102,9 @@ int resolve(const char* p, bool, char* out, char*, const char*, bool) {
   snprintf(out, path::kMax, "%s%s", g_root, p);
   return 0;
 }
+int resolve_real(const char* p, bool follow, char* out, char*) { return resolve(p, follow, out, nullptr, nullptr, false); }
+bool to_process_name(char*) { return true; }
+const char* process_root() { return "/"; }
 }  // namespace path
 
 namespace proc {
@@ -167,6 +170,10 @@ bool cwd_of(int32_t, char* out, size_t cap) {
   snprintf(out, cap, "/");
   return true;
 }
+bool root_of(int32_t, char* out, size_t cap) {
+  snprintf(out, cap, "/");
+  return true;
+}
 bool memory(int, Memory& m, bool) {
   m.locked = 4096;
   m.resident = 8192;
@@ -227,7 +234,7 @@ namespace trap {
 Sys proc_info(Ctx&, const uint64_t* a);
 Sys proc_info_extended_id(Ctx& c, const uint64_t* a);
 
-int32_t volume_dev(const char*, bool*) { return -1; }
+int32_t volume_dev(const char*, uint64_t*, bool) { return -1; }
 bool is_open_receiver(int) { return false; }
 bool net_is_internal_fd(int) { return false; }
 bool entitlement(const char* path, const char* key, char*, size_t) {

@@ -63,6 +63,7 @@ add_executable(ikernel
   kernel/memobj.cpp
   kernel/iokit.cpp
   kernel/battery.cpp
+  kernel/calendar.cpp
   kernel/cellular.cpp
   kernel/bluetooth.cpp
   kernel/bluetooth_audio.cpp

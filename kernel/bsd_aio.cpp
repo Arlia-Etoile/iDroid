@@ -200,6 +200,9 @@ int execute_validated(uint64_t uaiocbp, const DarwinAiocb& cb, Kind kind, const 
     r = -1;
     errno = EFAULT;
   } else if (kind == Kind::kRead) {
+    const iovec iov{reinterpret_cast<void*>(cb.buf), nbytes};
+    const off_t offset = static_cast<off_t>(cb.offset);
+    ops.prepare_read(cb.fildes, &iov, 1, &offset);
     do {
       r = pread(cb.fildes, reinterpret_cast<void*>(cb.buf), nbytes, static_cast<off_t>(cb.offset));
       if (r < 0 && errno == EFAULT && ops.prepare_write && ops.prepare_write(cb.buf, nbytes)) {

@@ -252,6 +252,10 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 		nextMinor++
 		var unit uint64
 		fmt.Sscanf(bsd, "disk%d", &unit)
+		size := uint64(64 << 30)
+		if unit == 2 {
+			size = 512 << 20 // the iSC container's
+		}
 		sealedStr := "No"
 		if sealed {
 			sealedStr = "Yes"
@@ -263,7 +267,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 			{"Content", vStr(apfsContent)}, {"Content Hint", vStr(apfsContent)}, {"Writable", vBool(writable)},
 			{"Sealed", vStr(sealedStr)},
 			{"Whole", vBool(false)}, {"Leaf", vBool(true)}, {"Removable", vBool(false)},
-			{"Ejectable", vBool(false)}, {"Encrypted", vBool(false)}, {"Size", vNum(64 << 30)},
+			{"Ejectable", vBool(false)}, {"Encrypted", vBool(false)}, {"Size", vNum(size)},
 			{"Preferred Block Size", vNum(4096)}, {"Open", vBool(true)}, {"Status", vStr("Online")},
 		}
 		if role == "System" || role == "Data" {
@@ -342,6 +346,11 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 			}},
 		}
 	}
+	// DiskManagement takes a disk's IOMedia for partitions only if they say where they start
+	// (Base) and which entry of the map they are (Partition ID): without, disk0 had none, and
+	// Settings' Storage found no volume and loaded for ever. The iSC partition is the first.
+	// ikernel sizes all but the iSC partition, its disk and volumes (size_disk).
+	const partitionsBase = 24576
 	physical := &regNode{
 		name: "APPLE SSD", class: "IOMedia", chain: media, planes: 1, id: id.take(),
 		props: vDict{
@@ -364,6 +373,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 					{"Content Hint", vStr(strings.Replace(apfsContent, "41504653", "7C3457EF", 1))},
 					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(1)}, {"Preferred Block Size", vNum(4096)},
 					{"Whole", vBool(false)}, {"Size", vNum(128 << 30)}, {"BSD Unit", vNum(0)}, {"Leaf", vBool(false)},
+					{"Base", vNum(partitionsBase + (512 << 20))}, {"Partition ID", vNum(1)},
 					{"Writable", vBool(true)}, {"Removable", vBool(false)}, {"Ejectable", vBool(false)},
 				},
 				children: []*regNode{apfsDisk(1, 128<<30, container)},
@@ -376,6 +386,7 @@ func buildMacRegistryWithIdentity(dt *dtNode, devID *deviceIdentity) *regNode {
 					{"Content Hint", vStr(iscGUID)},
 					{"BSD Major", vNum(1)}, {"BSD Minor", vNum(2)}, {"Preferred Block Size", vNum(4096)},
 					{"Whole", vBool(false)}, {"Size", vNum(512 << 20)}, {"BSD Unit", vNum(0)}, {"Leaf", vBool(false)},
+					{"Base", vNum(partitionsBase)}, {"Partition ID", vNum(2)},
 					{"Writable", vBool(true)}, {"Removable", vBool(false)}, {"Ejectable", vBool(false)},
 				},
 				children: []*regNode{apfsDisk(2, 512<<20, iscContainer)},
@@ -624,6 +635,17 @@ func copyTreeIfMissing(src, dst string) error {
 	})
 }
 
+// The log of system updates, which macOS here never installs itself. At every boot
+// CleanupPreparePathService adds some 25 KB to it and runs its redaction's regular
+// expressions over the whole of it: 9 s of CPU after 66 boots, 0.3 s on a new one.
+func removeMacRestoreLog(root string) error {
+	err := os.Remove(filepath.Join(root, "System/Volumes/Data/MobileSoftwareUpdate/restore.log"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 // "Click wallpaper to reveal desktop": a click on the wallpaper slides every window off the
 // bottom of the screen. On a touch screen a tap beside a window does it, and the windows look
 // gone (Safari "opening below the screen"). Off unless the user has chosen (Desktop & Dock).
@@ -725,6 +747,8 @@ var macCoreDaemons = map[string]bool{
 // The agent com.apple.replayd is kept on demand too: it serves ScreenCaptureKit, and
 // screencapture goes through it. With the job cut its lookup answers error 3 (No such
 // process) and a capture ends with "could not create image from display" (issue #5266).
+// XProtectUpdateService fetches public rule updates via com.apple.cloudd.system.
+// Keep the system job on demand. The same-label user agent stays disabled below.
 var macDisabledDaemons = map[string]bool{
 	"com.apple.DumpPanic":                        true,
 	"com.apple.DumpPanicRecoveryOS":              true,
@@ -739,7 +763,6 @@ var macDisabledDaemons = map[string]bool{
 	"com.apple.wifiFirmwareLoader":               true,
 	"com.apple.bluetoothd":                       true,
 	"com.apple.CommCenter":                       true,
-	"com.apple.cloudd":                           true,
 	"com.apple.apsd":                             true,
 	"com.apple.backupd":                          true,
 	"com.apple.homed":                            true,
@@ -906,6 +929,7 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.managedcorespotlightd":                        true,
 	"com.apple.spotlightknowledged.importer":                 true,
 	"com.apple.spotlightknowledged.updater":                  true,
+	"com.apple.metadata.mdwrite":                             true,
 	"com.apple.findmy.findmylocateagent":                     true,
 	"com.apple.findmymacmessenger":                           true,
 	"com.apple.ScreenTimeSettingsAgent":                      true,
@@ -945,7 +969,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-19\n"
+const macLaunchdPruneVersion = "mac-21\n"
 
 func hasMacAppCryptex(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist"))
@@ -1149,7 +1173,7 @@ func repairMacAssetsV2PermissionsAndUAF(root string) error {
 	return nil
 }
 
-// macFirmlinkRoots mirrors kernel/bsd_fs.cpp's firmlink_mount() list so every
+// macFirmlinkRoots mirrors kernel/path.cpp's firmlink_root() list so every
 // firmlinked path reported via F_GETPATH_NOFIRMLINK (/System/Volumes/Data/...)
 // resolves back to the same underlying inode on both fresh and upgraded roots.
 var macFirmlinkRoots = []string{

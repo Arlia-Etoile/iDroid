@@ -5,7 +5,8 @@
 
 Give it one home in the Android launcher's [SettingsActivity](../app/src/dev/idroid/panel/SettingsActivity.java).
 Its first page lists the categories and each one is a page of its own (a `Page` and its
-method). Group by what the person wants to do. Keep everyday controls first, advanced
+method; the display's is [DisplayActivity](../app/src/dev/idroid/panel/DisplayActivity.kt),
+which the others follow one by one). Group by what the person wants to do. Keep everyday controls first, advanced
 choices in a labelled group below them and feedback within reach without enabling a
 developer mode.
 
@@ -14,7 +15,7 @@ Add a row to the page it belongs to, beside its peers.
 | Page | Examples | When to show it |
 | --- | --- | --- |
 | Device (`device`) | Switch system, safe mode, watch charger, serial number, download connections, package manager (Irisin) and the password of its accounts, delete a system | All devices. Safe mode and the package manager only on iPhone, charger only on Watch |
-| Display and graphics (`display`) | Interface size, Immersive, rendering quality, Dynamic Island, Lock Screen, brightness, refresh rate, performance overlay, advanced graphics | All devices. Size, Immersive, quality, Dynamic Island and the Lock Screen only on iPhone. Driver choices only in builds carrying a bundled Mesa driver (Turnip or PanVK) |
+| Display and graphics (`display`) | Interface size, Immersive, rendering quality, Dynamic Island, Lock Screen, brightness, refresh rate, performance overlay, advanced graphics | All devices. Size, Immersive, quality, Dynamic Island and the Lock Screen only on iPhone, Immersive only on a screen taller than 21:9, where it makes a difference. Driver choices only in builds carrying a bundled Mesa driver (Turnip or PanVK) |
 | Navigation and input (`controls`) | Quick actions, floating button, picture in picture, Android bars, iPad zoom, Mac touch input | iPhone, iPad and Mac. Check PiP support and the Android version for the respective controls |
 | Apps and files (`apps`) | Install an IPA, install history, iDroid Assistant, clipboard, shared Android folder, extract Mac apps, Mac Downloads | iPhone, iPad, Mac and Apple TV. Clipboard only on iPhone. Mac only shows DMG extraction and Downloads. Apple TV only shows Install an IPA and install history |
 | Hardware and permissions (`hardware`) | Camera, microphone, system sound effects, background playback, location permission, mobile signal, local network, battery optimization | All devices (battery optimization on all devices; camera, microphone, sound effects and mobile signal only on iPhone; background playback and location on iPhone and iPad; local network on Android 17+) |
@@ -33,10 +34,14 @@ which is also asked of a page restored after the device changed.
   preference keys independent of visible text. Back goes to the parent, then out of
   Settings. Check both system Back and the back button. Update help, issue templates
   and troubleshooting instructions when a path changes.
-- Say what a control does or show its current value. Keep warnings, consent and
-  confirmations in the action itself. Use the optional information button for a
-  longer explanation of scope, when a change applies, how to undo it or what data
-  would be shared.
+- A row is a title and its current value. Choose words that need no explanation, and
+  leave out what goes without saying, a switch that does nothing on this device, and
+  that a change waits for iOS to restart: the bar at the bottom says so when one does.
+  What a person has to know goes, in a sentence or two, below the group (a `Section`'s
+  `footer`; a row that needs its own is a group of its own) or beside the choice it is
+  about (an `Option`'s `detail`, a menu's `note`). No information buttons: those of the
+  older pages go as they are redrawn. Keep warnings, consent and confirmations in the
+  action itself.
 
 On the **Language** page, **App language** offers the system default
 and the translated languages listed in [AppLanguage](../app/src/dev/idroid/panel/AppLanguage.java);
@@ -47,15 +52,17 @@ to override the guest's language and region, at the next boot. `Locales.apply` a
 the simple keyboards it names by language and region; Japanese and Chinese input methods
 stay configured in iOS Settings.
 
-The refresh rate row uses the shared [Ui](../app/src/dev/idroid/panel/Ui.java) helper.
+The refresh rate, from the kit in [ui/Settings.kt](../app/src/dev/idroid/panel/ui/Settings.kt):
 
-```java
-ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
-        R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
+```kotlin
+ChoiceItem(
+    getString(R.string.settings_refresh), getString(refresh.label),
+    { Gpu.RefreshMode.entries.map { Option(getString(it.label), getString(it.detail)) } }, refresh.ordinal,
+) { Gpu.RefreshMode.entries[it].save(c); changed() }
 ```
 
-The row opens the chooser. The separate button only opens a message. Its accessible
-name includes the translated row title. Use the shorter overload for a self-explanatory row.
+The row shows the choice made and opens a menu of them, each with a line on what it is for.
+The older pages use the [Ui](../app/src/dev/idroid/panel/Ui.java) helper.
 
 ## New text anywhere in the Android app
 
@@ -98,8 +105,7 @@ For example, a translation of the information button goes in
   `AppLanguage.NATIVE_NAMES` when it should appear in Settings → Language. Offered
   languages should have a complete translation. Check the proposed locale with
   `--require-complete` before adding it to the picker. This
-  project builds with aapt2, without Gradle, and uses `AppLanguage` rather than a
-  manifest locale config. Keep the Android UI language separate from the system
+  project uses `AppLanguage` rather than a manifest locale config. Keep the Android UI language separate from the system
   preferences passed to the guest by `Locales.apply` and `fwprep locale`: App language
   changes only the app, while the separate Guest system language row defaults to
   Follow Android and is the explicit guest override.

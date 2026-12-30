@@ -15,5 +15,5 @@
     <string name="gpu_cpu_wait">Усе одно використовувати (%1$d)</string>
     <string name="settings_cpu_rendering">Дозволити резервний рендеринг CPU (не підтримується)</string>
     <string name="settings_cpu_rendering_detail">Якщо рендеринг GPU недоступний, iOS може запускатися на CPU. Рендеринг CPU повільний і може спричиняти проблеми з відображенням.</string>
-    <string name="settings_cpu_rendering_lighter">Коли CPU відтворює екран iPhone, iOS використовує роздільну здатність 2× і вмикає параметр «Зменшити прозорість». Зміни застосуються під час наступного завантаження iPhone.</string>
+    <string name="settings_cpu_rendering_lighter">Коли CPU відтворює екран iPhone, iOS використовує роздільну здатність 2× і вмикає параметр «Зменшити прозорість».</string>
 </resources>

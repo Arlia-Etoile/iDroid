@@ -471,6 +471,12 @@ public class GpuDriverTest {
                 Arrays.asList("--system-env", "CA_VIBRANT_CLAMP_LIMIT=1")) >= 0;
         if (clamped != expected)
             throw new AssertionError("vibrancy clamp for " + device + "/" + attempt.probe);
+        boolean edrPinned = java.util.Collections.indexOfSubList(options,
+                Arrays.asList("--system-env", "CA_DISPLAY_EDR_HEADROOM=1.0")) >= 0;
+        boolean compOff = java.util.Collections.indexOfSubList(options,
+                Arrays.asList("--system-env", "CA_DISABLE_HDR_DISPLAY_COMPENSATION=1")) >= 0;
+        if (edrPinned != device.ios() || compOff != device.ios())
+            throw new AssertionError("SDR HDR env for " + device + "/" + attempt.probe);
     }
 
     private static void checkHostIsolation(File log) throws Exception {
@@ -557,7 +563,8 @@ public class GpuDriverTest {
         if (!Gpu.capsAutoRefreshTo60(Device.MAC, systemFull, ram6g, 1440, false))
             throw new AssertionError("<= 6.5 GiB RAM still caps Mac Auto refresh");
         // A rate chosen in Settings is kept on a light-tier phone; only Auto is lowered there.
-        if (!Gpu.autoCapsTo60(0, true) || Gpu.autoCapsTo60(120, true) || Gpu.autoCapsTo60(0, false))
+        if (!Gpu.autoCapsTo60(Device.PHONE, 0, true) || Gpu.autoCapsTo60(Device.PHONE, 120, true)
+                || Gpu.autoCapsTo60(Device.PHONE, 0, false) || !Gpu.autoCapsTo60(Device.TV, 120, true))
             throw new AssertionError("the light tier's 60 Hz is for Auto only");
         // Remembered small-floor check accepts both "small" and "adapt" (which also runs small=true).
         String stamp = "install fingerprint AUTO";
@@ -671,6 +678,18 @@ public class GpuDriverTest {
                 throw new AssertionError("watch does not read identity panel");
             if (Gpu.needsIdentityPanel(Device.MAC, null))
                 throw new AssertionError("mac does not read identity panel");
+            if (Gpu.RefreshMode.resolve(null, false, Device.TV, false) != Gpu.RefreshMode.HZ60)
+                throw new AssertionError("tvOS internal unset refresh mode must default to 60 Hz");
+            if (Gpu.RefreshMode.resolve("AUTO", false, Device.TV, false) != Gpu.RefreshMode.AUTO)
+                throw new AssertionError("tvOS explicit AUTO refresh mode must be preserved");
+            if (Gpu.RefreshMode.resolve("HZ30", false, Device.TV, false) != Gpu.RefreshMode.HZ30)
+                throw new AssertionError("tvOS explicit HZ30 refresh mode must be preserved");
+            if (Gpu.RefreshMode.resolve(null, false, Device.TV, true) != Gpu.RefreshMode.AUTO)
+                throw new AssertionError("tvOS external unset refresh mode must stay AUTO");
+            if (Gpu.RefreshMode.resolve(null, false, Device.PHONE, false) != Gpu.RefreshMode.AUTO)
+                throw new AssertionError("iPhone unset refresh mode must stay AUTO");
+            if (Gpu.RefreshMode.resolve(null, true, Device.PHONE, false) != Gpu.RefreshMode.HZ60)
+                throw new AssertionError("legacy cap-60hz must resolve to 60 Hz");
             File argsFile = new File(home, "gpu-host.args");
             try {
                 Files.write(argsFile.toPath(), Arrays.asList(""));

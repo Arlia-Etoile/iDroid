@@ -91,6 +91,7 @@
     <string name="firmware_speed">%1$s/s · 약 %2$s 남음</string>
     <string name="firmware_connecting">Apple에 연결하는 중…</string>
     <string name="firmware_waiting">연결이 끊겼습니다. %1$d초 후 다시 시도합니다…</string>
+    <string name="firmware_waiting_wifi">Wi-Fi를 기다리는 중: 현재 종량제 연결입니다. 그래도 사용하려면 “일시정지”를 누른 다음 “%1$s”을 누르세요.</string>
     <string name="firmware_verifying">내려받은 파일을 확인하는 중…</string>
     <string name="firmware_paused">일시정지됨</string>
     <string name="firmware_error">내려받기에 실패했습니다: %1$s</string>
@@ -182,7 +183,6 @@
     <string name="welcome_installed">설치됨</string>
     <string name="device_kernel_bad_pac">필요한 PAC 기능을 갖춘 커널을 찾지 못했습니다.</string>
     <string name="device_memory_supported">%1$s 메모리는 지원됩니다. 8GB를 권장합니다.</string>
-    <string name="device_memory_experimental">%1$s 메모리 지원은 실험적입니다. 메모리 확장 기능이 있으면 켜세요. 메모리가 부족하면 Android가 iOS를 중지할 수 있습니다.</string>
     <string name="gpu_experimental">실험적 GPU 지원(PanVK): GPU로 iOS 화면을 그릴 수 있습니다.</string>
     <string name="gpu_services">iOS 화면은 CPU가 그립니다. GPU는 기본 배경화면과, 설치된 경우 카메라 제공자를 가속할 수 있습니다.</string>
     <string name="diag_service_gpu">CPU(제한적 GPU 가속)</string>
@@ -279,13 +279,12 @@
     <string name="settings_mac_touch_external">macOS가 외부 화면에 표시되는 동안에는 이 기기가 트랙패드로 동작합니다.</string>
     <string name="settings_refresh">화면 주사율</string>
     <string name="settings_refresh_auto">자동</string>
-    <string name="settings_refresh_auto_detail">자동: 이 화면의 주사율에 맞춰 최대한 빠르게 그립니다</string>
+    <string name="settings_refresh_auto_detail">이 화면의 주사율에 맞춰 최대한 빠르게 그립니다</string>
     <string name="settings_refresh_60">60Hz</string>
-    <string name="settings_refresh_60_detail">60Hz: 움직임이 더 일정하고 배터리를 덜 사용합니다</string>
+    <string name="settings_refresh_60_detail">움직임이 더 일정하고 배터리를 덜 사용합니다</string>
     <string name="settings_refresh_30">30Hz(저사양 기기)</string>
-    <string name="settings_refresh_30_detail">30Hz: 느린 프로세서의 부담이 가장 적습니다</string>
+    <string name="settings_refresh_30_detail">느린 프로세서의 부담이 가장 적습니다</string>
     <string name="settings_turnip_mode">Turnip GPU 모드</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">안전(UBWC 끔)</string>
     <string name="settings_turnip_ubwc_hint">UBWC 켬 + 플래그 힌트</string>
     <string name="settings_turnip_ubwc">UBWC 켬</string>

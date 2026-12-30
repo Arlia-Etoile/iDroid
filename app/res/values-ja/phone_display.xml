@@ -6,6 +6,6 @@
     <string name="phone_quality">描画品質</string>
     <string name="phone_pixel_perfect">ピクセル等倍表示</string>
     <string name="phone_pixel_perfect_detail">ウィンドウに収まる場合は iPhone の画面を等倍で中央に表示し、余白を黒くします。収まらない場合はウィンドウに合わせて縮小します。</string>
-    <string name="phone_points">幅 %1$d pt · 値が小さいほど表示が大きくなります</string>
+    <string name="phone_zoom_detail">値が小さいほど表示が大きくなります</string>
     <string name="phone_points_native">幅 %1$d pt · 3× でこの画面の解像度と一致</string>
 </resources>

@@ -495,7 +495,47 @@ int main() {
     snprintf(child.path, sizeof child.path, "/usr/libexec/remindd");
     started(start);
     host_memory(18);
-    const int grace = run(0, 60, 5), high_swap = run(60, 1260, 5);
+    const int grace = run(0, 60, 5);
+    // Between the end of boot grace (60s) and normal idle-exit (90s)
+    // only a clean opted-in daemon gets the shorter idle window.
+    auto tight_swap = [&](long available) {
+      snprintf(fake_meminfo, sizeof fake_meminfo,
+               "MemTotal: 7504588 kB\nMemAvailable: %ld kB\nSwapTotal: 3752288 kB\nSwapFree: 800000 kB\n", available);
+    };
+    for (int i = 100; i < 260; ++i) {
+      table.procs[i].used = true;
+      table.procs[i].pid = table.procs[i].host_pid = 100000 + i;
+    }
+    tight_swap(1350900);  // 18% keeps the independent on-demand extension policy inactive.
+    snprintf(child.path, sizeof child.path, "/usr/libexec/healthd");
+    started(start);
+    const int daemon = run(60, 75, 5);
+    using M = p::MemoryStatus;
+    child.killed_by = 0;
+    child.dirty = {};
+    child.memstat.state = M::kManaged | M::kEffectiveInit;
+    child.memstat.effective_priority = M::kPrioIdle;
+    child.memstat.idle_since_ns = child.held_since_ns = start;
+    child.hold.held = 1;
+    snprintf(child.path, sizeof child.path,
+             "/System/Library/ExtensionKit/Extensions/CollectionsPoster.appex/CollectionsPoster");
+    const int extension = run(75, 90, 5);
+    child.hold.held = 0;
+    child.held_since_ns = 0;
+    child.memstat = {};
+    for (int i = 100; i < 260; ++i) {
+      table.procs[i].used = false;
+      table.procs[i].pid = table.procs[i].host_pid = 0;
+    }
+    if (daemon != 1 || extension) {
+      fprintf(stderr, "tight swap at 60-90s: daemon=%d managed extension=%d\n", daemon, extension);
+      return 1;
+    }
+    puts("ok tight swap accelerates only the opted-in daemon at 60-90s");
+    snprintf(child.path, sizeof child.path, "/usr/libexec/remindd");
+    started(start);
+    host_memory(18);
+    const int high_swap = run(90, 1260, 5);
     host_memory(10);  // low, not yet severe (under 9% with this much memory)
     const int low = run(1260, 1261, 5);
     g_mac = true;
@@ -530,7 +570,29 @@ int main() {
     const int swap = run(3301, 3315, 5);
     host_memory(40, 8388608);
     const int then_idle_exit = run(3315, 3900, 5);
-    for (int i = 100; i < 190; ++i) {
+    // A small swap device can be nearly full well before swap use reaches 45% of RAM.
+    // Run the real reaper against synthetic counters, with kill wrapped above.
+    for (int i = 190; i < 260; ++i) {
+      table.procs[i].used = true;
+      table.procs[i].pid = table.procs[i].host_pid = 100000 + i;
+    }
+    tight_swap(1250700);
+    snprintf(child.path, sizeof child.path, "/usr/libexec/tipsd");
+    started(start + 3900 * kSec);
+    const int too_recent = run(3900, 3930, 5);
+    const int small_swap = run(3930, 4010, 5);
+    const int restarted = run(4010, 4140, 5);
+    snprintf(child.path, sizeof child.path, "/usr/libexec/itunesstored");
+    started(start + 4140 * kSec);
+    child.dirty.flags &= ~D::kIdleExit;
+    const int no_idle_exit = run(4140, 4210, 5);
+    if (too_recent || small_swap != 1 || restarted || no_idle_exit) {
+      fprintf(stderr, "small swap: recent=%d idle=%d restarted=%d not opted in=%d\n",
+              too_recent, small_swap, restarted, no_idle_exit);
+      return 1;
+    }
+    puts("ok tight swap permits earlier idle-exit once, only for opted-in daemons");
+    for (int i = 100; i < 260; ++i) {
       table.procs[i].used = false;
       table.procs[i].pid = table.procs[i].host_pid = 0;
     }

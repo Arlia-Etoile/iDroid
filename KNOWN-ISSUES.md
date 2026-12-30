@@ -43,6 +43,19 @@ iOS's unified log, which the shared logs do not carry; to capture that log, see
 Add findings to #2377 rather than opening a new issue, and remove your Apple Account's email,
 tokens and serials from anything you post.
 
+## Remote notifications from other apps do not arrive
+
+iOS's own notifications work: a timer, an alarm or a reminder shows its alert, and stays in
+Notification Center. A notification another app's server sends does not arrive while the app is
+in the background. Those are delivered through Apple's push service, which asks a device for a
+certificate only Apple issues, to a device it has activated; this one has no such identity to
+present, so `apsd` has nothing to register with. An app's own banner while it is open in front
+is all that arrives, and it is not kept. A notification an app schedules on the device itself
+needs no push service; this is about the ones a server sends. Android's notifications are
+unaffected: they show in Android's own shade, over iOS as anywhere else. Carrying them into iOS
+is an idea, not a feature, and it is discussed in
+[#3826](https://github.com/tiann/iDroid/issues/3826).
+
 ## First boot stuck (v0.1)
 
 On v0.1, a boot that stays on the Apple logo or "Starting iOS for the first time" has three known
@@ -111,7 +124,7 @@ no issue.
 | --- | --- |
 | LSE atomics | Older cores such as Cortex-A73/A53 (the Snapdragon 685's) lack them and **will not be supported**: iOS has about a million of these instructions, and doing them in software would make it too slow (#17). |
 | Linux 5.13 or later, or a 5.10 kernel with the PAC key-control prctl backported (e.g. Android 5.10 GKI). Linux 4.19+ where the processor has no PAuth | Only a system update from the maker can bring a newer kernel; an app cannot (#33). |
-| 6 GB of memory for iOS, 8 GB recommended | The guide lets you continue with less. Support for 4 GB is experimental. Enable memory expansion if available. Android may stop iOS when memory runs low. |
+| 6 GB of memory (8 GB recommended) | Devices with 4 GB or less are not supported: iOS runs ~100 processes whose unswappable kernel page tables, DMA-BUFs and GPU memory trigger Android's low-memory killer on 4 GB devices even with swap or memory expansion enabled. On 6 GB devices, turning on memory expansion if available can still help. |
 | 50 GB of free storage | |
 
 Processors without `paca`/`pacg` (such as the Dimensity 9500): #68 removed that requirement in

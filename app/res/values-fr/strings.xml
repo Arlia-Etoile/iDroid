@@ -35,7 +35,6 @@
     <string name="device_kernel_bad_pac">Aucun noyau avec les fonctionnalités PAC requises n’a été trouvé.</string>
     <string name="device_memory">Mémoire</string>
     <string name="device_memory_supported">%1$s est pris en charge. Nous recommandons 8 Go.</string>
-    <string name="device_memory_experimental">La prise en charge de %1$s est expérimentale. Active l’extension de mémoire si elle est disponible. Android peut arrêter iOS quand la mémoire est basse.</string>
     <string name="device_memory_low">%1$s : 8 Go sont recommandés. iOS peut être lent, ou Android peut l’arrêter.</string>
     <string name="device_storage">Stockage libre</string>
     <string name="device_storage_ok">%1$s libres</string>
@@ -97,6 +96,7 @@
     <string name="firmware_speed">%1$s/s · environ %2$s restant</string>
     <string name="firmware_connecting">Connexion à Apple…</string>
     <string name="firmware_waiting">La connexion a été perdue. Nouvelle tentative dans %1$d s…</string>
+    <string name="firmware_waiting_wifi">En attente du Wi-Fi : cette connexion est limitée. Pour l’utiliser quand même, touchez « Pause », puis « %1$s ».</string>
     <string name="firmware_verifying">Vérification du téléchargement…</string>
     <string name="firmware_paused">En pause</string>
     <string name="firmware_cancel">Annuler le téléchargement</string>
@@ -294,18 +294,17 @@
     <string name="settings_mac_orientation_portrait">Portrait</string>
     <string name="settings_refresh">Fréquence de rafraîchissement</string>
     <string name="settings_refresh_auto">Auto</string>
-    <string name="settings_refresh_auto_detail">Auto : dessine aussi vite que cet écran se rafraîchit</string>
+    <string name="settings_refresh_auto_detail">Dessine aussi vite que cet écran se rafraîchit</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz : mouvements plus réguliers et consommation de batterie réduite</string>
+    <string name="settings_refresh_60_detail">Mouvements plus réguliers et consommation de batterie réduite</string>
     <string name="settings_refresh_30">30 Hz (appareils bas de gamme)</string>
-    <string name="settings_refresh_30_detail">30 Hz : le moins de travail pour un processeur lent</string>
+    <string name="settings_refresh_30_detail">Le moins de travail pour un processeur lent</string>
     <string name="settings_gpu_driver">Pilote GPU</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Système</string>
     <string name="settings_turnip_mode">Mode GPU Turnip</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Sûr (sans UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC activé + indice de drapeau</string>
     <string name="settings_turnip_ubwc">UBWC activé</string>

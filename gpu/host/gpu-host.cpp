@@ -237,6 +237,11 @@ static_assert(sizeof(RgfxDeviceInfo::architecture_name) == 64);
 static_assert(sizeof(RgfxMsgHeader) == 16 && sizeof(RgfxObjectDestroy) == 24);
 static_assert(sizeof(RgfxHeapOverHostMemory) == 56 && sizeof(RgfxBufferAtOffset) == 56);
 static_assert(sizeof(RgfxTextureFromBuffer) == 104 && sizeof(RgfxLinearTextureFromBuffer) == 112);
+static_assert(sizeof(RgfxTextureFromIOSurface) == 120 &&
+              offsetof(RgfxTextureFromIOSurface, desc) +
+                  offsetof(decltype(RgfxTextureFromIOSurface::desc), usage) ==
+                  96 &&
+              sizeof(decltype(RgfxTextureFromIOSurface::desc)::usage) == sizeof(uint32_t));
 static_assert(kRgfxSurfaceCacheable == 1 && kRgfxSurfaceCacheableLists == 2);
 static_assert(kRgfxAccelMethodSharedEventTokenExport == 28 && kRgfxAccelMethodSharedEventTokenImport == 29);
 static_assert(kRgfxEventTokenIns == 4 && kRgfxEventTokenExportOuts == 1 && kRgfxEventTokenImportOuts == 2);
@@ -367,7 +372,7 @@ struct Queue {
   uint64_t completed = 0;      // every command buffer up to this one is complete
   std::set<uint64_t> ahead;    // those past it that finished alone: a failure can come ahead of
                                // earlier buffers that still run, and says nothing of them
-  uint64_t posted_seen = 0;    // -v: the submission ring's producer at the last look (0: none yet)
+  uint64_t posted_seen = 0;    // -v: the submission ring's producer at the last look
 };
 
 // A surface's block in place: the region block that names its pages, and who holds it.
@@ -1462,7 +1467,7 @@ class Host {
           for (Queue& q : c->queues) {
             volatile uint8_t* complete = region_ + q.create.complete_offset;
             uint64_t producer = load64(complete + kProducer);
-            if (g_verbose) note_posted(*c, q);
+            if (g_verbose) note_posted(*c, q, &deferred_logs);
             if (producer == q.last_producer) continue;
             const uint64_t moved = note_completed(*c, q, complete, producer, &deferred_logs);
             if (moved) queue_waiters_.completed(q.create.obj_id, moved);
@@ -3398,20 +3403,20 @@ class Host {
   // -v: what a client posted on a queue since the last look (lock_ held, the service thread):
   // its command buffers' encoders and draws, counted for the second's line of the log. The
   // ring's producer is where a record ends, so a look begins where the last one ended.
-  void note_posted(Client& c, Queue& q) {
+  void note_posted(Client& c, Queue& q, std::vector<std::string>* deferred_logs) {
     // Keep the decision outside the op loop. The normal -v scan needs neither
     // the trace's snapshot nor its per-op formatting and texture lookups.
-    if (g_trace) scan_posted<true>(c, q);
-    else scan_posted<false>(c, q);
+    if (g_trace) scan_posted<true>(c, q, deferred_logs);
+    else scan_posted<false>(c, q, deferred_logs);
   }
 
   template <bool trace>
-  void scan_posted(Client& c, Queue& q) {
+  void scan_posted(Client& c, Queue& q, std::vector<std::string>* deferred_logs) {
     const bool trace_draws = trace && g_trace_draws;
     volatile uint8_t* ring = region_ + q.create.submit_offset;
     const uint64_t data = q.create.submit_data_size;
     const uint64_t producer = load64(ring + kProducer);
-    if (!data || !q.posted_seen || producer - q.posted_seen > data) {  // (the first look, or an overrun)
+    if (!data || producer - q.posted_seen > data) {  // an overrun
       q.posted_seen = producer;
       return;
     }
@@ -3636,8 +3641,14 @@ class Host {
           end_pass();
           char tail[40];
           snprintf(tail, sizeof tail, " (%zu bytes)", record.size());
-          std::lock_guard<std::mutex> tracing(trace_lock_);
-          posted_text_[{q.create.obj_id, seqno}] = text + tail;
+          const std::string posted = text + tail;
+          {
+            std::lock_guard<std::mutex> tracing(trace_lock_);
+            posted_text_[{q.create.obj_id, seqno}] = posted;
+          }
+          if (trace_draws && deferred_logs)
+            deferred_logs->push_back(format_log(
+                "cb %s: seq %llu posted:%s", c.name.c_str(), (unsigned long long)seqno, posted.c_str()));
         }
       }
       at += words[1];
@@ -4028,6 +4039,7 @@ class Host {
     }
     const uint32_t surface = b.surface;
     const uint64_t offset = b.offset;
+    const uint64_t size = b.size;
     const uint32_t context = c.context;
     b.last_context = context;
     if (allow_defer && surface_worker_.joinable() && !b.unheld) {
@@ -4035,7 +4047,7 @@ class Host {
       unshare.header.type = RGFX_CMD_BLOCK_UNSHARE;
       unshare.context = context;
       unshare.offset = offset;
-      unshare.size = b.size;
+      unshare.size = size;
       post(bytes_of(unshare));
       store32(region_ + offset + kSurfaceClientsAt, 0);
       const auto now = std::chrono::steady_clock::now();
@@ -4044,7 +4056,7 @@ class Host {
       auto evict = collect_idle_evictions_locked(kMaxIdlePresentedBlocks, kMaxIdlePresentedBytes, now, true);
       hold.unlock();
       if (!evict.empty()) {
-        enqueue_surface_releases(std::move(evict), /*allow_sync_fallback=*/true);
+        enqueue_surface_releases(std::move(evict), /*allow_sync_fallback=*/false);
       } else if (prev_idle == 0 || prev_short == 0) {
         std::lock_guard<std::mutex> client_lock(lock_);
         surface_returns_changed_.notify_one();
@@ -4059,10 +4071,12 @@ class Host {
       // keeps `b` alive and serialized against re-open, lock, and close_context().
       hold.unlock();
       bool queued = false;
+      bool client_closed = false;
       {
         std::lock_guard<std::mutex> blocks(blocks_lock_);
         std::lock_guard<std::mutex> client_lock(lock_);
-        if (!c.closed && surface_returns_.size() < kMaxSurfaceReturns) {
+        client_closed = c.closed.load();
+        if (!client_closed && surface_returns_.size() < kMaxSurfaceReturns) {
           const uint64_t seqno = ++surface_return_seqno_;
           pending_surface_blocks_.push_back({&c, seqno, offset, kSurfaceTaken});
           ++c.calls;  // Pin this context through the async release, including across detach().
@@ -4071,6 +4085,35 @@ class Host {
         }
       }
       if (queued) {
+        surface_returns_changed_.notify_one();
+        return;
+      }
+      if (!client_closed) {
+        // Queue is full while the client is still live: never block selector 8 (called from
+        // RgfxCompletionThread on a pooled connection) synchronously on surface_release() /
+        // RGFX_EVT_COMPLETE, which stalls completion handling and can deadlock against pending
+        // work. Unshare and park as idle so gpu-surf-rel drains it as soon as space frees up.
+        hold.lock();
+        auto it = surfaces_.find(surface);
+        if (it == surfaces_.end() || it->second.offset != offset || !it->second.releasing) {
+          hold.unlock();
+          return;
+        }
+        RgfxBlockGrant unshare = {};
+        unshare.header.type = RGFX_CMD_BLOCK_UNSHARE;
+        unshare.context = context;
+        unshare.offset = offset;
+        unshare.size = size;
+        post(bytes_of(unshare));
+        store32(region_ + offset + kSurfaceClientsAt, 0);
+        it->second.releasing = false;
+        enter_idle_locked(it->second, std::chrono::steady_clock::now());
+        hold.unlock();
+        surface_changed_.notify_all();
+        {
+          std::lock_guard<std::mutex> client_lock(lock_);
+          idle_evict_pending_.store(true, std::memory_order_release);
+        }
         surface_returns_changed_.notify_one();
         return;
       }
@@ -4988,7 +5031,9 @@ class Host {
     // Placement also needs the measured work when performance hints are disabled.
     const uint64_t now = since_ns ? record_now_ns() : 0;
     const int64_t actual_ns = now > since_ns ? static_cast<int64_t>(now - since_ns) : 0;
-    if (perf_.refresh_due(actual_ns)) {
+    if (perf_.refresh_due(actual_ns) ||
+        (actual_ns && period_ns && g_frame_hint && placement_fd_ >= 0 &&
+         frame_hint_.needs_snapshot(actual_ns))) {
       if (placement_fd_ < 0) {
         apply_placement();
       } else {

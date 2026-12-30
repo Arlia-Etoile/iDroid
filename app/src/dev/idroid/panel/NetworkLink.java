@@ -139,11 +139,13 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                     .build();
             cm.registerNetworkCallback(vpnReq, current.vpnCallback);
             if (current.defaultNetwork == null) {
-                current.defaultNetwork = cm.getActiveNetwork();
-                if (current.defaultNetwork != null) {
-                    try { current.defaultProperties = cm.getLinkProperties(current.defaultNetwork); }
-                    catch (RuntimeException ignored) { }
-                }
+                // The initial snapshot is optional. Keep both callbacks if either
+                // query fails so the next delivery can still publish routes and DNS.
+                try {
+                    current.defaultNetwork = cm.getActiveNetwork();
+                    if (current.defaultNetwork != null)
+                        current.defaultProperties = cm.getLinkProperties(current.defaultNetwork);
+                } catch (RuntimeException ignored) { }
             }
             current.refreshAll();
             current.acquireLock();
@@ -332,15 +334,28 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         return halfGateway != null ? halfGateway : new byte[4];
     }
 
+    // A repeated callback must not lose a valid publication to a failed staging write.
+    // Compare the file itself: absence is not an empty policy.
+    private static boolean alreadyPublished(File file, byte[] next) {
+        try {
+            return Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) && file.length() == next.length
+                    && Arrays.equals(next, Files.readAllBytes(file.toPath()));
+        } catch (IOException ignored) {
+            return false;  // An unreadable publication still needs replacing.
+        }
+    }
+
     // 16-byte IPv4 records: address, mask, gateway, flags (bit 0: default), all network order.
     private void refreshAll() {
         List<LinkSnapshot> snapshots = collectOrderedLinkProperties();
         List<LinkProperties> allProps = new ArrayList<>();
         for (LinkSnapshot snapshot : snapshots) allProps.add(snapshot.properties);
         File tmp = new File(file.getParentFile(), "network-v4.tmp");
+        byte[] next = null;
         try {
             LinkedHashSet<Integer> writtenAddrs = new LinkedHashSet<>();
-            try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp))) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream out = new DataOutputStream(bytes)) {
                 for (LinkSnapshot snapshot : snapshots) {
                     LinkProperties properties = snapshot.properties;
                     boolean hasDefault = hasFullV4Default(properties);
@@ -360,11 +375,26 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                     }
                 }
             }
+            next = bytes.toByteArray();
+            // Both files can remain empty when an IPv6-only link gains a CLAT route
+            // with Private DNS. The rename wakes ikernel to probe the new source.
+            boolean publish = next.length == 0 || !alreadyPublished(file, next);
+            if (publish) {
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(next);
+                }
+            }
+            // DNS and Wi-Fi can change even when the IPv4 records stay the same.
             writeDns(allProps);
-            if (!tmp.renameTo(file)) throw new IOException("Cannot publish IPv4 routes");
+            if (publish && !tmp.renameTo(file)) throw new IOException("Cannot publish IPv4 routes");
             WifiLink.refresh();
         } catch (IOException e) {
             tmp.delete();
+            if (next != null && alreadyPublished(file, next)) {
+                writeDns(allProps);
+                WifiLink.refresh();
+                return;
+            }
             file.delete();
             // No routes were published, so no DNS servers of this network either:
             // clear the previous network's list rather than leave it stale.
@@ -416,14 +446,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 }
             }
             byte[] next = bytes.toByteArray();
-            // A duplicate callback must not lose a valid publication to a failed
-            // staging write. Compare the file itself: absence is not an empty policy.
-            try {
-                if (Files.isRegularFile(dns.toPath(), LinkOption.NOFOLLOW_LINKS) && dns.length() == next.length
-                        && Arrays.equals(next, Files.readAllBytes(dns.toPath()))) return;
-            } catch (IOException ignored) {
-                // An unreadable publication still needs replacing.
-            }
+            if (alreadyPublished(dns, next)) return;
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(next);
             }

@@ -13,7 +13,7 @@
     <string name="gpu_cpu_wait">Utiliser quand même (%1$d)</string>
     <string name="settings_cpu_rendering">Rendu CPU (non pris en charge)</string>
     <string name="settings_cpu_rendering_detail">iOS démarre même si le GPU de cet appareil ne peut pas dessiner pour lui. Lent ; des problèmes de vitesse ou d’affichage sont à prévoir.</string>
-    <string name="settings_cpu_rendering_lighter">Pour épargner le processeur, l’iPhone est dessiné en 2× et Réduire la transparence d’iOS est activé. S’applique au prochain démarrage de l’iPhone.</string>
+    <string name="settings_cpu_rendering_lighter">Pour épargner le processeur, l’iPhone est dessiné en 2× et Réduire la transparence d’iOS est activé.</string>
     <string name="gpu_start_failed">Le rendu par GPU n’a pas pu démarrer pour iOS. Vos apps et données installées sont conservées.</string>
     <string name="gpu_check_failed">La vérification du GPU n’a pas pu se terminer. Réessaie de vérifier.</string>
 </resources>

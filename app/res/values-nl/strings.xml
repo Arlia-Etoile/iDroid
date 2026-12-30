@@ -34,7 +34,6 @@
     <string name="device_kernel_bad_pac">Er is geen kernel met de vereiste PAC-functies gevonden.</string>
     <string name="device_memory">Geheugen</string>
     <string name="device_memory_supported">%1$s wordt ondersteund. We raden 8 GB aan.</string>
-    <string name="device_memory_experimental">Ondersteuning voor %1$s is experimenteel. Schakel geheugenuitbreiding in indien beschikbaar. Android kan iOS stoppen bij weinig geheugen.</string>
     <string name="device_memory_low">%1$s: 8 GB wordt aanbevolen. iOS kan traag zijn, of Android kan het stoppen.</string>
     <string name="device_storage">Vrije opslagruimte</string>
     <string name="device_storage_ok">%1$s vrij</string>
@@ -103,6 +102,7 @@
     <string name="firmware_speed">%1$s/s · ongeveer %2$s over</string>
     <string name="firmware_connecting">Verbinding maken met Apple…</string>
     <string name="firmware_waiting">De verbinding is verbroken. Opnieuw proberen over %1$d s…</string>
+    <string name="firmware_waiting_wifi">Wachten op wifi: deze verbinding heeft een datalimiet. Tik op “Pauzeren” en dan op “%1$s” om deze toch te gebruiken.</string>
     <string name="firmware_verifying">Download controleren…</string>
     <string name="firmware_paused">Gepauzeerd</string>
     <string name="firmware_cancel">Download annuleren</string>
@@ -308,18 +308,17 @@
     <string name="settings_mac_resolution_desktop_override">Overschreven door Bureaublad op een computer</string>
     <string name="settings_refresh">Verversingssnelheid</string>
     <string name="settings_refresh_auto">Auto</string>
-    <string name="settings_refresh_auto_detail">Auto: tekent zo snel als dit scherm ververst</string>
+    <string name="settings_refresh_auto_detail">Tekent zo snel als dit scherm ververst</string>
     <string name="settings_refresh_60">60 Hz</string>
-    <string name="settings_refresh_60_detail">60 Hz: stabielere bewegingen en minder batterijverbruik</string>
+    <string name="settings_refresh_60_detail">Stabielere bewegingen en minder batterijverbruik</string>
     <string name="settings_refresh_30">30 Hz (budgetapparaten)</string>
-    <string name="settings_refresh_30_detail">30 Hz: de minste belasting voor een trage processor</string>
+    <string name="settings_refresh_30_detail">De minste belasting voor een trage processor</string>
     <string name="settings_gpu_driver">GPU-stuurprogramma</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">Systeem</string>
     <string name="settings_turnip_mode">Turnip GPU-modus</string>
-    <string name="settings_turnip_detail">%1$s</string>
     <string name="settings_turnip_safe">Veilig (geen UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC aan + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC aan</string>
