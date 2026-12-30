@@ -350,6 +350,16 @@ const char* firmlink_root(const char* guest) {
 
 bool (*g_path_of_id)(int32_t, uint64_t, char*, size_t) = nullptr;
 
+// `real` as seen from the root `croot`; see to_process_name().
+static bool below_root(const std::string* croot, char* real) {
+  if (!croot) return true;
+  const size_t n = croot->size();
+  if (strncmp(real, croot->c_str(), n) != 0 || (real[n] && real[n] != '/')) return false;
+  if (real[n]) memmove(real, real + n, strlen(real + n) + 1);
+  else strcpy(real, "/");
+  return true;
+}
+
 // XNU takes no volume 0 and none above INT_MAX.
 bool volfs_name(const char* guest, int32_t* fsid, uint64_t* ino, const char** rest) {
   static constexpr char kVol[] = "/.vol/";
@@ -418,7 +428,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   uint64_t ino;
   const char* rest;
   if (by_id && volfs_name(pending, &fsid, &ino, &rest) && g_path_of_id && g_path_of_id(fsid, ino, tmp, sizeof tmp) &&
-      to_process_name(tmp)) {
+      below_root(croot, tmp)) {
     const size_t name = strcmp(tmp, "/") || !*rest ? strlen(tmp) : 0;
     if (name + strlen(rest) >= kMax) return darwin::ENAMETOOLONG_;
     memmove(pending + name, rest, strlen(rest) + 1);
@@ -637,15 +647,7 @@ int resolve_real(const char* real, bool follow_last, char* host_out, char* guest
                       nullptr, nullptr, croot, false);
 }
 
-bool to_process_name(char* real) {
-  const std::string* const croot = g_chroot.load(std::memory_order_acquire);
-  if (!croot) return true;
-  const size_t n = croot->size();
-  if (strncmp(real, croot->c_str(), n) != 0 || (real[n] && real[n] != '/')) return false;
-  if (real[n]) memmove(real, real + n, strlen(real + n) + 1);
-  else strcpy(real, "/");
-  return true;
-}
+bool to_process_name(char* real) { return below_root(g_chroot.load(std::memory_order_acquire), real); }
 
 bool chrooted() { return g_chroot.load(std::memory_order_acquire) != nullptr; }
 

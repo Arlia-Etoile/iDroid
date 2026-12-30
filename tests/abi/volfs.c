@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/attr.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -33,6 +34,10 @@ int main(void) {
   if (fd < 0 || write(fd, "x", 1) != 1 || close(fd)) return 1;
   struct stat fst, dst;
   if (stat(file, &fst) || stat(dir, &dst)) return 1;
+  // Known by number from here on, however much else is in the volume.
+  struct attrlist ids = {.bitmapcount = ATTR_BIT_MAP_COUNT, .commonattr = ATTR_CMN_FSID | ATTR_CMN_FILEID};
+  struct { uint32_t len; fsid_t fsid; uint64_t ino; } __attribute__((packed)) known;
+  if (getattrlist(file, &ids, &known, sizeof known, 0) || getattrlist(dir, &ids, &known, sizeof known, 0)) return 1;
   int dev = (int)fst.st_dev;
   char p[256];
 

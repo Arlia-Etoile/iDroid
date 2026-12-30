@@ -159,7 +159,8 @@ bool path_of_id(int32_t dev, uint64_t ino, char* out, size_t cap) {
   const char* image = loader::known_path(static_cast<uint32_t>(joined_dev(dev)), ino);
   if (image && matches_live(image)) return give(image);
   char cached[path::kMax], local[path::kMax];
-  if (lookup_inode_path(dev, ino, cached, sizeof cached)) {
+  const bool known = lookup_inode_path(dev, ino, cached, sizeof cached);
+  if (known) {
     if (matches_live(cached)) return give(cached);
     if (lookup_local_inode_path(dev, ino, local, sizeof local) && strcmp(local, cached) != 0 &&
         matches_live(local)) {
@@ -170,7 +171,7 @@ bool path_of_id(int32_t dev, uint64_t ino, char* out, size_t cap) {
   // near the bottom of the volume (the containers an app works in are three levels down).
   // Foundation asks for a path by inode before replacing a file in place, and the answer
   // decides whether the replacement happens at all.
-  return find_inode_path(dev, ino, out, cap);
+  return find_inode_path(dev, ino, out, cap, known ? cached : nullptr);
 }
 
 namespace {
@@ -1385,6 +1386,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
     if (below.empty()) {
       // An id is of an object that exists.
       if ((lflags & O_CREAT) && (lflags & O_EXCL)) return Sys::fail(d::EEXIST_);
+      if ((lflags & O_CREAT) && S_ISDIR(object.st.st_mode)) return Sys::fail(d::EISDIR_);
       lflags &= ~(O_CREAT | O_NOFOLLOW);
       if (S_ISLNK(object.st.st_mode)) {
         if (!(dflags & d::O_SYMLINK_)) return Sys::fail(d::ELOOP_);
@@ -6166,6 +6168,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::ENOENT_);
       }
       if (sandbox::guest_path_denied(known, false)) return Sys::fail(d::EPERM_);
+      // As XNU's build_path, which finds no way up to the process's root from a file outside it.
+      if (!path::to_process_name(known)) return Sys::fail(d::ENOENT_);
       size_t len = strlen(known) + 1;
       if (len > a[1]) return Sys::fail(d::ENOSPC_);
       if (!copy_out(a[0], known, len)) return Sys::fail(d::EFAULT_);

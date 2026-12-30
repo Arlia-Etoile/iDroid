@@ -1581,7 +1581,14 @@ int main() {
       // A file and a missing name are not roots: ENOTDIR and ENOENT.
       check(1, path::chroot("/dir/file") == darwin::ENOTDIR_);
       check(2, path::chroot("/missing") == darwin::ENOENT_);
-      check(3, path::chroot("/jail") == 0);
+      // The root moves while an id is looked up: the name it has is used as seen from the root
+      // the lookup began with.
+      path::g_path_of_id = [](int32_t, uint64_t, char* out, size_t) {
+        strcpy(out, "/jail/in/file");
+        return path::chroot("/jail") == 0;
+      };
+      snprintf(expect, sizeof expect, "%s/jail/in/file", root);
+      check(3, path::resolve("/.vol/5/7", true, host) == 0 && !strcmp(host, expect) && path::chrooted());
       // An absolute name is inside the root; ".." at the root is the root itself.
       snprintf(expect, sizeof expect, "%s/jail/in/file", root);
       check(4, path::resolve("/in/file", true, host) == 0 && !strcmp(host, expect));

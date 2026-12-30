@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,12 +22,15 @@
 // what is opened, or emptied, is the object's, or nothing.
 struct SwapArgs {
   const char *a, *b;
-  _Atomic int stop;
+  _Atomic int stop, swaps, error;
 };
 
 static void* swap_names(void* arg) {
   struct SwapArgs* s = (struct SwapArgs*)arg;
-  while (!atomic_load(&s->stop)) renamex_np(s->a, s->b, RENAME_SWAP);
+  while (!atomic_load(&s->stop)) {
+    if (renamex_np(s->a, s->b, RENAME_SWAP)) atomic_store(&s->error, errno);
+    else atomic_fetch_add(&s->swaps, 1);
+  }
   return NULL;
 }
 
@@ -51,13 +55,16 @@ int main(void) {
   static const char* const kRest[] = {"", "/in", "//./in", "/new"};
   for (int form = 0; form < 4; ++form) {
     const int inside = form != 0, creates = form == 3;
-    struct SwapArgs sa = {inside ? sub[0] : name[0], inside ? sub[1] : name[1], 0};
+    struct SwapArgs sa = {inside ? sub[0] : name[0], inside ? sub[1] : name[1], 0, 0, 0};
     pthread_t th;
     CHECK(pthread_create(&th, NULL, swap_names, &sa) == 0, "race thread");
     const struct stat* named = inside ? &folder : &file[0];
     snprintf(id, sizeof id, "/.vol/%d/%llu%s", (int)named->st_dev, (unsigned long long)named->st_ino, kRest[form]);
+    while (!atomic_load(&sa.swaps) && !atomic_load(&sa.error)) sched_yield();
+    const int before = atomic_load(&sa.swaps);
     int opened = 0, wrong = 0, odd = 0;
-    for (int i = 0; i < 500; ++i) {
+    // Every open may meet a swap: then more are made, until one gets through.
+    for (int i = 0; i < 500 || (!opened && i < 20000); ++i) {
       int fd = open(id, O_RDWR | (creates ? O_CREAT : O_TRUNC), 0644);
       struct stat st;
       if (fd < 0) { odd += errno != ENOENT; continue; }
@@ -65,9 +72,11 @@ int main(void) {
       wrong += fstat(fd, &st) != 0 || (!creates && st.st_ino != (inside ? inner[0].st_ino : file[0].st_ino));
       close(fd);
     }
+    const int during = atomic_load(&sa.swaps) - before;
     atomic_store(&sa.stop, 1);
     pthread_join(th, NULL);
-    printf("form=%d opened=%d wrong=%d odd=%d\n", form, opened, wrong, odd);
+    printf("form=%d opened=%d wrong=%d odd=%d swaps=%d\n", form, opened, wrong, odd, during);
+    CHECK(during > 0 && !sa.error, "race form=%d: swaps=%d error=%d", form, during, sa.error);
     CHECK(opened > 0 && !wrong && !odd, "race form=%d", form);
   }
   // The same while a link to the other file or folder has the name now and then.
@@ -79,13 +88,16 @@ int main(void) {
     const int now = stat(sub[0], &at) == 0 && at.st_ino == folder.st_ino ? 0 : 1;  // the folder's name
     const int fnow = stat(name[0], &at) == 0 && at.st_ino == file[0].st_ino ? 0 : 1;
     CHECK(symlink(inside ? sub[1 - now] : name[1 - fnow], link) == 0, "race symlink");
-    struct SwapArgs sa = {inside ? sub[now] : name[fnow], link, 0};
+    struct SwapArgs sa = {inside ? sub[now] : name[fnow], link, 0, 0, 0};
     pthread_t th;
     CHECK(pthread_create(&th, NULL, swap_names, &sa) == 0, "race thread");
     const struct stat* named = inside ? &folder : &file[0];
     snprintf(id, sizeof id, "/.vol/%d/%llu%s", (int)named->st_dev, (unsigned long long)named->st_ino, kRest[form]);
+    while (!atomic_load(&sa.swaps) && !atomic_load(&sa.error)) sched_yield();
+    const int before = atomic_load(&sa.swaps);
     int opened = 0, wrong = 0, odd = 0;
-    for (int i = 0; i < 500; ++i) {
+    // Every open may meet a swap: then more are made, until one gets through.
+    for (int i = 0; i < 500 || (!opened && i < 20000); ++i) {
       int fd = open(id, O_RDWR | (creates ? O_CREAT : O_TRUNC), 0644);
       struct stat st;
       if (fd < 0) { odd += errno != ENOENT; continue; }
@@ -93,9 +105,11 @@ int main(void) {
       wrong += fstat(fd, &st) != 0 || (!creates && st.st_ino != (inside ? inner[0].st_ino : file[0].st_ino));
       close(fd);
     }
+    const int during = atomic_load(&sa.swaps) - before;
     atomic_store(&sa.stop, 1);
     pthread_join(th, NULL);
-    printf("link form=%d opened=%d wrong=%d odd=%d\n", form, opened, wrong, odd);
+    printf("link form=%d opened=%d wrong=%d odd=%d swaps=%d\n", form, opened, wrong, odd, during);
+    CHECK(during > 0 && !sa.error, "race link form=%d: swaps=%d error=%d", form, during, sa.error);
     CHECK(opened > 0 && !wrong && !odd, "race link form=%d", form);
     if (lstat(link, &at) == 0 && !S_ISLNK(at.st_mode))
       CHECK(renamex_np(link, inside ? sub[now] : name[fnow], RENAME_SWAP) == 0, "race swap back");
