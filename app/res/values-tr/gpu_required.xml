@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS için gerekli grafik işlemlerini bu aygıtın GPU\'su gerçekleştiremiyor. Yüklü olanlar korunur.</string>
-    <string name="gpu_unsupported">GPU, iOS için gerekli grafik işlemlerini gerçekleştiremiyor. Bu aygıt desteklenmiyor.</string>
+    <string name="gpu_unsupported">GPU, iOS için gerekli grafik işlemlerini gerçekleştiremiyor.</string>
+    <string name="device_unsupported_title">Bu aygıt desteklenmiyor</string>
     <string name="gpu_start_failed">iOS için GPU ile görüntü oluşturma başlatılamadı. Yüklü uygulamalar ve veriler korunur.</string>
     <string name="gpu_check_failed">GPU denetimi tamamlanamadı. Yeniden denetleyin.</string>
     <string name="gpu_required_before">Önceki sürümler iOS\'u burada sormadan işlemci üzerinde çizerdi. Bunu artık bu sayfanın altından siz seçebilirsiniz. Yüklü olanlar korunur.</string>

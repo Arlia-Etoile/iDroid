@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS cần một GPU có thể vẽ đồ họa cho nó, nhưng GPU trên thiết bị này không đáp ứng. Dữ liệu đã cài vẫn được giữ nguyên.</string>
-    <string name="gpu_unsupported">GPU không thể vẽ đồ họa cho iOS: thiết bị này không được hỗ trợ.</string>
+    <string name="gpu_unsupported">GPU không thể vẽ đồ họa cho iOS.</string>
+    <string name="device_unsupported_title">Thiết bị này không được hỗ trợ</string>
     <string name="gpu_start_failed">Không thể khởi động tính năng kết xuất bằng GPU cho iOS. Các ứng dụng đã cài đặt và dữ liệu vẫn được giữ nguyên.</string>
     <string name="gpu_check_failed">Không thể hoàn tất quá trình kiểm tra GPU. Hãy kiểm tra lại.</string>
     <string name="gpu_required_before">Các phiên bản trước tự động chạy iOS bằng CPU mà không hỏi. Giờ bạn có thể tự chọn ở cuối trang này. Dữ liệu đã cài vẫn được giữ nguyên.</string>

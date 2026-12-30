@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">Prawdopodobnie zatrzymany przez limit 32 procesów potomnych Androida. Znieś go w Opcjach programisty lub przez ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Krok %1$d z %2$d</string>
     <string name="next">Dalej</string>
     <string name="back">Wstecz</string>
     <string name="retry">Sprawdź ponownie</string>
 
     <string name="welcome_title">Witaj w iDroid</string>
-    <string name="welcome_body">iDroid uruchamia iOS, system operacyjny iPhone\'a, wewnątrz tej aplikacji.</string>
     <string name="welcome_note">Oprogramowanie układowe jest pobierane z serwerów Apple i przygotowywane raz; w międzyczasie możesz opuścić aplikację. Jest to oprogramowanie Apple: pobierając je, zgadzasz się na korzystanie z niego na warunkach licencji Apple.</string>
     <string name="welcome_start">Rozpocznij</string>
     <string name="welcome_choose">Wybierz, co uruchomić. Pozostałe systemy możesz dodać później w Ustawieniach.</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s wolnego: wymagane %2$s. Zwolnij miejsce i sprawdź ponownie.</string>
     <string name="device_storage_local">%1$s wolnego: wystarczy do instalacji z pliku IPSW na telefonie. Pobieranie wymaga %2$s.</string>
     <string name="device_storage_installed">%1$s wolnego (oprogramowanie układowe jest zainstalowane)</string>
-    <string name="device_unsupported">To urządzenie nie może uruchomić iOS.</string>
 
     <string name="gpu_title">Grafika</string>
-    <string name="gpu_body">iOS renderuje za pomocą GPU tego urządzenia. Urządzenie, którego GPU nie może renderować dla iOS, nie jest obsługiwane.</string>
     <string name="gpu_checking">Sprawdzanie GPU…</string>
     <string name="gpu_ok">GPU może renderować dla iOS.</string>
     <string name="gpu_experimental">Eksperymentalna obsługa GPU (PanVK): GPU może renderować dla iOS.</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">Limit niezweryfikowany</string>
     <string name="phantom_adb_verify">Już używałeś ADB? Sprawdź limit poniższym poleceniem. Jeśli wyświetla max_phantom_processes=2147483647, stuknij „%1$s”, nawet jeśli ostrzeżenie nadal się wyświetla.</string>
     <string name="phantom_not_needed">Ta wersja Androida nie ma takiego limitu.</string>
-    <string name="phantom_steps">Dwa kroki w ustawieniach Androida znoszą limit bez komputera. Sam pierwszy krok nie wystarczy.</string>
     <string name="phantom_step1">Krok 1 z 2: pokaż Opcje programisty</string>
     <string name="phantom_step2">Krok 2 z 2: włącz przełącznik</string>
-    <string name="phantom_step_next">Zrób to teraz</string>
     <string name="phantom_step_skip">Pomiń, jeśli już widoczne</string>
-    <string name="phantom_step_done">Gotowe</string>
     <string name="phantom_other_way">Brak takiego przełącznika lub już zrobione z komputera?</string>
     <string name="phantom_how_settings">Stuknij przycisk poniżej. Na dole listy włącz <b>Wyłącz ograniczenia procesów potomnych</b>. Następnie wróć tutaj.</string>
     <string name="phantom_how_devoptions">Stuknij przycisk poniżej. W <b>Informacjach o telefonie</b> znajdź <b>Numer kompilacji</b> (często na dole, w Samsungu w Informacjach o oprogramowaniu, na niektórych telefonach: wersja systemu) i stuknij go siedem razy. Android może poprosić o kod PIN. Następnie wróć tutaj do kroku 2.</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">Oprogramowanie układowe iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) dla %3$s, z serwerów Apple: %4$s do pobrania, tylko części używane przez iDroid.</string>
-    <string name="firmware_installed">Oprogramowanie układowe jest zainstalowane.</string>
     <string name="firmware_metered">To połączenie taryfowe (dane komórkowe?). Pobieranie zajmie %1$s.</string>
     <string name="firmware_download">Pobierz</string>
     <string name="firmware_pause">Wstrzymaj</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">Pobieranie nie powiodło się: %1$s</string>
     <string name="firmware_no_space">Za mało wolnego miejsca</string>
     <string name="firmware_downloaded">Oprogramowanie układowe zostało pobrane i sprawdzone.</string>
-    <string name="install_body">Teraz jest rozpakowywane i przygotowywane na tym urządzeniu: kilka minut. Możesz opuścić aplikację; utrzymuj urządzenie naładowane.</string>
+    <string name="install_body">Teraz jest rozpakowywane i przygotowywane na tym urządzeniu: kilka minut.</string>
+    <string name="install_leave">Możesz opuścić aplikację; utrzymuj urządzenie naładowane.</string>
     <string name="install_starting">Uruchamianie…</string>
     <string name="install_system">Rozpakowywanie systemu</string>
     <string name="install_cryptex">Rozpakowywanie współdzielonej pamięci podręcznej</string>
@@ -137,14 +130,20 @@
     <string name="staging_failed">Pozostało kilka plików tymczasowych. Spróbuj wyczyścić je ponownie.</string>
 
     <string name="first_boot_title">Pierwsze uruchomienie</string>
-    <string name="first_boot_body">Pierwsze uruchomienie iOS buduje rejestr aplikacji i ekran początkowy. Zajmuje to <b>około minuty</b>. Kolejne uruchomienia są szybsze.\n\n• Zostaw iDroid otwarty z włączonym ekranem. Nie usuwaj go z listy ostatnich aplikacji: może to przerwać konfigurację.\n• Lepiej podłączyć ładowarkę: procesor pracuje intensywnie.\n• Gest wstecz Androida z lewej krawędzi to wstecz w iOS. Przyciski głośności działają jak w iPhonie.</string>
-    <string name="first_boot_body_mac">Pierwsze uruchomienie macOS prowadzi do LoginWindow i buduje sesję pulpitu. Zajmuje to <b>około minuty</b>. Kolejne uruchomienia są szybsze.\n\n• Zaloguj się w LoginWindow kontem <b>darwin</b> i początkowym hasłem <b>darwin</b>.\n• Domyślnie dotyk działa bezpośrednio na ekranie. Pociągnij w dół (lub stuknij) mały uchwyt u góry pośrodku, aby otworzyć pasek Mac i na żywo przełączać między natywnym dotykiem a trybem <b>Gładzik</b> (jeden palec porusza kursorem, stuknięcie klika, przytrzymaj pół sekundy i przeciągnij, dwa palce to prawy klik lub przewijanie).\n• Otwórz klawiaturę Androida i klawisze modyfikujące Mac z górnego paska lub pływającego przycisku <b>⌨</b> w prawym dolnym rogu (można go ukryć w Ustawieniach).\n• Zostaw iDroid otwarty z włączonym ekranem. Lepiej podłączyć ładowarkę: procesor pracuje intensywnie.</string>
+    <string name="first_boot_body">Pierwsze uruchomienie iOS buduje rejestr aplikacji i ekran początkowy. Zajmuje to <b>około minuty</b>. Kolejne uruchomienia są szybsze.</string>
+    <string name="first_boot_keep_open">Zostaw iDroid otwarty z włączonym ekranem. Nie usuwaj go z listy ostatnich aplikacji: może to przerwać konfigurację.</string>
+    <string name="first_boot_power">Lepiej podłączyć ładowarkę: procesor pracuje intensywnie.</string>
+    <string name="first_boot_back">Gest wstecz Androida z lewej krawędzi to wstecz w iOS. Przyciski głośności działają jak w iPhonie.</string>
+    <string name="first_boot_body_mac">Pierwsze uruchomienie macOS prowadzi do LoginWindow i buduje sesję pulpitu. Zajmuje to <b>około minuty</b>. Kolejne uruchomienia są szybsze.</string>
+    <string name="first_boot_mac_login">Zaloguj się w LoginWindow kontem <b>darwin</b> i początkowym hasłem <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Domyślnie dotyk działa bezpośrednio na ekranie. Pociągnij w dół (lub stuknij) mały uchwyt u góry pośrodku, aby otworzyć pasek Mac i na żywo przełączać między natywnym dotykiem a trybem <b>Gładzik</b> (jeden palec porusza kursorem, stuknięcie klika, przytrzymaj pół sekundy i przeciągnij, dwa palce to prawy klik lub przewijanie).</string>
+    <string name="first_boot_mac_keyboard">Otwórz klawiaturę Androida i klawisze modyfikujące Mac z górnego paska lub pływającego przycisku <b>⌨</b> w prawym dolnym rogu (można go ukryć w Ustawieniach).</string>
+    <string name="first_boot_mac_open">Zostaw iDroid otwarty z włączonym ekranem. Lepiej podłączyć ładowarkę: procesor pracuje intensywnie.</string>
     <string name="first_boot_start">Uruchom iOS</string>
     <string name="first_boot_no_firmware">Oprogramowanie układowe nie jest jeszcze zainstalowane.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d godz. %2$d min</string>
-    <string name="seconds">poniżej minuty</string>
 
     <string name="notification_channel">Pobieranie oprogramowania układowego</string>
     <string name="notification_title">Pobieranie oprogramowania układowego iOS</string>
@@ -230,6 +229,7 @@
     <string name="settings_advanced">Zaawansowane</string>
     <string name="settings_download_connections">Połączenia pobierania oprogramowania układowego</string>
     <string name="settings_download_connections_help">Serwery Apple ograniczają prędkość pojedynczego połączenia, dlatego oprogramowanie układowe pobierane jest w kilku zakresach jednocześnie. Użyj jednego połączenia, jeśli sieć blokuje lub spowalnia równoległe pobieranie. Mniejsza liczba połączeń zużywa mniej CPU, pamięci i baterii, ale pobieranie może być wolniejsze. Zmiana obowiązuje przy następnym uruchomieniu pobierania; jeśli pobieranie trwa, wstrzymaj je i wznów.</string>
+    <string name="firmware_connections_hint">Użyj jednego połączenia, jeśli sieć blokuje lub spowalnia równoległe pobieranie.</string>
     <string name="settings_download_connections_one">1 połączenie</string>
     <string name="settings_download_connections_many">%1$d połączeń</string>
     <string name="settings_device_current">działa teraz</string>

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">يحتاج iOS إلى معالج رسوميات (GPU) قادر على الرسم له، ومعالج هذا الجهاز لا يستطيع ذلك. يُحتفظ بما ثُبّت.</string>
-    <string name="gpu_unsupported">معالج الرسوميات لا يستطيع الرسم لنظام iOS: هذا الجهاز غير مدعوم.</string>
+    <string name="gpu_unsupported">معالج الرسوميات لا يستطيع الرسم لنظام iOS.</string>
+    <string name="device_unsupported_title">هذا الجهاز غير مدعوم</string>
     <string name="gpu_start_failed">تعذّر بدء الرسم باستخدام معالج الرسوميات لنظام iOS. ستبقى التطبيقات المثبّتة والبيانات محفوظة.</string>
     <string name="gpu_check_failed">تعذّر إكمال فحص معالج الرسوميات. أعد الفحص.</string>
     <string name="gpu_required_before">كانت الإصدارات السابقة ترسم iOS على المعالج المركزي هنا دون سؤال. أصبح القرار الآن لك، في أسفل هذه الصفحة. يُحتفظ بما ثُبّت.</string>

@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">Pravděpodobně zastaveno limitem 32 podřízených procesů Androidu. Zrušte jej v Možnostech pro vývojáře nebo přes ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Krok %1$d z %2$d</string>
     <string name="next">Další</string>
     <string name="back">Zpět</string>
     <string name="retry">Zkontrolovat znovu</string>
 
     <string name="welcome_title">Vítejte v iDroidu</string>
-    <string name="welcome_body">iDroid spouští iOS, operační systém pro iPhone, uvnitř této aplikace.</string>
     <string name="welcome_note">Firmware se stáhne ze serverů Apple a jednou připraví; mezitím můžete aplikaci opustit. Jde o software společnosti Apple: jeho stažením souhlasíte s jeho používáním podle licence Apple.</string>
     <string name="welcome_start">Začít</string>
     <string name="welcome_choose">Vyberte, co chcete spustit. Ostatní systémy lze přidat později v Nastavení.</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s volného: je potřeba %2$s. Uvolněte místo a zkontrolujte znovu.</string>
     <string name="device_storage_local">%1$s volného: stačí k instalaci z IPSW v telefonu. Stažení vyžaduje %2$s.</string>
     <string name="device_storage_installed">%1$s volného (firmware je nainstalován)</string>
-    <string name="device_unsupported">Toto zařízení nemůže spustit iOS.</string>
 
     <string name="gpu_title">Grafika</string>
-    <string name="gpu_body">iOS vykresluje pomocí GPU tohoto zařízení. Zařízení, jehož GPU nedokáže vykreslovat pro iOS, není podporováno.</string>
     <string name="gpu_checking">Kontrola GPU…</string>
     <string name="gpu_ok">GPU dokáže vykreslovat pro iOS.</string>
     <string name="gpu_experimental">Experimentální podpora GPU (PanVK): GPU dokáže vykreslovat pro iOS.</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">Limit neověřen</string>
     <string name="phantom_adb_verify">Už jste použili ADB? Zkontrolujte limit níže uvedeným příkazem. Pokud zobrazí max_phantom_processes=2147483647, klepněte na „%1$s“, i když varování zůstane.</string>
     <string name="phantom_not_needed">Tato verze Androidu takový limit nemá.</string>
-    <string name="phantom_steps">Limit zrušíte dvěma kroky v nastavení Androidu bez počítače. První krok sám o sobě nestačí.</string>
     <string name="phantom_step1">Krok 1 z 2: zobrazit Možnosti pro vývojáře</string>
     <string name="phantom_step2">Krok 2 z 2: zapnout přepínač</string>
-    <string name="phantom_step_next">Provést nyní</string>
     <string name="phantom_step_skip">Přeskočit, pokud již viditelné</string>
-    <string name="phantom_step_done">Hotovo</string>
     <string name="phantom_other_way">Žádný takový přepínač, nebo už provedeno z počítače?</string>
     <string name="phantom_how_settings">Klepněte na tlačítko níže. Daleko dole v seznamu zapněte <b>Zakázat omezení podřízených procesů</b>. Pak se vraťte sem.</string>
     <string name="phantom_how_devoptions">Klepněte na tlačítko níže. V části <b>O telefonu</b> najděte <b>Číslo sestavení</b> (často dole, na Samsungu v Informacích o softwaru, na některých telefonech: verze OS) a sedmkrát na něj klepněte. Android může požádat o váš PIN. Pak se sem vraťte ke kroku 2.</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">Firmware iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) pro %3$s, ze serverů Apple: %4$s ke stažení, pouze části, které iDroid používá.</string>
-    <string name="firmware_installed">Firmware je nainstalován.</string>
     <string name="firmware_metered">Toto je účtované připojení (mobilní data?). Stažení má velikost %1$s.</string>
     <string name="firmware_download">Stáhnout</string>
     <string name="firmware_pause">Pozastavit</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">Stahování selhalo: %1$s</string>
     <string name="firmware_no_space">Nedostatek volného úložiště</string>
     <string name="firmware_downloaded">Firmware je stažen a zkontrolován.</string>
-    <string name="install_body">Nyní se rozbalí a připraví na tomto zařízení: potrvá to několik minut. Aplikaci můžete opustit; nechte zařízení na nabíječce.</string>
+    <string name="install_body">Nyní se rozbalí a připraví na tomto zařízení: potrvá to několik minut.</string>
+    <string name="install_leave">Aplikaci můžete opustit; nechte zařízení na nabíječce.</string>
     <string name="install_starting">Spouštění…</string>
     <string name="install_system">Rozbalování systému</string>
     <string name="install_cryptex">Rozbalování sdílené mezipaměti</string>
@@ -138,14 +131,20 @@
 
 
     <string name="first_boot_title">První spuštění</string>
-    <string name="first_boot_body">První spuštění iOS sestaví registr aplikací a plochu. Trvá to <b>asi minutu</b>. Další spuštění jsou rychlejší.\n\n• Nechte iDroid otevřený a obrazovku zapnutou. Neodstraňujte jej z nedávných aplikací: mohlo by to přerušit nastavení.\n• Lepší na nabíječce: procesor je silně vytížen.\n• Gesto zpět z levého okraje Androidu funguje jako zpět v iOS. Tlačítka hlasitosti fungují jako na iPhonu.</string>
-    <string name="first_boot_body_mac">První spuštění macOS naběhne do LoginWindow a sestaví desktopovou relaci. Trvá to <b>asi minutu</b>. Další spuštění jsou rychlejší.\n\n• V LoginWindow se přihlaste účtem <b>darwin</b> a počátečním heslem <b>darwin</b>.\n• Dotyk ve výchozím nastavení funguje přímo na obrazovce. Stažením (nebo klepnutím) malého výřezu uprostřed nahoře otevřete lištu Macu a můžete za chodu přepínat mezi nativním dotykem a režimem <b>Trackpad</b> (jedním prstem pohybujete ukazatelem, klepnutím kliknete, podržením půl sekundy a tažením táhnete, dvěma prsty kliknete pravým tlačítkem nebo posouváte).\n• Klávesnici Androidu a modifikační klávesy Macu otevřete z horní lišty nebo plovoucího tlačítka <b>⌨</b> v pravém dolním rohu (lze skrýt v Nastavení).\n• Nechte iDroid otevřený a obrazovku zapnutou. Lepší na nabíječce: procesor je silně vytížen.</string>
+    <string name="first_boot_body">První spuštění iOS sestaví registr aplikací a plochu. Trvá to <b>asi minutu</b>. Další spuštění jsou rychlejší.</string>
+    <string name="first_boot_keep_open">Nechte iDroid otevřený a obrazovku zapnutou. Neodstraňujte jej z nedávných aplikací: mohlo by to přerušit nastavení.</string>
+    <string name="first_boot_power">Lepší na nabíječce: procesor je silně vytížen.</string>
+    <string name="first_boot_back">Gesto zpět z levého okraje Androidu funguje jako zpět v iOS. Tlačítka hlasitosti fungují jako na iPhonu.</string>
+    <string name="first_boot_body_mac">První spuštění macOS naběhne do LoginWindow a sestaví desktopovou relaci. Trvá to <b>asi minutu</b>. Další spuštění jsou rychlejší.</string>
+    <string name="first_boot_mac_login">V LoginWindow se přihlaste účtem <b>darwin</b> a počátečním heslem <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Dotyk ve výchozím nastavení funguje přímo na obrazovce. Stažením (nebo klepnutím) malého výřezu uprostřed nahoře otevřete lištu Macu a můžete za chodu přepínat mezi nativním dotykem a režimem <b>Trackpad</b> (jedním prstem pohybujete ukazatelem, klepnutím kliknete, podržením půl sekundy a tažením táhnete, dvěma prsty kliknete pravým tlačítkem nebo posouváte).</string>
+    <string name="first_boot_mac_keyboard">Klávesnici Androidu a modifikační klávesy Macu otevřete z horní lišty nebo plovoucího tlačítka <b>⌨</b> v pravém dolním rohu (lze skrýt v Nastavení).</string>
+    <string name="first_boot_mac_open">Nechte iDroid otevřený a obrazovku zapnutou. Lepší na nabíječce: procesor je silně vytížen.</string>
     <string name="first_boot_start">Spustit iOS</string>
     <string name="first_boot_no_firmware">Firmware ještě není nainstalován.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">méně než minuta</string>
 
     <string name="notification_channel">Stahování firmwaru</string>
     <string name="notification_title">Stahování firmwaru iOS</string>
@@ -232,6 +231,7 @@
     <string name="settings_advanced">Pokročilé</string>
     <string name="settings_download_connections">Připojení pro stahování firmwaru</string>
     <string name="settings_download_connections_help">Servery Apple dávají každému připojení omezenou rychlost, takže se firmware stahuje přes několik rozsahů najednou. Použijte jedno připojení, pokud síť blokuje nebo zpomaluje paralelní stahování. Méně připojení spotřebuje méně CPU, paměti a baterie, ale stahování může být pomalejší. Změna se projeví při příštím zahájení stahování; pokud jedno běží, pozastavte jej a pokračujte.</string>
+    <string name="firmware_connections_hint">Použijte jedno připojení, pokud síť blokuje nebo zpomaluje paralelní stahování.</string>
     <string name="settings_download_connections_one">1 připojení</string>
     <string name="settings_download_connections_many">%1$d připojení</string>
     <string name="settings_device_current">nyní běží</string>

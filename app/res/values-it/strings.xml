@@ -9,13 +9,11 @@
     <string name="status_failed_detail">Il suo log è files/ikernel.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Passo %1$d di %2$d</string>
     <string name="next">Avanti</string>
     <string name="back">Indietro</string>
     <string name="retry">Controlla di nuovo</string>
 
     <string name="welcome_title">Benvenuto in iDroid</string>
-    <string name="welcome_body">iDroid esegue iOS, il sistema operativo dell’iPhone, dentro questa app.</string>
     <string name="welcome_note">Il firmware viene scaricato dai server di Apple e preparato una volta; puoi uscire dall’app nel frattempo. È software di Apple: scaricandolo accetti di usarlo secondo la licenza di Apple.</string>
     <string name="welcome_start">Inizia</string>
     <string name="welcome_choose">Scegli cosa eseguire. Gli altri possono essere aggiunti dopo, nelle Impostazioni.</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">%1$s liberi: servono %2$s. Libera spazio e controlla di nuovo.</string>
     <string name="device_storage_local">%1$s liberi: sufficienti per installare da un IPSW sul telefono. Lo scaricamento richiede %2$s.</string>
     <string name="device_storage_installed">%1$s liberi (il firmware è installato)</string>
-    <string name="device_unsupported">Questo dispositivo non può eseguire iOS.</string>
 
     <string name="gpu_title">Grafica</string>
-    <string name="gpu_body">iOS disegna con la GPU di questo dispositivo. Un dispositivo la cui GPU non può disegnare per iOS non è supportato.</string>
     <string name="gpu_checking">Controllo della GPU…</string>
     <string name="gpu_ok">La GPU può disegnare per iOS.</string>
     <string name="gpu_experimental">Supporto GPU sperimentale (PanVK): la GPU può disegnare per iOS.</string>
@@ -87,7 +83,6 @@
 
     <string name="firmware_title">Firmware di iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) per %3$s, dai server di Apple: %4$s da scaricare, solo le parti che iDroid usa.</string>
-    <string name="firmware_installed">Il firmware è installato.</string>
     <string name="firmware_metered">Questa è una connessione a consumo (dati mobili?). Il download è di %1$s.</string>
     <string name="firmware_download">Scarica</string>
     <string name="firmware_pause">Pausa</string>
@@ -105,7 +100,8 @@
     <string name="firmware_error">Il download non è riuscito: %1$s</string>
     <string name="firmware_no_space">Spazio libero insufficiente</string>
     <string name="firmware_downloaded">Il firmware è stato scaricato e verificato.</string>
-    <string name="install_body">Ora viene estratto e preparato su questo dispositivo: qualche minuto. Puoi uscire dall’app; tieni il dispositivo in carica.</string>
+    <string name="install_body">Ora viene estratto e preparato su questo dispositivo: qualche minuto.</string>
+    <string name="install_leave">Puoi uscire dall’app; tieni il dispositivo in carica.</string>
     <string name="install_starting">Avvio…</string>
     <string name="install_system">Estrazione del sistema</string>
     <string name="install_cryptex">Estrazione della cache condivisa</string>
@@ -130,14 +126,20 @@
 
 
     <string name="first_boot_title">Il primo avvio</string>
-    <string name="first_boot_body">Il primo avvio di iOS crea il registro delle app e la schermata Home. Ci vuole <b>circa un minuto</b>. Gli avvii successivi sono più rapidi.\n\n• Tieni iDroid aperto e lo schermo acceso. Non rimuoverlo dalle app recenti: potrebbe interrompere la configurazione.\n• Meglio in carica: sollecita molto il processore.\n• Il gesto Indietro di Android dal bordo sinistro è l’Indietro di iOS. I tasti del volume sono quelli dell’iPhone.</string>
-    <string name="first_boot_body_mac">Il primo avvio di macOS arriva a LoginWindow e crea la sessione desktop. Ci vuole <b>circa un minuto</b>. Gli avvii successivi sono più rapidi.\n\n• Accedi a LoginWindow con l’account <b>darwin</b> e la password iniziale <b>darwin</b>.\n• Il tocco funziona direttamente sullo schermo per impostazione predefinita. Trascina verso il basso (o tocca) la piccola linguetta del notch in alto al centro per aprire la barra Mac e passare dal vivo tra tocco nativo e modalità <b>Trackpad</b> (un dito muove il puntatore, tocca per fare clic, tieni premuto mezzo secondo e scorri per trascinare, due dita per il clic destro o lo scorrimento).\n• Apri la tastiera Android e i tasti modificatori Mac dalla barra superiore o dal pulsante fluttuante <b>⌨</b> in basso a destra (che può essere nascosto nelle Impostazioni).\n• Tieni iDroid aperto e lo schermo acceso. Meglio in carica: sollecita molto il processore.</string>
+    <string name="first_boot_body">Il primo avvio di iOS crea il registro delle app e la schermata Home. Ci vuole <b>circa un minuto</b>. Gli avvii successivi sono più rapidi.</string>
+    <string name="first_boot_keep_open">Tieni iDroid aperto e lo schermo acceso. Non rimuoverlo dalle app recenti: potrebbe interrompere la configurazione.</string>
+    <string name="first_boot_power">Meglio in carica: sollecita molto il processore.</string>
+    <string name="first_boot_back">Il gesto Indietro di Android dal bordo sinistro è l’Indietro di iOS. I tasti del volume sono quelli dell’iPhone.</string>
+    <string name="first_boot_body_mac">Il primo avvio di macOS arriva a LoginWindow e crea la sessione desktop. Ci vuole <b>circa un minuto</b>. Gli avvii successivi sono più rapidi.</string>
+    <string name="first_boot_mac_login">Accedi a LoginWindow con l’account <b>darwin</b> e la password iniziale <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Il tocco funziona direttamente sullo schermo per impostazione predefinita. Trascina verso il basso (o tocca) la piccola linguetta del notch in alto al centro per aprire la barra Mac e passare dal vivo tra tocco nativo e modalità <b>Trackpad</b> (un dito muove il puntatore, tocca per fare clic, tieni premuto mezzo secondo e scorri per trascinare, due dita per il clic destro o lo scorrimento).</string>
+    <string name="first_boot_mac_keyboard">Apri la tastiera Android e i tasti modificatori Mac dalla barra superiore o dal pulsante fluttuante <b>⌨</b> in basso a destra (che può essere nascosto nelle Impostazioni).</string>
+    <string name="first_boot_mac_open">Tieni iDroid aperto e lo schermo acceso. Meglio in carica: sollecita molto il processore.</string>
     <string name="first_boot_start">Avvia iOS</string>
     <string name="first_boot_no_firmware">Il firmware non è ancora installato.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">meno di un minuto</string>
 
     <string name="notification_channel">Download del firmware</string>
     <string name="notification_title">Scaricamento del firmware iOS</string>
@@ -220,6 +222,7 @@
     <string name="settings_advanced">Avanzate</string>
     <string name="settings_download_connections">Connessioni di download del firmware</string>
     <string name="settings_download_connections_help">I server di Apple danno a ogni connessione una velocità limitata, quindi il firmware viene scaricato su più intervalli insieme. Usa una sola connessione se la rete blocca o rallenta i download paralleli. Meno connessioni usano meno CPU, memoria e batteria ma possono scaricare più lentamente. Una modifica si applica al prossimo avvio di un download; se uno è in corso, metti in pausa e continua.</string>
+    <string name="firmware_connections_hint">Usa una sola connessione se la rete blocca o rallenta i download paralleli.</string>
     <string name="settings_download_connections_one">1 connessione</string>
     <string name="settings_download_connections_many">%1$d connessioni</string>
     <string name="settings_device_current">in esecuzione ora</string>
@@ -411,12 +414,9 @@
     <string name="settings_priv_status_shizuku_adb">Attivo (Shizuku ADB)</string>
     <string name="settings_priv_status_waiting">%1$s · Tocca per connettere o cambiare modalità</string>
     <string name="status_failed_phantom">Probabilmente interrotto dal limite di 32 processi figli di Android. Disattivalo nelle opzioni sviluppatore o tramite ADB.</string>
-    <string name="phantom_steps">Due passaggi nelle impostazioni di Android rimuovono il limite, senza computer. Il primo passaggio da solo non basta.</string>
     <string name="phantom_step1">Passaggio 1 di 2: mostra le opzioni sviluppatore</string>
     <string name="phantom_step2">Passaggio 2 di 2: attiva l’interruttore</string>
-    <string name="phantom_step_next">Fallo ora</string>
     <string name="phantom_step_skip">Salta se già visibile</string>
-    <string name="phantom_step_done">Fatto</string>
     <string name="phantom_other_way">Non vedi l’interruttore, o lo hai già fatto da computer?</string>
     <string name="homeview_zoom_guest">Invia gesti a due dita a HomeView</string>
     <string name="homeview_zoom_panel">Usa due dita per ingrandire lo schermo di HomeView</string>

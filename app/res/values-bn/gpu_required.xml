@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS-এর এমন একটি GPU প্রয়োজন যা এর জন্য রেন্ডার করতে পারে, এবং এই ডিভাইসেরটি তা পারে না। ইনস্টল করা সবকিছু সংরক্ষিত আছে।</string>
-    <string name="gpu_unsupported">GPU টি iOS-এর জন্য রেন্ডার করতে পারে না: এই ডিভাইসটি সমর্থিত নয়।</string>
+    <string name="gpu_unsupported">GPU টি iOS-এর জন্য রেন্ডার করতে পারে না।</string>
+    <string name="device_unsupported_title">এই ডিভাইসটি সমর্থিত নয়</string>
     <string name="gpu_start_failed">iOS-এর জন্য GPU রেন্ডারিং শুরু করতে ব্যর্থ হয়েছে। আপনার ইনস্টল করা অ্যাপ ও ডেটা সংরক্ষিত আছে।</string>
     <string name="gpu_check_failed">GPU পরীক্ষা শেষ করা যায়নি। আবার পরীক্ষা করে দেখুন।</string>
     <string name="gpu_required_before">আগের সংস্করণগুলো জিজ্ঞাসা না করেই এখানে প্রসেসরে iOS রেন্ডার করত। এখন এটি আপনার পছন্দের ওপর নির্ভর করে, যা এই পৃষ্ঠার নিচে রয়েছে। ইনস্টল করা সবকিছু সংরক্ষিত আছে।</string>

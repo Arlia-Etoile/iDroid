@@ -136,7 +136,7 @@ jobs:
             case "$f" in
               app/jni/display.c|\
               app/src/dev/idroid/panel/AndroidFolder.java|\
-              app/src/dev/idroid/panel/DownloadService.java|app/src/dev/idroid/panel/FirmwareDownload.java|app/src/dev/idroid/panel/Setup.java|app/src/dev/idroid/panel/SetupActivity.java|\
+              app/src/dev/idroid/panel/DownloadService.java|app/src/dev/idroid/panel/FirmwareDownload.java|app/src/dev/idroid/panel/Setup.java|app/src/dev/idroid/panel/SetupActivity.kt|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothPairing.java|\
               app/src/dev/idroid/panel/BluetoothInquiry.java|app/src/dev/idroid/panel/BluetoothDiscovery.java|\
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothRfcomm.java|\

@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS braucht eine GPU, die für es zeichnen kann, und die GPU dieses Geräts kann das nicht. Was installiert ist, bleibt erhalten.</string>
-    <string name="gpu_unsupported">Die GPU kann nicht für iOS zeichnen: Dieses Gerät wird nicht unterstützt.</string>
+    <string name="gpu_unsupported">Die GPU kann nicht für iOS zeichnen.</string>
+    <string name="device_unsupported_title">Dieses Gerät wird nicht unterstützt</string>
     <string name="gpu_start_failed">Das GPU-Rendering für iOS konnte nicht gestartet werden. Deine installierten Apps und Daten bleiben erhalten.</string>
     <string name="gpu_check_failed">Die GPU-Prüfung konnte nicht abgeschlossen werden. Versuche es erneut.</string>
     <string name="gpu_required_before">Frühere Versionen haben iOS hier auf dem Prozessor gezeichnet, ohne zu fragen. Das wählst du jetzt selbst, unten auf dieser Seite. Was installiert ist, bleibt erhalten.</string>

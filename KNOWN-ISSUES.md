@@ -132,8 +132,8 @@ Processors without `paca`/`pacg` (such as the Dimensity 9500): #68 removed that 
 
 ## GPU
 
-A device whose GPU cannot draw for iOS is not supported: the setup guide stops at its GPU
-step. CPU rendering can be chosen there. It is slow: animations and scrolling stutter, and
+A device whose GPU cannot draw for iOS is not supported: the setup guide goes no further than
+its check of the device. CPU rendering can be chosen there. It is slow: animations and scrolling stutter, and
 some screens and apps do not draw correctly. That is expected, and reports of it are not
 looked into. Earlier versions drew on the CPU there without asking.
 

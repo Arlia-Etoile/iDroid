@@ -9,13 +9,11 @@
     <string name="status_failed_detail">ログは files/ikernel.log にあります</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">ステップ %1$d / %2$d</string>
     <string name="next">次へ</string>
     <string name="back">戻る</string>
     <string name="retry">再確認</string>
 
     <string name="welcome_title">iDroid へようこそ</string>
-    <string name="welcome_body">iDroid は、iPhone のオペレーティングシステムである iOS をこのアプリ内で実行します。</string>
     <string name="welcome_note">ファームウェアは Apple のサーバーからダウンロードされ、初回のみ準備処理を行います（処理中はアプリを閉じても構いません）。これは Apple のソフトウェアであり、ダウンロードすることで Apple のライセンス条件に従って使用することに同意したものとみなされます。</string>
     <string name="welcome_start">始める</string>
     <string name="welcome_choose">実行するシステムを選択してください。他のシステムは後で「設定」から追加できます。</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">空き %1$s：%2$s 以上が必要です。容量を確保してから再確認してください。</string>
     <string name="device_storage_local">空き %1$s：端末内の IPSW からインストール可能です。ダウンロードするには %2$s 必要です。</string>
     <string name="device_storage_installed">空き %1$s（ファームウェアはインストール済み）</string>
-    <string name="device_unsupported">このデバイスでは iOS を実行できません。</string>
 
     <string name="gpu_title">グラフィックス</string>
-    <string name="gpu_body">iOS はこのデバイスの GPU で描画します。GPU が iOS を描画できないデバイスには対応していません。</string>
     <string name="gpu_checking">GPU を確認中…</string>
     <string name="gpu_ok">GPU で iOS を描画できます。</string>
     <string name="gpu_experimental">実験的な GPU サポート（PanVK）：GPU で iOS を描画できます。</string>
@@ -68,11 +64,8 @@
     <string name="phantom_on">制限の解除を確認できません</string>
     <string name="phantom_adb_verify">ADB を使用済みの場合は下のコマンドで確認してください。max_phantom_processes=2147483647 と表示されたら、警告が残っていても「%1$s」をタップしてください。</string>
     <string name="phantom_not_needed">この Android バージョンにはこの制限はありません。</string>
-    <string name="phantom_steps">Android の設定で 2 つの手順を行うと、PC なしで制限を解除できます。最初の手順だけでは不十分です。</string>
     <string name="phantom_step1">ステップ 1 / 2：開発者向けオプションを表示</string>
     <string name="phantom_step2">ステップ 2 / 2：スイッチをオンにする</string>
-    <string name="phantom_step_next">今すぐ行う</string>
-    <string name="phantom_step_done">完了</string>
     <string name="phantom_other_way">そのスイッチがない、または PC から設定済みですか？</string>
     <string name="phantom_how_settings">下のボタンをタップしてください。一覧のかなり下にある <b>子プロセスの制限を無効化</b> をオンにしてから、ここに戻ってください。</string>
     <string name="phantom_how_devoptions">下のボタンをタップしてください。<b>デバイス情報</b> で <b>ビルド番号</b>（多くの場合一番下、Samsung では「ソフトウェア情報」内、端末によっては OS バージョン）を探して 7 回タップします。PIN の入力を求められる場合があります。その後、ステップ 2 のためにここに戻ってください。</string>
@@ -93,7 +86,6 @@
 
     <string name="firmware_title">iOS ファームウェア</string>
     <string name="firmware_body">%3$s 向け %5$s %1$s (%2$s) を Apple のサーバーから取得します。ダウンロードサイズは %4$s（iDroid が使用する部分のみ）です。</string>
-    <string name="firmware_installed">ファームウェアはインストール済みです。</string>
     <string name="firmware_metered">従量制接続（モバイルデータ通信など）です。ダウンロードサイズは %1$s です。</string>
     <string name="firmware_download">ダウンロード</string>
     <string name="firmware_pause">一時停止</string>
@@ -111,7 +103,8 @@
     <string name="firmware_error">ダウンロードに失敗しました：%1$s</string>
     <string name="firmware_no_space">ストレージの空き容量が不足しています</string>
     <string name="firmware_downloaded">ファームウェアのダウンロードと検証が完了しました。</string>
-    <string name="install_body">この端末上で展開と準備を行います（数分かかります）。処理中はアプリを離れても構いませんが、充電した状態にしてください。</string>
+    <string name="install_body">この端末上で展開と準備を行います（数分かかります）。</string>
+    <string name="install_leave">処理中はアプリを離れても構いませんが、充電した状態にしてください。</string>
     <string name="install_starting">開始中…</string>
     <string name="install_system">システムを展開中</string>
     <string name="install_cryptex">共有キャッシュを展開中</string>
@@ -136,14 +129,20 @@
 
 
     <string name="first_boot_title">初回起動</string>
-    <string name="first_boot_body">iOS の初回起動ではアプリレジストリとホーム画面を構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。\n\n• iDroid を開いたまま画面をオンに保ってください。履歴画面からスワイプして閉じると 設定が中断される場合があります。\n• プロセッサに高い負荷がかかるため、充電しながらの起動をおすすめします。\n• Android の左端からの戻るジェスチャーが iOS の「戻る」に対応します。音量ボタンは iPhone の音量ボタンとして動作します。</string>
-    <string name="first_boot_body_mac">macOS の初回起動では LoginWindow まで起動し、デスクトップセッションを構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。\n\n• LoginWindow でアカウント <b>darwin</b>、初期パスワード <b>darwin</b> でサインインしてください。\n• 画面はデフォルトでネイティブタッチに対応しています。上部中央の小さなノッチタブを下に引く（またはタップする）と Mac コントロールバーが開き、ネイティブタッチと<b>トラックパッド</b>モードをいつでも切り替えられます（1 本指でポインタ移動、タップでクリック、0.5 秒長押し後にスライドでドラッグ、2 本指で右クリック・スクロール）。\n• Android キーボードと Mac 修飾キーは上部バーまたは右下のフローティング <b>⌨</b> ボタンから開けます（設定で非表示にできます）。\n• iDroid を開いたまま画面をオンに保ってください。高い負荷がかかるため充電しながらの使用をおすすめします。</string>
+    <string name="first_boot_body">iOS の初回起動ではアプリレジストリとホーム画面を構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。</string>
+    <string name="first_boot_keep_open">iDroid を開いたまま画面をオンに保ってください。履歴画面からスワイプして閉じると 設定が中断される場合があります。</string>
+    <string name="first_boot_power">プロセッサに高い負荷がかかるため、充電しながらの起動をおすすめします。</string>
+    <string name="first_boot_back">Android の左端からの戻るジェスチャーが iOS の「戻る」に対応します。音量ボタンは iPhone の音量ボタンとして動作します。</string>
+    <string name="first_boot_body_mac">macOS の初回起動では LoginWindow まで起動し、デスクトップセッションを構築します。これには <b>約 1 分</b> かかります。次回以降はより速く起動します。</string>
+    <string name="first_boot_mac_login">LoginWindow でアカウント <b>darwin</b>、初期パスワード <b>darwin</b> でサインインしてください。</string>
+    <string name="first_boot_mac_touch">画面はデフォルトでネイティブタッチに対応しています。上部中央の小さなノッチタブを下に引く（またはタップする）と Mac コントロールバーが開き、ネイティブタッチと<b>トラックパッド</b>モードをいつでも切り替えられます（1 本指でポインタ移動、タップでクリック、0.5 秒長押し後にスライドでドラッグ、2 本指で右クリック・スクロール）。</string>
+    <string name="first_boot_mac_keyboard">Android キーボードと Mac 修飾キーは上部バーまたは右下のフローティング <b>⌨</b> ボタンから開けます（設定で非表示にできます）。</string>
+    <string name="first_boot_mac_open">iDroid を開いたまま画面をオンに保ってください。高い負荷がかかるため充電しながらの使用をおすすめします。</string>
     <string name="first_boot_start">iOS を起動</string>
     <string name="first_boot_no_firmware">ファームウェアがまだインストールされていません。</string>
 
     <string name="minutes">%1$d 分</string>
     <string name="hours_minutes">%1$d 時間 %2$d 分</string>
-    <string name="seconds">1 分未満</string>
 
     <string name="notification_channel">ファームウェアのダウンロード</string>
     <string name="notification_title">iOS ファームウェアをダウンロード中</string>
@@ -225,6 +224,7 @@
     <string name="settings_advanced">詳細設定</string>
     <string name="settings_download_connections">ファームウェアのダウンロード接続数</string>
     <string name="settings_download_connections_help">Apple のサーバーでは接続ごとに速度制限があるため、ファームウェアを複数の範囲に分けて同時にダウンロードします。お使いのネットワークで並列ダウンロードが制限されたり、かえって遅くなったりする場合は、接続数を 1 にしてください。接続数を減らすと CPU やメモリの使用量とバッテリー消費を抑えられますが、時間がかかる場合があります。変更は次のダウンロードから適用されます。ダウンロード中に適用するには、一時停止してから再開してください。</string>
+    <string name="firmware_connections_hint">お使いのネットワークで並列ダウンロードが制限されたり、かえって遅くなったりする場合は、接続数を 1 にしてください。</string>
     <string name="settings_download_connections_one">1 接続</string>
     <string name="settings_download_connections_many">%1$d 接続</string>
     <string name="settings_device_current">現在実行中</string>

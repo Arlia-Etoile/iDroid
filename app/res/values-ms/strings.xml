@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">Kemungkinan dihentikan oleh had 32 proses anak Android. Angkat had tersebut dalam Pilihan pembangun atau dengan ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Langkah %1$d daripada %2$d</string>
     <string name="next">Seterusnya</string>
     <string name="back">Kembali</string>
     <string name="retry">Semak semula</string>
 
     <string name="welcome_title">Selamat datang ke iDroid</string>
-    <string name="welcome_body">iDroid menjalankan iOS, sistem pengendalian untuk iPhone, di dalam aplikasi ini.</string>
     <string name="welcome_note">Perisian tegar dimuat turun dari pelayan Apple dan disediakan sekali; anda boleh meninggalkan aplikasi buat sementara waktu. Ia adalah perisian Apple: dengan memuat turunnya anda bersetuju untuk menggunakannya di bawah lesen Apple.</string>
     <string name="welcome_start">Mula</string>
     <string name="welcome_choose">Pilih apa yang hendak dijalankan. Yang lain boleh ditambah kemudian, dalam Tetapan.</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s kosong: %2$s diperlukan. Kosongkan sedikit ruang, kemudian semak semula.</string>
     <string name="device_storage_local">%1$s kosong: mencukupi untuk memasang daripada IPSW pada telefon. Memuat turunnya memerlukan %2$s.</string>
     <string name="device_storage_installed">%1$s kosong (perisian tegar telah dipasang)</string>
-    <string name="device_unsupported">Peranti ini tidak boleh menjalankan iOS.</string>
 
     <string name="gpu_title">Grafik</string>
-    <string name="gpu_body">iOS melukis menggunakan GPU peranti ini. Peranti yang GPU-nya tidak boleh melukis untuk iOS tidak disokong.</string>
     <string name="gpu_checking">Menyemak GPU…</string>
     <string name="gpu_ok">GPU boleh melukis untuk iOS.</string>
     <string name="gpu_experimental">Sokongan GPU eksperimental (PanVK): GPU boleh melukis untuk iOS.</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">Had belum disahkan</string>
     <string name="phantom_adb_verify">Sudah menggunakan ADB? Semak had dengan arahan di bawah. Jika ia memaparkan max_phantom_processes=2147483647, ketik “%1$s”, walaupun amaran masih ada.</string>
     <string name="phantom_not_needed">Versi Android ini tidak mempunyai had sedemikian.</string>
-    <string name="phantom_steps">Dua langkah dalam tetapan Android mengangkat had tersebut, tanpa komputer. Langkah pertama sahaja tidak mencukupi.</string>
     <string name="phantom_step1">Langkah 1 daripada 2: paparkan Pilihan pembangun</string>
     <string name="phantom_step2">Langkah 2 daripada 2: hidupkan suis</string>
-    <string name="phantom_step_next">Lakukan sekarang</string>
     <string name="phantom_step_skip">Langkau jika sudah kelihatan</string>
-    <string name="phantom_step_done">Selesai</string>
     <string name="phantom_other_way">Tiada suis sedemikian, atau sudah dilakukan dari komputer?</string>
     <string name="phantom_how_settings">Ketik butang di bawah. Jauh di bawah senarai, hidupkan <b>Lumpuhkan sekatan proses anak</b>. Kemudian kembali ke sini.</string>
     <string name="phantom_how_devoptions">Ketik butang di bawah. Dalam <b>Perihal telefon</b>, cari <b>Nombor binaan</b> (selalunya di bahagian bawah, pada Samsung di bawah Maklumat perisian, pada sesetengah telefon: versi OS) dan ketiknya tujuh kali. Android mungkin meminta PIN anda. Kemudian kembali ke sini untuk langkah 2.</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">Perisian tegar iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) untuk %3$s, dari pelayan Apple: %4$s untuk dimuat turun, hanya bahagian yang digunakan oleh iDroid.</string>
-    <string name="firmware_installed">Perisian tegar telah dipasang.</string>
     <string name="firmware_metered">Ini ialah sambungan bermeter (data mudah alih?). Saiz muat turun ialah %1$s.</string>
     <string name="firmware_download">Muat turun</string>
     <string name="firmware_pause">Jeda</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">Muat turun gagal: %1$s</string>
     <string name="firmware_no_space">Storan kosong tidak mencukupi</string>
     <string name="firmware_downloaded">Perisian tegar telah dimuat turun dan disemak.</string>
-    <string name="install_body">Kini ia dinyahpadatkan dan disediakan pada peranti ini: beberapa minit. Anda boleh meninggalkan aplikasi; pastikan peranti dicas.</string>
+    <string name="install_body">Kini ia dinyahpadatkan dan disediakan pada peranti ini: beberapa minit.</string>
+    <string name="install_leave">Anda boleh meninggalkan aplikasi; pastikan peranti dicas.</string>
     <string name="install_starting">Memulakan…</string>
     <string name="install_system">Menyahpadatkan sistem</string>
     <string name="install_cryptex">Menyahpadatkan cache kongsi</string>
@@ -138,14 +131,20 @@
 
 
     <string name="first_boot_title">Permulaan pertama</string>
-    <string name="first_boot_body">Permulaan pertama iOS membina pendaftaran aplikasi dan Skrin Utamanya. Ia mengambil masa <b>kira-kira seminit</b>. Permulaan seterusnya lebih pantas.\n\n• Biarkan iDroid terbuka dan skrin menyala. Jangan leretkannya keluar dari aplikasi terkini: ia boleh mengganggu persediaan.\n• Lebih baik sambil dicas: ia menggunakan pemproses dengan intensif.\n• Gerak isyarat kembali Android dari tepi kiri ialah kembali iOS. Kekunci kelantangan ialah milik iPhone.</string>
-    <string name="first_boot_body_mac">Permulaan pertama macOS but ke LoginWindow dan membina sesi desktop. Ia mengambil masa <b>kira-kira seminit</b>. Permulaan seterusnya lebih pantas.\n\n• Log masuk di LoginWindow dengan akaun <b>darwin</b> dan kata laluan awal <b>darwin</b>.\n• Sentuhan berfungsi terus pada skrin secara lalai. Tarik ke bawah (atau ketik) tab takuk kecil di tengah atas untuk membuka bar Mac dan bertukar secara langsung antara sentuhan asli dan mod <b>Pad jejak</b> (satu jari menggerakkan penuding, ketik untuk klik, tahan setengah saat kemudian luncur untuk seret, dua jari untuk klik kanan atau tatal).\n• Buka papan kekunci Android dan kekunci pengubah Mac dari bar atas atau butang terapung <b>⌨</b> di penjuru kanan bawah (yang boleh disembunyikan dalam Tetapan).\n• Biarkan iDroid terbuka dan skrin menyala. Lebih baik sambil dicas: ia menggunakan pemproses dengan intensif.</string>
+    <string name="first_boot_body">Permulaan pertama iOS membina pendaftaran aplikasi dan Skrin Utamanya. Ia mengambil masa <b>kira-kira seminit</b>. Permulaan seterusnya lebih pantas.</string>
+    <string name="first_boot_keep_open">Biarkan iDroid terbuka dan skrin menyala. Jangan leretkannya keluar dari aplikasi terkini: ia boleh mengganggu persediaan.</string>
+    <string name="first_boot_power">Lebih baik sambil dicas: ia menggunakan pemproses dengan intensif.</string>
+    <string name="first_boot_back">Gerak isyarat kembali Android dari tepi kiri ialah kembali iOS. Kekunci kelantangan ialah milik iPhone.</string>
+    <string name="first_boot_body_mac">Permulaan pertama macOS but ke LoginWindow dan membina sesi desktop. Ia mengambil masa <b>kira-kira seminit</b>. Permulaan seterusnya lebih pantas.</string>
+    <string name="first_boot_mac_login">Log masuk di LoginWindow dengan akaun <b>darwin</b> dan kata laluan awal <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Sentuhan berfungsi terus pada skrin secara lalai. Tarik ke bawah (atau ketik) tab takuk kecil di tengah atas untuk membuka bar Mac dan bertukar secara langsung antara sentuhan asli dan mod <b>Pad jejak</b> (satu jari menggerakkan penuding, ketik untuk klik, tahan setengah saat kemudian luncur untuk seret, dua jari untuk klik kanan atau tatal).</string>
+    <string name="first_boot_mac_keyboard">Buka papan kekunci Android dan kekunci pengubah Mac dari bar atas atau butang terapung <b>⌨</b> di penjuru kanan bawah (yang boleh disembunyikan dalam Tetapan).</string>
+    <string name="first_boot_mac_open">Biarkan iDroid terbuka dan skrin menyala. Lebih baik sambil dicas: ia menggunakan pemproses dengan intensif.</string>
     <string name="first_boot_start">Mulakan iOS</string>
     <string name="first_boot_no_firmware">Perisian tegar belum dipasang lagi.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d j %2$d min</string>
-    <string name="seconds">kurang daripada seminit</string>
 
     <string name="notification_channel">Muat turun perisian tegar</string>
     <string name="notification_title">Memuat turun perisian tegar iOS</string>
@@ -232,6 +231,7 @@
     <string name="settings_advanced">Lanjutan</string>
     <string name="settings_download_connections">Sambungan muat turun perisian tegar</string>
     <string name="settings_download_connections_help">Pelayan Apple hanya memberikan kelajuan tertentu bagi setiap sambungan, jadi perisian tegar diambil melalui beberapa julat serentak. Gunakan satu sambungan jika rangkaian menyekat atau memperlahankan muat turun selari. Lebih sedikit sambungan menggunakan kurang CPU, memori dan bateri tetapi mungkin memuat turun lebih perlahan. Perubahan berkuat kuasa apabila muat turun seterusnya bermula; jika ada yang sedang berjalan, jeda dan teruskan.</string>
+    <string name="firmware_connections_hint">Gunakan satu sambungan jika rangkaian menyekat atau memperlahankan muat turun selari.</string>
     <string name="settings_download_connections_one">1 sambungan</string>
     <string name="settings_download_connections_many">%1$d sambungan</string>
     <string name="settings_device_current">sedang berjalan</string>

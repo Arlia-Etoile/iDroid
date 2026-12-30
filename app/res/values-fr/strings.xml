@@ -9,13 +9,11 @@
     <string name="status_failed_detail">Son journal est files/ikernel.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Étape %1$d sur %2$d</string>
     <string name="next">Suivant</string>
     <string name="back">Retour</string>
     <string name="retry">Vérifier à nouveau</string>
 
     <string name="welcome_title">Bienvenue dans iDroid</string>
-    <string name="welcome_body">iDroid exécute iOS, le système d’exploitation de l’iPhone, dans cette app.</string>
     <string name="welcome_note">Le firmware est téléchargé depuis les serveurs d’Apple et préparé une fois ; tu peux quitter l’app pendant ce temps. C’est le logiciel d’Apple : en le téléchargeant, tu acceptes de l’utiliser sous la licence d’Apple.</string>
     <string name="welcome_start">Commencer</string>
     <string name="welcome_choose">Choisis ce que tu veux exécuter. Les autres peuvent être ajoutés plus tard, dans les paramètres.</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">%1$s libres : %2$s sont nécessaires. Libère de l’espace, puis vérifie à nouveau.</string>
     <string name="device_storage_local">%1$s libres : assez pour installer depuis un IPSW sur le téléphone. Le télécharger nécessite %2$s.</string>
     <string name="device_storage_installed">%1$s libres (le firmware est installé)</string>
-    <string name="device_unsupported">Cet appareil ne peut pas exécuter iOS.</string>
 
     <string name="gpu_title">Graphismes</string>
-    <string name="gpu_body">iOS dessine avec le GPU de cet appareil. Un appareil dont le GPU ne peut pas dessiner pour iOS n’est pas pris en charge.</string>
     <string name="gpu_checking">Vérification du GPU…</string>
     <string name="gpu_ok">Le GPU peut dessiner pour iOS.</string>
     <string name="gpu_experimental">Prise en charge expérimentale du GPU (PanVK) : le GPU peut dessiner pour iOS.</string>
@@ -87,7 +83,6 @@
 
     <string name="firmware_title">Firmware iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) pour %3$s, depuis les serveurs d’Apple : %4$s à télécharger, uniquement les parties qu’iDroid utilise.</string>
-    <string name="firmware_installed">Le firmware est installé.</string>
     <string name="firmware_metered">Ceci est une connexion limitée (données mobiles ?). Le téléchargement fait %1$s.</string>
     <string name="firmware_download">Télécharger</string>
     <string name="firmware_pause">Pause</string>
@@ -105,7 +100,8 @@
     <string name="firmware_error">Le téléchargement a échoué : %1$s</string>
     <string name="firmware_no_space">Pas assez de stockage libre</string>
     <string name="firmware_downloaded">Le firmware est téléchargé et vérifié.</string>
-    <string name="install_body">Il est maintenant décompressé et préparé sur cet appareil : quelques minutes. Tu peux quitter l’app ; garde l’appareil branché.</string>
+    <string name="install_body">Il est maintenant décompressé et préparé sur cet appareil : quelques minutes.</string>
+    <string name="install_leave">Tu peux quitter l’app ; garde l’appareil branché.</string>
     <string name="install_starting">Démarrage…</string>
     <string name="install_system">Décompression du système</string>
     <string name="install_cryptex">Décompression du cache partagé</string>
@@ -130,14 +126,20 @@
 
 
     <string name="first_boot_title">Le premier démarrage</string>
-    <string name="first_boot_body">Le premier démarrage d’iOS construit son registre d’apps et son écran d’accueil. Cela prend <b>environ une minute</b>. Les démarrages suivants sont plus rapides.\n\n• Garde iDroid ouvert et l’écran allumé. Ne le balaye pas hors des apps récentes : cela peut interrompre la configuration.\n• Mieux vaut le brancher : il sollicite fort le processeur.\n• Le geste Retour d’Android depuis le bord gauche est le Retour d’iOS. Les touches de volume sont celles de l’iPhone.</string>
-    <string name="first_boot_body_mac">Le premier démarrage de macOS démarre jusqu’à LoginWindow et construit la session de bureau. Cela prend <b>environ une minute</b>. Les démarrages suivants sont plus rapides.\n\n• Connecte-toi à LoginWindow avec le compte <b>darwin</b> et le mot de passe initial <b>darwin</b>.\n• Le toucher fonctionne directement sur l’écran par défaut. Tire vers le bas (ou appuie sur) la petite languette d’encoche en haut au centre pour ouvrir la barre Mac et basculer en direct entre le toucher natif et le mode <b>Pavé tactile</b> (un doigt déplace le pointeur, appuie pour cliquer, maintiens une demi-seconde puis fais glisser pour déplacer, deux doigts pour un clic droit ou défiler).\n• Ouvre le clavier Android et les touches de modification Mac depuis la barre supérieure ou le bouton flottant <b>⌨</b> en bas à droite (qui peut être masqué dans les paramètres).\n• Garde iDroid ouvert et l’écran allumé. Mieux vaut le brancher : il sollicite fort le processeur.</string>
+    <string name="first_boot_body">Le premier démarrage d’iOS construit son registre d’apps et son écran d’accueil. Cela prend <b>environ une minute</b>. Les démarrages suivants sont plus rapides.</string>
+    <string name="first_boot_keep_open">Garde iDroid ouvert et l’écran allumé. Ne le balaye pas hors des apps récentes : cela peut interrompre la configuration.</string>
+    <string name="first_boot_power">Mieux vaut le brancher : il sollicite fort le processeur.</string>
+    <string name="first_boot_back">Le geste Retour d’Android depuis le bord gauche est le Retour d’iOS. Les touches de volume sont celles de l’iPhone.</string>
+    <string name="first_boot_body_mac">Le premier démarrage de macOS démarre jusqu’à LoginWindow et construit la session de bureau. Cela prend <b>environ une minute</b>. Les démarrages suivants sont plus rapides.</string>
+    <string name="first_boot_mac_login">Connecte-toi à LoginWindow avec le compte <b>darwin</b> et le mot de passe initial <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Le toucher fonctionne directement sur l’écran par défaut. Tire vers le bas (ou appuie sur) la petite languette d’encoche en haut au centre pour ouvrir la barre Mac et basculer en direct entre le toucher natif et le mode <b>Pavé tactile</b> (un doigt déplace le pointeur, appuie pour cliquer, maintiens une demi-seconde puis fais glisser pour déplacer, deux doigts pour un clic droit ou défiler).</string>
+    <string name="first_boot_mac_keyboard">Ouvre le clavier Android et les touches de modification Mac depuis la barre supérieure ou le bouton flottant <b>⌨</b> en bas à droite (qui peut être masqué dans les paramètres).</string>
+    <string name="first_boot_mac_open">Garde iDroid ouvert et l’écran allumé. Mieux vaut le brancher : il sollicite fort le processeur.</string>
     <string name="first_boot_start">Démarrer iOS</string>
     <string name="first_boot_no_firmware">Le firmware n’est pas encore installé.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">moins d’une minute</string>
 
     <string name="notification_channel">Téléchargement du firmware</string>
     <string name="notification_title">Téléchargement du firmware iOS</string>
@@ -220,6 +222,7 @@
     <string name="settings_advanced">Avancé</string>
     <string name="settings_download_connections">Connexions de téléchargement du firmware</string>
     <string name="settings_download_connections_help">Les serveurs d’Apple ne donnent qu’une vitesse limitée à chaque connexion, le firmware est donc récupéré sur plusieurs plages à la fois. Utilise une seule connexion si le réseau bloque ou ralentit les téléchargements parallèles. Moins de connexions utilisent moins de CPU, de mémoire et de batterie mais peuvent télécharger plus lentement. Un changement s’applique au prochain début de téléchargement ; si un téléchargement est en cours, mets en pause puis continue.</string>
+    <string name="firmware_connections_hint">Utilise une seule connexion si le réseau bloque ou ralentit les téléchargements parallèles.</string>
     <string name="settings_download_connections_one">1 connexion</string>
     <string name="settings_download_connections_many">%1$d connexions</string>
     <string name="settings_device_current">en cours d’exécution</string>

@@ -9,13 +9,11 @@
     <string name="status_failed_detail">سجله في files/ikernel.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">الخطوة %1$d من %2$d</string>
     <string name="next">التالي</string>
     <string name="back">رجوع</string>
     <string name="retry">التحقق مرة أخرى</string>
 
     <string name="welcome_title">مرحبًا بك في iDroid</string>
-    <string name="welcome_body">يشغّل iDroid نظام iOS، نظام تشغيل iPhone، داخل هذا التطبيق.</string>
     <string name="welcome_note">تُنزَّل البرامج الثابتة من خوادم Apple وتُجهَّز مرة واحدة؛ ويمكنك مغادرة التطبيق في أثناء ذلك. إنها برمجيات Apple: وبتنزيلها توافق على استخدامها وفق ترخيص Apple.</string>
     <string name="welcome_start">ابدأ</string>
     <string name="welcome_choose">اختر ما تريد تشغيله. يمكن إضافة الأنظمة الأخرى لاحقًا من الإعدادات.</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">%1$s متاحة: يلزم %2$s. حرّر بعض المساحة، ثم تحقّق مرة أخرى.</string>
     <string name="device_storage_local">%1$s متاحة: تكفي للتثبيت من ملف IPSW على الهاتف. ويحتاج تنزيله إلى %2$s.</string>
     <string name="device_storage_installed">%1$s متاحة (البرامج الثابتة مثبَّتة)</string>
-    <string name="device_unsupported">لا يمكن لهذا الجهاز تشغيل iOS.</string>
 
     <string name="gpu_title">الرسوميات</string>
-    <string name="gpu_body">يرسم iOS باستخدام معالج الرسوميات (GPU) في هذا الجهاز. الجهاز الذي لا يستطيع معالج رسومياته الرسم لنظام iOS غير مدعوم.</string>
     <string name="gpu_checking">جارٍ فحص معالج الرسوميات…</string>
     <string name="gpu_ok">يستطيع معالج الرسوميات الرسم لنظام iOS.</string>
     <string name="gpu_experimental">دعم تجريبي لمعالج الرسوميات (PanVK): يستطيع معالج الرسوميات الرسم لنظام iOS.</string>
@@ -68,11 +64,8 @@
     <string name="phantom_on">لم يُتحقق من الحد</string>
     <string name="phantom_adb_verify">هل استخدمت ADB بالفعل؟ تحقّق من الحد بالأمر أدناه. إذا ظهر max_phantom_processes=2147483647، فانقر «%1$s» حتى لو بقي التحذير.</string>
     <string name="phantom_not_needed">لا يوجد هذا الحد في إصدار Android هذا.</string>
-    <string name="phantom_steps">خطوتان في إعدادات Android ترفعان الحد، من دون حاسوب. الخطوة الأولى وحدها لا تكفي.</string>
     <string name="phantom_step1">الخطوة 1 من 2: إظهار خيارات المطورين</string>
     <string name="phantom_step2">الخطوة 2 من 2: تشغيل المفتاح</string>
-    <string name="phantom_step_next">نفّذ هذا الآن</string>
-    <string name="phantom_step_done">تم</string>
     <string name="phantom_other_way">لا يوجد هذا المفتاح، أو أنجزته من حاسوب بالفعل؟</string>
     <string name="phantom_how_settings">انقر الزر أدناه. في أسفل القائمة تقريبًا، شغّل <b>إيقاف القيود المفروضة على العمليات الثانوية</b>، ثم عُد إلى هنا.</string>
     <string name="phantom_how_devoptions">انقر الزر أدناه. في <b>حول الهاتف</b>، ابحث عن <b>رقم الإصدار</b> (غالبًا في الأسفل، وفي Samsung ضمن معلومات البرنامج، وفي بعض الهواتف: إصدار النظام) وانقر عليه سبع مرات. قد يطلب Android رمز PIN الخاص بك. ثم عُد إلى هنا للخطوة 2.</string>
@@ -93,7 +86,6 @@
 
     <string name="firmware_title">البرامج الثابتة لنظام iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) لجهاز %3$s، من خوادم Apple: %4$s للتنزيل، وتشمل الأجزاء التي يستخدمها iDroid فقط.</string>
-    <string name="firmware_installed">البرامج الثابتة مثبَّتة.</string>
     <string name="firmware_metered">هذا اتصال محدود (بيانات الجوال؟). حجم التنزيل %1$s.</string>
     <string name="firmware_download">تنزيل</string>
     <string name="firmware_pause">إيقاف مؤقت</string>
@@ -111,7 +103,8 @@
     <string name="firmware_error">فشل التنزيل: %1$s</string>
     <string name="firmware_no_space">لا توجد مساحة تخزين حرة كافية</string>
     <string name="firmware_downloaded">نُزّلت البرامج الثابتة وفُحصت.</string>
-    <string name="install_body">الآن تُفك حزمتها وتُجهَّز على هذا الجهاز: بضع دقائق. يمكنك مغادرة التطبيق؛ وأبقِ الجهاز مشحونًا.</string>
+    <string name="install_body">الآن تُفك حزمتها وتُجهَّز على هذا الجهاز: بضع دقائق.</string>
+    <string name="install_leave">يمكنك مغادرة التطبيق؛ وأبقِ الجهاز مشحونًا.</string>
     <string name="install_starting">جارٍ البدء…</string>
     <string name="install_system">جارٍ فك حزمة النظام</string>
     <string name="install_cryptex">جارٍ فك حزمة الذاكرة المشتركة</string>
@@ -136,14 +129,20 @@
 
 
     <string name="first_boot_title">التشغيل الأول</string>
-    <string name="first_boot_body">في التشغيل الأول لنظام iOS يُبنى سجل التطبيقات والشاشة الرئيسية. ويستغرق ذلك <b>نحو دقيقة</b>. التشغيلات اللاحقة أسرع.\n\n• أبقِ iDroid مفتوحًا والشاشة مضاءة. لا تُزِله من التطبيقات الحديثة بالسحب: فقد يقطع ذلك الإعداد.\n• يُفضَّل توصيله بالشاحن: فهو يُجهد المعالج.\n• إيماءة الرجوع في Android من الحافة اليسرى هي الرجوع في iOS. ومفاتيح الصوت هي مفاتيح iPhone.</string>
-    <string name="first_boot_body_mac">في التشغيل الأول يُقلع macOS إلى LoginWindow ويبني جلسة سطح المكتب. ويستغرق ذلك <b>نحو دقيقة</b>. التشغيلات اللاحقة أسرع.\n\n• سجّل الدخول في LoginWindow بالحساب <b>darwin</b> وكلمة المرور الأولية <b>darwin</b>.\n• يعمل اللمس مباشرة على الشاشة افتراضيًا. اسحب لأسفل (أو انقر) لسان النتوء الصغير أعلى المنتصف لفتح شريط Mac والتبديل مباشرةً بين اللمس الأصلي ووضع <b>لوحة اللمس</b> (إصبع واحد يحرّك المؤشر، والنقر للضغط، والضغط نصف ثانية ثم الانزلاق للسحب، وإصبعان للنقر الأيمن أو التمرير).\n• افتح لوحة مفاتيح Android ومفاتيح التعديل في Mac من الشريط العلوي أو من زر <b>⌨</b> العائم في الزاوية السفلية اليمنى (ويمكن إخفاؤه من الإعدادات).\n• أبقِ iDroid مفتوحًا والشاشة مضاءة. يُفضَّل توصيله بالشاحن: فهو يُجهد المعالج.</string>
+    <string name="first_boot_body">في التشغيل الأول لنظام iOS يُبنى سجل التطبيقات والشاشة الرئيسية. ويستغرق ذلك <b>نحو دقيقة</b>. التشغيلات اللاحقة أسرع.</string>
+    <string name="first_boot_keep_open">أبقِ iDroid مفتوحًا والشاشة مضاءة. لا تُزِله من التطبيقات الحديثة بالسحب: فقد يقطع ذلك الإعداد.</string>
+    <string name="first_boot_power">يُفضَّل توصيله بالشاحن: فهو يُجهد المعالج.</string>
+    <string name="first_boot_back">إيماءة الرجوع في Android من الحافة اليسرى هي الرجوع في iOS. ومفاتيح الصوت هي مفاتيح iPhone.</string>
+    <string name="first_boot_body_mac">في التشغيل الأول يُقلع macOS إلى LoginWindow ويبني جلسة سطح المكتب. ويستغرق ذلك <b>نحو دقيقة</b>. التشغيلات اللاحقة أسرع.</string>
+    <string name="first_boot_mac_login">سجّل الدخول في LoginWindow بالحساب <b>darwin</b> وكلمة المرور الأولية <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">يعمل اللمس مباشرة على الشاشة افتراضيًا. اسحب لأسفل (أو انقر) لسان النتوء الصغير أعلى المنتصف لفتح شريط Mac والتبديل مباشرةً بين اللمس الأصلي ووضع <b>لوحة اللمس</b> (إصبع واحد يحرّك المؤشر، والنقر للضغط، والضغط نصف ثانية ثم الانزلاق للسحب، وإصبعان للنقر الأيمن أو التمرير).</string>
+    <string name="first_boot_mac_keyboard">افتح لوحة مفاتيح Android ومفاتيح التعديل في Mac من الشريط العلوي أو من زر <b>⌨</b> العائم في الزاوية السفلية اليمنى (ويمكن إخفاؤه من الإعدادات).</string>
+    <string name="first_boot_mac_open">أبقِ iDroid مفتوحًا والشاشة مضاءة. يُفضَّل توصيله بالشاحن: فهو يُجهد المعالج.</string>
     <string name="first_boot_start">تشغيل iOS</string>
     <string name="first_boot_no_firmware">البرامج الثابتة غير مثبَّتة بعد.</string>
 
     <string name="minutes">%1$d د</string>
     <string name="hours_minutes">%1$d س %2$d د</string>
-    <string name="seconds">أقل من دقيقة</string>
 
     <string name="notification_channel">تنزيل البرامج الثابتة</string>
     <string name="notification_title">جارٍ تنزيل البرامج الثابتة لنظام iOS</string>
@@ -226,6 +225,7 @@
     <string name="settings_advanced">متقدم</string>
     <string name="settings_download_connections">اتصالات تنزيل البرامج الثابتة</string>
     <string name="settings_download_connections_help">تمنح خوادم Apple كل اتصال سرعة محدودة، لذا تُجلب البرامج الثابتة عبر عدة نطاقات في آنٍ واحد. استخدم اتصالًا واحدًا إذا كانت الشبكة تحظر التنزيلات المتوازية أو تبطئها. الاتصالات الأقل تستهلك قدرًا أقل من المعالج والذاكرة والبطارية، لكن التنزيل قد يكون أبطأ. يُطبَّق التغيير عند بدء التنزيل التالي؛ وإن كان هناك تنزيل جارٍ، فأوقفه مؤقتًا ثم تابعه.</string>
+    <string name="firmware_connections_hint">استخدم اتصالًا واحدًا إذا كانت الشبكة تحظر التنزيلات المتوازية أو تبطئها.</string>
     <string name="settings_download_connections_one">اتصال واحد</string>
     <string name="settings_download_connections_many">عدد الاتصالات: %1$d</string>
     <string name="settings_device_current">قيد التشغيل الآن</string>

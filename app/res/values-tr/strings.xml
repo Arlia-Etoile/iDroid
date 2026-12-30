@@ -9,13 +9,11 @@
     <string name="status_failed_detail">Günlüğü files/ikernel.log dosyasında</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Adım %1$d / %2$d</string>
     <string name="next">İleri</string>
     <string name="back">Geri</string>
     <string name="retry">Yeniden denetle</string>
 
     <string name="welcome_title">iDroid\'e hoş geldiniz</string>
-    <string name="welcome_body">iDroid, iPhone\'un işletim sistemi olan iOS\'u bu uygulamanın içinde çalıştırır.</string>
     <string name="welcome_note">Aygıt yazılımı Apple\'ın sunucularından indirilir ve bir kez hazırlanır; bu sırada uygulamadan ayrılabilirsiniz. Bu yazılım Apple\'a aittir: indirerek Apple\'ın lisansı kapsamında kullanmayı kabul edersiniz.</string>
     <string name="welcome_start">Başla</string>
     <string name="welcome_choose">Çalıştırılacak sistemi seçin. Diğerleri daha sonra Ayarlar\'dan eklenebilir.</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">%1$s boş: %2$s gerekiyor. Biraz yer açıp yeniden denetleyin.</string>
     <string name="device_storage_local">%1$s boş: telefondaki bir IPSW\'den yüklemeye yeter. İndirmek için %2$s gerekir.</string>
     <string name="device_storage_installed">%1$s boş (aygıt yazılımı yüklü)</string>
-    <string name="device_unsupported">Bu aygıt iOS çalıştıramaz.</string>
 
     <string name="gpu_title">Grafikler</string>
-    <string name="gpu_body">iOS mümkün olduğunda bu aygıtın GPU\'su ile çizer. GPU olmadan iOS işlemci üzerinde çizer: çalışır ama yavaştır.</string>
     <string name="gpu_checking">GPU denetleniyor…</string>
     <string name="gpu_ok">GPU, iOS için çizebilir.</string>
     <string name="gpu_experimental">Deneysel GPU desteği (PanVK): GPU, iOS için çizebilir.</string>
@@ -68,11 +64,8 @@
     <string name="phantom_on">Sınır doğrulanmadı</string>
     <string name="phantom_adb_verify">ADB\'yi zaten kullandınız mı? Sınırı aşağıdaki komutla denetleyin. max_phantom_processes=2147483647 gösteriyorsa uyarı kalsa bile “%1$s” düğmesine dokunun.</string>
     <string name="phantom_not_needed">Bu Android sürümünde böyle bir sınır yok.</string>
-    <string name="phantom_steps">Android ayarlarındaki iki adım, bilgisayar olmadan sınırı kaldırır. İlk adım tek başına yeterli değildir.</string>
     <string name="phantom_step1">Adım 1 / 2: Geliştirici seçeneklerini göster</string>
     <string name="phantom_step2">Adım 2 / 2: anahtarı aç</string>
-    <string name="phantom_step_next">Şimdi yap</string>
-    <string name="phantom_step_done">Tamamlandı</string>
     <string name="phantom_other_way">Böyle bir anahtar yok mu veya bilgisayardan zaten yaptınız mı?</string>
     <string name="phantom_how_settings">Aşağıdaki düğmeye dokunun. Listenin epey aşağısında <b>Alt işlem kısıtlamalarını devre dışı bırak</b> seçeneğini açın, sonra buraya geri dönün.</string>
     <string name="phantom_how_devoptions">Aşağıdaki düğmeye dokunun. <b>Telefon hakkında</b> bölümünde <b>Yapı numarası</b> öğesini bulun (genellikle en altta, Samsung\'da Yazılım bilgileri altında, bazı telefonlarda: işletim sistemi sürümü) ve üzerine yedi kez dokunun. Android PIN\'inizi isteyebilir. Ardından 2. adım için buraya geri dönün.</string>
@@ -93,7 +86,6 @@
 
     <string name="firmware_title">iOS aygıt yazılımı</string>
     <string name="firmware_body">%3$s için %5$s %1$s (%2$s), Apple\'ın sunucularından: indirmek için %4$s, yalnızca iDroid\'in kullandığı bölümler.</string>
-    <string name="firmware_installed">Aygıt yazılımı yüklü.</string>
     <string name="firmware_metered">Bu ölçümlü bir bağlantı (mobil veri olabilir). İndirme %1$s.</string>
     <string name="firmware_download">İndir</string>
     <string name="firmware_pause">Duraklat</string>
@@ -111,7 +103,8 @@
     <string name="firmware_error">İndirme başarısız: %1$s</string>
     <string name="firmware_no_space">Yeterli boş depolama yok</string>
     <string name="firmware_downloaded">Aygıt yazılımı indirildi ve denetlendi.</string>
-    <string name="install_body">Şimdi bu aygıtta arşivden açılıp hazırlanacak: birkaç dakika. Uygulamadan ayrılabilirsiniz; aygıtı şarjda tutun.</string>
+    <string name="install_body">Şimdi bu aygıtta arşivden açılıp hazırlanacak: birkaç dakika.</string>
+    <string name="install_leave">Uygulamadan ayrılabilirsiniz; aygıtı şarjda tutun.</string>
     <string name="install_starting">Başlatılıyor…</string>
     <string name="install_system">Sistem arşivden açılıyor</string>
     <string name="install_cryptex">Paylaşılan önbellek arşivden açılıyor</string>
@@ -135,14 +128,20 @@
     <string name="staging_failed">Bazı geçici dosyalar kaldı. Yeniden temizlemeyi deneyin.</string>
 
     <string name="first_boot_title">İlk başlatma</string>
-    <string name="first_boot_body">iOS\'un ilk başlatması uygulama kayıt defterini ve Ana Ekran\'ı oluşturur. Bu <b>yaklaşık bir dakika</b> sürer. Sonraki başlatmalar daha hızlıdır.\n\n• iDroid\'i açık ve ekranı açık tutun. Son uygulamalardan kaydırarak kapatmayın: bu iOS\'u durdurur.\n• Şarja takmanız daha iyidir: işlemciyi yoğun kullanır.\n• Sol kenardan Android\'in geri hareketi iOS\'un geri hareketidir. Ses tuşları iPhone\'un ses tuşlarıdır.</string>
-    <string name="first_boot_body_mac">macOS\'un ilk başlatması LoginWindow\'a önyüklenir ve masaüstü oturumunu oluşturur. Bu <b>yaklaşık bir dakika</b> sürer. Sonraki başlatmalar daha hızlıdır.\n\n• LoginWindow\'da <b>darwin</b> hesabı ve başlangıç parolası <b>darwin</b> ile oturum açın.\n• Dokunma varsayılan olarak doğrudan ekranda çalışır. Üst ortadaki küçük çentik sekmesini aşağı çekin (veya dokunun), Mac çubuğu açılır ve yerel dokunma ile <b>İzleme dörtgeni</b> modu arasında anında geçiş yapabilirsiniz (bir parmak işaretçiyi hareket ettirir, tıklamak için dokunun, sürüklemek için yarım saniye basılı tutup kaydırın, sağ tıklamak veya kaydırmak için iki parmak kullanın).\n• Android klavyesini ve Mac değiştirici tuşlarını üst çubuktan veya sağ alt köşedeki yüzen <b>⌨</b> düğmesinden açın (Ayarlar\'da gizlenebilir).\n• iDroid\'i açık ve ekranı açık tutun. Şarja takmanız daha iyidir: işlemciyi yoğun kullanır.</string>
+    <string name="first_boot_body">iOS\'un ilk başlatması uygulama kayıt defterini ve Ana Ekran\'ı oluşturur. Bu <b>yaklaşık bir dakika</b> sürer. Sonraki başlatmalar daha hızlıdır.</string>
+    <string name="first_boot_keep_open">iDroid\'i açık ve ekranı açık tutun. Son uygulamalardan kaydırarak kapatmayın: bu iOS\'u durdurur.</string>
+    <string name="first_boot_power">Şarja takmanız daha iyidir: işlemciyi yoğun kullanır.</string>
+    <string name="first_boot_back">Sol kenardan Android\'in geri hareketi iOS\'un geri hareketidir. Ses tuşları iPhone\'un ses tuşlarıdır.</string>
+    <string name="first_boot_body_mac">macOS\'un ilk başlatması LoginWindow\'a önyüklenir ve masaüstü oturumunu oluşturur. Bu <b>yaklaşık bir dakika</b> sürer. Sonraki başlatmalar daha hızlıdır.</string>
+    <string name="first_boot_mac_login">LoginWindow\'da <b>darwin</b> hesabı ve başlangıç parolası <b>darwin</b> ile oturum açın.</string>
+    <string name="first_boot_mac_touch">Dokunma varsayılan olarak doğrudan ekranda çalışır. Üst ortadaki küçük çentik sekmesini aşağı çekin (veya dokunun), Mac çubuğu açılır ve yerel dokunma ile <b>İzleme dörtgeni</b> modu arasında anında geçiş yapabilirsiniz (bir parmak işaretçiyi hareket ettirir, tıklamak için dokunun, sürüklemek için yarım saniye basılı tutup kaydırın, sağ tıklamak veya kaydırmak için iki parmak kullanın).</string>
+    <string name="first_boot_mac_keyboard">Android klavyesini ve Mac değiştirici tuşlarını üst çubuktan veya sağ alt köşedeki yüzen <b>⌨</b> düğmesinden açın (Ayarlar\'da gizlenebilir).</string>
+    <string name="first_boot_mac_open">iDroid\'i açık ve ekranı açık tutun. Şarja takmanız daha iyidir: işlemciyi yoğun kullanır.</string>
     <string name="first_boot_start">iOS\'u başlat</string>
     <string name="first_boot_no_firmware">Aygıt yazılımı henüz yüklenmedi.</string>
 
     <string name="minutes">%1$d dk</string>
     <string name="hours_minutes">%1$d sa %2$d dk</string>
-    <string name="seconds">bir dakikadan az</string>
 
     <string name="notification_channel">Aygıt yazılımı indirme</string>
     <string name="notification_title">iOS aygıt yazılımı indiriliyor</string>
@@ -225,6 +224,7 @@
     <string name="settings_advanced">Gelişmiş</string>
     <string name="settings_download_connections">Aygıt yazılımı indirme bağlantıları</string>
     <string name="settings_download_connections_help">Apple sunucuları her bağlantının hızını sınırladığı için aygıt yazılımının birden fazla bölümü aynı anda indirilir. Ağınız eş zamanlı indirmeleri engelliyor veya yavaşlatıyorsa tek bağlantı kullanın. Daha az bağlantı, işlemci, bellek ve pil kullanımını azaltır ancak indirmeyi yavaşlatabilir. Değişiklik bir sonraki indirmede geçerli olur. Devam eden bir indirme varsa duraklatıp sürdürün.</string>
+    <string name="firmware_connections_hint">Ağınız eş zamanlı indirmeleri engelliyor veya yavaşlatıyorsa tek bağlantı kullanın.</string>
     <string name="settings_download_connections_one">1 bağlantı</string>
     <string name="settings_download_connections_many">%1$d bağlantı</string>
     <string name="settings_device_current">şu anda çalışıyor</string>

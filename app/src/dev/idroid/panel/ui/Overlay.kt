@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,14 +49,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /** One choice of a menu. */
 class Option(val label: String, val detail: String? = null)
 
-/** A button of an alert; [danger] for one that ends or deletes something. */
-class AlertButton(val label: String, val danger: Boolean = false, val onClick: () -> Unit = {})
+/**
+ * A button of an alert; [danger] for one that ends or deletes something. One that has a [wait] can
+ * be pressed after so many seconds, the time the alert takes to read, and says [waiting] until then.
+ */
+class AlertButton(
+    val label: String, val danger: Boolean = false, val wait: Int = 0, val waiting: (Int) -> String = { label },
+    val onClick: () -> Unit = {},
+)
 
-/** What lies over a [Page]: one menu or alert at a time, in the page's own window, whose content its glass shows. */
+/** What lies over a [Screen]: one menu or alert at a time, in the same window, whose content its glass shows. */
 @Stable
 class Overlay {
     internal sealed interface Shown
@@ -63,7 +71,7 @@ class Overlay {
         val title: String, val anchor: Rect, val options: List<Option>, val selected: Int, val note: String?,
         val onPick: (Int) -> Unit,
     ) : Shown
-    internal class Alert(val title: String, val message: String, val buttons: List<AlertButton>) : Shown
+    internal class Alert(val title: String, val message: CharSequence, val buttons: List<AlertButton>) : Shown
 
     internal var shown by mutableStateOf<Shown?>(null)
     internal var closing by mutableStateOf(false)
@@ -75,7 +83,7 @@ class Overlay {
     ) = show(Menu(title, anchor, options, selected, note, onPick))
 
     /** Side by side, or one above the other where their words are long; the last is the one asked for. */
-    fun alert(title: String, message: String, vararg buttons: AlertButton) =
+    fun alert(title: String, message: CharSequence, vararg buttons: AlertButton) =
         show(Alert(title, message, buttons.toList()))
 
     fun dismiss() {
@@ -210,16 +218,25 @@ private fun AlertPanel(overlay: Overlay, alert: Overlay.Alert, progress: () -> F
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(alert.title, Modifier.semantics { heading() }, Type.alertTitle)
-                Text(alert.message, style = Type.subhead)
+                RichText(alert.message, style = Type.subhead)
             }
-            SideBySide {
+            // One that counts changes its words, and must not change places with another at the end of it.
+            Buttons(besides = alert.buttons.none { it.wait > 0 }) {
                 alert.buttons.forEachIndexed { i, b ->
                     val main = i == alert.buttons.lastIndex
+                    var left by remember(b) { mutableIntStateOf(b.wait) }
+                    LaunchedEffect(b) {
+                        while (left > 0) {
+                            delay(1000)
+                            left--
+                        }
+                    }
                     CapsuleButton(
-                        b.label,
+                        if (left > 0) b.waiting(left) else b.label,
                         fill = if (b.danger) Palette.DangerAction else if (main) Palette.Action
                             else LocalPalette.current.fill,
                         ink = if (b.danger || main) Color.White else LocalPalette.current.ink,
+                        enabled = left == 0,
                     ) {
                         if (overlay.answer(alert)) b.onClick()
                     }
@@ -229,12 +246,12 @@ private fun AlertPanel(overlay: Overlay, alert: Overlay.Alert, progress: () -> F
     }
 }
 
-/** Buttons of one width beside each other, or below each other where one's words need more. */
+/** Buttons of one width: beside each other if [besides], and none of them has words that need more, or below. */
 @Composable
-private fun SideBySide(buttons: @Composable () -> Unit) = Layout(buttons) { all, constraints ->
+private fun Buttons(besides: Boolean, buttons: @Composable () -> Unit) = Layout(buttons) { all, constraints ->
     val gap = 10.dp.roundToPx()
     val slot = (constraints.maxWidth - gap * (all.size - 1)) / all.size
-    val beside = all.all { it.maxIntrinsicWidth(constraints.maxHeight) <= slot }
+    val beside = besides && all.all { it.maxIntrinsicWidth(constraints.maxHeight) <= slot }
     val width = if (beside) slot else constraints.maxWidth
     val placed = all.map { it.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = 0)) }
     val height = if (beside) placed.maxOf { it.height } else placed.sumOf { it.height } + gap * (all.size - 1)

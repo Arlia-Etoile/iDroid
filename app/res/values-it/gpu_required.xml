@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS ha bisogno di una GPU in grado di disegnare per sé, e quella di questo dispositivo non può. Ciò che è installato viene conservato.</string>
-    <string name="gpu_unsupported">La GPU non può disegnare per iOS: questo dispositivo non è supportato.</string>
+    <string name="gpu_unsupported">La GPU non può disegnare per iOS.</string>
+    <string name="device_unsupported_title">Questo dispositivo non è supportato</string>
     <string name="gpu_required_before">Le versioni precedenti disegnavano iOS sul processore senza chiedere. Ora scegli tu, in fondo a questa pagina. Ciò che è installato viene conservato.</string>
     <string name="gpu_required_android">Il rendering hardware richiede Android 11 o successivo: questo dispositivo non è supportato.</string>
     <string name="gpu_required_build">Questa versione dell’app non ha il supporto GPU.</string>

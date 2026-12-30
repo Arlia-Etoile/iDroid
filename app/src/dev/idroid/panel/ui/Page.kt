@@ -11,6 +11,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -42,19 +43,74 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
-val LocalOverlay = staticCompositionLocalOf<Overlay> { error("no Page") }
+val LocalOverlay = staticCompositionLocalOf<Overlay> { error("no Screen") }
 
 /** A list stretched over a tablet reads worse than one with margins. */
 private val COLUMN = 600.dp
-private val BAR = 62.dp
+internal val BAR = 62.dp
+
+internal fun Modifier.column() = widthIn(max = COLUMN).fillMaxWidth()
 
 /**
- * One screen of settings: a column that scrolls under a glass back button and the title, a glass
- * [bar] at the bottom while there is one, and over it all what an [Overlay] shows.
+ * What every screen is made of: [behind], which the glass shows, what floats [over] it, and over
+ * both what an [Overlay] shows.
+ */
+@Composable
+internal fun Screen(
+    overlay: Overlay = remember { Overlay() }, behind: @Composable BoxScope.() -> Unit,
+    over: @Composable BoxScope.() -> Unit,
+) {
+    val palette = LocalPalette.current
+    val backdrop = rememberLayerBackdrop()
+    CompositionLocalProvider(LocalBackdrop provides backdrop, LocalOverlay provides overlay) {
+        Box(Modifier.fillMaxSize().background(palette.background)) {
+            Box(
+                Modifier.fillMaxSize()
+                    .then(if (overlay.open) Modifier.clearAndSetSemantics { } else Modifier),
+            ) {
+                Box(
+                    Modifier.fillMaxSize().layerBackdrop(backdrop).background(palette.background),
+                    content = behind,
+                )
+                over()
+            }
+            OverlayHost(overlay)
+        }
+    }
+    BackHandler(overlay.open) { overlay.dismiss() }
+}
+
+/** The margins a column keeps from the sides of the screen. */
+@Composable
+internal fun Modifier.sides(): Modifier {
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    return padding(
+        start = insets.calculateStartPadding(direction) + 16.dp,
+        end = insets.calculateEndPadding(direction) + 16.dp,
+    )
+}
+
+/** What scrolls fades out under the status bar and the [bar] of buttons below it. */
+@Composable
+internal fun TopFade(bar: Dp = BAR) {
+    val ground = LocalPalette.current.background
+    val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    Box(
+        Modifier.fillMaxWidth().height(top + bar).background(
+            Brush.verticalGradient(0f to ground, .7f to ground.copy(alpha = .92f), 1f to ground.copy(alpha = 0f)),
+        ),
+    )
+}
+
+/**
+ * One screen of settings: a column that scrolls under a glass back button and the title, and a
+ * glass [bar] at the bottom while there is one.
  */
 @Composable
 fun Page(
@@ -64,72 +120,42 @@ fun Page(
     bar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val palette = LocalPalette.current
-    val backdrop = rememberLayerBackdrop()
-    val overlay = remember { Overlay() }
     var barHeight by remember { mutableIntStateOf(0) }
     val insets = WindowInsets.safeDrawing.asPaddingValues()
-    val direction = LocalLayoutDirection.current
     val top = insets.calculateTopPadding()
-    val sides = Modifier.padding(
-        start = insets.calculateStartPadding(direction) + 16.dp,
-        end = insets.calculateEndPadding(direction) + 16.dp,
-    )
-    CompositionLocalProvider(LocalBackdrop provides backdrop, LocalOverlay provides overlay) {
-        Box(Modifier.fillMaxSize().background(palette.background)) {
-            Box(
-                Modifier.fillMaxSize()
-                    .then(if (overlay.open) Modifier.clearAndSetSemantics { } else Modifier),
-            ) {
-                Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(palette.background)) {
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).then(sides)
-                            .padding(
-                                top = top + BAR,
-                                bottom = insets.calculateBottomPadding() + 32.dp + if (bar == null) 0.dp
-                                    else with(LocalDensity.current) { barHeight.toDp() },
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Column(
-                            Modifier.widthIn(max = COLUMN).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(22.dp),
-                            content = content,
-                        )
-                    }
-                    Box(
-                        Modifier.fillMaxWidth().height(top + BAR).background(
-                            Brush.verticalGradient(
-                                0f to palette.background,
-                                .7f to palette.background.copy(alpha = .92f),
-                                1f to palette.background.copy(alpha = 0f),
-                            ),
-                        ),
-                    )
-                }
-                Box(Modifier.padding(top = top).then(sides).fillMaxWidth().height(52.dp)) {
-                    GlassButton(Signs.Back, back, Modifier.align(Alignment.CenterStart), onBack)
-                    Text(
-                        title,
-                        Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
-                        Type.headline, align = TextAlign.Center, maxLines = 1,
-                    )
-                }
-                AnimatedVisibility(
-                    bar != null,
-                    Modifier.align(Alignment.BottomCenter).onSizeChanged { barHeight = it.height }.then(sides)
-                        .padding(bottom = insets.calculateBottomPadding() + 12.dp).widthIn(max = COLUMN),
-                    enter = slideInVertically { it * 2 } + fadeIn(),
-                    exit = slideOutVertically { it * 2 } + fadeOut(),
-                ) {
-                    // Kept while it slides away, when there is none any more.
-                    val last = remember { arrayOfNulls<@Composable () -> Unit>(1) }
-                    if (bar != null) last[0] = bar
-                    last[0]?.invoke()
-                }
-            }
-            OverlayHost(overlay)
+    Screen(behind = {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).sides()
+                .padding(
+                    top = top + BAR,
+                    bottom = insets.calculateBottomPadding() + 32.dp + if (bar == null) 0.dp
+                        else with(LocalDensity.current) { barHeight.toDp() },
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.column(), verticalArrangement = Arrangement.spacedBy(22.dp), content = content)
+        }
+        TopFade()
+    }) {
+        Box(Modifier.padding(top = top).sides().fillMaxWidth().height(52.dp)) {
+            GlassButton(Signs.Back, back, Modifier.align(Alignment.CenterStart), onBack)
+            Text(
+                title,
+                Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
+                Type.headline, align = TextAlign.Center, maxLines = 1,
+            )
+        }
+        AnimatedVisibility(
+            bar != null,
+            Modifier.align(Alignment.BottomCenter).onSizeChanged { barHeight = it.height }.sides()
+                .padding(bottom = insets.calculateBottomPadding() + 12.dp).column(),
+            enter = slideInVertically { it * 2 } + fadeIn(),
+            exit = slideOutVertically { it * 2 } + fadeOut(),
+        ) {
+            // Kept while it slides away, when there is none any more.
+            val last = remember { arrayOfNulls<@Composable () -> Unit>(1) }
+            if (bar != null) last[0] = bar
+            last[0]?.invoke()
         }
     }
-    BackHandler(overlay.open) { overlay.dismiss() }
 }

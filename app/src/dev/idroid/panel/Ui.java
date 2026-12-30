@@ -28,15 +28,9 @@ import android.widget.Switch;
 import android.widget.TextView;
 
 /**
- * The one card-and-row kit the settings and the first-run guide are built from, so that a
- * new setting or a new step looks like every other. Colours come from res/values/colors.xml
- * and the sizes below; nothing here draws a colour of its own.
- *
- * The pieces the two screens share: a card of rows ({@link #card}), a row ({@link #row}),
- * a line of a check ({@link #check}), a block of code ({@link #code}), a button
- * ({@link #button}), and a bar of progress ({@link #progress}). The first-run guide's own
- * layout helpers ({@link #text}, {@link #paragraph}, {@link #label}) ride along, because the
- * guide is nothing but these.
+ * The one card-and-row kit those settings are built from that are not Compose's yet (ui/), so
+ * that a new one looks like every other. Colours come from res/values/colors.xml and the sizes
+ * below; nothing here draws a colour of its own.
  */
 final class Ui {
     final Activity a;
@@ -122,17 +116,6 @@ final class Ui {
         t.setTextColor(color);
         t.setLineSpacing(0, 1.15f);
         parent.addView(t);
-        return t;
-    }
-
-    /** A line of the guide's prose, spaced from what is above it by {@code top}. */
-    TextView text(LinearLayout parent, CharSequence s, float sp, int color, int top) {
-        TextView t = new TextView(a);
-        t.setText(words(s));
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTextColor(color);
-        t.setLineSpacing(0, 1.2f);
-        parent.addView(t, wrap(top));
         return t;
     }
 
@@ -374,21 +357,12 @@ final class Ui {
         t.setPadding(dp(16), dp(6), dp(16), dp(4));
     }
 
-    /** The verdict of a check row, named independently of any palette colour. */
-    enum Verdict { OK, WARN, ERROR, INFO }
-
-    /**
-     * A line of a check: a typographic mark for the verdict, the label, and the finding.
-     * The glyph follows {@code verdict}, never the colour: info and ok share a palette
-     * value, so deriving the mark from the colour would show a success tick for a step
-     * that is still to do.
-     */
-    void check(LinearLayout body, CharSequence label, String finding, int color, Verdict verdict) {
+    /** A line of a check: a mark in the colour of the verdict, what was checked, the finding. */
+    void check(LinearLayout body, CharSequence label, String finding, int color) {
         LinearLayout row = new LinearLayout(a);
         row.setTag("setting:" + label);
         TextView mark = new TextView(a);
-        mark.setText(verdict == Verdict.OK ? "✓" : verdict == Verdict.ERROR ? "✕"
-                : verdict == Verdict.WARN ? "!" : "i");
+        mark.setText(color == ok ? "✓" : color == error ? "✕" : "!");
         mark.setTextColor(color);
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
@@ -404,19 +378,11 @@ final class Ui {
         words.addView(l);
         TextView f = new TextView(a);
         f.setText(words(finding));
-        f.setTextColor(verdict == Verdict.OK ? textSecondary : color);
+        f.setTextColor(color == ok ? textSecondary : color);
         f.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         words.addView(f);
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         body.addView(row, wrap(dp(16)));
-    }
-
-    /** Colour-only overload, kept for callers that pass a verdict colour: the glyph
-     *  follows the colour exactly as before (ok/error are unambiguous), and every other
-     *  colour reads as a warning. New callers should pass an explicit {@link Verdict}. */
-    void check(LinearLayout body, CharSequence label, String finding, int color) {
-        check(body, label, finding, color,
-                color == ok ? Verdict.OK : color == error ? Verdict.ERROR : Verdict.WARN);
     }
 
     /**
@@ -437,24 +403,6 @@ final class Ui {
         addRowToGroup(group, r);
     }
 
-    /** A block of code: monospaced, selectable, on the card's own colour. */
-    TextView code(LinearLayout parent, String s) {
-        TextView t = new TextView(a);
-        t.setText(s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setTextColor(textPrimary);
-        t.setLineSpacing(0, 1.2f);
-        t.setTypeface(Typeface.MONOSPACE);
-        t.setTextIsSelectable(true);
-        GradientDrawable bgDrawable = new GradientDrawable();
-        bgDrawable.setColor(card);
-        bgDrawable.setCornerRadius(dp(8));
-        t.setBackground(bgDrawable);
-        t.setPadding(dp(12), dp(10), dp(12), dp(10));
-        parent.addView(t, wrap(dp(12)));
-        return t;
-    }
-
     /** A bar of progress, from 0 to 1000 (a permille), added to {@code parent}. */
     ProgressBar progress(LinearLayout parent, int top) {
         ProgressBar p = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
@@ -465,7 +413,7 @@ final class Ui {
         return p;
     }
 
-    // ---- buttons (the guide's own) ----
+    // ---- buttons ----
 
     /** A secondary button: the card's colour, the accent's words. */
     Button button(LinearLayout parent, String label, View.OnClickListener click) {
@@ -483,19 +431,12 @@ final class Ui {
         return b;
     }
 
-    /** The guide's forward button: filled with the accent. */
+    /** The one that goes on: filled with the accent. */
     void primary(Button b) {
         b.setAllCaps(false);
         b.setBackgroundTintList(ColorStateList.valueOf(accent));
         b.setTextColor(onAccent);
         b.setMinWidth(dp(120));
-    }
-
-    /** The guide's back button: flat, in the secondary grey. */
-    void flat(Button b) {
-        b.setAllCaps(false);
-        b.setBackgroundTintList(ColorStateList.valueOf(bg));
-        b.setTextColor(textSecondary);
     }
 
     // ---- the pieces both screens reach for ----

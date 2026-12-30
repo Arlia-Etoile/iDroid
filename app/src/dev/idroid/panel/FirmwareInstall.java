@@ -73,10 +73,16 @@ final class FirmwareInstall {
         return FirmwareStaging.dir(Kernel.home(c));
     }
 
-    /** The step under way, as its name in fwprep's terms, or null. */
-    static String stepName() {
-        int s = status.step;
-        return s >= 0 && s < STEPS.length ? STEPS[s] : null;
+    /** A step's name, as the guide and the notification have it. */
+    static String stepText(Context c, int step) {
+        switch (step >= 0 && step < STEPS.length ? STEPS[step] : "") {
+            case "system": return c.getString(R.string.install_system);
+            case "cryptex": return c.getString(R.string.install_cryptex);
+            case "cache": return c.getString(R.string.install_cache);
+            case "registry": return c.getString(R.string.install_registry);
+            case "data": return c.getString(R.string.install_data);
+            default: return c.getString(R.string.install_starting);
+        }
     }
 
     static String progressDetail(Context c) {

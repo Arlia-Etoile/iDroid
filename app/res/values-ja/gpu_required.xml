@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS には描画できる GPU が必要ですが、このデバイスの GPU では描画できません。インストール済みの内容は残ります。</string>
-    <string name="gpu_unsupported">GPU は iOS を描画できません。このデバイスには対応していません。</string>
+    <string name="gpu_unsupported">GPU は iOS を描画できません。</string>
+    <string name="device_unsupported_title">このデバイスには対応していません</string>
     <string name="gpu_start_failed">iOS の GPU 描画を開始できませんでした。インストール済みのアプリとデータは保持されます。</string>
     <string name="gpu_check_failed">GPU の確認を完了できませんでした。もう一度確認してください。</string>
     <string name="gpu_required_before">以前のバージョンでは、このデバイスで iOS を自動的にプロセッサで描画していました。現在はご自身で選ぶ必要があり、このページの下部から選べます。インストール済みの内容は残ります。</string>

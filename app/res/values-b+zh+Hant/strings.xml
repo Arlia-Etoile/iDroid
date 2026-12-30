@@ -8,13 +8,11 @@
     <string name="status_failed_detail">日誌在 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子程序限制終止。請在開發者選項或用 ADB 解除限制。</string>
 
-    <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
     <string name="next">下一步</string>
     <string name="back">上一步</string>
     <string name="retry">重新檢測</string>
 
     <string name="welcome_title">歡迎使用 iDroid</string>
-    <string name="welcome_body">iDroid 在這個 App 裡執行 iPhone 的系統 iOS。</string>
     <string name="welcome_note">韌體從 Apple 的伺服器下載並做準備，只需一次，期間可以離開 App。韌體是 Apple 的軟體，下載即表示你同意按 Apple 的許可協議使用它。</string>
     <string name="welcome_start">開始</string>
     <string name="welcome_choose">選擇要執行的系統。其他系統以後可以在設定裡新增。</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">可用 %1$s，需要 %2$s。請清理空間後重新檢測。</string>
     <string name="device_storage_local">可用 %1$s：夠從手機上的 IPSW 安裝；線上下載需要 %2$s。</string>
     <string name="device_storage_installed">可用 %1$s（韌體已安裝）</string>
-    <string name="device_unsupported">這臺裝置無法執行 iOS。</string>
 
     <string name="gpu_title">圖形</string>
-    <string name="gpu_body">iOS 用這臺裝置的 GPU 繪製。GPU 無法為 iOS 繪製的裝置不受支援。</string>
     <string name="gpu_checking">正在檢測 GPU…</string>
     <string name="gpu_ok">GPU 可以為 iOS 繪製。</string>
     <string name="gpu_experimental">實驗性 GPU 支援（PanVK）：GPU 可以為 iOS 繪製。</string>
@@ -66,11 +62,8 @@
     <string name="phantom_on">尚未確認限制</string>
     <string name="phantom_adb_verify">已經用過 ADB 了嗎？請用下方指令檢查限制。如果顯示 max_phantom_processes=2147483647，即使警告仍在，也請點選「%1$s」。</string>
     <string name="phantom_not_needed">這個 Android 版本沒有這項限制。</string>
-    <string name="phantom_steps">在 Android 設定中完成兩個步驟即可解除限制，不需要電腦。只做第一步是不夠的。</string>
     <string name="phantom_step1">第 1 步（共 2 步）：顯示開發者選項</string>
     <string name="phantom_step2">第 2 步（共 2 步）：開啟開關</string>
-    <string name="phantom_step_next">現在進行</string>
-    <string name="phantom_step_done">已完成</string>
     <string name="phantom_other_way">找不到這個開關，或已經用電腦處理好了？</string>
     <string name="phantom_how_settings">點按下方按鈕。在清單很下方開啟<b>停止限制子程序</b>（Disable child process restrictions），然後回到這裡。</string>
     <string name="phantom_how_devoptions">點按下方按鈕。在<b>關於手機</b>中找到<b>版本號</b>（通常在最下方，Samsung 手機在「軟體資訊」中，有些手機是系統版本號），連續點按七次。Android 可能會要求輸入你的 PIN 碼。完成後回到這裡進行第 2 步。</string>
@@ -96,7 +89,6 @@
 
     <string name="firmware_title">iOS 韌體</string>
     <string name="firmware_body">適用於 %3$s 的 %5$s %1$s（%2$s），來自 Apple 的伺服器：只下載 iDroid 用到的部分，共 %4$s。</string>
-    <string name="firmware_installed">韌體已安裝。</string>
     <string name="firmware_metered">當前是計費網路（移動資料？），下載量為 %1$s。</string>
     <string name="firmware_download">下載</string>
     <string name="firmware_pause">暫停</string>
@@ -114,7 +106,8 @@
     <string name="firmware_error">下載失敗：%1$s</string>
     <string name="firmware_no_space">可用儲存不足</string>
     <string name="firmware_downloaded">韌體已下載並校驗。</string>
-    <string name="install_body">接下來在這臺裝置上解包並準備韌體，需要幾分鐘。期間可以離開 App，最好接上充電器。</string>
+    <string name="install_body">接下來在這臺裝置上解包並準備韌體，需要幾分鐘。</string>
+    <string name="install_leave">期間可以離開 App，最好接上充電器。</string>
     <string name="install_starting">正在開始…</string>
     <string name="install_system">正在解包系統</string>
     <string name="install_cryptex">正在解包共享快取</string>
@@ -132,14 +125,20 @@
 
 
     <string name="first_boot_title">首次啟動</string>
-    <string name="first_boot_body">iOS 的首次啟動會建立應用註冊庫和主螢幕，<b>大約需要一分鐘</b>，以後啟動會更快。\n\n• 保持 iDroid 在前臺、螢幕常亮。不要從最近任務裡劃掉它：這可能會中斷設定。\n• 最好接上充電器：處理器會滿負荷工作。\n• 從左邊緣滑動的 Android 返回手勢就是 iOS 的返回；音量鍵就是 iPhone 的音量鍵。</string>
-    <string name="first_boot_body_mac">macOS 首次啟動會進入登入視窗並初始化桌面環境，<b>大約需要一分鐘</b>，以後啟動會更快。\n\n• 在登入視窗使用初始賬號 <b>darwin</b> 和密碼 <b>darwin</b> 登入。\n• 預設可直接觸控螢幕。向下拉動或輕點螢幕頂端中央的小把手，即可開啟 Mac 控制列，隨時在直接觸控與<b>觸控板</b>模式之間切換。在觸控板模式下，單指滑動可移動指標，輕點相當於按一下滑鼠左鍵，按住半秒後滑動即可拖曳。雙指輕點相當於按一下滑鼠右鍵，雙指滑動即可捲動。\n• 從頂端控制列或右下角的浮動 <b>⌨</b> 按鈕開啟 Android 鍵盤與 Mac 修飾鍵。浮動按鈕可在設定中隱藏。\n• 保持 iDroid 在前臺、螢幕常亮，最好接上充電器。</string>
+    <string name="first_boot_body">iOS 的首次啟動會建立應用註冊庫和主螢幕，<b>大約需要一分鐘</b>，以後啟動會更快。</string>
+    <string name="first_boot_keep_open">保持 iDroid 在前臺、螢幕常亮。不要從最近任務裡劃掉它：這可能會中斷設定。</string>
+    <string name="first_boot_power">最好接上充電器：處理器會滿負荷工作。</string>
+    <string name="first_boot_back">從左邊緣滑動的 Android 返回手勢就是 iOS 的返回；音量鍵就是 iPhone 的音量鍵。</string>
+    <string name="first_boot_body_mac">macOS 首次啟動會進入登入視窗並初始化桌面環境，<b>大約需要一分鐘</b>，以後啟動會更快。</string>
+    <string name="first_boot_mac_login">在登入視窗使用初始賬號 <b>darwin</b> 和密碼 <b>darwin</b> 登入。</string>
+    <string name="first_boot_mac_touch">預設可直接觸控螢幕。向下拉動或輕點螢幕頂端中央的小把手，即可開啟 Mac 控制列，隨時在直接觸控與<b>觸控板</b>模式之間切換。在觸控板模式下，單指滑動可移動指標，輕點相當於按一下滑鼠左鍵，按住半秒後滑動即可拖曳。雙指輕點相當於按一下滑鼠右鍵，雙指滑動即可捲動。</string>
+    <string name="first_boot_mac_keyboard">從頂端控制列或右下角的浮動 <b>⌨</b> 按鈕開啟 Android 鍵盤與 Mac 修飾鍵。浮動按鈕可在設定中隱藏。</string>
+    <string name="first_boot_mac_open">保持 iDroid 在前臺、螢幕常亮，最好接上充電器。</string>
     <string name="first_boot_start">啟動 iOS</string>
     <string name="first_boot_no_firmware">韌體還沒有安裝。</string>
 
     <string name="minutes">%1$d 分鐘</string>
     <string name="hours_minutes">%1$d 小時 %2$d 分鐘</string>
-    <string name="seconds">不到一分鐘</string>
 
     <string name="notification_channel">韌體下載</string>
     <string name="notification_title">正在下載 iOS 韌體</string>
@@ -384,6 +383,7 @@
     <string name="settings_delete_system_installing">正在安裝 App，請在完成後重試。</string>
     <string name="settings_download_connections">韌體下載連線數</string>
     <string name="settings_download_connections_help">Apple 的伺服器對每條連線的速率有限，因此韌體會同時透過多個範圍分段下載。如果網路封鎖或減慢平行下載，請改用一條連線。連線較少時 CPU、記憶體與電池用量較低，但下載可能較慢。變更會在下次開始下載時生效；若正在下載，請先暫停再繼續。</string>
+    <string name="firmware_connections_hint">如果網路封鎖或減慢平行下載，請改用一條連線。</string>
     <string name="settings_download_connections_one">1 條連線</string>
     <string name="settings_download_connections_many">%1$d 條連線</string>
     <string name="settings_gpu_driver">GPU 驅動程式</string>

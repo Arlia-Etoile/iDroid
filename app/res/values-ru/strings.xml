@@ -6,12 +6,10 @@
     <string name="status_failed">iOS не запустилась</string>
     <string name="status_stopped">iOS остановилась</string>
     <string name="status_failed_detail">Журнал: files/ikernel.log</string>
-    <string name="setup_step">Шаг %1$d из %2$d</string>
     <string name="next">Далее</string>
     <string name="back">Назад</string>
     <string name="retry">Проверить снова</string>
     <string name="welcome_title">Добро пожаловать в iDroid</string>
-    <string name="welcome_body">iDroid запускает iOS, операционную систему iPhone, внутри этого приложения.</string>
     <string name="welcome_note">Прошивка загружается с серверов Apple и подготавливается один раз; вы можете закрыть приложение на это время. Это ПО Apple: скачивая, вы соглашаетесь с его лицензией.</string>
     <string name="welcome_start">Начать</string>
     <string name="welcome_choose">Выберите, что запустить. Остальное можно добавить позже в настройках.</string>
@@ -37,9 +35,7 @@
     <string name="device_storage_low">%1$s свободно: нужно %2$s. Освободите место и проверьте снова.</string>
     <string name="device_storage_local">%1$s свободно: достаточно для установки из IPSW на телефоне. Для загрузки нужно %2$s.</string>
     <string name="device_storage_installed">%1$s свободно (прошивка установлена)</string>
-    <string name="device_unsupported">Это устройство не может запустить iOS.</string>
     <string name="gpu_title">Графика</string>
-    <string name="gpu_body">iOS рисует через GPU этого устройства. Устройство с GPU, не поддерживающим iOS, не поддерживается.</string>
     <string name="gpu_checking">Проверка GPU…</string>
     <string name="gpu_ok">GPU может рисовать для iOS.</string>
     <string name="gpu_experimental">Экспериментальная поддержка GPU (PanVK): GPU может рисовать для iOS.</string>
@@ -62,11 +58,8 @@
     <string name="phantom_on">Лимит не проверен</string>
     <string name="phantom_adb_verify">Уже использовали ADB? Проверьте лимит командой ниже. Если там указано max_phantom_processes=2147483647, нажмите «%1$s», даже если предупреждение остаётся.</string>
     <string name="phantom_not_needed">В этой версии Android такого ограничения нет.</string>
-    <string name="phantom_steps">Два шага в настройках Android снимают ограничение без компьютера. Одного первого шага недостаточно.</string>
     <string name="phantom_step1">Шаг 1 из 2: показать настройки разработчика</string>
     <string name="phantom_step2">Шаг 2 из 2: включить переключатель</string>
-    <string name="phantom_step_next">Сделать сейчас</string>
-    <string name="phantom_step_done">Готово</string>
     <string name="phantom_other_way">Нет такого переключателя или уже сделано с компьютера?</string>
     <string name="phantom_how_settings">Нажмите кнопку ниже. Далеко внизу списка включите <b>Отключить ограничения для дочерних процессов</b>, затем вернитесь сюда.</string>
     <string name="phantom_how_devoptions">Нажмите кнопку ниже. В разделе <b>О телефоне</b> найдите <b>Номер сборки</b> (часто в самом низу, на Samsung — в «Сведения о ПО», на некоторых телефонах — версия ОС) и нажмите на него семь раз. Android может запросить PIN-код. Затем вернитесь сюда для шага 2.</string>
@@ -86,7 +79,6 @@
     <string name="vendor_hint">На некоторых телефонах (Xiaomi, Huawei, OPPO, vivo…) также разрешите iDroid автозапуск и работу в фоне в настройках системы.</string>
     <string name="firmware_title">Прошивка iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) для %3$s, с серверов Apple: %4$s для загрузки, только нужные части iDroid.</string>
-    <string name="firmware_installed">Прошивка установлена.</string>
     <string name="firmware_metered">Это лимитированное соединение (мобильные данные?). Загрузка: %1$s.</string>
     <string name="firmware_download">Скачать</string>
     <string name="firmware_pause">Пауза</string>
@@ -104,7 +96,8 @@
     <string name="firmware_error">Загрузка не удалась: %1$s</string>
     <string name="firmware_no_space">Недостаточно свободного места</string>
     <string name="firmware_downloaded">Прошивка загружена и проверена.</string>
-    <string name="install_body">Теперь она распаковывается и подготавливается на этом устройстве: несколько минут. Можете закрыть приложение; держите устройство заряженным.</string>
+    <string name="install_body">Теперь она распаковывается и подготавливается на этом устройстве: несколько минут.</string>
+    <string name="install_leave">Можете закрыть приложение; держите устройство заряженным.</string>
     <string name="install_starting">Запуск…</string>
     <string name="install_system">Распаковка системы</string>
     <string name="install_cryptex">Распаковка общего кэша</string>
@@ -127,13 +120,19 @@
     <string name="staging_changed">Выбранное устройство или его установка изменились. Ничего не удалено.</string>
     <string name="staging_failed">Некоторые временные файлы остались. Попробуйте очистить снова.</string>
     <string name="first_boot_title">Первый запуск</string>
-    <string name="first_boot_body">Первый запуск iOS создаёт реестр приложений и домашний экран. Это займёт <b>около минуты</b>. Следующие запуски будут быстрее.\n\n• Держите iDroid открытым и экран включённым. Не смахивайте его из недавних приложений: это может прервать настройку.\n• Лучше подключить к зарядке: процессор работает интенсивно.\n• Жест «назад» Android от левого края — это «назад» iOS. Клавиши громкости — как на iPhone.</string>
-    <string name="first_boot_body_mac">Первый запуск macOS загружает LoginWindow и создаёт рабочий стол. Это займёт <b>около минуты</b>. Следующие запуски будут быстрее.\n\n• Войдите в LoginWindow с учётной записью <b>darwin</b> и начальным паролем <b>darwin</b>.\n• Сенсорный ввод работает прямо на экране по умолчанию. Потяните вниз (или нажмите) маленькую вкладку вверху по центру, чтобы открыть панель Mac и переключаться между сенсорным режимом и режимом <b>Трекпад</b> (один палец двигает указатель, нажатие — клик, удержание полсекунды и скольжение — перетаскивание, два пальца — правый клик или прокрутка).\n• Откройте клавиатуру Android и клавиши-модификаторы Mac из верхней панели или плавающей кнопки <b>⌨</b> в правом нижнем углу (можно скрыть в настройках).\n• Держите iDroid открытым и экран включённым. Лучше подключить к зарядке: процессор работает интенсивно.</string>
+    <string name="first_boot_body">Первый запуск iOS создаёт реестр приложений и домашний экран. Это займёт <b>около минуты</b>. Следующие запуски будут быстрее.</string>
+    <string name="first_boot_keep_open">Держите iDroid открытым и экран включённым. Не смахивайте его из недавних приложений: это может прервать настройку.</string>
+    <string name="first_boot_power">Лучше подключить к зарядке: процессор работает интенсивно.</string>
+    <string name="first_boot_back">Жест «назад» Android от левого края — это «назад» iOS. Клавиши громкости — как на iPhone.</string>
+    <string name="first_boot_body_mac">Первый запуск macOS загружает LoginWindow и создаёт рабочий стол. Это займёт <b>около минуты</b>. Следующие запуски будут быстрее.</string>
+    <string name="first_boot_mac_login">Войдите в LoginWindow с учётной записью <b>darwin</b> и начальным паролем <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Сенсорный ввод работает прямо на экране по умолчанию. Потяните вниз (или нажмите) маленькую вкладку вверху по центру, чтобы открыть панель Mac и переключаться между сенсорным режимом и режимом <b>Трекпад</b> (один палец двигает указатель, нажатие — клик, удержание полсекунды и скольжение — перетаскивание, два пальца — правый клик или прокрутка).</string>
+    <string name="first_boot_mac_keyboard">Откройте клавиатуру Android и клавиши-модификаторы Mac из верхней панели или плавающей кнопки <b>⌨</b> в правом нижнем углу (можно скрыть в настройках).</string>
+    <string name="first_boot_mac_open">Держите iDroid открытым и экран включённым. Лучше подключить к зарядке: процессор работает интенсивно.</string>
     <string name="first_boot_start">Запустить iOS</string>
     <string name="first_boot_no_firmware">Прошивка ещё не установлена.</string>
     <string name="minutes">%1$d мин</string>
     <string name="hours_minutes">%1$d ч %2$d мин</string>
-    <string name="seconds">меньше минуты</string>
     <string name="notification_channel">Загрузка прошивки</string>
     <string name="notification_title">Загрузка прошивки iOS</string>
     <string name="ipa_pick">Установить IPA</string>
@@ -209,6 +208,7 @@
     <string name="settings_advanced">Дополнительно</string>
     <string name="settings_download_connections">Соединения для загрузки прошивки</string>
     <string name="settings_download_connections_help">Серверы Apple дают каждому соединению ограниченную скорость, поэтому прошивка загружается несколькими диапазонами одновременно. Используйте одно соединение, если сеть блокирует или замедляет параллельные загрузки. Меньше соединений — меньше нагрузка на CPU, память и батарею, но загрузка может быть медленнее. Изменение применяется при следующем запуске загрузки; если она запущена, приостановите и продолжите.</string>
+    <string name="firmware_connections_hint">Используйте одно соединение, если сеть блокирует или замедляет параллельные загрузки.</string>
     <string name="settings_download_connections_one">1 соединение</string>
     <string name="settings_download_connections_many">Соединений: %1$d</string>
     <string name="settings_device_current">работает сейчас</string>

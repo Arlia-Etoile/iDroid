@@ -2,17 +2,10 @@
 
 package dev.idroid.panel
 
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.res.Configuration
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +22,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -39,16 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.idroid.panel.ui.ActionBar
 import dev.idroid.panel.ui.AlertButton
 import dev.idroid.panel.ui.ChoiceItem
 import dev.idroid.panel.ui.CustomItem
-import dev.idroid.panel.ui.GlassTier
-import dev.idroid.panel.ui.IdroidTheme
-import dev.idroid.panel.ui.LocalGlassTier
 import dev.idroid.panel.ui.LocalOverlay
 import dev.idroid.panel.ui.LocalPalette
 import dev.idroid.panel.ui.Option
@@ -72,79 +60,35 @@ import kotlin.math.roundToInt
  * which change at once, and what iOS is drawn with, which most of the time takes a boot
  * ([BootedSettings]).
  */
-class DisplayActivity : ComponentActivity() {
+class DisplayActivity : ScreenActivity() {
     private lateinit var model: String
     private var focus: String? = null
-
-    /** Counts what may have changed a setting: the page is made anew from what is stored. */
-    private var revision by mutableIntStateOf(0)
-    private var look by mutableIntStateOf(ThemePrefs.SYSTEM)
 
     /** Once shown a switch stays while the page does, so that a tap by mistake can be taken back. */
     private var offersCpu = false
     private var offersImmersive = false
 
-    override fun attachBaseContext(base: Context) =
-        super.attachBaseContext(AppLanguage.wrap(ThemePrefs.wrap(base)))
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = Device.current(this).model
-        look = ThemePrefs.mode(this)
         if (savedInstanceState == null) focus = intent.getStringExtra(SettingsActivity.EXTRA_FOCUS)
         WindowBrightness.apply(this)
-        setContent {
-            val dark = dark(look)
-            LaunchedEffect(dark) { bars(dark) }
-            IdroidTheme(dark) {
-                CompositionLocalProvider(LocalGlassTier provides remember(revision) { GlassTier.of(this) }) { Display() }
-            }
-        }
     }
 
     override fun onResume() {
         super.onResume()
         WindowBrightness.apply(this)
-        when {
-            isFinishing -> {}
-            AppLanguage.needsRefresh(this) -> recreate()
-            // Another iPhone, iPad or Mac than the one whose settings these are.
-            Device.current(this).model != model -> finish()
-            else -> {
-                changed()
-                thread(name = "display-renderer") {
-                    if (Kernel.recallCpuDisplay(this)) runOnUiThread {
-                        if (!isDestroyed && !isFinishing) changed()
-                    }
-                }
+        // Another iPhone, iPad or Mac than the one whose settings these are.
+        if (Device.current(this).model != model) return finish()
+        thread(name = "display-renderer") {
+            if (Kernel.recallCpuDisplay(this)) runOnUiThread {
+                if (!isDestroyed && !isFinishing) changed()
             }
         }
     }
 
-    private fun changed() {
-        look = ThemePrefs.mode(this)
-        revision++
-    }
-
-    /** The system's own light or dark is the application's: this activity's is [ThemePrefs.wrap]'s. */
-    private fun dark(mode: Int) = when (mode) {
-        ThemePrefs.LIGHT -> false
-        ThemePrefs.DARK -> true
-        else -> applicationContext.resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    }
-
-    private fun bars(dark: Boolean) {
-        val clear = android.graphics.Color.TRANSPARENT
-        val style = SystemBarStyle.auto(clear, clear) { dark }
-        enableEdgeToEdge(style, style)
-        window.setBackgroundDrawable(
-            ColorDrawable((if (dark) Palette.Dark else Palette.Light).background.toArgb()),
-        )
-    }
-
     @Composable
-    private fun Display() {
+    override fun Content() {
         val sections = remember(revision) { sections() }
         var waiting by remember { mutableIntStateOf(0) }
         LaunchedEffect(revision) {

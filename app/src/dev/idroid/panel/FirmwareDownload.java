@@ -207,8 +207,10 @@ final class FirmwareDownload {
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
         long n = 0;
-        for (String m : Device.current(c).members) {
-            long size = sizeOf(c, m);
+        Device d = Device.current(c);  // once: it can become another meanwhile
+        for (int i = 0; i < d.members.length; i++) {
+            String m = d.members[i];
+            long size = d.sizes[i];
             try {
                 n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
             } catch (Failed unreadable) {
@@ -235,12 +237,6 @@ final class FirmwareDownload {
             }
         }
         return deleted;
-    }
-
-    private static long sizeOf(Context c, String member) {
-        Device d = Device.current(c);
-        for (int i = 0; i < d.members.length; i++) if (d.members[i].equals(member)) return d.sizes[i];
-        throw new IllegalArgumentException(member);
     }
 
     /** Ends the download where it is (from any thread); run() returns with PAUSED. */

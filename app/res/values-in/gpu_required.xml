@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS memerlukan GPU yang dapat merender grafisnya, sedangkan GPU perangkat ini tidak dapat melakukannya. Yang sudah terinstal tidak dihapus.</string>
-    <string name="gpu_unsupported">GPU tidak dapat merender grafis untuk iOS: perangkat ini tidak didukung.</string>
+    <string name="gpu_unsupported">GPU tidak dapat merender grafis untuk iOS.</string>
+    <string name="device_unsupported_title">Perangkat ini tidak didukung</string>
     <string name="gpu_start_failed">Rendering GPU untuk iOS gagal dimulai. Aplikasi yang terinstal dan data Anda tetap tersimpan.</string>
     <string name="gpu_check_failed">Pemeriksaan GPU tidak dapat diselesaikan. Coba periksa lagi.</string>
     <string name="gpu_required_before">Versi sebelumnya otomatis merender iOS dengan prosesor di perangkat ini. Sekarang Anda dapat memilihnya sendiri di bagian bawah halaman ini. Yang sudah terinstal tidak dihapus.</string>

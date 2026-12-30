@@ -9,23 +9,22 @@
     <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Step %1$d of %2$d</string>
     <string name="next">Next</string>
     <string name="back">Back</string>
     <string name="retry">Check again</string>
 
     <string name="welcome_title">Welcome to iDroid</string>
-    <string name="welcome_body">iDroid runs iOS, the operating system for iPhone, inside this app.</string>
-    <string name="welcome_note">The firmware is downloaded from Apple\'s servers and prepared once; you can leave the app meanwhile. It is Apple\'s software: by downloading it you agree to use it under Apple\'s license.</string>
+    <string name="welcome_note">The firmware comes from Apple\'s servers and is downloaded once. It is Apple\'s software: by downloading it you agree to Apple\'s license.</string>
     <string name="welcome_start">Start</string>
-    <string name="welcome_choose">Choose what to run. The others can be added later, in Settings.</string>
+    <string name="welcome_choose">Choose the system to run. The others can be added later.</string>
+    <string name="welcome_more">More systems</string>
     <string name="welcome_download">%1$s to download</string>
     <string name="welcome_installed">installed</string>
 
-    <string name="device_title">This device</string>
-    <string name="device_body">iOS runs directly on this device\'s processor. It needs:</string>
+    <string name="device_title">Checking this device</string>
+    <string name="device_body">iOS runs directly on this device\'s processor and GPU.</string>
     <string name="device_cpu">Processor</string>
-    <string name="device_cpu_ok">64-bit ARM with the instructions iOS uses</string>
+    <string name="device_cpu_ok">Has the instructions iOS uses</string>
     <string name="device_cpu_emulated">Without %1$s: done in software. iOS may start more slowly.</string>
     <string name="device_cpu_bad">Missing: %1$s. iOS cannot run on this processor.</string>
     <string name="device_cpu_not64">Not a 64-bit ARM processor. iOS cannot run on it.</string>
@@ -42,10 +41,9 @@
     <string name="device_storage_low">%1$s free: %2$s are needed. Free some space, then check again.</string>
     <string name="device_storage_local">%1$s free: enough to install from an IPSW on the phone. Downloading it needs %2$s.</string>
     <string name="device_storage_installed">%1$s free (the firmware is installed)</string>
-    <string name="device_unsupported">This device cannot run iOS.</string>
+    <string name="device_supported_list">See supported devices</string>
 
     <string name="gpu_title">Graphics</string>
-    <string name="gpu_body">iOS draws with this device\'s GPU. A device whose GPU cannot draw for iOS is not supported.</string>
     <string name="gpu_checking">Checking the GPU…</string>
     <string name="gpu_ok">The GPU can draw for iOS.</string>
     <string name="gpu_experimental">Experimental GPU support (PanVK): the GPU can draw for iOS.</string>
@@ -59,25 +57,22 @@
     <string name="gpu_old_android">Hardware rendering needs Android 11 or later. iOS will draw on the CPU.</string>
     <string name="gpu_refused">The GPU cannot draw for iOS: iOS will draw on the processor (slower).</string>
     <string name="gpu_detail_missing">The GPU probe detail was not recorded.</string>
-    <string name="gpu_copy">Copy</string>
+    <string name="gpu_copy">Copy the details</string>
 
-    <string name="background_title">Running in the background</string>
-    <string name="background_body">iOS is hundreds of processes. Android stops the extra processes of an app beyond 32 (the “phantom process” limit) unless the limit is lifted, and that would stop iOS.</string>
+    <string name="background_title">Keep iOS running</string>
+    <string name="background_body">iOS runs hundreds of processes. Android stops an app\'s beyond 32, unless that limit is lifted.</string>
     <string name="phantom_item">Child process limit</string>
     <string name="phantom_off">Lifted</string>
     <string name="phantom_adb_confirmed">Lifted with ADB (as you said)</string>
-    <string name="phantom_on">Limit unverified</string>
+    <string name="phantom_on">Not known to be lifted</string>
     <string name="phantom_adb_verify">Already used ADB? Check the limit with the command below. If it shows max_phantom_processes=2147483647, tap “%1$s”, even if the warning remains.</string>
     <string name="phantom_not_needed">This Android version has no such limit.</string>
-    <string name="phantom_steps">Two steps in Android’s settings lift the limit, without a computer. The first step alone is not enough.</string>
-    <string name="phantom_step1">Step 1 of 2: show Developer options</string>
-    <string name="phantom_step2">Step 2 of 2: turn on the switch</string>
-    <string name="phantom_step_next">Do this now</string>
-    <string name="phantom_step_skip">Skip if already visible</string>
-    <string name="phantom_step_done">Done</string>
-    <string name="phantom_other_way">No such switch, or already done from a computer?</string>
-    <string name="phantom_how_settings">Tap the button below. Far down the list, turn on <b>Disable child process restrictions</b>. Then come back here.</string>
-    <string name="phantom_how_devoptions">Tap the button below. In <b>About phone</b>, find <b>Build number</b> (often at the bottom, on Samsung under Software information, on some phones: the OS version) and tap it seven times. Android may ask for your PIN. Then come back here for step 2.</string>
+    <string name="phantom_step1">1. Show Developer options</string>
+    <string name="phantom_step2">2. Turn on the switch</string>
+    <string name="phantom_step_skip">Developer options are already there</string>
+    <string name="phantom_other_way">No such switch? Use a computer</string>
+    <string name="phantom_how_settings">In Developer options, far down the list, turn on <b>Disable child process restrictions</b>. Then come back here.</string>
+    <string name="phantom_how_devoptions">In <b>About phone</b>, tap <b>Build number</b> seven times. It is often at the bottom; on Samsung under Software information, on some phones it is the OS version. Then come back here.</string>
     <string name="phantom_how_adb">On this Android version the limit can only be lifted from a computer, with ADB (USB debugging on). Run:</string>
     <string name="phantom_how_adb_fallback">If your phone has no such switch, lift the limit from a computer with ADB instead:</string>
     <string name="phantom_open_devoptions">Open Developer options</string>
@@ -89,7 +84,7 @@
     <string name="phantom_adb_note">The app cannot read the limit ADB sets. A device restart may undo it; if iOS stops after a restart, run the commands again.</string>
     <string name="battery_item">Battery optimization</string>
     <string name="battery_off">Off for iDroid</string>
-    <string name="battery_on">On: may cause stuttering, slow resumes, or restart iOS in the background</string>
+    <string name="battery_on">Still on: iOS may stutter, or restart in the background</string>
     <string name="battery_allow">Allow running in the background</string>
     <string name="battery_warn_title">Battery optimization may cause lag</string>
     <string name="battery_warn_body">Battery optimization is still on for iDroid. Android may throttle performance, cause severe stuttering when you switch back, freeze or restart iOS (losing open apps), or interrupt firmware downloads.</string>
@@ -100,7 +95,6 @@
 
     <string name="firmware_title">iOS firmware</string>
     <string name="firmware_body">%5$s %1$s (%2$s) for %3$s, from Apple\'s servers: %4$s to download, only the parts iDroid uses.</string>
-    <string name="firmware_installed">The firmware is installed.</string>
     <string name="firmware_metered">This is a metered connection (mobile data?). The download is %1$s.</string>
     <string name="firmware_download">Download</string>
     <string name="firmware_pause">Pause</string>
@@ -118,7 +112,8 @@
     <string name="firmware_error">The download failed: %1$s</string>
     <string name="firmware_no_space">Not enough free storage</string>
     <string name="firmware_downloaded">The firmware is downloaded and checked.</string>
-    <string name="install_body">Now it is unpacked and prepared on this device: a few minutes. You can leave the app; keep the device charged.</string>
+    <string name="install_body">Now it is unpacked and prepared on this device: a few minutes.</string>
+    <string name="install_leave">You can leave the app: the progress is in a notification. Better plugged in.</string>
     <string name="install_starting">Starting…</string>
     <string name="install_system">Unpacking the system</string>
     <string name="install_cryptex">Unpacking the shared cache</string>
@@ -143,14 +138,20 @@
 
 
     <string name="first_boot_title">The first start</string>
-    <string name="first_boot_body">The first start of iOS builds its app registry and Home Screen. That takes <b>about a minute</b>. Later starts are faster.\n\n• Keep iDroid open and the screen on. Do not swipe it away from the recent apps: that may interrupt setup.\n• Better plugged in: it works the processor hard.\n• Android\'s back gesture from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
-    <string name="first_boot_body_mac">The first start of macOS boots to LoginWindow and builds the desktop session. That takes <b>about a minute</b>. Later starts are faster.\n\n• Sign in at LoginWindow with account <b>darwin</b> and initial password <b>darwin</b>.\n• Touch works directly on the screen by default. Pull down (or tap) the small notch tab at the top-center to open the Mac bar and switch live between native touch and <b>Trackpad</b> mode (one finger moves the pointer, tap to click, hold half a second then slide to drag, two fingers to right-click or scroll).\n• Open the Android keyboard and Mac modifier keys from the top bar or the floating <b>⌨</b> button in the bottom-right corner (which can be hidden in Settings).\n• Keep iDroid open and the screen on. Better plugged in: it works the processor hard.</string>
+    <string name="first_boot_body">It takes <b>about a minute</b>. Later starts are faster.</string>
+    <string name="first_boot_keep_open">Keep iDroid open. Do not swipe it away from the recent apps.</string>
+    <string name="first_boot_power">Better plugged in: the processor works hard.</string>
+    <string name="first_boot_back">A swipe from the left edge is iOS\'s back. The volume keys are the iPhone\'s.</string>
+    <string name="first_boot_body_mac">It takes <b>about a minute</b>. Later starts are faster.</string>
+    <string name="first_boot_mac_login">Sign in as <b>darwin</b> with the password <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Touch works on the screen directly. Pull down the small tab at the top for the Mac bar, where you can change to <b>Trackpad</b> mode.</string>
+    <string name="first_boot_mac_keyboard">The Mac bar and the <b>⌨</b> button at the bottom right open the keyboard.</string>
+    <string name="first_boot_mac_open">Keep iDroid open, better plugged in.</string>
     <string name="first_boot_start">Start iOS</string>
     <string name="first_boot_no_firmware">The firmware is not installed yet.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">under a minute</string>
 
     <string name="notification_channel">Firmware download</string>
     <string name="notification_title">Downloading the iOS firmware</string>
@@ -201,7 +202,7 @@
     <string name="local_open">Open local IPSW</string>
     <string name="local_install">Preparing from local IPSW</string>
     <string name="local_cancel">Cancel preparation</string>
-    <string name="local_hint">Select the original iPhone 14 IPSW from local storage. Small Apple key requests may still be needed.</string>
+    <string name="local_hint">The original iPhone 14 IPSW of this version. A few keys may still be fetched from Apple.</string>
 
 
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
@@ -235,8 +236,9 @@
     <string name="settings_cat_support">Feedback and diagnostics</string>
     <string name="settings_cat_about">About and updates</string>
     <string name="settings_advanced">Advanced</string>
-    <string name="settings_download_connections">Firmware download connections</string>
+    <string name="settings_download_connections">Download connections</string>
     <string name="settings_download_connections_help">Apple\'s servers give each connection only so much speed, so the firmware is fetched over several ranges at once. Use one connection if the network blocks or slows parallel downloads. Fewer connections use less CPU, memory and battery but may download more slowly. A change applies the next time a download starts; if one is running, pause and continue.</string>
+    <string name="firmware_connections_hint">Use one connection where the download is slow or keeps breaking off.</string>
     <string name="settings_download_connections_one">1 connection</string>
     <string name="settings_download_connections_many">%1$d connections</string>
     <string name="settings_device_current">running now</string>

@@ -9,13 +9,11 @@
     <string name="status_failed_detail">Nhật ký nằm tại files/ikernel.log</string>
 
     <!-- Hướng dẫn lần đầu (SetupActivity). -->
-    <string name="setup_step">Bước %1$d / %2$d</string>
     <string name="next">Tiếp theo</string>
     <string name="back">Quay lại</string>
     <string name="retry">Kiểm tra lại</string>
 
     <string name="welcome_title">Chào mừng đến với iDroid</string>
-    <string name="welcome_body">iDroid chạy iOS, hệ điều hành của iPhone, ngay bên trong ứng dụng này.</string>
     <string name="welcome_note">Firmware được tải từ máy chủ Apple và chuẩn bị một lần; bạn có thể rời ứng dụng trong lúc đó. Đây là phần mềm của Apple: khi tải xuống, bạn đồng ý sử dụng theo giấy phép của Apple.</string>
     <string name="welcome_start">Bắt đầu</string>
     <string name="welcome_choose">Chọn hệ thống muốn chạy. Các hệ thống khác có thể thêm sau trong Cài đặt.</string>
@@ -41,10 +39,8 @@
     <string name="device_storage_low">Còn trống %1$s: cần %2$s. Hãy giải phóng dung lượng rồi kiểm tra lại.</string>
     <string name="device_storage_local">Còn trống %1$s: đủ để cài từ tệp IPSW trên máy. Tải về cần %2$s.</string>
     <string name="device_storage_installed">Còn trống %1$s (đã cài firmware)</string>
-    <string name="device_unsupported">Thiết bị này không thể chạy iOS.</string>
 
     <string name="gpu_title">Đồ họa</string>
-    <string name="gpu_body">iOS vẽ đồ họa bằng GPU của thiết bị này. Thiết bị có GPU không hỗ trợ sẽ không được hỗ trợ chính thức.</string>
     <string name="gpu_checking">Đang kiểm tra GPU…</string>
     <string name="gpu_ok">GPU có thể vẽ đồ họa cho iOS.</string>
     <string name="gpu_experimental">Hỗ trợ GPU thử nghiệm (PanVK): GPU có thể vẽ đồ họa cho iOS.</string>
@@ -68,11 +64,8 @@
     <string name="phantom_on">Chưa xác minh giới hạn</string>
     <string name="phantom_adb_verify">Đã chạy ADB rồi? Hãy kiểm tra giới hạn bằng lệnh bên dưới. Nếu hiện max_phantom_processes=2147483647, chạm “%1$s” dù cảnh báo vẫn còn.</string>
     <string name="phantom_not_needed">Phiên bản Android này không có giới hạn đó.</string>
-    <string name="phantom_steps">Hai bước trong phần cài đặt của Android sẽ gỡ giới hạn mà không cần máy tính. Chỉ riêng bước đầu tiên là chưa đủ.</string>
     <string name="phantom_step1">Bước 1 / 2: hiện Tùy chọn nhà phát triển</string>
     <string name="phantom_step2">Bước 2 / 2: bật công tắc</string>
-    <string name="phantom_step_next">Làm ngay</string>
-    <string name="phantom_step_done">Đã xong</string>
     <string name="phantom_other_way">Không có công tắc này hoặc đã làm từ máy tính rồi?</string>
     <string name="phantom_how_settings">Chạm nút bên dưới. Kéo xuống gần cuối danh sách, bật <b>Tắt các mục hạn chế đối với tiến trình con</b> rồi quay lại đây.</string>
     <string name="phantom_how_devoptions">Chạm nút bên dưới. Trong <b>Giới thiệu điện thoại</b>, tìm <b>Số bản dựng</b> (thường ở dưới cùng, trên Samsung nằm trong Thông tin phần mềm, trên một số máy là phiên bản hệ điều hành) và chạm 7 lần. Android có thể yêu cầu mã PIN của bạn. Sau đó quay lại đây cho bước 2.</string>
@@ -98,7 +91,6 @@
 
     <string name="firmware_title">Firmware iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) cho %3$s, từ máy chủ Apple: cần tải %4$s, chỉ gồm các phần iDroid dùng.</string>
-    <string name="firmware_installed">Firmware đã được cài đặt.</string>
     <string name="firmware_metered">Đây là kết nối có tính phí dữ liệu (dữ liệu di động?). Dung lượng tải là %1$s.</string>
     <string name="firmware_download">Tải xuống</string>
     <string name="firmware_pause">Tạm dừng</string>
@@ -116,7 +108,8 @@
     <string name="firmware_error">Tải xuống thất bại: %1$s</string>
     <string name="firmware_no_space">Không đủ dung lượng trống</string>
     <string name="firmware_downloaded">Đã tải xuống và kiểm tra xong firmware.</string>
-    <string name="install_body">Giờ hệ thống sẽ giải nén và chuẩn bị trên thiết bị này trong vài phút. Bạn có thể rời ứng dụng; hãy giữ máy đủ pin hoặc cắm sạc.</string>
+    <string name="install_body">Giờ hệ thống sẽ giải nén và chuẩn bị trên thiết bị này trong vài phút.</string>
+    <string name="install_leave">Bạn có thể rời ứng dụng; hãy giữ máy đủ pin hoặc cắm sạc.</string>
     <string name="install_starting">Đang bắt đầu…</string>
     <string name="install_system">Đang giải nén hệ thống</string>
     <string name="install_cryptex">Đang giải nén shared cache</string>
@@ -140,14 +133,20 @@
     <string name="staging_failed">Vẫn còn một số tệp tạm. Hãy thử xóa lại.</string>
 
     <string name="first_boot_title">Lần khởi động đầu tiên</string>
-    <string name="first_boot_body">Lần khởi động đầu tiên của iOS sẽ xây dựng danh sách ứng dụng và Màn hình chính. Việc này mất <b>khoảng một phút</b>. Các lần sau sẽ nhanh hơn.\n\n• Giữ iDroid mở và sáng màn hình. Không vuốt đóng khỏi đa nhiệm để tránh gián đoạn thiết lập.\n• Nên cắm sạc vì quá trình này dùng nhiều CPU.\n• Cử chỉ quay lại từ cạnh trái Android tương ứng quay lại trên iOS. Phím âm lượng hoạt động như trên iPhone.</string>
-    <string name="first_boot_body_mac">Lần khởi động đầu tiên của macOS sẽ vào LoginWindow và dựng phiên desktop. Việc này mất <b>khoảng một phút</b>. Các lần sau sẽ nhanh hơn.\n\n• Đăng nhập ở LoginWindow với tài khoản <b>darwin</b> và mật khẩu ban đầu <b>darwin</b>.\n• Mặc định cảm ứng trực tiếp trên màn hình. Kéo xuống (hoặc chạm) thanh nhỏ ở giữa cạnh trên để mở thanh công cụ Mac và chuyển trực tiếp giữa cảm ứng gốc và chế độ <b>Trackpad</b> (một ngón di chuyển con trỏ, chạm để nhấp, giữ nửa giây rồi kéo, hai ngón nhấp phải hoặc cuộn).\n• Mở bàn phím Android và phím bổ trợ Mac từ thanh trên cùng hoặc nút <b>⌨</b> nổi ở góc dưới bên phải (có thể ẩn trong Cài đặt).\n• Giữ iDroid mở và sáng màn hình. Nên cắm sạc vì quá trình này dùng nhiều CPU.</string>
+    <string name="first_boot_body">Lần khởi động đầu tiên của iOS sẽ xây dựng danh sách ứng dụng và Màn hình chính. Việc này mất <b>khoảng một phút</b>. Các lần sau sẽ nhanh hơn.</string>
+    <string name="first_boot_keep_open">Giữ iDroid mở và sáng màn hình. Không vuốt đóng khỏi đa nhiệm để tránh gián đoạn thiết lập.</string>
+    <string name="first_boot_power">Nên cắm sạc vì quá trình này dùng nhiều CPU.</string>
+    <string name="first_boot_back">Cử chỉ quay lại từ cạnh trái Android tương ứng quay lại trên iOS. Phím âm lượng hoạt động như trên iPhone.</string>
+    <string name="first_boot_body_mac">Lần khởi động đầu tiên của macOS sẽ vào LoginWindow và dựng phiên desktop. Việc này mất <b>khoảng một phút</b>. Các lần sau sẽ nhanh hơn.</string>
+    <string name="first_boot_mac_login">Đăng nhập ở LoginWindow với tài khoản <b>darwin</b> và mật khẩu ban đầu <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Mặc định cảm ứng trực tiếp trên màn hình. Kéo xuống (hoặc chạm) thanh nhỏ ở giữa cạnh trên để mở thanh công cụ Mac và chuyển trực tiếp giữa cảm ứng gốc và chế độ <b>Trackpad</b> (một ngón di chuyển con trỏ, chạm để nhấp, giữ nửa giây rồi kéo, hai ngón nhấp phải hoặc cuộn).</string>
+    <string name="first_boot_mac_keyboard">Mở bàn phím Android và phím bổ trợ Mac từ thanh trên cùng hoặc nút <b>⌨</b> nổi ở góc dưới bên phải (có thể ẩn trong Cài đặt).</string>
+    <string name="first_boot_mac_open">Giữ iDroid mở và sáng màn hình. Nên cắm sạc vì quá trình này dùng nhiều CPU.</string>
     <string name="first_boot_start">Khởi động iOS</string>
     <string name="first_boot_no_firmware">Chưa cài đặt firmware.</string>
 
     <string name="minutes">%1$d phút</string>
     <string name="hours_minutes">%1$d giờ %2$d phút</string>
-    <string name="seconds">dưới một phút</string>
 
     <string name="notification_channel">Tải xuống firmware</string>
     <string name="notification_title">Đang tải firmware iOS</string>
@@ -230,6 +229,7 @@
     <string name="settings_advanced">Nâng cao</string>
     <string name="settings_download_connections">Số kết nối tải firmware</string>
     <string name="settings_download_connections_help">Máy chủ Apple giới hạn tốc độ từng kết nối nên firmware được tải song song nhiều phần. Hãy chọn 1 kết nối nếu mạng chặn hoặc làm chậm tải song song. Ít kết nối hơn tốn ít CPU, RAM và pin hơn nhưng có thể tải chậm hơn. Thay đổi áp dụng cho lần tải tiếp theo; nếu đang tải, hãy tạm dừng rồi tiếp tục.</string>
+    <string name="firmware_connections_hint">Hãy chọn 1 kết nối nếu mạng chặn hoặc làm chậm tải song song.</string>
     <string name="settings_download_connections_one">1 kết nối</string>
     <string name="settings_download_connections_many">%1$d kết nối</string>
     <string name="settings_device_current">đang chạy</string>

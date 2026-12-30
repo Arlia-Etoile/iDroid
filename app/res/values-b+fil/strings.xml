@@ -8,13 +8,11 @@
     <string name="status_failed_detail">Ang log nito ay files/ikernel.log</string>
     <string name="status_failed_phantom">Malamang na pinahinto ng limitasyon ng Android sa 32 child process. Alisin ito sa Mga opsyon ng developer o gamit ang ADB.</string>
 
-    <string name="setup_step">Hakbang %1$d sa %2$d</string>
     <string name="next">Susunod</string>
     <string name="back">Bumalik</string>
     <string name="retry">Suriin muli</string>
 
     <string name="welcome_title">Maligayang pagdating sa iDroid</string>
-    <string name="welcome_body">Pinapatakbo ng iDroid ang iOS, ang operating system para sa iPhone, sa loob ng app na ito.</string>
     <string name="welcome_note">Ang firmware ay ida-download mula sa mga server ng Apple at ihahanda nang isang beses; maaari mong iwanan ang app pansamantala. Software ito ng Apple: sa pag-download nito, sumasang-ayon kang gamitin ito sa ilalim ng lisensya ng Apple.</string>
     <string name="welcome_start">Simulan</string>
     <string name="welcome_choose">Piliin kung ano ang patatakbuhin. Maaaring idagdag ang iba mamaya sa Mga Setting.</string>
@@ -40,10 +38,8 @@
     <string name="device_storage_low">%1$s ang libre: kailangan ng %2$s. Magbakante ng espasyo, pagkatapos ay suriin muli.</string>
     <string name="device_storage_local">%1$s ang libre: sapat upang mag-install mula sa IPSW sa telepono. Kailangan ng %2$s upang ma-download ito.</string>
     <string name="device_storage_installed">%1$s ang libre (naka-install ang firmware)</string>
-    <string name="device_unsupported">Hindi kayang patakbuhin ng device na ito ang iOS.</string>
 
     <string name="gpu_title">Graphics</string>
-    <string name="gpu_body">Gumuguhit ang iOS gamit ang GPU ng device na ito. Hindi sinusuportahan ang device na hindi kaya ng GPU nitong mag-draw para sa iOS.</string>
     <string name="gpu_checking">Sinusuri ang GPU…</string>
     <string name="gpu_ok">Kaya ng GPU na mag-draw para sa iOS.</string>
     <string name="gpu_experimental">Eksperimental na suporta sa GPU (PanVK): kaya ng GPU na mag-draw para sa iOS.</string>
@@ -67,12 +63,9 @@
     <string name="phantom_on">Hindi na-verify ang limitasyon</string>
     <string name="phantom_adb_verify">Nagamit na ang ADB? Suriin ang limitasyon gamit ang command sa ibaba. Kung ipinapakita nitong max_phantom_processes=2147483647, i-tap ang “%1$s”, kahit nananatili ang babala.</string>
     <string name="phantom_not_needed">Walang ganitong limitasyon ang bersyong ito ng Android.</string>
-    <string name="phantom_steps">Dalawang hakbang sa mga setting ng Android ang mag-aalis ng limitasyon, nang walang computer. Hindi sapat ang unang hakbang lang.</string>
     <string name="phantom_step1">Hakbang 1 sa 2: ipakita ang Mga opsyon ng developer</string>
     <string name="phantom_step2">Hakbang 2 sa 2: i-on ang switch</string>
-    <string name="phantom_step_next">Gawin ito ngayon</string>
     <string name="phantom_step_skip">Laktawan kung nakikita na</string>
-    <string name="phantom_step_done">Tapos na</string>
     <string name="phantom_other_way">Walang ganitong switch, o nagawa na mula sa computer?</string>
     <string name="phantom_how_settings">I-tap ang button sa ibaba. Sa bandang ibaba ng listahan, i-on ang <b>I-disable ang mga paghihigpit sa child process</b>. Pagkatapos ay bumalik dito.</string>
     <string name="phantom_how_devoptions">I-tap ang button sa ibaba. Sa <b>Tungkol sa telepono</b>, hanapin ang <b>Build number</b> (madalas nasa ibaba, sa Samsung nasa Impormasyon ng software, sa ilang telepono: bersyon ng OS) at i-tap ito nang pitong beses. Maaaring hingin ng Android ang iyong PIN. Pagkatapos ay bumalik dito para sa hakbang 2.</string>
@@ -93,7 +86,6 @@
 
     <string name="firmware_title">Firmware ng iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) para sa %3$s, mula sa mga server ng Apple: %4$s ang ida-download, ang mga bahaging ginagamit lang ng iDroid.</string>
-    <string name="firmware_installed">Naka-install na ang firmware.</string>
     <string name="firmware_metered">Isa itong metered na koneksyon (mobile data?). %1$s ang laki ng download.</string>
     <string name="firmware_download">I-download</string>
     <string name="firmware_pause">I-pause</string>
@@ -111,7 +103,8 @@
     <string name="firmware_error">Nabigo ang pag-download: %1$s</string>
     <string name="firmware_no_space">Hindi sapat ang libreng storage</string>
     <string name="firmware_downloaded">Na-download at nasuri na ang firmware.</string>
-    <string name="install_body">Ngayon ay ina-unpack at inihahanda na ito sa device na ito: ilang minuto ito. Maaari mong iwanan ang app; panatilihing naka-charge ang device.</string>
+    <string name="install_body">Ngayon ay ina-unpack at inihahanda na ito sa device na ito: ilang minuto ito.</string>
+    <string name="install_leave">Maaari mong iwanan ang app; panatilihing naka-charge ang device.</string>
     <string name="install_starting">Nagsisimula…</string>
     <string name="install_system">Ina-unpack ang system</string>
     <string name="install_cryptex">Ina-unpack ang shared cache</string>
@@ -135,14 +128,20 @@
     <string name="staging_failed">May natitira pang ilang pansamantalang file. Subukan muling linisin ang mga ito.</string>
 
     <string name="first_boot_title">Ang unang pagsisimula</string>
-    <string name="first_boot_body">Binubuo ng unang pagsisimula ng iOS ang app registry at Home Screen nito. Tumatagal ito ng <b>humigit-kumulang isang minuto</b>. Mas mabilis ang mga susunod na pagsisimula.\n\n• Panatilihing bukas ang iDroid at naka-on ang screen. Huwag itong i-swipe palayo sa mga kamakailang app: maaari nitong maantala ang pag-set up.\n• Mas mabuting nakasaksak sa charger: malakas itong gumamit ng processor.\n• Ang back gesture ng Android mula sa kaliwang gilid ay back ng iOS. Ang mga volume key ay para sa iPhone.</string>
-    <string name="first_boot_body_mac">Nag-boot ang unang pagsisimula ng macOS sa LoginWindow at binubuo ang desktop session. Tumatagal ito ng <b>humigit-kumulang isang minuto</b>. Mas mabilis ang mga susunod na pagsisimula.\n\n• Mag-sign in sa LoginWindow gamit ang account na <b>darwin</b> at paunang password na <b>darwin</b>.\n• Direktang gumagana ang touch sa screen bilang default. Hilahin pababa (o i-tap) ang maliit na notch tab sa gitna sa itaas upang buksan ang Mac bar at lumipat nang live sa pagitan ng native touch at <b>Trackpad</b> mode (isang daliri ang nagpapagalaw sa pointer, i-tap upang mag-click, pindutin nang kalahating segundo saka i-slide upang mag-drag, dalawang daliri upang mag-right-click o mag-scroll).\n• Buksan ang keyboard ng Android at mga modifier key ng Mac mula sa bar sa itaas o sa lumulutang na <b>⌨</b> button sa kanang ibaba (na maaaring itago sa Mga Setting).\n• Panatilihing bukas ang iDroid at naka-on ang screen. Mas mabuting nakasaksak sa charger: malakas itong gumamit ng processor.</string>
+    <string name="first_boot_body">Binubuo ng unang pagsisimula ng iOS ang app registry at Home Screen nito. Tumatagal ito ng <b>humigit-kumulang isang minuto</b>. Mas mabilis ang mga susunod na pagsisimula.</string>
+    <string name="first_boot_keep_open">Panatilihing bukas ang iDroid at naka-on ang screen. Huwag itong i-swipe palayo sa mga kamakailang app: maaari nitong maantala ang pag-set up.</string>
+    <string name="first_boot_power">Mas mabuting nakasaksak sa charger: malakas itong gumamit ng processor.</string>
+    <string name="first_boot_back">Ang back gesture ng Android mula sa kaliwang gilid ay back ng iOS. Ang mga volume key ay para sa iPhone.</string>
+    <string name="first_boot_body_mac">Nag-boot ang unang pagsisimula ng macOS sa LoginWindow at binubuo ang desktop session. Tumatagal ito ng <b>humigit-kumulang isang minuto</b>. Mas mabilis ang mga susunod na pagsisimula.</string>
+    <string name="first_boot_mac_login">Mag-sign in sa LoginWindow gamit ang account na <b>darwin</b> at paunang password na <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Direktang gumagana ang touch sa screen bilang default. Hilahin pababa (o i-tap) ang maliit na notch tab sa gitna sa itaas upang buksan ang Mac bar at lumipat nang live sa pagitan ng native touch at <b>Trackpad</b> mode (isang daliri ang nagpapagalaw sa pointer, i-tap upang mag-click, pindutin nang kalahating segundo saka i-slide upang mag-drag, dalawang daliri upang mag-right-click o mag-scroll).</string>
+    <string name="first_boot_mac_keyboard">Buksan ang keyboard ng Android at mga modifier key ng Mac mula sa bar sa itaas o sa lumulutang na <b>⌨</b> button sa kanang ibaba (na maaaring itago sa Mga Setting).</string>
+    <string name="first_boot_mac_open">Panatilihing bukas ang iDroid at naka-on ang screen. Mas mabuting nakasaksak sa charger: malakas itong gumamit ng processor.</string>
     <string name="first_boot_start">Simulan ang iOS</string>
     <string name="first_boot_no_firmware">Hindi pa naka-install ang firmware.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">wala pang isang minuto</string>
 
     <string name="notification_channel">Pag-download ng firmware</string>
     <string name="notification_title">Dina-download ang firmware ng iOS</string>
@@ -227,6 +226,7 @@
     <string name="settings_advanced">Advanced</string>
     <string name="settings_download_connections">Mga koneksyon sa pag-download ng firmware</string>
     <string name="settings_download_connections_help">Nagbibigay lamang ang mga server ng Apple ng limitadong bilis sa bawat koneksyon, kaya kinukuha ang firmware sa ilang range nang sabay-sabay. Gumamit ng isang koneksyon kung bina-block o pinapabagal ng network ang sabay-sabay na pag-download. Mas kaunting koneksyon ang gumagamit ng mas kaunting CPU, memory at baterya ngunit maaaring mas mabagal mag-download. Magkakabisa ang pagbabago sa susunod na magsimula ng pag-download; kung may tumatakbo, i-pause at ipagpatuloy.</string>
+    <string name="firmware_connections_hint">Gumamit ng isang koneksyon kung bina-block o pinapabagal ng network ang sabay-sabay na pag-download.</string>
     <string name="settings_download_connections_one">1 koneksyon</string>
     <string name="settings_download_connections_many">%1$d koneksyon</string>
     <string name="settings_device_current">tumatakbo ngayon</string>

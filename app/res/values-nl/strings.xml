@@ -8,13 +8,11 @@
     <string name="status_failed_detail">Het logboek is files/ikernel.log</string>
     <string name="status_failed_phantom">Waarschijnlijk gestopt door de limiet van 32 onderliggende processen van Android. Hef deze op in Opties voor ontwikkelaars of met ADB.</string>
 
-    <string name="setup_step">Stap %1$d van %2$d</string>
     <string name="next">Volgende</string>
     <string name="back">Terug</string>
     <string name="retry">Opnieuw controleren</string>
 
     <string name="welcome_title">Welkom bij iDroid</string>
-    <string name="welcome_body">iDroid draait iOS, het besturingssysteem van de iPhone, binnen deze app.</string>
     <string name="welcome_note">De firmware wordt gedownload van de servers van Apple en eenmalig voorbereid; je kunt de app ondertussen verlaten. Het is software van Apple: door deze te downloaden ga je akkoord met gebruik onder de licentie van Apple.</string>
     <string name="welcome_start">Start</string>
     <string name="welcome_choose">Kies wat je wilt uitvoeren. De andere kunnen later in Instellingen worden toegevoegd.</string>
@@ -40,10 +38,8 @@
     <string name="device_storage_low">%1$s vrij: %2$s is nodig. Maak ruimte vrij en controleer opnieuw.</string>
     <string name="device_storage_local">%1$s vrij: genoeg om te installeren vanaf een IPSW op de telefoon. Downloaden vereist %2$s.</string>
     <string name="device_storage_installed">%1$s vrij (de firmware is geïnstalleerd)</string>
-    <string name="device_unsupported">Dit apparaat kan iOS niet draaien.</string>
 
     <string name="gpu_title">Graphics</string>
-    <string name="gpu_body">iOS tekent met de GPU van dit apparaat. Een apparaat waarvan de GPU niet voor iOS kan tekenen, wordt niet ondersteund.</string>
     <string name="gpu_checking">GPU controleren…</string>
     <string name="gpu_ok">De GPU kan voor iOS tekenen.</string>
     <string name="gpu_experimental">Experimentele GPU-ondersteuning (PanVK): de GPU kan voor iOS tekenen.</string>
@@ -67,12 +63,9 @@
     <string name="phantom_on">Limiet niet geverifieerd</string>
     <string name="phantom_adb_verify">Heb je ADB al gebruikt? Controleer de limiet met de onderstaande opdracht. Als max_phantom_processes=2147483647 wordt getoond, tik dan op “%1$s”, zelfs als de waarschuwing blijft staan.</string>
     <string name="phantom_not_needed">Deze Android-versie heeft een dergelijke limiet niet.</string>
-    <string name="phantom_steps">Met twee stappen in de instellingen van Android hef je de limiet op zonder computer. De eerste stap alleen is niet genoeg.</string>
     <string name="phantom_step1">Stap 1 van 2: Opties voor ontwikkelaars weergeven</string>
     <string name="phantom_step2">Stap 2 van 2: de schakelaar aanzetten</string>
-    <string name="phantom_step_next">Dit nu doen</string>
     <string name="phantom_step_skip">Overslaan indien al zichtbaar</string>
-    <string name="phantom_step_done">Klaar</string>
     <string name="phantom_other_way">Geen schakelaar, of al gedaan vanaf een computer?</string>
     <string name="phantom_how_settings">Tik op de knop hieronder. Schakel ver onderaan de lijst <b>Beperkingen voor onderliggende processen uitschakelen</b> in. Kom daarna hier terug.</string>
     <string name="phantom_how_devoptions">Tik op de knop hieronder. Zoek in <b>Over telefoon</b> naar <b>Build-nummer</b> (vaak onderaan, op Samsung onder Softwaregegevens, op sommige telefoons: de OS-versie) en tik er zeven keer op. Android kan om je pincode vragen. Kom daarna hier terug voor stap 2.</string>
@@ -93,7 +86,6 @@
 
     <string name="firmware_title">iOS-firmware</string>
     <string name="firmware_body">%5$s %1$s (%2$s) voor %3$s, van de servers van Apple: %4$s om te downloaden, alleen de onderdelen die iDroid gebruikt.</string>
-    <string name="firmware_installed">De firmware is geïnstalleerd.</string>
     <string name="firmware_metered">Dit is een verbinding met datalimiet (mobiele data?). De download is %1$s.</string>
     <string name="firmware_download">Downloaden</string>
     <string name="firmware_pause">Pauzeren</string>
@@ -111,7 +103,8 @@
     <string name="firmware_error">De download is mislukt: %1$s</string>
     <string name="firmware_no_space">Onvoldoende vrije opslagruimte</string>
     <string name="firmware_downloaded">De firmware is gedownload en gecontroleerd.</string>
-    <string name="install_body">Nu wordt deze uitgepakt en voorbereid op dit apparaat: enkele minuten. Je kunt de app verlaten; houd het apparaat aan de oplader.</string>
+    <string name="install_body">Nu wordt deze uitgepakt en voorbereid op dit apparaat: enkele minuten.</string>
+    <string name="install_leave">Je kunt de app verlaten; houd het apparaat aan de oplader.</string>
     <string name="install_starting">Starten…</string>
     <string name="install_system">Systeem uitpakken</string>
     <string name="install_cryptex">Gedeelde cache uitpakken</string>
@@ -136,14 +129,20 @@
 
 
     <string name="first_boot_title">De eerste start</string>
-    <string name="first_boot_body">De eerste start van iOS bouwt het app-register en het beginscherm op. Dat duurt <b>ongeveer een minuut</b>. Latere starts zijn sneller.\n\n• Houd iDroid open en het scherm aan. Veeg het niet weg uit recente apps: dat kan de installatie onderbreken.\n• Bij voorkeur aan de oplader: dit belast de processor flink.\n• Het teruggebaar van Android vanaf de linkerrand is terug in iOS. De volumeknoppen zijn die van de iPhone.</string>
-    <string name="first_boot_body_mac">De eerste start van macOS start op naar LoginWindow en bouwt de bureaubladsessie op. Dat duurt <b>ongeveer een minuut</b>. Latere starts zijn sneller.\n\n• Log in bij LoginWindow met account <b>darwin</b> en initieel wachtwoord <b>darwin</b>.\n• Aanraking werkt standaard rechtstreeks op het scherm. Trek het kleine tabje bij de inkeping bovenaan in het midden omlaag (of tik erop) om de Mac-balk te openen en direct te wisselen tussen directe aanraking en <b>Trackpad</b>-modus (één vinger verplaatst de aanwijzer, tik om te klikken, houd een halve seconde ingedrukt en schuif om te slepen, twee vingers voor rechterklik of scrollen).\n• Open het Android-toetsenbord en de speciale Mac-toetsen via de bovenste balk of de zwevende <b>⌨</b>-knop rechtsonder (te verbergen in Instellingen).\n• Houd iDroid open en het scherm aan. Bij voorkeur aan de oplader: dit belast de processor flink.</string>
+    <string name="first_boot_body">De eerste start van iOS bouwt het app-register en het beginscherm op. Dat duurt <b>ongeveer een minuut</b>. Latere starts zijn sneller.</string>
+    <string name="first_boot_keep_open">Houd iDroid open en het scherm aan. Veeg het niet weg uit recente apps: dat kan de installatie onderbreken.</string>
+    <string name="first_boot_power">Bij voorkeur aan de oplader: dit belast de processor flink.</string>
+    <string name="first_boot_back">Het teruggebaar van Android vanaf de linkerrand is terug in iOS. De volumeknoppen zijn die van de iPhone.</string>
+    <string name="first_boot_body_mac">De eerste start van macOS start op naar LoginWindow en bouwt de bureaubladsessie op. Dat duurt <b>ongeveer een minuut</b>. Latere starts zijn sneller.</string>
+    <string name="first_boot_mac_login">Log in bij LoginWindow met account <b>darwin</b> en initieel wachtwoord <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Aanraking werkt standaard rechtstreeks op het scherm. Trek het kleine tabje bij de inkeping bovenaan in het midden omlaag (of tik erop) om de Mac-balk te openen en direct te wisselen tussen directe aanraking en <b>Trackpad</b>-modus (één vinger verplaatst de aanwijzer, tik om te klikken, houd een halve seconde ingedrukt en schuif om te slepen, twee vingers voor rechterklik of scrollen).</string>
+    <string name="first_boot_mac_keyboard">Open het Android-toetsenbord en de speciale Mac-toetsen via de bovenste balk of de zwevende <b>⌨</b>-knop rechtsonder (te verbergen in Instellingen).</string>
+    <string name="first_boot_mac_open">Houd iDroid open en het scherm aan. Bij voorkeur aan de oplader: dit belast de processor flink.</string>
     <string name="first_boot_start">iOS starten</string>
     <string name="first_boot_no_firmware">De firmware is nog niet geïnstalleerd.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d u %2$d min</string>
-    <string name="seconds">minder dan een minuut</string>
 
     <string name="notification_channel">Firmwaredownload</string>
     <string name="notification_title">iOS-firmware downloaden</string>
@@ -228,6 +227,7 @@
     <string name="settings_advanced">Geavanceerd</string>
     <string name="settings_download_connections">Verbindingen voor firmwaredownload</string>
     <string name="settings_download_connections_help">De servers van Apple geven elke verbinding slechts een bepaalde snelheid, dus de firmware wordt over meerdere bereiken tegelijk opgehaald. Gebruik één verbinding als het netwerk parallelle downloads blokkeert of vertraagt. Minder verbindingen gebruiken minder CPU, geheugen en batterij, maar kunnen langzamer downloaden. Een wijziging geldt bij de volgende start van een download; als er een loopt, pauzeer en ga door.</string>
+    <string name="firmware_connections_hint">Gebruik één verbinding als het netwerk parallelle downloads blokkeert of vertraagt.</string>
     <string name="settings_download_connections_one">1 verbinding</string>
     <string name="settings_download_connections_many">%1$d verbindingen</string>
     <string name="settings_device_current">draait nu</string>

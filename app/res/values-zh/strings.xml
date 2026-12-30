@@ -8,23 +8,22 @@
     <string name="status_failed_detail">日志在 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子进程限制终止。请在开发者选项或用 ADB 解除限制。</string>
 
-    <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
     <string name="next">下一步</string>
     <string name="back">上一步</string>
     <string name="retry">重新检测</string>
 
     <string name="welcome_title">欢迎使用 iDroid</string>
-    <string name="welcome_body">iDroid 在这个 App 里运行 iPhone 的系统 iOS。</string>
-    <string name="welcome_note">固件从 Apple 的服务器下载并做准备，只需一次，期间可以离开 App。固件是 Apple 的软件，下载即表示你同意按 Apple 的许可协议使用它。</string>
+    <string name="welcome_note">固件从 Apple 的服务器下载，只需一次。固件是 Apple 的软件，下载即表示你同意它的许可协议。</string>
     <string name="welcome_start">开始</string>
-    <string name="welcome_choose">选择要运行的系统。其他系统以后可以在设置里添加。</string>
+    <string name="welcome_choose">选择要运行的系统，其他系统以后还能添加。</string>
+    <string name="welcome_more">更多系统</string>
     <string name="welcome_download">需下载 %1$s</string>
     <string name="welcome_installed">已安装</string>
 
-    <string name="device_title">设备检查</string>
-    <string name="device_body">iOS 直接在这台设备的处理器上运行，需要：</string>
+    <string name="device_title">检查这台设备</string>
+    <string name="device_body">iOS 直接在这台设备的处理器和 GPU 上运行。</string>
     <string name="device_cpu">处理器</string>
-    <string name="device_cpu_ok">64 位 ARM，支持 iOS 用到的指令</string>
+    <string name="device_cpu_ok">支持 iOS 用到的指令</string>
     <string name="device_cpu_emulated">缺少 %1$s，由软件代为执行，iOS 启动可能会慢一些。</string>
     <string name="device_cpu_bad">缺少：%1$s。iOS 无法在这个处理器上运行。</string>
     <string name="device_cpu_not64">不是 64 位 ARM 处理器，iOS 无法运行。</string>
@@ -41,10 +40,9 @@
     <string name="device_storage_low">可用 %1$s，需要 %2$s。请清理空间后重新检测。</string>
     <string name="device_storage_local">可用 %1$s：够从手机上的 IPSW 安装；在线下载需要 %2$s。</string>
     <string name="device_storage_installed">可用 %1$s（固件已安装）</string>
-    <string name="device_unsupported">这台设备无法运行 iOS。</string>
+    <string name="device_supported_list">查看支持的设备</string>
 
     <string name="gpu_title">图形</string>
-    <string name="gpu_body">iOS 用这台设备的 GPU 绘制。GPU 无法为 iOS 绘制的设备不受支持。</string>
     <string name="gpu_checking">正在检测 GPU…</string>
     <string name="gpu_ok">GPU 可以为 iOS 绘制。</string>
     <string name="gpu_experimental">实验性 GPU 支持（PanVK）：GPU 可以为 iOS 绘制。</string>
@@ -58,25 +56,22 @@
     <string name="gpu_old_android">硬件渲染需要 Android 11 或更新版本。iOS 将使用 CPU 绘制。</string>
     <string name="gpu_refused">GPU 无法为 iOS 绘制：iOS 将用处理器绘制（较慢）。</string>
     <string name="gpu_detail_missing">没有记录 GPU 检测的详情。</string>
-    <string name="gpu_copy">复制</string>
+    <string name="gpu_copy">复制检测详情</string>
 
-    <string name="background_title">后台运行</string>
-    <string name="background_body">iOS 由几百个进程组成。Android 会结束一个 App 超过 32 个的子进程（“幽灵进程”限制），除非解除这个限制，否则 iOS 会被结束。</string>
+    <string name="background_title">让 iOS 不被结束</string>
+    <string name="background_body">iOS 由几百个进程组成，Android 默认只让一个 App 保留 32 个子进程，需要先解除这个限制。</string>
     <string name="phantom_item">子进程限制</string>
     <string name="phantom_off">已解除</string>
     <string name="phantom_adb_confirmed">已用 ADB 解除（按你的确认）</string>
-    <string name="phantom_on">尚未确认限制是否解除</string>
+    <string name="phantom_on">尚未确认解除</string>
     <string name="phantom_adb_verify">已经用过 ADB？请用下方命令核对。若显示 max_phantom_processes=2147483647，即使仍有警告，也可以点击“%1$s”。</string>
     <string name="phantom_not_needed">这个 Android 版本没有这项限制。</string>
-    <string name="phantom_steps">在 Android 设置中完成两步即可解除限制，无需电脑。只做第一步是不够的。</string>
-    <string name="phantom_step1">第 1 步（共 2 步）：显示开发者选项</string>
-    <string name="phantom_step2">第 2 步（共 2 步）：打开开关</string>
-    <string name="phantom_step_next">现在进行</string>
-    <string name="phantom_step_skip">已能看到开发者选项，跳过</string>
-    <string name="phantom_step_done">已完成</string>
-    <string name="phantom_other_way">没有这个开关，或已经用电脑操作过了？</string>
-    <string name="phantom_how_settings">点击下方按钮。在列表很靠下的位置打开<b>停止限制子进程</b>（Disable child process restrictions），然后回到这里。</string>
-    <string name="phantom_how_devoptions">点击下方按钮。在<b>关于手机</b>中找到<b>版本号</b>（通常在最下方，三星手机在“软件信息”中，有些手机是系统版本号），连续点击七次。Android 可能会要求输入你的 PIN 码。完成后回到这里进行第 2 步。</string>
+    <string name="phantom_step1">1. 显示开发者选项</string>
+    <string name="phantom_step2">2. 打开开关</string>
+    <string name="phantom_step_skip">已经能看到开发者选项</string>
+    <string name="phantom_other_way">没有这个开关？用电脑解除</string>
+    <string name="phantom_how_settings">在开发者选项列表很靠下的位置，打开<b>停止限制子进程</b>，然后回到这里。</string>
+    <string name="phantom_how_devoptions">在<b>关于手机</b>里连续点击<b>版本号</b>七次。它通常在最下方；三星手机在“软件信息”里，有些手机是系统版本号。完成后回到这里。</string>
     <string name="phantom_how_adb">这个 Android 版本只能在电脑上用 ADB 解除（需打开 USB 调试）。运行：</string>
     <string name="phantom_how_adb_fallback">如果手机上没有这个开关，可以在电脑上用 ADB 解除：</string>
     <string name="phantom_open_devoptions">打开开发者选项</string>
@@ -88,7 +83,7 @@
     <string name="phantom_adb_note">App 读不到 ADB 设置的限制。重启手机后设置可能失效；如果重启后 iOS 被结束，请再运行一次。</string>
     <string name="battery_item">电池优化</string>
     <string name="battery_off">已对 iDroid 关闭</string>
-    <string name="battery_on">开启中：可能导致卡顿、切回缓慢，或切后台后重启 iOS</string>
+    <string name="battery_on">尚未关闭：iOS 可能卡顿，或在后台重启</string>
     <string name="battery_allow">允许后台运行</string>
     <string name="battery_warn_title">电池优化可能导致卡顿</string>
     <string name="battery_warn_body">iDroid 的电池优化尚未关闭。Android 可能会限制性能并压榨后台内存，导致切回时严重卡顿、响应缓慢，甚至冻结或直接重启 iOS（丢失未保存的应用状态），也可能中断固件下载。</string>
@@ -99,7 +94,6 @@
 
     <string name="firmware_title">iOS 固件</string>
     <string name="firmware_body">适用于 %3$s 的 %5$s %1$s（%2$s），来自 Apple 的服务器：只下载 iDroid 用到的部分，共 %4$s。</string>
-    <string name="firmware_installed">固件已安装。</string>
     <string name="firmware_metered">当前是计费网络（移动数据？），下载量为 %1$s。</string>
     <string name="firmware_download">下载</string>
     <string name="firmware_pause">暂停</string>
@@ -117,13 +111,14 @@
     <string name="firmware_error">下载失败：%1$s</string>
     <string name="firmware_no_space">可用存储不足</string>
     <string name="firmware_downloaded">固件已下载并校验。</string>
-    <string name="install_body">接下来在这台设备上解包并准备固件，需要几分钟。期间可以离开 App，最好接上充电器。</string>
+    <string name="install_body">接下来在这台设备上解包并准备固件，需要几分钟。</string>
+    <string name="install_leave">可以离开 App，进度显示在通知里。最好接上充电器。</string>
     <string name="install_starting">正在开始…</string>
-    <string name="install_system">正在解包系统</string>
-    <string name="install_cryptex">正在解包共享缓存</string>
-    <string name="install_cache">正在准备共享缓存</string>
-    <string name="install_registry">正在生成硬件描述</string>
-    <string name="install_data">正在建立数据卷</string>
+    <string name="install_system">解包系统</string>
+    <string name="install_cryptex">解包共享缓存</string>
+    <string name="install_cache">准备共享缓存</string>
+    <string name="install_registry">生成硬件描述</string>
+    <string name="install_data">建立数据卷</string>
     <string name="install_start">开始准备</string>
     <string name="install_failed">准备失败：%1$s</string>
     <string name="install_corrupt_download">一个已下载的固件文件未通过完整性校验，已删除。请继续下载以重新获取该文件。</string>
@@ -142,14 +137,20 @@
 
 
     <string name="first_boot_title">首次启动</string>
-    <string name="first_boot_body">iOS 的首次启动会建立应用注册库和主屏幕，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 保持 iDroid 在前台、屏幕常亮。不要从最近任务里划掉它：这可能会中断设置。\n• 最好接上充电器：处理器会满负荷工作。\n• 从左边缘滑动的 Android 返回手势就是 iOS 的返回；音量键就是 iPhone 的音量键。</string>
-    <string name="first_boot_body_mac">macOS 首次启动会进入登录窗口并初始化桌面环境，<b>大约需要一分钟</b>，以后启动会更快。\n\n• 在登录窗口使用初始账号 <b>darwin</b> 和密码 <b>darwin</b> 登录。\n• 屏幕默认支持原生触屏。下拉（或轻点）顶部中央的小刘海拉手可展开 Mac 控制栏，随时在原生触屏与<b>触控板</b>模式间切换（单指移动指针、轻点左键、按住半秒再滑动拖动窗口、双指右键或滚动）。\n• 可通过顶部控制栏或右下角悬浮 <b>⌨</b> 按钮打开 Android 键盘与 Mac 修饰键（悬浮按钮可在设置中关闭）。\n• 保持 iDroid 在前台、屏幕常亮，最好接上充电器。</string>
+    <string name="first_boot_body"><b>大约需要一分钟</b>，以后会更快。</string>
+    <string name="first_boot_keep_open">让 iDroid 留在前台，不要从最近任务里划掉它。</string>
+    <string name="first_boot_power">最好接上充电器，处理器会满负荷工作。</string>
+    <string name="first_boot_back">从左边缘滑动就是 iOS 的返回，音量键就是 iPhone 的音量键。</string>
+    <string name="first_boot_body_mac"><b>大约需要一分钟</b>，以后会更快。</string>
+    <string name="first_boot_mac_login">登录账号是 <b>darwin</b>，密码也是 <b>darwin</b>。</string>
+    <string name="first_boot_mac_touch">可以直接触摸屏幕操作。下拉顶部中央的小拉手会展开 Mac 控制栏，在那里可以换成<b>触控板</b>模式。</string>
+    <string name="first_boot_mac_keyboard">键盘在 Mac 控制栏里，也可以点右下角的 <b>⌨</b> 按钮打开。</string>
+    <string name="first_boot_mac_open">让 iDroid 留在前台，最好接上充电器。</string>
     <string name="first_boot_start">启动 iOS</string>
     <string name="first_boot_no_firmware">固件还没有安装。</string>
 
     <string name="minutes">%1$d 分钟</string>
     <string name="hours_minutes">%1$d 小时 %2$d 分钟</string>
-    <string name="seconds">不到一分钟</string>
 
     <string name="notification_channel">固件下载</string>
     <string name="notification_title">正在下载 iOS 固件</string>
@@ -200,7 +201,7 @@
     <string name="local_open">打开本地 IPSW</string>
     <string name="local_install">正在从本地 IPSW 准备系统</string>
     <string name="local_cancel">取消准备</string>
-    <string name="local_hint">请选择手机本地的原始 iPhone 14 IPSW。首次安装可能仍需联网获取少量 Apple 密钥数据。</string>
+    <string name="local_hint">需要这个版本的原始 iPhone 14 IPSW。可能仍需联网向 Apple 获取少量密钥。</string>
 
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
@@ -236,6 +237,7 @@
     <string name="settings_advanced">高级</string>
     <string name="settings_download_connections">固件下载连接数</string>
     <string name="settings_download_connections_help">Apple 的服务器会限制单个连接的速度，因此固件会同时通过多个分段下载。如果网络阻止或限速并行下载，请选择 1 个连接。连接越少，占用的 CPU、内存和电量越少，但下载可能更慢。更改会在下次开始下载时生效；下载进行中时，请暂停后再继续。</string>
+    <string name="firmware_connections_hint">下载很慢或经常中断时，改成 1 个连接。</string>
     <string name="settings_download_connections_one">1 个连接</string>
     <string name="settings_download_connections_many">%1$d 个连接</string>
     <string name="settings_device_current">当前运行</string>

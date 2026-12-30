@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">संभवतः Android की 32 चाइल्ड-प्रोसेस सीमा द्वारा रोका गया। इसे डेवलपर विकल्पों या ADB से हटाएं।</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">चरण %1$d / %2$d</string>
     <string name="next">आगे</string>
     <string name="back">पीछे</string>
     <string name="retry">फिर से जांचें</string>
 
     <string name="welcome_title">iDroid में आपका स्वागत है</string>
-    <string name="welcome_body">iDroid इस ऐप के अंदर iPhone के ऑपरेटिंग सिस्टम, iOS को चलाता है।</string>
     <string name="welcome_note">फ़र्मवेयर Apple के सर्वर से डाउनलोड करके एक बार तैयार किया जाता है; इस दौरान आप ऐप छोड़ सकते हैं। यह Apple का सॉफ़्टवेयर है: इसे डाउनलोड करके आप इसे Apple के लाइसेंस के तहत उपयोग करने के लिए सहमत होते हैं।</string>
     <string name="welcome_start">शुरू करें</string>
     <string name="welcome_choose">चुनें कि क्या चलाना है। अन्य को बाद में सेटिंग्स में जोड़ा जा सकता है।</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s खाली: %2$s की आवश्यकता है। कुछ स्थान खाली करें, फिर से जांचें।</string>
     <string name="device_storage_local">%1$s खाली: फ़ोन पर IPSW से इंस्टॉल करने के लिए पर्याप्त है। इसे डाउनलोड करने के लिए %2$s की आवश्यकता है।</string>
     <string name="device_storage_installed">%1$s खाली (फ़र्मवेयर इंस्टॉल है)</string>
-    <string name="device_unsupported">यह डिवाइस iOS नहीं चला सकता।</string>
 
     <string name="gpu_title">ग्राफ़िक्स</string>
-    <string name="gpu_body">iOS इस डिवाइस के GPU से ड्रॉ करता है। ऐसा डिवाइस जिसका GPU iOS के लिए ड्रॉ नहीं कर सकता, समर्थित नहीं है।</string>
     <string name="gpu_checking">GPU की जांच हो रही है…</string>
     <string name="gpu_ok">GPU iOS के लिए ड्रॉ कर सकता है।</string>
     <string name="gpu_experimental">प्रयोगात्मक GPU समर्थन (PanVK): GPU iOS के लिए ड्रॉ कर सकता है।</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">सीमा असत्यापित</string>
     <string name="phantom_adb_verify">पहले से ADB का उपयोग किया है? नीचे दिए गए कमांड से सीमा की जांच करें। यदि यह max_phantom_processes=2147483647 दिखाता है, तो चेतावनी बने रहने पर भी “%1$s” पर टैप करें।</string>
     <string name="phantom_not_needed">इस Android संस्करण में ऐसी कोई सीमा नहीं है।</string>
-    <string name="phantom_steps">बिना कंप्यूटर के Android की सेटिंग्स में दो चरण सीमा हटाते हैं। अकेला पहला चरण पर्याप्त नहीं है।</string>
     <string name="phantom_step1">चरण 1 / 2: डेवलपर विकल्प दिखाएं</string>
     <string name="phantom_step2">चरण 2 / 2: स्विच चालू करें</string>
-    <string name="phantom_step_next">इसे अभी करें</string>
     <string name="phantom_step_skip">यदि पहले से दिखाई दे रहा हो तो छोड़ दें</string>
-    <string name="phantom_step_done">पूर्ण</string>
     <string name="phantom_other_way">ऐसा कोई स्विच नहीं है, या कंप्यूटर से पहले ही कर चुके हैं?</string>
     <string name="phantom_how_settings">नीचे दिए गए बटन पर टैप करें। सूची में काफ़ी नीचे, <b>Disable child process restrictions</b> चालू करें। फिर यहाँ वापस आएं।</string>
     <string name="phantom_how_devoptions">नीचे दिए गए बटन पर टैप करें। <b>About phone</b> में, <b>Build number</b> (अक्सर सबसे नीचे, Samsung पर Software information में, कुछ फ़ोनों पर: OS संस्करण) खोजें और उस पर सात बार टैप करें। Android आपका PIN मांग सकता है। फिर चरण 2 के लिए यहाँ वापस आएं।</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">iOS फ़र्मवेयर</string>
     <string name="firmware_body">%3$s के लिए Apple के सर्वर से %5$s %1$s (%2$s): डाउनलोड करने के लिए %4$s, केवल वे भाग जिनका iDroid उपयोग करता है।</string>
-    <string name="firmware_installed">फ़र्मवेयर इंस्टॉल हो गया है।</string>
     <string name="firmware_metered">यह एक मीटर्ड कनेक्शन है (मोबाइल डेटा?)। डाउनलोड %1$s है।</string>
     <string name="firmware_download">डाउनलोड करें</string>
     <string name="firmware_pause">रोकें</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">डाउनलोड विफल: %1$s</string>
     <string name="firmware_no_space">पर्याप्त खाली स्टोरेज नहीं है</string>
     <string name="firmware_downloaded">फ़र्मवेयर डाउनलोड और सत्यापित हो गया है।</string>
-    <string name="install_body">अब इसे इस डिवाइस पर अनपैक और तैयार किया जा रहा है: कुछ मिनट लगेंगे। आप ऐप छोड़ सकते हैं; डिवाइस को चार्ज पर रखें।</string>
+    <string name="install_body">अब इसे इस डिवाइस पर अनपैक और तैयार किया जा रहा है: कुछ मिनट लगेंगे।</string>
+    <string name="install_leave">आप ऐप छोड़ सकते हैं; डिवाइस को चार्ज पर रखें।</string>
     <string name="install_starting">शुरू हो रहा है…</string>
     <string name="install_system">सिस्टम अनपैक हो रहा है</string>
     <string name="install_cryptex">साझा कैश अनपैक हो रहा है</string>
@@ -138,14 +131,20 @@
 
 
     <string name="first_boot_title">पहली शुरुआत</string>
-    <string name="first_boot_body">iOS की पहली शुरुआत इसकी ऐप रजिस्ट्री और होम स्क्रीन बनाती है। इसमें <b>लगभग एक मिनट</b> लगता है। बाद की शुरुआत तेज़ होती हैं।\n\n• iDroid को खुला और स्क्रीन को चालू रखें। इसे हाल के ऐप्स से स्वाइप करके न हटाएं: इससे सेटअप बाधित हो सकता है।\n• प्लग इन रखना बेहतर है: यह प्रोसेसर पर अधिक काम करता है।\n• बाएँ किनारे से Android का बैक जेस्चर iOS का बैक है। वॉल्यूम कुंजियाँ iPhone की हैं।</string>
-    <string name="first_boot_body_mac">macOS की पहली शुरुआत LoginWindow पर बूट होती है और डेस्कटॉप सत्र बनाती है। इसमें <b>लगभग एक मिनट</b> लगता है। बाद की शुरुआत तेज़ होती हैं।\n\n• LoginWindow पर खाता <b>darwin</b> और प्रारंभिक पासवर्ड <b>darwin</b> से साइन इन करें।\n• डिफ़ॉल्ट रूप से स्क्रीन पर टच सीधे काम करता है। Mac बार खोलने के लिए ऊपर-मध्य में छोटे नॉच टैब को नीचे खींचें (या टैप करें) और नेटिव टच तथा <b>Trackpad</b> मोड के बीच तुरंत स्विच करें (एक उंगली पॉइंटर घुमाती है, क्लिक करने के लिए टैप करें, ड्रैग करने के लिए आधा सेकंड दबाकर स्लाइड करें, राइट-क्लिक या स्क्रॉल करने के लिए दो उंगलियों का उपयोग करें)।\n• ऊपर की बार या नीचे-दाएँ कोने में फ़्लोटिंग <b>⌨</b> बटन से Android कीबोर्ड और Mac मॉडिफ़ायर कुंजियाँ खोलें (जिसे सेटिंग्स में छुपाया जा सकता है)।\n• iDroid को खुला और स्क्रीन को चालू रखें। प्लग इन रखना बेहतर है: यह प्रोसेसर पर अधिक काम करता है।</string>
+    <string name="first_boot_body">iOS की पहली शुरुआत इसकी ऐप रजिस्ट्री और होम स्क्रीन बनाती है। इसमें <b>लगभग एक मिनट</b> लगता है। बाद की शुरुआत तेज़ होती हैं।</string>
+    <string name="first_boot_keep_open">iDroid को खुला और स्क्रीन को चालू रखें। इसे हाल के ऐप्स से स्वाइप करके न हटाएं: इससे सेटअप बाधित हो सकता है।</string>
+    <string name="first_boot_power">प्लग इन रखना बेहतर है: यह प्रोसेसर पर अधिक काम करता है।</string>
+    <string name="first_boot_back">बाएँ किनारे से Android का बैक जेस्चर iOS का बैक है। वॉल्यूम कुंजियाँ iPhone की हैं।</string>
+    <string name="first_boot_body_mac">macOS की पहली शुरुआत LoginWindow पर बूट होती है और डेस्कटॉप सत्र बनाती है। इसमें <b>लगभग एक मिनट</b> लगता है। बाद की शुरुआत तेज़ होती हैं।</string>
+    <string name="first_boot_mac_login">LoginWindow पर खाता <b>darwin</b> और प्रारंभिक पासवर्ड <b>darwin</b> से साइन इन करें।</string>
+    <string name="first_boot_mac_touch">डिफ़ॉल्ट रूप से स्क्रीन पर टच सीधे काम करता है। Mac बार खोलने के लिए ऊपर-मध्य में छोटे नॉच टैब को नीचे खींचें (या टैप करें) और नेटिव टच तथा <b>Trackpad</b> मोड के बीच तुरंत स्विच करें (एक उंगली पॉइंटर घुमाती है, क्लिक करने के लिए टैप करें, ड्रैग करने के लिए आधा सेकंड दबाकर स्लाइड करें, राइट-क्लिक या स्क्रॉल करने के लिए दो उंगलियों का उपयोग करें)।</string>
+    <string name="first_boot_mac_keyboard">ऊपर की बार या नीचे-दाएँ कोने में फ़्लोटिंग <b>⌨</b> बटन से Android कीबोर्ड और Mac मॉडिफ़ायर कुंजियाँ खोलें (जिसे सेटिंग्स में छुपाया जा सकता है)।</string>
+    <string name="first_boot_mac_open">iDroid को खुला और स्क्रीन को चालू रखें। प्लग इन रखना बेहतर है: यह प्रोसेसर पर अधिक काम करता है।</string>
     <string name="first_boot_start">iOS शुरू करें</string>
     <string name="first_boot_no_firmware">फ़र्मवेयर अभी तक इंस्टॉल नहीं हुआ है।</string>
 
     <string name="minutes">%1$d मिनट</string>
     <string name="hours_minutes">%1$d घं %2$d मिनट</string>
-    <string name="seconds">एक मिनट से कम</string>
 
     <string name="notification_channel">फ़र्मवेयर डाउनलोड</string>
     <string name="notification_title">iOS फ़र्मवेयर डाउनलोड हो रहा है</string>
@@ -232,6 +231,7 @@
     <string name="settings_advanced">उन्नत</string>
     <string name="settings_download_connections">फ़र्मवेयर डाउनलोड कनेक्शन</string>
     <string name="settings_download_connections_help">Apple के सर्वर प्रत्येक कनेक्शन को सीमित गति देते हैं, इसलिए फ़र्मवेयर एक साथ कई रेंज में प्राप्त किया जाता है। यदि नेटवर्क समानांतर डाउनलोड को ब्लॉक या धीमा करता है तो एक कनेक्शन का उपयोग करें। कम कनेक्शन कम CPU, मेमोरी और बैटरी का उपयोग करते हैं लेकिन डाउनलोड धीमा हो सकता है। बदलाव अगली बार डाउनलोड शुरू होने पर लागू होता है; यदि कोई चल रहा है, तो रोकें और जारी रखें।</string>
+    <string name="firmware_connections_hint">यदि नेटवर्क समानांतर डाउनलोड को ब्लॉक या धीमा करता है तो एक कनेक्शन का उपयोग करें।</string>
     <string name="settings_download_connections_one">1 कनेक्शन</string>
     <string name="settings_download_connections_many">%1$d कनेक्शन</string>
     <string name="settings_device_current">अभी चल रहा है</string>

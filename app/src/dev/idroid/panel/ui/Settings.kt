@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -31,6 +33,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -38,6 +41,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -46,7 +50,11 @@ import kotlinx.coroutines.delay
 sealed interface Item {
     /** What the search on the settings' first page finds it by. */
     val title: String
+    val icon: Tile? get() = null
 }
+
+/** A row's icon: a sign, white on a tile of its own colour ([Hue]). */
+class Tile(val sign: Signs, val color: Color)
 
 /** On or off. */
 class SwitchItem(override val title: String, val on: Boolean, val onChange: (Boolean) -> Unit) : Item
@@ -62,8 +70,31 @@ class ChoiceItem(
     val selected: Int,
     val note: String? = null,
     val enabled: Boolean = true,
+    override val icon: Tile? = null,
     val onPick: (Int) -> Unit,
 ) : Item
+
+/** What stands at the end of a row that is no setting: what became of a check, or where the row leads. */
+enum class Mark { OK, WARNING, FAILED, BUSY, NEXT }
+
+/** What can be read, and, where it has an [onClick], tapped. [action]: its title is what is done, not what it is of. */
+class RowItem(
+    override val title: String,
+    val detail: CharSequence? = null,
+    override val icon: Tile? = null,
+    val mark: Mark? = null,
+    val action: Boolean = false,
+    val danger: Boolean = false,
+    /** Whether it is the one chosen of its section, which a tick shows, or null where nothing is chosen. */
+    val selected: Boolean? = null,
+    val enabled: Boolean = true,
+    val onClick: (() -> Unit)? = null,
+) : Item
+
+/** A sentence or two of what is to know, with an [icon] of what it is about or the [mark] of a warning. */
+class NoteItem(val text: CharSequence, override val icon: Tile? = null, val mark: Mark? = null) : Item {
+    override val title = text.toString()
+}
 
 /** What is neither: drawn by the page. */
 class CustomItem(override val title: String, val content: @Composable () -> Unit) : Item
@@ -89,13 +120,15 @@ fun SectionCard(section: Section, focus: String? = null) = Column(Modifier.fillM
     Column(Modifier.fillMaxWidth().clip(CARD).background(palette.card)) {
         section.items.forEachIndexed { i, item ->
             if (i > 0) Box(
-                Modifier.padding(start = 16.dp, end = 16.dp).fillMaxWidth().height(1.dp)
-                    .background(palette.separator),
+                Modifier.padding(start = if (item.icon == null) 16.dp else 58.dp, end = 16.dp)
+                    .fillMaxWidth().height(1.dp).background(palette.separator),
             )
             Pointed(item.title == focus) {
                 when (item) {
                     is SwitchItem -> SwitchRow(item)
                     is ChoiceItem -> ChoiceRow(item)
+                    is RowItem -> InfoRow(item)
+                    is NoteItem -> NoteRow(item)
                     is CustomItem -> item.content()
                 }
             }
@@ -148,8 +181,7 @@ private fun ChoiceRow(item: ChoiceItem) {
     val overlay = LocalOverlay.current
     val palette = LocalPalette.current
     var place by remember { mutableStateOf(Rect.Zero) }
-    // The value beside the title, or below it where the two need more than the row has.
-    FlowRow(
+    Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp)
             .onGloballyPositioned { place = it.boundsInWindow() }
             .clickable(item.enabled, role = Role.DropdownList) {
@@ -157,17 +189,96 @@ private fun ChoiceRow(item: ChoiceItem) {
             }
             .alpha(if (item.enabled) 1f else .5f)
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-        itemVerticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(item.title, Modifier.padding(end = 12.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        item.icon?.let { IconTile(it) }
+        // The value beside the title, or below it where the two need more than the row has.
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(item.value, Modifier.weight(1f, fill = false), color = palette.secondary)
-            if (item.enabled) Sign(Signs.UpDown, 17.dp, palette.secondary)
+            Text(item.title, Modifier.padding(end = 12.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(item.value, Modifier.weight(1f, fill = false), color = palette.secondary)
+                if (item.enabled) Sign(Signs.UpDown, 17.dp, palette.secondary)
+            }
         }
+    }
+}
+
+/** [tile] at the size of a row's, or larger where a page begins with it. */
+@Composable
+fun IconTile(tile: Tile, size: Dp = 30.dp) = Box(
+    Modifier.size(size).background(tile.color, RoundedCornerShape(size * .27f)), Alignment.Center,
+) { Sign(tile.sign, size * .64f, Color.White) }
+
+@Composable
+private fun InfoRow(item: RowItem) {
+    val palette = LocalPalette.current
+    val click = item.onClick
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .then(
+                when {
+                    click == null -> Modifier.semantics(mergeDescendants = true) { }
+                    item.selected != null -> Modifier.selectable(
+                        item.selected, item.enabled, Role.RadioButton, onClick = click,
+                    )
+                    else -> Modifier.clickable(item.enabled, role = Role.Button, onClick = click)
+                },
+            )
+            .alpha(if (item.enabled) 1f else .5f)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        item.icon?.let { IconTile(it) }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                item.title,
+                color = if (item.danger) palette.danger else if (item.action) palette.tint else palette.ink,
+            )
+            item.detail?.let {
+                RichText(
+                    it, style = Type.footnote, color = when (item.mark) {
+                        Mark.WARNING -> palette.warn
+                        Mark.FAILED -> palette.danger
+                        else -> palette.secondary
+                    },
+                )
+            }
+        }
+        // The tick's place is kept without it: a choice must not break another row's lines.
+        item.selected?.let { Box(Modifier.size(21.dp)) { if (it) Sign(Signs.Check, 21.dp, palette.tint) } }
+        item.mark?.let { MarkSign(it) }
+    }
+}
+
+@Composable
+private fun NoteRow(item: NoteItem) = Row(
+    Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 11.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    item.icon?.let { IconTile(it) }
+    RichText(item.text, Modifier.weight(1f), Type.subhead)
+    item.mark?.let { MarkSign(it) }
+}
+
+@Composable
+private fun MarkSign(mark: Mark) {
+    val palette = LocalPalette.current
+    when (mark) {
+        Mark.OK -> Sign(Signs.Check, 21.dp, palette.ok)
+        Mark.WARNING -> Sign(Signs.Warning, 21.dp, palette.warn)
+        Mark.FAILED -> Sign(Signs.Warning, 21.dp, palette.danger)
+        Mark.BUSY -> Spinner(21.dp, palette.secondary)
+        Mark.NEXT -> Sign(Signs.Next, 15.dp, palette.secondary)
     }
 }

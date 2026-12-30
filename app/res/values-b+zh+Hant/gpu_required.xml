@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS 需要能為它繪製的 GPU，這臺裝置的 GPU 不行。已安裝的內容會保留。</string>
-    <string name="gpu_unsupported">GPU 無法為 iOS 繪製：不支援這臺裝置。</string>
+    <string name="gpu_unsupported">GPU 無法為 iOS 繪製。</string>
+    <string name="device_unsupported_title">不支援這臺裝置</string>
     <string name="gpu_start_failed">iOS 的 GPU 算繪啟動失敗。已安裝的 App 和資料都會保留。</string>
     <string name="gpu_check_failed">未能完成 GPU 檢測，請重新檢測。</string>
     <string name="gpu_required_before">舊版本在這臺裝置上會自動改用處理器繪製 iOS。現在需要你自己選擇，入口在本頁底部。已安裝的內容會保留。</string>

@@ -3,8 +3,13 @@
 package dev.idroid.panel.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -13,7 +18,9 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -29,13 +36,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -46,6 +57,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -63,12 +75,51 @@ fun CapsuleButton(
     modifier: Modifier = Modifier,
     fill: Color = Palette.Action,
     ink: Color = Color.White,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) = Box(
-    modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(fill)
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
+    modifier.alpha(if (enabled) 1f else .45f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(fill)
+        .clickable(enabled, role = Role.Button, onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
     Alignment.Center,
 ) { Text(label, style = Type.button, color = ink, align = TextAlign.Center) }
+
+/** Something is going on that has no measure: eight strokes whose light goes around. */
+@Composable
+fun Spinner(size: Dp, color: Color, modifier: Modifier = Modifier) {
+    val turn by rememberInfiniteTransition(label = "spinner")
+        .animateFloat(0f, 8f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    Spacer(
+        modifier.size(size).semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }.drawBehind {
+            val r = this.size.minDimension / 2
+            for (i in 0..7) rotate(i * 45f) {
+                val age = (turn.toInt() - i + 8) % 8
+                drawLine(
+                    color.copy(alpha = color.alpha * (1f - age * .11f)), Offset(center.x, center.y - r * .5f),
+                    Offset(center.x, center.y - r * .9f), r * .18f, StrokeCap.Round,
+                )
+            }
+        },
+    )
+}
+
+/** How much of something long is done, between 0 and 1, around [content]. */
+@Composable
+fun Ring(done: Float, content: @Composable ColumnScope.() -> Unit) {
+    val track = LocalPalette.current.fill
+    val shown by animateFloatAsState(done, tween(500, easing = LinearEasing), label = "ring")
+    Box(
+        Modifier.size(212.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(done, 0f..1f) }.drawBehind {
+            val line = 14.dp.toPx()
+            val at = Offset(line / 2, line / 2)
+            val around = Size(size.width - line, size.height - line)
+            drawArc(track, 0f, 360f, false, at, around, style = Stroke(line))
+            if (shown > 0f) drawArc(
+                Palette.Action, -90f, 360f * shown, false, at, around, style = Stroke(line, cap = StrokeCap.Round),
+            )
+        },
+        Alignment.Center,
+    ) { Column(horizontalAlignment = Alignment.CenterHorizontally, content = content) }
+}
 
 /** The bar of glass at a page's bottom: what waits, and the one button that settles it. */
 @Composable

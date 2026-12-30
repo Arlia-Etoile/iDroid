@@ -71,7 +71,7 @@ enum class GlassTier {
 
 val LocalGlassTier = staticCompositionLocalOf { GlassTier.SOLID }
 
-/** What is behind the glass of a [Page]: its scrolling content. */
+/** What is behind the glass of a [Screen]: its scrolling content. */
 val LocalBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
 
 /**

@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">Kemungkinan dihentikan oleh batas 32 proses turunan Android. Cabut batas ini di Opsi pengembang atau lewat ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Langkah %1$d dari %2$d</string>
     <string name="next">Berikutnya</string>
     <string name="back">Kembali</string>
     <string name="retry">Periksa lagi</string>
 
     <string name="welcome_title">Selamat datang di iDroid</string>
-    <string name="welcome_body">iDroid menjalankan iOS, sistem operasi untuk iPhone, di dalam aplikasi ini.</string>
     <string name="welcome_note">Firmware diunduh dari server Apple dan disiapkan sekali saja; Anda dapat meninggalkan aplikasi selama proses ini. Firmware adalah perangkat lunak milik Apple: dengan mengunduhnya, Anda setuju menggunakannya sesuai lisensi Apple.</string>
     <string name="welcome_start">Mulai</string>
     <string name="welcome_choose">Pilih sistem yang ingin dijalankan. Sistem lainnya dapat ditambahkan nanti di Pengaturan.</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s tersedia: diperlukan %2$s. Kosongkan sebagian ruang, lalu periksa lagi.</string>
     <string name="device_storage_local">%1$s tersedia: cukup untuk menginstal dari IPSW di ponsel. Mengunduhnya memerlukan %2$s.</string>
     <string name="device_storage_installed">%1$s tersedia (firmware sudah terinstal)</string>
-    <string name="device_unsupported">Perangkat ini tidak dapat menjalankan iOS.</string>
 
     <string name="gpu_title">Grafis</string>
-    <string name="gpu_body">iOS merender grafis dengan GPU perangkat ini. Perangkat yang GPU-nya tidak dapat melakukannya tidak didukung.</string>
     <string name="gpu_checking">Memeriksa GPU…</string>
     <string name="gpu_ok">GPU dapat merender grafis untuk iOS.</string>
     <string name="gpu_experimental">Dukungan GPU eksperimental (PanVK): GPU dapat merender grafis untuk iOS.</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">Batas belum terverifikasi</string>
     <string name="phantom_adb_verify">Sudah menggunakan ADB? Periksa batasnya dengan perintah di bawah. Jika muncul max_phantom_processes=2147483647, ketuk “%1$s” meskipun peringatan masih tampil.</string>
     <string name="phantom_not_needed">Versi Android ini tidak memiliki batas tersebut.</string>
-    <string name="phantom_steps">Batas ini bisa dicabut dalam dua langkah di Pengaturan Android tanpa komputer. Langkah pertama saja tidak cukup.</string>
     <string name="phantom_step1">Langkah 1 dari 2: tampilkan Opsi pengembang</string>
     <string name="phantom_step2">Langkah 2 dari 2: aktifkan tombolnya</string>
-    <string name="phantom_step_next">Lakukan sekarang</string>
     <string name="phantom_step_skip">Lewati jika sudah tampil</string>
-    <string name="phantom_step_done">Selesai</string>
     <string name="phantom_other_way">Tidak ada tombol itu, atau sudah selesai lewat komputer?</string>
     <string name="phantom_how_settings">Ketuk tombol di bawah. Gulir ke bagian bawah daftar, aktifkan <b>Nonaktifkan pembatasan proses turunan</b>, lalu kembali ke sini.</string>
     <string name="phantom_how_devoptions">Ketuk tombol di bawah. Di <b>Tentang ponsel</b>, cari <b>Nomor build</b> (biasanya di bagian bawah, di Samsung pada Informasi perangkat lunak, di beberapa ponsel: versi OS) lalu ketuk tujuh kali. Android mungkin meminta PIN Anda. Setelah itu kembali ke sini untuk langkah 2.</string>
@@ -100,7 +93,6 @@
 
     <string name="firmware_title">Firmware iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) untuk %3$s, dari server Apple: unduhan %4$s, hanya bagian yang digunakan iDroid.</string>
-    <string name="firmware_installed">Firmware sudah terinstal.</string>
     <string name="firmware_metered">Ini adalah koneksi terukur (data seluler?). Ukuran unduhan %1$s.</string>
     <string name="firmware_download">Unduh</string>
     <string name="firmware_pause">Jeda</string>
@@ -118,7 +110,8 @@
     <string name="firmware_error">Unduhan gagal: %1$s</string>
     <string name="firmware_no_space">Ruang penyimpanan tidak cukup</string>
     <string name="firmware_downloaded">Firmware selesai diunduh dan diperiksa.</string>
-    <string name="install_body">Sekarang firmware akan diekstrak dan disiapkan di perangkat ini, butuh beberapa menit. Anda dapat meninggalkan aplikasi; sambungkan perangkat ke pengisi daya.</string>
+    <string name="install_body">Sekarang firmware akan diekstrak dan disiapkan di perangkat ini, butuh beberapa menit.</string>
+    <string name="install_leave">Anda dapat meninggalkan aplikasi; sambungkan perangkat ke pengisi daya.</string>
     <string name="install_starting">Memulai…</string>
     <string name="install_system">Mengekstrak sistem</string>
     <string name="install_cryptex">Mengekstrak cache bersama</string>
@@ -143,14 +136,20 @@
 
 
     <string name="first_boot_title">Memulai pertama kali</string>
-    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena penyiapan bisa terhenti.\n• Lebih baik sambil mengisi daya karena prosesor bekerja keras.\n• Gestur kembali Android dari tepi kiri berlaku di iOS, dan tombol volume berfungsi seperti di iPhone.</string>
-    <string name="first_boot_body_mac">Saat pertama dimulai, macOS melakukan boot ke LoginWindow dan membangun sesi desktop. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.\n\n• Masuk di LoginWindow dengan akun <b>darwin</b> dan kata sandi awal <b>darwin</b>.\n• Sentuhan bekerja langsung di layar secara bawaan. Tarik ke bawah (atau ketuk) tab kecil di bagian tengah atas untuk membuka bilah Mac dan beralih seketika antara mode sentuh langsung dan mode <b>Trackpad</b> (satu jari menggerakkan kursor, ketuk untuk klik, tahan setengah detik lalu geser untuk menyeret, dua jari untuk klik kanan atau menggulir).\n• Buka keyboard Android dan tombol modifier Mac dari bilah atas atau tombol mengambang <b>⌨</b> di pojok kanan bawah (dapat disembunyikan di Pengaturan).\n• Biarkan iDroid tetap terbuka dan layar menyala. Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
+    <string name="first_boot_body">Saat pertama dimulai, iOS membangun registri aplikasi dan Layar Utamanya. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.</string>
+    <string name="first_boot_keep_open">Biarkan iDroid tetap terbuka dan layar menyala. Jangan geser iDroid dari daftar aplikasi terbaru, karena penyiapan bisa terhenti.</string>
+    <string name="first_boot_power">Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
+    <string name="first_boot_back">Gestur kembali Android dari tepi kiri berlaku di iOS, dan tombol volume berfungsi seperti di iPhone.</string>
+    <string name="first_boot_body_mac">Saat pertama dimulai, macOS melakukan boot ke LoginWindow dan membangun sesi desktop. Butuh <b>sekitar satu menit</b>. Selanjutnya akan lebih cepat.</string>
+    <string name="first_boot_mac_login">Masuk di LoginWindow dengan akun <b>darwin</b> dan kata sandi awal <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Sentuhan bekerja langsung di layar secara bawaan. Tarik ke bawah (atau ketuk) tab kecil di bagian tengah atas untuk membuka bilah Mac dan beralih seketika antara mode sentuh langsung dan mode <b>Trackpad</b> (satu jari menggerakkan kursor, ketuk untuk klik, tahan setengah detik lalu geser untuk menyeret, dua jari untuk klik kanan atau menggulir).</string>
+    <string name="first_boot_mac_keyboard">Buka keyboard Android dan tombol modifier Mac dari bilah atas atau tombol mengambang <b>⌨</b> di pojok kanan bawah (dapat disembunyikan di Pengaturan).</string>
+    <string name="first_boot_mac_open">Biarkan iDroid tetap terbuka dan layar menyala. Lebih baik sambil mengisi daya karena prosesor bekerja keras.</string>
     <string name="first_boot_start">Mulai iOS</string>
     <string name="first_boot_no_firmware">Firmware belum terinstal.</string>
 
     <string name="minutes">%1$d mnt</string>
     <string name="hours_minutes">%1$d jam %2$d mnt</string>
-    <string name="seconds">kurang dari semenit</string>
 
     <string name="notification_channel">Unduhan firmware</string>
     <string name="notification_title">Mengunduh firmware iOS</string>
@@ -237,6 +236,7 @@
     <string name="settings_advanced">Lanjutan</string>
     <string name="settings_download_connections">Koneksi unduhan firmware</string>
     <string name="settings_download_connections_help">Server Apple membatasi kecepatan tiap koneksi, sehingga firmware diunduh dalam beberapa bagian sekaligus. Gunakan satu koneksi jika jaringan memblokir atau memperlambat unduhan paralel. Makin sedikit koneksi, makin hemat CPU, memori, dan baterai, tetapi unduhan bisa lebih lambat. Perubahan berlaku saat unduhan berikutnya dimulai; jika unduhan sedang berjalan, jeda lalu lanjutkan.</string>
+    <string name="firmware_connections_hint">Gunakan satu koneksi jika jaringan memblokir atau memperlambat unduhan paralel.</string>
     <string name="settings_download_connections_one">1 koneksi</string>
     <string name="settings_download_connections_many">%1$d koneksi</string>
     <string name="settings_device_current">sedang berjalan</string>

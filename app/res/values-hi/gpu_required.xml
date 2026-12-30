@@ -2,7 +2,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="gpu_required">iOS को ऐसे GPU की ज़रूरत है जो इसके लिए रेंडर कर सके, और इस डिवाइस का GPU ऐसा नहीं कर सकता। जो कुछ इंस्टॉल है वह सुरक्षित है।</string>
-    <string name="gpu_unsupported">GPU iOS के लिए ड्रॉ नहीं कर सकता: यह डिवाइस समर्थित नहीं है।</string>
+    <string name="gpu_unsupported">GPU iOS के लिए ड्रॉ नहीं कर सकता।</string>
+    <string name="device_unsupported_title">यह डिवाइस समर्थित नहीं है</string>
     <string name="gpu_start_failed">iOS के लिए GPU रेंडरिंग शुरू करने में विफल रही। आपके इंस्टॉल किए गए ऐप्स और डेटा सुरक्षित हैं।</string>
     <string name="gpu_check_failed">GPU जांच पूरी नहीं हो सकी। फिर से जांच करने का प्रयास करें।</string>
     <string name="gpu_required_before">पिछले संस्करण यहाँ बिना पूछे प्रोसेसर पर iOS रेंडर करते थे। अब यह विकल्प इस पेज के नीचे आपकी पसंद के लिए है। जो इंस्टॉल है वह सुरक्षित है।</string>

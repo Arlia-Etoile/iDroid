@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">Probabil oprit de limita Android de 32 de procese secundare. Elimin-o din Opțiuni pentru dezvoltatori sau cu ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">Pasul %1$d din %2$d</string>
     <string name="next">Înainte</string>
     <string name="back">Înapoi</string>
     <string name="retry">Verifică din nou</string>
 
     <string name="welcome_title">Bun venit la iDroid</string>
-    <string name="welcome_body">iDroid rulează iOS, sistemul de operare pentru iPhone, în interiorul acestei aplicații.</string>
     <string name="welcome_note">Firmware-ul este descărcat de pe serverele Apple și pregătit o singură dată; poți părăsi aplicația între timp. Este software Apple: prin descărcare accepți să îl folosești conform licenței Apple.</string>
     <string name="welcome_start">Începe</string>
     <string name="welcome_choose">Alege ce să rulezi. Celelalte pot fi adăugate ulterior, în Setări.</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">%1$s liberi: sunt necesari %2$s. Eliberează spațiu, apoi verifică din nou.</string>
     <string name="device_storage_local">%1$s liberi: suficient pentru instalare dintr-un IPSW de pe telefon. Descărcarea necesită %2$s.</string>
     <string name="device_storage_installed">%1$s liberi (firmware-ul este instalat)</string>
-    <string name="device_unsupported">Acest dispozitiv nu poate rula iOS.</string>
 
     <string name="gpu_title">Grafică</string>
-    <string name="gpu_body">iOS randează cu GPU-ul acestui dispozitiv. Un dispozitiv al cărui GPU nu poate randa pentru iOS nu este acceptat.</string>
     <string name="gpu_checking">Se verifică GPU-ul…</string>
     <string name="gpu_ok">GPU-ul poate randa pentru iOS.</string>
     <string name="gpu_experimental">Suport GPU experimental (PanVK): GPU-ul poate randa pentru iOS.</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">Limită neverificată</string>
     <string name="phantom_adb_verify">Ai folosit deja ADB? Verifică limita cu comanda de mai jos. Dacă afișează max_phantom_processes=2147483647, atinge „%1$s”, chiar dacă avertismentul rămâne.</string>
     <string name="phantom_not_needed">Această versiune Android nu are o astfel de limită.</string>
-    <string name="phantom_steps">Doi pași în setările Android elimină limita, fără computer. Doar primul pas nu este suficient.</string>
     <string name="phantom_step1">Pasul 1 din 2: afișează Opțiuni pentru dezvoltatori</string>
     <string name="phantom_step2">Pasul 2 din 2: activează comutatorul</string>
-    <string name="phantom_step_next">Fă asta acum</string>
     <string name="phantom_step_skip">Omite dacă este deja vizibil</string>
-    <string name="phantom_step_done">Gata</string>
     <string name="phantom_other_way">Nu există acest comutator sau ai făcut deja asta de pe computer?</string>
     <string name="phantom_how_settings">Atinge butonul de mai jos. Mai jos în listă, activează <b>Dezactivează restricțiile pentru procese secundare</b>. Apoi revino aici.</string>
     <string name="phantom_how_devoptions">Atinge butonul de mai jos. În <b>Despre telefon</b>, găsește <b>Numărul versiunii</b> (adesea la final; pe Samsung în Informații software; pe unele telefoane, versiunea sistemului de operare) și atinge-l de șapte ori. Android poate cere codul PIN. Apoi revino aici pentru pasul 2.</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">Firmware iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) pentru %3$s, de pe serverele Apple: %4$s de descărcat, doar părțile folosite de iDroid.</string>
-    <string name="firmware_installed">Firmware-ul este instalat.</string>
     <string name="firmware_metered">Aceasta este o conexiune contorizată (date mobile?). Descărcarea are %1$s.</string>
     <string name="firmware_download">Descarcă</string>
     <string name="firmware_pause">Pauză</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">Descărcarea a eșuat: %1$s</string>
     <string name="firmware_no_space">Spațiu de stocare insuficient</string>
     <string name="firmware_downloaded">Firmware-ul a fost descărcat și verificat.</string>
-    <string name="install_body">Acum este despachetat și pregătit pe acest dispozitiv: câteva minute. Poți părăsi aplicația; ține dispozitivul la încărcat.</string>
+    <string name="install_body">Acum este despachetat și pregătit pe acest dispozitiv: câteva minute.</string>
+    <string name="install_leave">Poți părăsi aplicația; ține dispozitivul la încărcat.</string>
     <string name="install_starting">Se pornește…</string>
     <string name="install_system">Se despachetează sistemul</string>
     <string name="install_cryptex">Se despachetează memoria cache partajată</string>
@@ -138,14 +131,20 @@
 
 
     <string name="first_boot_title">Prima pornire</string>
-    <string name="first_boot_body">La prima pornire, iOS își construiește registrul aplicațiilor și ecranul principal. Durează <b>aproximativ un minut</b>. Pornirile următoare sunt mai rapide.\n\n• Ține iDroid deschis și ecranul aprins. Nu îl închide din aplicațiile recente: configurarea se poate întrerupe.\n• Ideal, conectează dispozitivul la încărcător: procesorul este solicitat intens.\n• Gestul Înapoi din marginea stângă a Android funcționează ca Înapoi în iOS. Butoanele de volum sunt cele ale iPhone-ului.</string>
-    <string name="first_boot_body_mac">La prima pornire, macOS ajunge la LoginWindow și construiește sesiunea desktop. Durează <b>aproximativ un minut</b>. Pornirile următoare sunt mai rapide.\n\n• Conectează-te în LoginWindow cu contul <b>darwin</b> și parola inițială <b>darwin</b>.\n• Implicit, atingerile acționează direct pe ecran. Trage în jos (sau atinge) mica filă din centrul marginii de sus pentru a deschide bara Mac și a comuta oricând între atingerea nativă și modul <b>Trackpad</b> (un deget mută cursorul, atinge pentru clic, ține apăsat o jumătate de secundă și glisează pentru a trage, două degete pentru clic dreapta sau derulare).\n• Deschide tastatura Android și tastele modificatoare Mac din bara de sus sau din butonul flotant <b>⌨</b> din colțul din dreapta jos (care poate fi ascuns din Setări).\n• Ține iDroid deschis și ecranul aprins. Ideal, conectează dispozitivul la încărcător: procesorul este solicitat intens.</string>
+    <string name="first_boot_body">La prima pornire, iOS își construiește registrul aplicațiilor și ecranul principal. Durează <b>aproximativ un minut</b>. Pornirile următoare sunt mai rapide.</string>
+    <string name="first_boot_keep_open">Ține iDroid deschis și ecranul aprins. Nu îl închide din aplicațiile recente: configurarea se poate întrerupe.</string>
+    <string name="first_boot_power">Ideal, conectează dispozitivul la încărcător: procesorul este solicitat intens.</string>
+    <string name="first_boot_back">Gestul Înapoi din marginea stângă a Android funcționează ca Înapoi în iOS. Butoanele de volum sunt cele ale iPhone-ului.</string>
+    <string name="first_boot_body_mac">La prima pornire, macOS ajunge la LoginWindow și construiește sesiunea desktop. Durează <b>aproximativ un minut</b>. Pornirile următoare sunt mai rapide.</string>
+    <string name="first_boot_mac_login">Conectează-te în LoginWindow cu contul <b>darwin</b> și parola inițială <b>darwin</b>.</string>
+    <string name="first_boot_mac_touch">Implicit, atingerile acționează direct pe ecran. Trage în jos (sau atinge) mica filă din centrul marginii de sus pentru a deschide bara Mac și a comuta oricând între atingerea nativă și modul <b>Trackpad</b> (un deget mută cursorul, atinge pentru clic, ține apăsat o jumătate de secundă și glisează pentru a trage, două degete pentru clic dreapta sau derulare).</string>
+    <string name="first_boot_mac_keyboard">Deschide tastatura Android și tastele modificatoare Mac din bara de sus sau din butonul flotant <b>⌨</b> din colțul din dreapta jos (care poate fi ascuns din Setări).</string>
+    <string name="first_boot_mac_open">Ține iDroid deschis și ecranul aprins. Ideal, conectează dispozitivul la încărcător: procesorul este solicitat intens.</string>
     <string name="first_boot_start">Pornește iOS</string>
     <string name="first_boot_no_firmware">Firmware-ul nu este încă instalat.</string>
 
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
-    <string name="seconds">sub un minut</string>
 
     <string name="notification_channel">Descărcare firmware</string>
     <string name="notification_title">Se descarcă firmware-ul iOS</string>
@@ -232,6 +231,7 @@
     <string name="settings_advanced">Avansat</string>
     <string name="settings_download_connections">Conexiuni descărcare firmware</string>
     <string name="settings_download_connections_help">Serverele Apple limitează viteza fiecărei conexiuni, așa că firmware-ul este descărcat în mai multe segmente simultan. Folosește o singură conexiune dacă rețeaua blochează sau încetinește descărcările paralele. Mai puține conexiuni consumă mai puțin CPU, memorie și baterie, dar descărcarea poate fi mai lentă. Modificarea se aplică la următoarea pornire a unei descărcări; dacă una este în curs, întrerupe-o și reia-o.</string>
+    <string name="firmware_connections_hint">Folosește o singură conexiune dacă rețeaua blochează sau încetinește descărcările paralele.</string>
     <string name="settings_download_connections_one">1 conexiune</string>
     <string name="settings_download_connections_many">%1$d conexiuni</string>
     <string name="settings_device_current">rulează acum</string>

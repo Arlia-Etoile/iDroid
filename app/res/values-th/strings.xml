@@ -10,13 +10,11 @@
     <string name="status_failed_phantom">อาจถูกหยุดโดยขีดจำกัด 32 กระบวนการย่อยของ Android โปรดยกเลิกขีดจำกัดในตัวเลือกสำหรับนักพัฒนาหรือด้วย ADB</string>
 
     <!-- The first-run guide (SetupActivity). -->
-    <string name="setup_step">ขั้นตอนที่ %1$d จาก %2$d</string>
     <string name="next">ถัดไป</string>
     <string name="back">ย้อนกลับ</string>
     <string name="retry">ตรวจสอบอีกครั้ง</string>
 
     <string name="welcome_title">ยินดีต้อนรับสู่ iDroid</string>
-    <string name="welcome_body">iDroid รัน iOS ซึ่งเป็นระบบปฏิบัติการสำหรับ iPhone ภายในแอปนี้</string>
     <string name="welcome_note">เฟิร์มแวร์จะถูกดาวน์โหลดจากเซิร์ฟเวอร์ของ Apple และเตรียมไว้เพียงครั้งเดียว คุณสามารถออกจากแอปได้ระหว่างนี้ โดยเป็นซอฟต์แวร์ของ Apple: การดาวน์โหลดถือว่าคุณตกลงที่จะใช้งานภายใต้ใบอนุญาตของ Apple</string>
     <string name="welcome_start">เริ่ม</string>
     <string name="welcome_choose">เลือกสิ่งที่ต้องการรัน ระบบอื่นสามารถเพิ่มได้ภายหลังในการตั้งค่า</string>
@@ -42,10 +40,8 @@
     <string name="device_storage_low">ว่าง %1$s: ต้องการ %2$s โปรดเพิ่มพื้นที่ว่างแล้วตรวจสอบอีกครั้ง</string>
     <string name="device_storage_local">ว่าง %1$s: เพียงพอสำหรับติดตั้งจากไฟล์ IPSW ในโทรศัพท์ การดาวน์โหลดต้องใช้ %2$s</string>
     <string name="device_storage_installed">ว่าง %1$s (ติดตั้งเฟิร์มแวร์แล้ว)</string>
-    <string name="device_unsupported">อุปกรณ์นี้ไม่สามารถรัน iOS ได้</string>
 
     <string name="gpu_title">กราฟิก</string>
-    <string name="gpu_body">iOS วาดภาพด้วย GPU ของอุปกรณ์นี้ อุปกรณ์ที่ GPU ไม่สามารถวาดภาพให้ iOS ได้จะไม่รองรับ</string>
     <string name="gpu_checking">กำลังตรวจสอบ GPU…</string>
     <string name="gpu_ok">GPU สามารถเรนเดอร์ให้ iOS ได้</string>
     <string name="gpu_experimental">รองรับ GPU แบบทดลอง (PanVK): GPU สามารถเรนเดอร์ให้ iOS ได้</string>
@@ -69,12 +65,9 @@
     <string name="phantom_on">ยังไม่ได้ยืนยันขีดจำกัด</string>
     <string name="phantom_adb_verify">ใช้ ADB ไปแล้วใช่ไหม ตรวจสอบขีดจำกัดด้วยคำสั่งด้านล่าง หากแสดง max_phantom_processes=2147483647 ให้แตะ “%1$s” แม้คำเตือนจะยังอยู่</string>
     <string name="phantom_not_needed">Android เวอร์ชันนี้ไม่มีขีดจำกัดดังกล่าว</string>
-    <string name="phantom_steps">ทำสองขั้นตอนในการตั้งค่าของ Android เพื่อยกเลิกขีดจำกัดโดยไม่ต้องใช้คอมพิวเตอร์ ขั้นตอนแรกเพียงอย่างเดียวไม่เพียงพอ</string>
     <string name="phantom_step1">ขั้นตอนที่ 1 จาก 2: แสดงตัวเลือกสำหรับนักพัฒนา</string>
     <string name="phantom_step2">ขั้นตอนที่ 2 จาก 2: เปิดสวิตช์</string>
-    <string name="phantom_step_next">ทำตอนนี้</string>
     <string name="phantom_step_skip">ข้ามหากแสดงอยู่แล้ว</string>
-    <string name="phantom_step_done">เสร็จสิ้น</string>
     <string name="phantom_other_way">ไม่มีสวิตช์ดังกล่าว หรือทำจากคอมพิวเตอร์ไปแล้วใช่ไหม</string>
     <string name="phantom_how_settings">แตะปุ่มด้านล่าง เลื่อนลงไปด้านล่างของรายการ แล้วเปิด <b>ปิดใช้งานข้อจำกัดกระบวนการย่อย</b> จากนั้นกลับมาที่นี่</string>
     <string name="phantom_how_devoptions">แตะปุ่มด้านล่าง ใน <b>เกี่ยวกับโทรศัพท์</b> ให้หา <b>หมายเลขบิลด์</b> (มักอยู่ด้านล่างสุด บน Samsung จะอยู่ในข้อมูลซอฟต์แวร์ หรือเวอร์ชัน OS ในบางรุ่น) แล้วแตะ 7 ครั้ง Android อาจถามหารหัส PIN จากนั้นกลับมาที่นี่สำหรับขั้นตอนที่ 2</string>
@@ -95,7 +88,6 @@
 
     <string name="firmware_title">เฟิร์มแวร์ iOS</string>
     <string name="firmware_body">%5$s %1$s (%2$s) สำหรับ %3$s จากเซิร์ฟเวอร์ของ Apple: ดาวน์โหลด %4$s เฉพาะส่วนที่ iDroid ใช้งาน</string>
-    <string name="firmware_installed">ติดตั้งเฟิร์มแวร์แล้ว</string>
     <string name="firmware_metered">นี่คือการเชื่อมต่อแบบคิดค่าบริการตามปริมาณข้อมูล (ข้อมูลมือถือ?) ขนาดดาวน์โหลดคือ %1$s</string>
     <string name="firmware_download">ดาวน์โหลด</string>
     <string name="firmware_pause">หยุดชั่วคราว</string>
@@ -113,7 +105,8 @@
     <string name="firmware_error">การดาวน์โหลดไม่สำเร็จ: %1$s</string>
     <string name="firmware_no_space">พื้นที่เก็บข้อมูลว่างไม่เพียงพอ</string>
     <string name="firmware_downloaded">ดาวน์โหลดและตรวจสอบเฟิร์มแวร์แล้ว</string>
-    <string name="install_body">ตอนนี้กำลังแตกไฟล์และเตรียมระบบบนอุปกรณ์นี้: ใช้เวลาไม่กี่นาที คุณสามารถออกจากแอปได้ โปรดชาร์จแบตเตอรี่ไว้</string>
+    <string name="install_body">ตอนนี้กำลังแตกไฟล์และเตรียมระบบบนอุปกรณ์นี้: ใช้เวลาไม่กี่นาที</string>
+    <string name="install_leave">คุณสามารถออกจากแอปได้ โปรดชาร์จแบตเตอรี่ไว้</string>
     <string name="install_starting">กำลังเริ่ม…</string>
     <string name="install_system">กำลังแตกระบบ</string>
     <string name="install_cryptex">กำลังแตกแคชที่แชร์</string>
@@ -138,14 +131,20 @@
 
 
     <string name="first_boot_title">การเริ่มครั้งแรก</string>
-    <string name="first_boot_body">การเริ่ม iOS ครั้งแรกจะสร้างรีจิสทรีแอปและหน้าจอโฮม ใช้เวลา<b>ประมาณหนึ่งนาที</b> การเริ่มครั้งถัดไปจะเร็วขึ้น\n\n• เปิด iDroid และหน้าจอค้างไว้ อย่าปัดออกจากแอปล่าสุด เพราะอาจขัดจังหวะการตั้งค่า\n• แนะนำให้เสียบชาร์จไว้ เนื่องจากใช้งานโปรเซสเซอร์หนัก\n• ท่าทางย้อนกลับของ Android จากขอบซ้ายคือปุ่มย้อนกลับของ iOS ปุ่มปรับระดับเสียงคือปุ่มของ iPhone</string>
-    <string name="first_boot_body_mac">การเริ่ม macOS ครั้งแรกจะบูตเข้าสู่ LoginWindow และสร้างเซสชันเดสก์ท็อป ใช้เวลา<b>ประมาณหนึ่งนาที</b> การเริ่มครั้งถัดไปจะเร็วขึ้น\n\n• ลงชื่อเข้าใช้ที่ LoginWindow ด้วยบัญชี <b>darwin</b> และรหัสผ่านเริ่มต้น <b>darwin</b>\n• การสัมผัสใช้งานบนหน้าจอได้โดยตรงตามค่าเริ่มต้น ดึงลง (หรือแตะ) แถบรอยบากเล็กๆ ด้านบนตรงกลางเพื่อเปิดแถบ Mac และสลับระหว่างโหมดสัมผัสเนทีฟกับโหมด<b>แทร็กแพด</b>ได้ทันที (นิ้วเดียวเลื่อนตัวชี้ แตะเพื่อคลิก กดค้างครึ่งวินาทีแล้วเลื่อนเพื่อลาก สองนิ้วเพื่อคลิกขวาหรือสกรอลล์)\n• เปิดแป้นพิมพ์ Android และปุ่มตัวปรับแต่งของ Mac จากแถบด้านบนหรือปุ่มลอย <b>⌨</b> ที่มุมขวาล่าง (สามารถซ่อนได้ในการตั้งค่า)\n• เปิด iDroid และหน้าจอค้างไว้ แนะนำให้เสียบชาร์จไว้ เนื่องจากใช้งานโปรเซสเซอร์หนัก</string>
+    <string name="first_boot_body">การเริ่ม iOS ครั้งแรกจะสร้างรีจิสทรีแอปและหน้าจอโฮม ใช้เวลา<b>ประมาณหนึ่งนาที</b> การเริ่มครั้งถัดไปจะเร็วขึ้น</string>
+    <string name="first_boot_keep_open">เปิด iDroid และหน้าจอค้างไว้ อย่าปัดออกจากแอปล่าสุด เพราะอาจขัดจังหวะการตั้งค่า</string>
+    <string name="first_boot_power">แนะนำให้เสียบชาร์จไว้ เนื่องจากใช้งานโปรเซสเซอร์หนัก</string>
+    <string name="first_boot_back">ท่าทางย้อนกลับของ Android จากขอบซ้ายคือปุ่มย้อนกลับของ iOS ปุ่มปรับระดับเสียงคือปุ่มของ iPhone</string>
+    <string name="first_boot_body_mac">การเริ่ม macOS ครั้งแรกจะบูตเข้าสู่ LoginWindow และสร้างเซสชันเดสก์ท็อป ใช้เวลา<b>ประมาณหนึ่งนาที</b> การเริ่มครั้งถัดไปจะเร็วขึ้น</string>
+    <string name="first_boot_mac_login">ลงชื่อเข้าใช้ที่ LoginWindow ด้วยบัญชี <b>darwin</b> และรหัสผ่านเริ่มต้น <b>darwin</b></string>
+    <string name="first_boot_mac_touch">การสัมผัสใช้งานบนหน้าจอได้โดยตรงตามค่าเริ่มต้น ดึงลง (หรือแตะ) แถบรอยบากเล็กๆ ด้านบนตรงกลางเพื่อเปิดแถบ Mac และสลับระหว่างโหมดสัมผัสเนทีฟกับโหมด<b>แทร็กแพด</b>ได้ทันที (นิ้วเดียวเลื่อนตัวชี้ แตะเพื่อคลิก กดค้างครึ่งวินาทีแล้วเลื่อนเพื่อลาก สองนิ้วเพื่อคลิกขวาหรือสกรอลล์)</string>
+    <string name="first_boot_mac_keyboard">เปิดแป้นพิมพ์ Android และปุ่มตัวปรับแต่งของ Mac จากแถบด้านบนหรือปุ่มลอย <b>⌨</b> ที่มุมขวาล่าง (สามารถซ่อนได้ในการตั้งค่า)</string>
+    <string name="first_boot_mac_open">เปิด iDroid และหน้าจอค้างไว้ แนะนำให้เสียบชาร์จไว้ เนื่องจากใช้งานโปรเซสเซอร์หนัก</string>
     <string name="first_boot_start">เริ่ม iOS</string>
     <string name="first_boot_no_firmware">ยังไม่ได้ติดตั้งเฟิร์มแวร์</string>
 
     <string name="minutes">%1$d นาที</string>
     <string name="hours_minutes">%1$d ชม. %2$d นาที</string>
-    <string name="seconds">น้อยกว่าหนึ่งนาที</string>
 
     <string name="notification_channel">ดาวน์โหลดเฟิร์มแวร์</string>
     <string name="notification_title">กำลังดาวน์โหลดเฟิร์มแวร์ iOS</string>
@@ -232,6 +231,7 @@
     <string name="settings_advanced">ขั้นสูง</string>
     <string name="settings_download_connections">การเชื่อมต่อดาวน์โหลดเฟิร์มแวร์</string>
     <string name="settings_download_connections_help">เซิร์ฟเวอร์ของ Apple จำกัดความเร็วต่อการเชื่อมต่อ ดังนั้นเฟิร์มแวร์จึงถูกดึงข้อมูลหลายช่วงพร้อมกัน ใช้การเชื่อมต่อเดียวหากเครือข่ายบล็อกหรือลดความเร็วการดาวน์โหลดแบบขนาน การเชื่อมต่อที่น้อยลงใช้ CPU หน่วยความจำ และแบตเตอรี่น้อยลง แต่อาจดาวน์โหลดช้าลง การเปลี่ยนแปลงจะมีผลเมื่อเริ่มดาวน์โหลดครั้งถัดไป หากกำลังดาวน์โหลดอยู่ ให้หยุดชั่วคราวแล้วดำเนินการต่อ</string>
+    <string name="firmware_connections_hint">ใช้การเชื่อมต่อเดียวหากเครือข่ายบล็อกหรือลดความเร็วการดาวน์โหลดแบบขนาน</string>
     <string name="settings_download_connections_one">1 การเชื่อมต่อ</string>
     <string name="settings_download_connections_many">%1$d การเชื่อมต่อ</string>
     <string name="settings_device_current">กำลังทำงานอยู่</string>
