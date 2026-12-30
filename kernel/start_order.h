@@ -62,6 +62,8 @@ inline Part part_of(std::string_view path) {
   // SpringBoard's main thread asks these, or needs them to start what it asks.
   static constexpr std::string_view kFirst[] = {
       "notifyd", "runningboardd", "cfprefsd", "backboardd", "lsd", "launchd",
+      "biomed", "localizationswitcherd",  // backboardd waits for these
+      "chronod",
   };
   // Not here: apsd, whose pushes and calls should come through at once, and geod: audiomxd asks
   // it before it answers anybody, and SpringBoard waits for that through liveactivitiesd.

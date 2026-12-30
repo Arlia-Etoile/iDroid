@@ -65,6 +65,8 @@ static bool mask_is(std::initializer_list<int> want) {
 
 int main() {
   check(start_order::part_of("/usr/sbin/notifyd") == Part::kFirst, "a server SpringBoard waits for goes first");
+  check(start_order::part_of("/usr/libexec/localizationswitcherd") == Part::kFirst,
+        "and so does one that backboardd waits for");
   check(start_order::part_of("/usr/libexec/searchd") == Part::kLater, "an indexer comes later");
   check(start_order::part_of("/System/Library/CoreServices/SpringBoard.app/SpringBoard") == Part::kUsual,
         "SpringBoard is as usual");
