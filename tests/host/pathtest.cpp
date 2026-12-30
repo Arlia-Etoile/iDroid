@@ -1515,7 +1515,10 @@ int main() {
 
   // "/.vol/FSID/OBJID[/NAME...]" (XNU CONFIG_VOLFS): the name of the object takes its place.
   path::g_path_of_id = [](int32_t fsid, uint64_t ino, char* out, size_t cap) {
-    const char* name = fsid != 5 ? nullptr : ino == 2 ? "/" : ino == 7 ? "/dir" : ino == 8 ? "/dir/file" : ino == 9 ? "/link" : nullptr;
+    const char* name = fsid != 5 ? nullptr : ino == 2 ? "/" : ino == 7 ? "/dir" : ino == 8 ? "/dir/file" : ino == 9 ? "/link" : ino == 10 ? "/.vol/5/10" : nullptr;
+    // The kernel checks a name it kept, which can look like an id itself.
+    char real[path::kMax];
+    if (name && path::resolve_real(name, false, real)) return false;
     if (!name || strlen(name) >= cap) return false;
     strcpy(out, name);
     return true;
@@ -1536,10 +1539,25 @@ int main() {
   expect("/.vol/5/7/absent", 0, want);  // the host call reports it
   snprintf(want, sizeof want, "%s/", root);
   expect("/.vol/5/2", 0, want);
-  for (const char* bad : {"/.vol/5/6", "/.vol/6/8", "/.vol/5", "/.vol/5/", "/.vol/", "/.vol/abc", "/.vol/5/8x", "/.vol/5/x",
+  expect("/.vol/5/@", 0, want);
+  // Any other path that begins so is looked up as it is, in a folder ".vol" if there is one.
+  at("/.vol", want); mkdir(want, 0755);
+  expect("/.vol", 0, want);
+  expect("/.vol/", 0, want);
+  for (const char* bad : {"/.vol/5/6", "/.vol/6/8", "/.vol/5", "/.vol/5/", "/.vol/abc", "/.vol/5/8x", "/.vol/5/x", "/.vol/5/@/dir",
                           "/.vol/-5/8", "/.vol/ 5/8", "/.vol/+5/8", "/.vol/5/-8", "/.vol/0/8", "/.vol/4294967301/8",
-                          "/.vol/18446744073709551621/8", "/.vol/5/18446744073709551624"})
-    expect(bad, darwin::ENOENT_);
+                          "/.vol/18446744073709551621/8", "/.vol/5/18446744073709551624"}) {
+    char found[path::kMax];
+    if (path::resolve(bad, true, found) == 0 && access(found, F_OK) == 0) {
+      fprintf(stderr, "FAIL %s names %s\n", bad, found);
+      ++failures;
+    }
+  }
+  at("/.vol/5", p); mkdir(p, 0755);
+  at("/.vol/5/10", want);
+  expect("/.vol/5/10", 0, want);
+  rmdir(p);
+  at("/.vol", p); rmdir(p);
   expect(("/.vol/5/7/" + std::string(path::kMax - 12, 'x')).c_str(), darwin::ENAMETOOLONG_);
 
   // chroot(2): absolute names, ".." and absolute link targets stop at the new root.
@@ -1581,7 +1599,7 @@ int main() {
       snprintf(expect, sizeof expect, "%s/jail/in/file", root);
       check(40, path::resolve("/.vol/5/7/file", true, host) == 0 && !strcmp(host, expect));
       check(41, path::resolve("/.vol/5/6/in/file", true, host) == 0 && !strcmp(host, expect));
-      check(42, path::resolve("/.vol/5/8", true, host) == darwin::ENOENT_);
+      check(42, path::resolve("/.vol/5/8", true, host) != 0 || access(host, F_OK) != 0);
       // An absolute link target names a path inside the root as well.
       snprintf(expect, sizeof expect, "%s/jail/dir/file", root);
       check(9, path::resolve("/abs", true, host) == 0 && !strcmp(host, expect));

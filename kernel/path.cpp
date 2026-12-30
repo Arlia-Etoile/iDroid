@@ -350,11 +350,11 @@ const char* firmlink_root(const char* guest) {
 
 bool (*g_path_of_id)(int32_t, uint64_t, char*, size_t) = nullptr;
 
-static constexpr char kVolPrefix[] = "/.vol/";
-
-// Reads the "FSID/OBJID" of a /.vol path. Returns what follows it (a slash or the end), or
-// null where it is not one: XNU takes no volume 0 and none above INT_MAX.
-static const char* volfs_id(const char* s, int32_t* fsid, uint64_t* ino) {
+// XNU takes no volume 0 and none above INT_MAX.
+bool volfs_name(const char* guest, int32_t* fsid, uint64_t* ino, const char** rest) {
+  static constexpr char kVol[] = "/.vol/";
+  if (strncmp(guest, kVol, sizeof kVol - 1)) return false;
+  const char* s = guest + sizeof kVol - 1;
   auto number = [&s](uint64_t max, uint64_t* out) {
     const char* const first = s;
     for (*out = 0; *s >= '0' && *s <= '9'; ++s) {
@@ -365,22 +365,23 @@ static const char* volfs_id(const char* s, int32_t* fsid, uint64_t* ino) {
     return s != first;
   };
   uint64_t volume;
-  if (!number(INT32_MAX, &volume) || !volume || *s != '/') return nullptr;
+  if (!number(INT32_MAX, &volume) || !volume || *s != '/') return false;
   while (*s == '/') ++s;
   if (s[0] == '@' && !s[1]) {  // the volume's root
     *ino = 2;
     ++s;
   } else if (!number(UINT64_MAX, ino) || (*s && *s != '/')) {
-    return nullptr;
+    return false;
   }
   *fsid = static_cast<int32_t>(volume);
-  return s;
+  *rest = s;
+  return true;
 }
 
 static int resolve_impl(const char* guest, bool follow_last, char* host_out, char* guest_out,
                         const char* base, bool no_link_anywhere,
                         struct stat* st_out, bool* have_st, bool* missing,
-                        const std::string* croot) {
+                        const std::string* croot, bool by_id = true) {
   if (have_st) *have_st = false;
   if (missing) *missing = false;
   if (!guest) return darwin::EFAULT_;
@@ -410,18 +411,18 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     pending[0] = '/';
     prefixed = true;
   }
-  if (!strncmp(pending, kVolPrefix, sizeof kVolPrefix - 1)) {
-    int32_t fsid;
-    uint64_t ino;
-    const char* rest = volfs_id(pending + sizeof kVolPrefix - 1, &fsid, &ino);
-    // As in XNU, the object's name takes the place of its id and is looked up like any other,
-    // and the path is looked up as it is where the id names nothing in the process's root.
-    if (rest && g_path_of_id && g_path_of_id(fsid, ino, tmp, sizeof tmp) && to_process_name(tmp)) {
-      const size_t name = strcmp(tmp, "/") || !*rest ? strlen(tmp) : 0;
-      if (name + strlen(rest) >= kMax) return darwin::ENAMETOOLONG_;
-      memmove(pending + name, rest, strlen(rest) + 1);
-      memcpy(pending, tmp, name);
-    }
+  // As in XNU, the object's name takes the place of its id and is looked up like any other,
+  // and the path is looked up as it is where the id names nothing in the process's root.
+  // A real name (resolve_real) is never an id: g_path_of_id checks the names it finds that way.
+  int32_t fsid;
+  uint64_t ino;
+  const char* rest;
+  if (by_id && volfs_name(pending, &fsid, &ino, &rest) && g_path_of_id && g_path_of_id(fsid, ino, tmp, sizeof tmp) &&
+      to_process_name(tmp)) {
+    const size_t name = strcmp(tmp, "/") || !*rest ? strlen(tmp) : 0;
+    if (name + strlen(rest) >= kMax) return darwin::ENAMETOOLONG_;
+    memmove(pending + name, rest, strlen(rest) + 1);
+    memcpy(pending, tmp, name);
   }
   size_t olen;
   const auto start_at_root = [&] {
@@ -630,10 +631,10 @@ int resolve_real(const char* real, bool follow_last, char* host_out, char* guest
   const std::string* const croot = g_chroot.load(std::memory_order_acquire);
   if (!real || real[0] != '/' || !croot)
     return resolve_impl(real, follow_last, host_out, guest_out, nullptr, false, nullptr, nullptr,
-                        nullptr, croot);
+                        nullptr, croot, false);
   while (*real == '/') ++real;
   return resolve_impl(*real ? real : ".", follow_last, host_out, guest_out, "/", false, nullptr,
-                      nullptr, nullptr, croot);
+                      nullptr, nullptr, croot, false);
 }
 
 bool to_process_name(char* real) {

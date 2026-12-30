@@ -546,6 +546,36 @@ struct VolumePin {
   VolumePin& operator=(const VolumePin&) = delete;
 };
 
+// The object an id names (OpenById), held for the open of it or of a name under it. A pending
+// open as above.
+struct ObjectPin {
+  int fd = -1;
+  struct stat st = {};
+  ObjectPin() = default;
+  ~ObjectPin() { drop(); }
+  ObjectPin(const ObjectPin&) = delete;
+  ObjectPin& operator=(const ObjectPin&) = delete;
+  void drop() {
+    if (fd < 0) return;
+    int saved = errno;
+    Hold hold(g_open_lock);
+    std::erase(g_pending_opens, fd);
+    close(std::exchange(fd, -1));
+    errno = saved;
+  }
+  // 0 or a host errno; ESTALE: the name is not object `ino`'s.
+  int take(const char* host, uint64_t ino) {
+    Hold hold(g_open_lock);
+    const int f = open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    if (f < 0) return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? ESTALE : errno;
+    int e = fstat(f, &st) ? errno : static_cast<uint64_t>(st.st_ino) != ino ? ESTALE : 0;
+    if (!e && (fd = fcntl(f, F_DUPFD_CLOEXEC, fileport::kPrivate)) < 0) e = errno;
+    close(f);
+    if (fd >= 0) g_pending_opens.push_back(fd);
+    return e;
+  }
+};
+
 // A read's own descriptor of an FSEvents watcher, a pending open as above. The guest may close or
 // replace its own while the read waits, whose number is then another file's.
 struct WatcherPin {
@@ -1020,12 +1050,146 @@ struct InFlightCloexecOpen {
   InFlightCloexecOpen& operator=(const InFlightCloexecOpen&) = delete;
 };
 
-Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, bool& forced_cloexec) {
+// The object of an open of /.vol/FSID/OBJID[/NAME...]. The id is looked up as a name, and that
+// name can be given to another file before the open. So the open goes through a descriptor of the
+// object (ObjectPin), never through its name: nothing else is created, emptied or returned.
+struct OpenById {
+  int32_t fsid = 0;
+  uint64_t ino = 0;
+  size_t name_len = 0;  // the part of the path that names the object; 0: not opened by id
+
+  // Puts the object's name in the place of its id. 0 or a Darwin errno.
+  int find(char* guest, size_t cap) {
+    const size_t at = path::has_nofollow_prefix(guest) ? sizeof "/.nofollow" - 1 : 0;
+    const char* rest;
+    // No other folder replaces a volume's root, and its number is not its inode's.
+    if (!path::volfs_name(guest + at, &fsid, &ino, &rest) || ino == 2 || volume_root_path(fsid, ino)) return 0;
+    char object[path::kMax];
+    if (!path_of_id(fsid, ino, object, sizeof object) || !path::to_process_name(object)) {
+      // An id that names nothing here is looked up as it is written. "/." in front keeps the lookup
+      // from asking for the id again, whose name may be found by then and not be held.
+      const size_t len = strlen(guest + at);
+      if (at + len + 2 >= cap) return d::ENAMETOOLONG_;
+      memmove(guest + at + 2, guest + at, len + 1);
+      memcpy(guest + at, "/.", 2);
+      return 0;
+    }
+    if (!strcmp(object, "/")) return 0;  // the lookup finds the root
+    const size_t n = strlen(object), r = strlen(rest);
+    if (at + n + r >= cap) return d::ENAMETOOLONG_;
+    memmove(guest + at + n, rest, r + 1);
+    memcpy(guest + at, object, n);
+    name_len = at + n;
+    return 0;
+  }
+  // The host path of the object's name, a link itself. 0 or a Darwin errno; `stale` if the name
+  // is no longer the object's.
+  int named(char* guest, char* host, bool& stale) const {
+    struct stat st;
+    const char next = guest[name_len];
+    guest[name_len] = 0;
+    const int e = at_path_str(d::AT_FDCWD_, guest, false, host);
+    guest[name_len] = next;
+    stale = e ? e == d::ENOENT_ || e == d::ENOTDIR_
+              : lstat(host, &st) || static_cast<uint64_t>(st.st_ino) != ino || !identity_matches(fsid, host);
+    return stale ? d::ENOENT_ : e;
+  }
+
+  // Holds the object and walks the names after it from there. `below` gets them without a link,
+  // "." or "..", and `host` the object's host path. A link or ".." that leads out of the object
+  // leaves an ordinary path in `guest` (name_len 0). 0 or a Darwin errno; `stale` as above.
+  int hold(char* guest, bool follow, ObjectPin& object, std::string& below, char* host, bool& stale) {
+    if (int e = named(guest, host, stale)) return e;
+    const bool nofollow = path::has_nofollow_prefix(guest);
+    const std::string prefix = nofollow ? "/.nofollow" : "";
+    const std::string name(guest + prefix.size(), name_len - prefix.size());
+    const std::string parent = name.substr(0, name.rfind('/'));
+    std::string rest = guest + name_len;
+    auto leave = [&](const std::string& to) -> int {
+      if (prefix.size() + to.size() >= path::kMax) return d::ENAMETOOLONG_;
+      strcpy(guest, (prefix + to).c_str());
+      name_len = 0;
+      object.drop();
+      return 0;
+    };
+    if (strncmp(host, path::root(), strlen(path::root()))) return leave(name + rest);  // the host's own devices
+    if (int e = object.take(host, ino)) {
+      stale = e == ESTALE;
+      return stale ? d::ENOENT_ : d::err(e);
+    }
+    char target[path::kMax];
+    auto read_link = [&](const char* at) {
+      const ssize_t n = readlinkat(object.fd, at, target, sizeof target - 1);
+      if (n > 0) target[n] = 0;
+      return n > 0;
+    };
+    if (S_ISLNK(object.st.st_mode)) {
+      if (!follow && rest.find_first_not_of('/') == rest.npos) return 0;
+      if (nofollow) return d::ELOOP_;
+      if (!read_link("")) return d::ENOENT_;
+      return leave((target[0] == '/' ? "" : parent + "/") + target + rest);
+    }
+    for (int links = 0;;) {
+      const size_t from = rest.find_first_not_of('/');
+      if (from == rest.npos) break;
+      const size_t to = std::min(rest.find('/', from), rest.size());
+      const std::string part = rest.substr(from, to - from);
+      rest.erase(0, to);
+      if (part == "." || part == "..") {
+        // Entries of a directory (path.cpp, resolve_impl): what they follow has to be one.
+        struct stat at = object.st;
+        if (!below.empty() && fstatat(object.fd, below.c_str() + 1, &at, AT_SYMLINK_NOFOLLOW)) return d::err(errno);
+        if (!S_ISDIR(at.st_mode)) return d::ENOTDIR_;
+        if (part == ".") continue;
+        if (below.empty()) return leave(parent + "/" + rest);
+        below.erase(below.rfind('/'));
+        continue;
+      }
+      const std::string next = below + "/" + part;
+      if (path::is_data_firmlink((name + next).c_str())) return leave(name + next + rest);  // not a link to the guest
+      const bool last = rest.find_first_not_of('/') == rest.npos;
+      struct stat st;
+      if ((last && !follow) || fstatat(object.fd, next.c_str() + 1, &st, AT_SYMLINK_NOFOLLOW) || !S_ISLNK(st.st_mode)) {
+        below = next;
+        continue;
+      }
+      if (nofollow || ++links > 32) return d::ELOOP_;
+      if (!read_link(next.c_str() + 1)) {
+        stale = true;  // no longer a link
+        return d::ENOENT_;
+      }
+      if (target[0] == '/') return leave(target + rest);
+      rest = target + rest;
+    }
+    if (name_len + below.size() >= path::kMax) return d::ENAMETOOLONG_;
+    strcpy(guest + name_len, below.c_str());
+    return 0;
+  }
+};
+
+// `stale`: the name found for an id was no longer the object's; looked up again, it may be found.
+Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode, bool& forced_cloexec, bool& stale) {
   char gpth[path::kMax];
   if (int e = copy_in_str(p, gpth, sizeof gpth)) return Sys::fail(e);
   char host_path[path::kMax];
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
-  if (int e = at_path_str(dirfd, gpth, follow, host_path)) return Sys::fail(e);
+  OpenById by_id;
+  if (int e = by_id.find(gpth, sizeof gpth)) return Sys::fail(e);
+  ObjectPin object;
+  std::string below;  // the names after the object's
+  char host_object[path::kMax];
+  if (by_id.name_len) {
+    if (int e = by_id.hold(gpth, follow, object, below, host_object, stale)) return Sys::fail(e);
+  }
+  if (int e = at_path_str(dirfd, gpth, follow, host_path)) {
+    if (by_id.name_len) by_id.named(gpth, host_object, stale);
+    return Sys::fail(e);
+  }
+  // Another file had the name while it was looked up.
+  if (by_id.name_len && host_object + below != host_path) {
+    stale = true;
+    return Sys::fail(d::ENOENT_);
+  }
   int lflags = d::open_flags_to_linux(dflags, host_path);
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
   // final component to a symlink after path::resolve() cannot open or truncate its target.
@@ -1039,10 +1203,14 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   const char* open_name = host_path;
   if (destructive) {
     pin.emplace(host_path);
-    if (pin->fd == -2) return Sys::fail(d::err(pin->err));
+    if (pin->fd == -2) {
+      // Another file had the folder's name: the object is held all the same.
+      stale = by_id.name_len && (pin->err == ENOENT || pin->err == ENOTDIR);
+      return Sys::fail(d::err(pin->err));
+    }
     if (pin->fd >= 0) open_name = pin->name;
   }
-  const int pinned = pin ? pin->fd : -1;
+  int pinned = pin ? pin->fd : -1;
   if (pinned < 0 && destructive && d::is_read_only_host_path(host_path)) return Sys::fail(d::EROFS_);
   diskimage::opening(host_path, lflags);  // DiskImageMounter's image: attached (no return)
   if ((lflags & O_TRUNC) && is_log_file(-1, host_path)) {
@@ -1208,6 +1376,40 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   mode_t create_mode = narrow ? (want | 0600) : want;
   VolumeAccess opening(host_path);
   if (!opening) return Sys::fail(d::EBUSY_);
+  char object_way[path::kMax];
+  if (by_id.name_len) {
+    path::format_proc_self_fd(object_way, sizeof object_way, object.fd);
+    if (strlen(object_way) + below.size() >= sizeof object_way) return Sys::fail(d::ENAMETOOLONG_);
+    strcat(object_way, below.c_str());
+    open_name = object_way;
+    if (below.empty()) {
+      // An id is of an object that exists.
+      if ((lflags & O_CREAT) && (lflags & O_EXCL)) return Sys::fail(d::EEXIST_);
+      lflags &= ~(O_CREAT | O_NOFOLLOW);
+      if (S_ISLNK(object.st.st_mode)) {
+        if (!(dflags & d::O_SYMLINK_)) return Sys::fail(d::ELOOP_);
+        lflags &= ~O_TRUNC;
+      }
+      // What open_flags_to_linux answers for the object, not for what had its name.
+      if (dflags & d::O_SYMLINK_)
+        lflags = S_ISREG(object.st.st_mode) || S_ISDIR(object.st.st_mode) ? lflags & ~O_PATH : lflags | O_PATH;
+    } else {
+      if (dflags & d::O_SYMLINK_)
+        lflags = (lflags & ~O_PATH) | (d::open_flags_to_linux(dflags, object_way) & O_PATH);
+      if (pinned >= 0) {
+        // VolumePin holds the folder it checked, which has to be the object's.
+        const std::string folder(object_way, strrchr(object_way, '/'));
+        struct stat a, b;
+        if (stat(folder.c_str(), &a) || fstat(pinned, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+          stale = true;
+          return Sys::fail(d::ENOENT_);
+        }
+        open_name = pin->name;
+      }
+    }
+    if (open_name == object_way) pinned = object.fd;
+    creating = (lflags & O_CREAT) && access(open_name, F_OK) != 0;
+  }
   int fd = lock ? locked_open(th, open_name, lflags, create_mode, lock, creating, pinned)
                 : checked_write_open(open_name, lflags, create_mode, creating);
   if (fd >= 0 && download::writer(g_exe_path, host_path, lflags)) {
@@ -1229,7 +1431,12 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
 Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   InFlightCloexecOpen in_flight(true);
   bool forced_cloexec = false;
-  Sys r = do_open_impl(th, dirfd, p, dflags, mode, forced_cloexec);
+  bool stale = false;
+  Sys r = do_open_impl(th, dirfd, p, dflags, mode, forced_cloexec, stale);
+  for (int left = 4; r.err && stale && left; --left) {
+    stale = false;
+    r = do_open_impl(th, dirfd, p, dflags, mode, forced_cloexec, stale);
+  }
   if (!r.err && ((dflags & d::O_CLOEXEC_) || forced_cloexec))
     record_exec_cloexec(static_cast<int>(r.v0));
   return r;
