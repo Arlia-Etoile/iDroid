@@ -42,6 +42,7 @@
 #include "isa_compat.h"
 #include "kevent.h"
 #include "launch_boost.h"
+#include "start_boost.h"
 #include "loader.h"
 #include "lock.h"
 #include "log.h"
@@ -135,6 +136,7 @@ static int create_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)
   {
     auto placement = home_cores::before_clone();
     launch_boost::CloneGuard boost_guard;
+    start_boost::ThreadGuard start_guard;
     HostStart* start = helper && threads::g_nice_reset_new_thread ? new HostStart{main, arg} : nullptr;
     r = start ? pthread_create(t, attr, host_start, start) : pthread_create(t, attr, main, arg);
     if (r) delete start;

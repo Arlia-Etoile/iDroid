@@ -32,6 +32,7 @@ final class Kernel {
      * (also its idle pill): --dynamic-island's mode.
      */
     static final String DYNAMIC_ISLAND = "dynamic_island_mode";
+    static final String HOME_CORES = "home_cores";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
@@ -366,6 +367,9 @@ final class Kernel {
                     prefs.edit().putInt("boot-scale", scale).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
+            // Leave safe mode, custom programs and developer CPU placement alone.
+            if (!safe && program.isEmpty() && !customArgs && panelPrefs.getBoolean(HOME_CORES, false))
+                cmd.add("--home-cores");
             if (display != null && !PhoneDisplay.overrides(extra)) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());

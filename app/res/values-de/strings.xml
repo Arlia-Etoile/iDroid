@@ -263,6 +263,7 @@
     <string name="settings_mac_touch">macOS-Berührungseingabe</string>
     <string name="settings_mac_touchscreen">Nativer Touchscreen</string>
     <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_trackpad_hint">1 Finger bewegen · Tippen klickt · 2 Finger Rechtsklick und Scrollen</string>
     <string name="settings_mac_touch_external">Wenn macOS auf einem externen Bildschirm gezeigt wird, wirkt dieses Gerät als Trackpad.</string>
     <string name="settings_mac_keyboard_button">Schwebende Tastatur-Schaltfläche</string>
     <string name="settings_mac_top_handle">Oberer Griff für Kurzbefehle</string>

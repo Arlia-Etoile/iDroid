@@ -264,6 +264,7 @@
     <string name="settings_mac_touch">macOS dokunmatik girişi</string>
     <string name="settings_mac_touchscreen">Yerel dokunmatik ekran</string>
     <string name="settings_mac_trackpad">İzleme dörtgeni</string>
+    <string name="settings_mac_trackpad_hint">1 parmak hareket · Dokunma tıklar · 2 parmak sağ tık ve kaydırma</string>
     <string name="settings_mac_touch_external">macOS harici bir ekranda gösterildiğinde bu aygıt bir izleme dörtgeni gibi davranır.</string>
     <string name="settings_mac_keyboard_button">Yüzen klavye düğmesi</string>
     <string name="settings_mac_top_handle">Üst kestirme çubuğunun tutamacı</string>

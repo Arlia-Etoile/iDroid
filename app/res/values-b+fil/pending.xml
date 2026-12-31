@@ -8,4 +8,6 @@
     <string name="settings_waiting_detail">Magkakabisa pagka-restart ng iOS</string>
     <string name="settings_waiting_restart">I-restart</string>
     <string name="settings_waiting_restart_detail">Magsasara ang mga app na tumatakbo sa %1$s, at mawawala ang hindi pa na-save na gawa sa mga ito.</string>
+
+    <string name="phone_points_short">%1$d pt</string>
 </resources>

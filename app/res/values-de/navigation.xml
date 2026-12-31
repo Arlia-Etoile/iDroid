@@ -1,17 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">WLAN</string>
-    <string name="nav_location">Standort</string>
     <string name="nav_restart">Halten, um iOS neu zu starten</string>
     <string name="nav_unavailable">Kurzbefehl nicht verfügbar</string>
-    <string name="nav_control">Kontrollzentrum</string>
-    <string name="nav_offline">Offline</string>
-    <string name="nav_mobile">Mobilfunk</string>
-    <string name="nav_ethernet">Ethernet</string>
-    <string name="nav_network">Netzwerk</string>
-    <string name="nav_online">Online</string>
-    <string name="nav_limited">Nicht verifiziert</string>
-    <string name="nav_enable_assist">iOS AssistiveTouch aktivieren</string>
     <string name="nav_control_hint">Tippen für Kontrollzentrum, gedrückt halten für Mitteilungszentrum</string>
     <string name="nav_title">Schnellaktionen des Gasts</string>
     <string name="nav_button">Schwebende Schaltfläche für Schnellaktionen</string>
@@ -19,5 +9,4 @@
     <string name="nav_confirm_restart">Den aktuellen iOS-Gast neu starten?</string>
     <string name="nav_back">Zurück</string>
     <string name="nav_switcher">App-Umschalter</string>
-    <string name="nav_output">Medienausgabe</string>
 </resources>

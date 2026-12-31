@@ -544,15 +544,15 @@ en: Swipe in from the left edge
 ru: Смахните от левого края
 en: Go to the Home Screen
 ru: Перейти на экран «Домой»
-en: Swipe up from the bottom edge, or press Android's Back button
-ru: Смахните вверх от нижнего края или нажмите кнопку «Назад» в Android
+en: Swipe up from the bottom edge, press Android's Back button, or hold the floating button
+ru: Смахните вверх от нижнего края, нажмите кнопку «Назад» в Android или удерживайте плавающую кнопку
 en: Open iDroid's settings
 ru: Открыть настройки iDroid
-en: Go to Android's home screen, long-press the iDroid icon and choose <b>Settings</b>
-ru: Перейдите на главный экран Android, нажмите и удерживайте значок iDroid и выберите <b>Настройки</b>
-en: Get a floating button for Home and quick actions
-ru: Включить плавающую кнопку для экрана «Домой» и быстрых действий
-en: In iDroid's settings: <b>Navigation and input → Floating quick actions button</b>
-ru: В настройках iDroid: <b>Навигация и ввод → Плавающая кнопка быстрых действий</b>
+en: Tap the floating button and choose <b>Settings</b>, or long-press the iDroid icon on Android's home screen
+ru: Нажмите плавающую кнопку и выберите <b>Настройки</b> или удерживайте значок iDroid на главном экране Android
+en: Hide the floating button
+ru: Скрыть плавающую кнопку
+en: In iDroid's settings, turn off <b>Navigation and input → Floating quick actions button</b>
+ru: В настройках iDroid выключите <b>Навигация и ввод → Плавающая кнопка быстрых действий</b>
 en: Next: <a href="/install-ipa/">install apps from IPA files</a>.
 ru: Дальше: <a href="/install-ipa/">установка приложений из файлов IPA</a>.

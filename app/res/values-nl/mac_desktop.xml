@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS draait al vanuit een eerdere sessie. Nu herstarten zodat %1$s van kracht wordt?</string>
     <string name="mac_desktop_restart_now">Herstarten &amp; starten</string>
     <string name="mac_desktop_open_without_restart">Huidige sessie openen</string>
+    <string name="mac_external_display">Extern</string>
+    <string name="mac_use_external_display">Extern gebruiken</string>
 </resources>

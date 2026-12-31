@@ -269,6 +269,7 @@
     <string name="settings_mac_touch">Input sentuhan macOS</string>
     <string name="settings_mac_touchscreen">Skrin sentuh asli</string>
     <string name="settings_mac_trackpad">Pad jejak</string>
+    <string name="settings_mac_trackpad_hint">1 jari gerak · Ketuk untuk klik · 2 jari klik kanan &amp; skrol</string>
     <string name="settings_mac_touch_external">Apabila macOS dipaparkan pada skrin luaran, peranti ini bertindak sebagai pad jejak.</string>
     <string name="settings_mac_keyboard_button">Butang papan kekunci terapung</string>
     <string name="settings_mac_top_handle">Pemegang tarik turun pintasan atas</string>
@@ -386,4 +387,76 @@
     <string name="media_previous">Sebelumnya</string>
     <string name="settings_background_audio">Main di latar belakang</string>
     <string name="settings_background_audio_detail">iOS terus bermain selepas anda meninggalkan iDroid atau mengunci skrin, dengan kawalan pada pemberitahuan dan set kepala anda.</string>
+
+    <string name="welcome_more">Lebih banyak sistem</string>
+    <string name="device_memory_bad">%1$s: sekurang-kurangnya 6 GB diperlukan. iOS tidak boleh berjalan dengan kurang.</string>
+    <string name="device_supported_list">Lihat peranti yang disokong</string>
+    <string name="battery_warn_title">Pengoptimuman bateri boleh menyebabkan ketinggalan</string>
+    <string name="battery_warn_body">Pengoptimuman bateri masih hidup untuk iDroid. Android mungkin memperlahankan prestasi, menyebabkan ketinggalan teruk apabila anda kembali, membeku atau memulakan semula iOS (kehilangan aplikasi yang terbuka), atau mengganggu muat turun perisian tegar.</string>
+    <string name="battery_skip_confirm">Teruskan juga</string>
+    <string name="battery_dont_ask">Jangan ingatkan saya</string>
+    <string name="battery_settings_banner_detail">Ketik untuk mematikan pengoptimuman bateri supaya tiada ketinggalan, permulaan semula yang perlahan atau iOS dimulakan semula secara tiba-tiba.</string>
+    <string name="settings_mac_capture_keys">Hantar semua kekunci ke macOS</string>
+    <string name="settings_mac_capture_keys_on">Semasa iDroid di hadapan, papan kekunci fizikal milik macOS sahaja: Win/Command, Ctrl, Alt dan pintasannya (Command-Tab, Control-Space…) sampai ke Mac dan bukan Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan jambatan istimewa (Shizuku atau Root) di bawah. Sehingga itu Android menyimpan Win/Command, Alt-Tab, Ctrl-Space dan pintasan sistem lain untuk dirinya.</string>
+    <string name="settings_mac_orientation">Orientasi paparan</string>
+    <string name="settings_mac_orientation_landscape">Landskap</string>
+    <string name="settings_mac_orientation_portrait">Potret</string>
+    <string name="settings_bootstrap_section">Persekitaran pakej</string>
+    <string name="settings_bootstrap_status">Bootstrap</string>
+    <string name="settings_bootstrap_layout_roothide">RootHide</string>
+    <string name="settings_bootstrap_layout_roothide_recommended">RootHide (Disyorkan)</string>
+    <string name="settings_bootstrap_layout_rootless">Rootless</string>
+    <string name="settings_bootstrap_layout_rootless_deprecated">Rootless (Usang)</string>
+    <string name="settings_bootstrap_rootless_warning">Bootstrap Rootless mempunyai keserasian yang tidak lengkap dengan versi iOS yang lebih baharu dan mungkin menyebabkan masalah. Memasang RootHide amat disyorkan.</string>
+    <string name="settings_bootstrap_install">Pasang Bootstrap…</string>
+    <string name="settings_bootstrap_install_title">Pasang Bootstrap</string>
+    <string name="settings_bootstrap_install_message">Pilih susun atur bootstrap. Ini memasang keluaran Irisin terkini dalam tetamu.</string>
+    <string name="settings_bootstrap_install_message_tv">Ini memasang keluaran Irisin terkini untuk tvOS menggunakan susun atur RootHide.</string>
+    <string name="settings_bootstrap_also_owngoal">Pasang juga OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_not_running_title">Sistem tidak berjalan</string>
+    <string name="settings_bootstrap_not_running_message">Mulakan iOS dahulu dan tunggu sehingga ia selesai but, kemudian cuba lagi.</string>
+    <string name="settings_bootstrap_phase_preparing">Menyediakan bootstrap…</string>
+    <string name="settings_bootstrap_phase_downloading">Memuat turun Irisin…</string>
+    <string name="settings_bootstrap_phase_downloading_progress">Memuat turun Irisin: %1$s daripada %2$s</string>
+    <string name="settings_bootstrap_phase_extracting">Mengekstrak Irisin…</string>
+    <string name="settings_bootstrap_phase_installing">Mendaftar Irisin…</string>
+    <string name="settings_bootstrap_phase_firmware">Merekod versi perisian tegar…</string>
+    <string name="settings_bootstrap_phase_packages">Memasang OwnGoal Bootstrap…</string>
+    <string name="settings_bootstrap_installed_title">Bootstrap Dipasang</string>
+    <string name="settings_bootstrap_installed_summary">Memasang Irisin %1$s dalam %2$s.</string>
+    <string name="settings_bootstrap_installed_summary_no_version">Memasang Irisin dalam %1$s.</string>
+    <string name="settings_bootstrap_service_warning">Sesetengah perkhidmatan tidak bermula, tetapi bootstrap sudah sedia digunakan.</string>
+    <string name="settings_bootstrap_packages_installed">Memasang %1$s.</string>
+    <string name="settings_bootstrap_packages_skipped">Tiada pakej awal dipasang: %1$s.</string>
+    <string name="settings_bootstrap_packages_failed">Pakej awal tidak dipasang.
+
+%1$s
+
+Buka Irisin dalam tetamu dan jalankan Pasang Bootstrap untuk menyelesaikannya.</string>
+    <string name="settings_bootstrap_already_installed">Bootstrap sudah dipasang. Nyahpasangnya dahulu sebelum memasang semula.</string>
+    <string name="settings_bootstrap_install_failed_title">Pemasangan Bootstrap Gagal</string>
+    <string name="settings_bootstrap_install_failed">Tidak dapat memasang bootstrap.
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall">Nyahpasang Bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_title">Nyahpasang Bootstrap</string>
+    <string name="settings_bootstrap_uninstall_confirm">Padamkan persekitaran bootstrap ini secara kekal?
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall_restart">Padam dan Mulakan Semula</string>
+    <string name="settings_bootstrap_uninstall_only">Padam Sahaja</string>
+    <string name="settings_bootstrap_uninstalling">Mengalih keluar bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_none">Tiada persekitaran bootstrap ditemui.</string>
+    <string name="settings_bootstrap_uninstalled_restarting">Bootstrap dialih keluar. Tetamu sedang dimulakan semula.</string>
+    <string name="settings_bootstrap_uninstalled">Bootstrap dialih keluar. Tetamu tidak dimulakan semula.</string>
+    <string name="settings_bootstrap_uninstall_failed">Tidak dapat mengalih keluar bootstrap.
+
+%1$s</string>
+    <string name="settings_bootstrap_legacy_title">Alih keluar persekitaran /var/jb lama</string>
+    <string name="settings_bootstrap_legacy_detail">Bootstrap iDroid yang lebih lama ditemui di bawah /var/jb. Padamkannya sebelum memasang bootstrap baharu.</string>
+    <string name="settings_bootstrap_legacy_confirm">Padamkan bootstrap /var/jb lama dan semua pakej yang dipasang di dalamnya secara kekal?</string>
+    <string name="settings_bootstrap_legacy_delete">Padam</string>
+    <string name="settings_bootstrap_legacy_deleting">Memadamkan persekitaran /var/jb lama…</string>
+    <string name="settings_bootstrap_legacy_failed">Tidak dapat memadamkan persekitaran /var/jb lama.</string>
 </resources>

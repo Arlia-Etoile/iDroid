@@ -1,17 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">Wi-Fi</string>
-    <string name="nav_location">Localisation</string>
     <string name="nav_restart">Maintiens pour redémarrer iOS</string>
     <string name="nav_unavailable">Raccourci indisponible</string>
-    <string name="nav_control">Centre de contrôle</string>
-    <string name="nav_offline">Hors ligne</string>
-    <string name="nav_mobile">Cellulaire</string>
-    <string name="nav_ethernet">Ethernet</string>
-    <string name="nav_network">Réseau</string>
-    <string name="nav_online">En ligne</string>
-    <string name="nav_limited">Non vérifié</string>
-    <string name="nav_enable_assist">Activer AssistiveTouch d’iOS</string>
     <string name="nav_control_hint">Appuie pour le Centre de contrôle, maintiens pour le Centre de notifications</string>
     <string name="nav_title">Actions rapides de l’invité</string>
     <string name="nav_button">Bouton flottant d’actions rapides</string>
@@ -19,5 +9,4 @@
     <string name="nav_confirm_restart">Redémarrer l’invité iOS actuel ?</string>
     <string name="nav_back">Retour</string>
     <string name="nav_switcher">Sélecteur d’apps</string>
-    <string name="nav_output">Sortie multimédia</string>
 </resources>

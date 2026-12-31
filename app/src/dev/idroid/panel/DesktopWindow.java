@@ -167,6 +167,46 @@ final class DesktopWindow {
         return onDesktop(a) ? a.getDisplay().getDisplayId() : -1;
     }
 
+    /**
+     * After a switch to device (Kernel.switchTo), in a desktop window: opens the app as device in
+     * a window of its own shape where the system's window is, then closes that one; true if it
+     * did. Not by clearing that window's task, as a switch did: desktop mode gives a window opened
+     * as another of the app's is closing that one's bounds (see reshape), the last system's size.
+     * from is the activity the switch was asked in (the system's window, or Settings').
+     */
+    static boolean openAs(Activity from, Device device) {
+        if (Build.VERSION.SDK_INT < 30) return false;
+        // Only from a system's window: with none (a setup guide instead, or nothing open), the
+        // caller's own way, which clears the app's task, guide included.
+        Activity where = MainActivity.window();
+        if (where == null || where.isFinishing() || where.isDestroyed() || !onDesktop(where)) return false;
+        WindowMetrics now = where.getWindowManager().getCurrentWindowMetrics();
+        Rect to = boundsFor(where, now, device);
+        if (to == null) to = now.getBounds();
+        if (!openInPlaceOf(from, where, to)) return false;
+        android.util.Log.i("iDroid", "desktop window " + now.getBounds() + " switched to " + device + " as " + to);
+        return true;
+    }
+
+    /**
+     * Opens the app's window at to, on where's display, then closes where: its bounds are given
+     * while where is still open (see reshape). from starts it (where itself, or Settings').
+     */
+    private static boolean openInPlaceOf(Activity from, Activity where, Rect to) {
+        Intent next = new Intent(from, MainActivity.class).putExtra(SHAPED, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+        ActivityOptions o = ActivityOptions.makeBasic().setLaunchBounds(to);
+        if (where.getDisplay() != null) o.setLaunchDisplayId(where.getDisplay().getDisplayId());
+        try {
+            from.startActivity(next, o.toBundle());
+        } catch (RuntimeException e) {
+            android.util.Log.w("iDroid", "desktop window not opened again", e);
+            return false;
+        }
+        if (!where.isFinishing()) where.finishAndRemoveTask();
+        return true;
+    }
+
     /** The size a new window opened at, as the system gave it (left compares); null off a desktop. */
     static android.graphics.Point openedSize(Activity a) {
         if (Build.VERSION.SDK_INT < 30 || !onDesktop(a)) return null;

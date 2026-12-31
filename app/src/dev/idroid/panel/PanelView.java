@@ -1531,11 +1531,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             p.setTextAlign(Paint.Align.CENTER);
             p.setColor(0xFFAEAEB2);
             p.setTextSize(16f * d);
-            c.drawText(remote != null ? getContext().getString(R.string.tv_remote) : "Trackpad", w / 2f, h * 0.48f, p);
+            c.drawText(getContext().getString(remote != null ? R.string.tv_remote : R.string.settings_mac_trackpad),
+                    w / 2f, h * 0.48f, p);
             p.setColor(0xFF6E6E73);
             p.setTextSize(12f * d);
-            c.drawText(remote != null ? getContext().getString(R.string.tv_remote_hint)
-                            : "1 finger move \u00b7 Tap click \u00b7 2 fingers right-click & scroll",
+            c.drawText(getContext().getString(remote != null ? R.string.tv_remote_hint : R.string.settings_mac_trackpad_hint),
                     w / 2f, h * 0.48f + 24f * d, p);
             return true;
         } finally {

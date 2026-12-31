@@ -1,17 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">Wi-Fi</string>
-    <string name="nav_location">Konum</string>
     <string name="nav_restart">iOS\'u yeniden başlatmak için basılı tut</string>
     <string name="nav_unavailable">Kısayol kullanılamıyor</string>
-    <string name="nav_control">Denetim Merkezi</string>
-    <string name="nav_offline">Çevrimdışı</string>
-    <string name="nav_mobile">Hücresel</string>
-    <string name="nav_ethernet">Ethernet</string>
-    <string name="nav_network">Ağ</string>
-    <string name="nav_online">Çevrimiçi</string>
-    <string name="nav_limited">Doğrulanmadı</string>
-    <string name="nav_enable_assist">iOS AssistiveTouch\'u etkinleştir</string>
     <string name="nav_control_hint">Denetim Merkezi için dokunun, Bildirim Merkezi için basılı tutun</string>
     <string name="nav_title">Konuk hızlı işlemleri</string>
     <string name="nav_button">Yüzen hızlı işlem düğmesi</string>
@@ -19,5 +9,4 @@
     <string name="nav_confirm_restart">Geçerli iOS konuğu yeniden başlatılsın mı?</string>
     <string name="nav_back">Geri</string>
     <string name="nav_switcher">Uygulama Değiştirici</string>
-    <string name="nav_output">Medya çıkışı</string>
 </resources>

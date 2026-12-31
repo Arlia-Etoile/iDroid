@@ -176,6 +176,10 @@ int main(void) {
     assert(!separateWideStream(@[@{@"uniqueName": @"Back Camera"}]));
     assert(!separateWideStream(@[wide, dual]));
     assert(separateWideStream(@[wide, ultra]));
+    assert(!providerHandlesZoom(@[wide, ultra]));
+    assert(!providerHandlesZoom(@[@{@"iDroidStream": @7, @"iDroidOpticalZoomMax": @5}]));
+    assert(providerHandlesZoom(@[@{@"iDroidStream": @5, @"iDroidOpticalZoomMax": @1}]));
+    assert(providerHandlesZoom(@[@{@"iDroidStream": @5, @"iDroidOpticalZoomMax": @3.2}]));
 
     originalFactor = factor;
     reported = 2;

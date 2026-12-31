@@ -6,7 +6,9 @@ import android.content.Intent
 import android.os.Build
 import dev.idroid.panel.ui.ChoiceItem
 import dev.idroid.panel.ui.Item
+import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.Option
+import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SwitchItem
 
@@ -14,6 +16,8 @@ import dev.idroid.panel.ui.SwitchItem
 internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_cat_controls
     override val available get() = device == Device.PHONE || device == Device.PAD || device == Device.MAC
+
+    override fun shown() = a.changed()
 
     override fun sections(): List<Section> = when (device) {
         Device.PHONE -> phone()
@@ -38,7 +42,7 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
                         ),
                     )
                 },
-                switch(R.string.nav_button, QuickButton.ENABLED, keywords = "assistivetouch 悬浮球"),
+                switch(R.string.nav_button, QuickButton.ENABLED, unset = true, keywords = "assistivetouch 悬浮球"),
             ),
             footer = text(R.string.nav_button_detail),
         ))
@@ -69,6 +73,14 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
         add(alone(
             switch(R.string.stop_on_remove, BackgroundService.STOP_ON_REMOVE, keywords = "recents 最近任务 划掉"),
             R.string.stop_on_remove_detail,
+        ))
+        add(Section(
+            listOf(switch(
+                R.string.nav_home_cores, Kernel.HOME_CORES,
+                keywords = "touch response latency SpringBoard CPU home-cores 滑动 跟手 延迟 大核",
+            )),
+            header = text(R.string.settings_advanced),
+            footer = text(R.string.nav_home_cores_detail),
         ))
         if (Device.WATCH.installed(a)) {
             if (pip) add(alone(
@@ -102,11 +114,19 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
             ),
             // On a Mac the bridge is the keyboard's: its home is here, beside what it enables.
             Section(
-                listOf(
+                listOfNotNull(
                     SwitchItem(text(R.string.settings_mac_capture_keys), capture, "shortcut command 快捷键 组合键") {
                         KeyboardCapture.setEnabled(a, it)
                         a.changed()
                     },
+                    if (capture) RowItem(
+                        text(R.string.key_access_title),
+                        detail = text(if (KeyAccessService.running) R.string.key_access_on else R.string.key_access_off),
+                        mark = Mark.NEXT,
+                        keywords = "accessibility service 无障碍",
+                    ) {
+                        a.openAndroid(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    } else null,
                     privilege(when (KeyboardCapture.status(a)) {
                         KeyboardCapture.Status.ROOT -> HostPrivilege.Tier.DIRECT_ROOT
                         KeyboardCapture.Status.SHIZUKU ->

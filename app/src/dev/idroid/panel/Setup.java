@@ -16,6 +16,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 
 import java.io.BufferedReader;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
@@ -23,6 +24,7 @@ import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
  * What the first-run guide (SetupActivity) checks, and what it remembers: whether this
@@ -337,17 +339,56 @@ final class Setup {
         prefs(c).edit().putBoolean(BATTERY_PROMPT_DISMISSED, true).apply();
     }
 
+    private static final long PROPERTY_GRACE_MS = 100L;
+    private static final long PROPERTY_WAIT_MS = 1000L;
+
     private static String property(String name) {
         try {
             Process p = new ProcessBuilder("/system/bin/getprop", name).redirectErrorStream(true).start();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line = r.readLine();
-                return line == null ? null : line.trim();
-            } finally {
-                p.destroy();
-            }
+            return readProperty(p, PROPERTY_WAIT_MS);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    static String readProperty(Process p, long waitMs) {
+        boolean failed = false;
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+            String line = r.readLine();
+            return line == null ? null : line.trim();
+        } catch (IOException e) {
+            failed = true;
+            return null;
+        } finally {
+            closeQuietly(p.getOutputStream());
+            closeQuietly(p.getInputStream());
+            closeQuietly(p.getErrorStream());
+            if (failed) p.destroyForcibly();
+            else p.destroy();
+            try {
+                long graceMs = Math.min(waitMs, PROPERTY_GRACE_MS);
+                if (!p.waitFor(graceMs, TimeUnit.MILLISECONDS)) {
+                    p.destroyForcibly();
+                    p.waitFor(waitMs, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException e) {
+                p.destroyForcibly();
+                try {
+                    p.waitFor(waitMs, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    // Best-effort reap before restoring the interrupt flag.
+                }
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static void closeQuietly(Closeable c) {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (IOException ignored) {
+            // Closing helper pipes during cleanup must not mask the result or original failure.
         }
     }
 

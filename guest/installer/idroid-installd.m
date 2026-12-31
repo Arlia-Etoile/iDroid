@@ -63,7 +63,6 @@
 + (instancetype)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)identifier;
 - (BOOL)_LSPrivateRebuildApplicationDatabasesForSystemApps:(BOOL)system internal:(BOOL)internal user:(BOOL)user;
-- (BOOL)openSensitiveURL:(NSURL*)url withOptions:(NSDictionary*)options;
 - (BOOL)applicationIsInstalled:(NSString*)bundleID;
 @end
 
@@ -1016,7 +1015,7 @@ static void turnOffGuestBluetooth(void) {
   });
 }
 
-// Only fixed actions and Settings pages are accepted.
+// Only fixed actions are accepted.
 static void runAction(char command) {
   if (command == 'B') { turnOffGuestBluetooth(); return; }
   if (command == 'D') { checkNetwork(); return; }
@@ -1038,42 +1037,14 @@ static void runAction(char command) {
   }
   if (command == 'C' || command == 'N') {
     // SpringBoard presents these in the current interface orientation, without touching the app.
+    // Its answer is NO also when it does, so there is nothing to tell the user by it.
     IDroidAXServer *server = axSpringBoardServer();
-    BOOL ok = command == 'C'
-        ? ([server respondsToSelector:@selector(showControlCenter:)] && [server showControlCenter:YES])
-        : ([server respondsToSelector:@selector(showNotificationCenter:)] && [server showNotificationCenter:YES]);
-    if (!ok) alert(@"Guest quick actions", @"SpringBoard could not open the requested center.");
-    return;
-  }
-  if (command=='E') {
-    void *ax=dlopen("/usr/lib/libAccessibility.dylib",RTLD_LAZY);
-    void (*enable)(Boolean)=ax?dlsym(ax,"_AXSAssistiveTouchSetEnabled"):NULL;
-    if (enable) {
-      CFStringRef domain=CFSTR("com.apple.Accessibility"), user=CFSTR("mobile");
-      for (NSString *key in @[@"AssistiveTouchEnabled", @"AssistiveTouchUIEnabled"])
-        CFPreferencesSetValue((__bridge CFStringRef)key,kCFBooleanTrue,domain,user,kCFPreferencesAnyHost);
-      CFPreferencesSynchronize(domain,user,kCFPreferencesAnyHost);
-      enable(true);
-      void (*enableUI)(Boolean)=dlsym(ax,"_AXSAssistiveTouchSetUIEnabled");
-      if(enableUI) enableUI(true);
-      CFStringRef *changed=(CFStringRef*)dlsym(ax,"kAXSAssistiveTouchEnabledNotification");
-      if(changed && *changed) CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),*changed,NULL,NULL,true);
-      return;
-    }
-    command='A';
-  }
-  NSString *page = command=='W' ? @"WIFI" : command=='L' ? @"Privacy&path=LOCATION" : command=='A' ? @"ACCESSIBILITY&path=TOUCH_REACHABILITY_TITLE/AIR_TOUCH_TITLE" : nil;
-  if (!page) return;
-  NSURL *url = [NSURL URLWithString:[@"prefs:root=" stringByAppendingString:page]];
-  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",RTLD_LAZY);
-  LSApplicationWorkspace *ws=[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
-  BOOL ok=[ws respondsToSelector:@selector(openSensitiveURL:withOptions:)] && [ws openSensitiveURL:url withOptions:@{}];
-  if(!ok) {
-    void *framework=dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices",RTLD_LAZY);
-    Boolean (*openSettingsURL)(CFURLRef,Boolean)=framework?dlsym(framework,"SBSOpenSensitiveURLAndUnlock"):NULL;
-    if(openSettingsURL) {
-      openSettingsURL((__bridge CFURLRef)url, false);
-    }
+    if (command == 'C' && [server respondsToSelector:@selector(showControlCenter:)])
+      [server showControlCenter:YES];
+    else if (command == 'N' && [server respondsToSelector:@selector(showNotificationCenter:)])
+      [server showNotificationCenter:YES];
+    else
+      NSLog(@"SpringBoard has no call for the center %c", command);
   }
 }
 

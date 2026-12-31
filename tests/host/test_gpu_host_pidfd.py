@@ -93,7 +93,7 @@ namespace wifi { bool is_internal_fd(int) { return false; } }
 namespace path {
 constexpr size_t kMax = 4096;
 int resolutions = 0;
-int resolve(const char*, bool, char*) { ++resolutions; return -1; }
+int resolve(const char*, bool, char*, char*, const char*, bool) { ++resolutions; return idroid::darwin::ELOOP_; }
 bool has_nofollow_prefix(const char*) { return false; }
 int chdir(const char* p) { return ::chdir(p); }
 const char* process_cwd() { return "."; }
@@ -256,6 +256,14 @@ int main() {
     action(1, device, 0, setexec);
     if (!check(!fsevents::is_device(device), "spawn CLOSE of the FSEvents device forgets it")) return 1;
     ::close(twin);
+  }
+  // An OPEN action the resolver refuses fails the spawn instead of leaving the child with the
+  // descriptor the parent had: fail_setup answers posix_spawn's caller with the error.
+  {
+    int refused = 0;
+    try { action(0, 7, O_RDONLY); }
+    catch (int e) { refused = e; }
+    if (!check(refused == idroid::darwin::ELOOP_, "spawn OPEN refused by the resolver fails the spawn")) return 1;
   }
   pid_t child = fork(); assert(child >= 0);
   if (!child) {

@@ -14,6 +14,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "mac_input_io.h"
+
 static CFFileDescriptorRef client;
 enum { kPendingLimit = 3 };  // One each for input source, clipboard and menu queries.
 static unsigned pending;
@@ -169,16 +171,19 @@ static void clipboard(int fd, bool get) {
       n = len > kTextLimit ? 0xffff : (unsigned)len;
       if (n <= kTextLimit) CFDataGetBytes(text, CFRangeMake(0, len), data + 2);
     }
-  } else if (recv(fd, data, 2, MSG_WAITALL) == 2) {
-    unsigned len = data[0] * 256u + data[1];
-    if (len && len <= kTextLimit && recv(fd, data + 2, len, MSG_WAITALL) == len) {
-      // Validate the entire request before replacing the user's clipboard.
-      CFStringRef valid = CFStringCreateWithBytes(NULL, data + 2, len, kCFStringEncodingUTF8, false);
-      if (valid) {
-        CFRelease(valid);
-        text = CFDataCreate(NULL, data + 2, len);
-        if (text && PasteboardClear(board) == noErr &&
-            PasteboardPutItemFlavor(board, (PasteboardItemID)1, type, text, 0) == noErr) n = len;
+  } else {
+    int64_t deadline_us = mac_input_deadline_us(1000);
+    if (deadline_us >= 0 && mac_input_recv_all(fd, data, 2, deadline_us)) {
+      unsigned len = data[0] * 256u + data[1];
+      if (len && len <= kTextLimit && mac_input_recv_all(fd, data + 2, len, deadline_us)) {
+        // Validate the entire request before replacing the user's clipboard.
+        CFStringRef valid = CFStringCreateWithBytes(NULL, data + 2, len, kCFStringEncodingUTF8, false);
+        if (valid) {
+          CFRelease(valid);
+          text = CFDataCreate(NULL, data + 2, len);
+          if (text && PasteboardClear(board) == noErr &&
+              PasteboardPutItemFlavor(board, (PasteboardItemID)1, type, text, 0) == noErr) n = len;
+        }
       }
     }
   }

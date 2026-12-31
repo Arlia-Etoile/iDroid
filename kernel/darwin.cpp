@@ -76,7 +76,10 @@ int open_flags_to_linux(int d, const char* host_path) {
   int l = d & O_ACCMODE_;
   if (d & O_NONBLOCK_) l |= O_NONBLOCK;
   if (d & O_APPEND_) l |= O_APPEND;
-  if (d & O_NOFOLLOW_) l |= O_NOFOLLOW;
+  // O_NOFOLLOW_ANY refuses a link in the last component too, which the resolver enforces
+  // (no_link_anywhere). On the host open(2) it is O_NOFOLLOW as well, so a swap of the final
+  // component between the resolve and the open cannot reach the link's target either.
+  if (d & (O_NOFOLLOW_ | O_NOFOLLOW_ANY_)) l |= O_NOFOLLOW;
   if (d & O_CREAT_) l |= O_CREAT;
   if (d & O_TRUNC_) l |= O_TRUNC;
   if (d & O_EXCL_) l |= O_EXCL;

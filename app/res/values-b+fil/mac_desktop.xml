@@ -102,4 +102,7 @@
     <string name="mac_desktop_restart_body_unknown">Tumatakbo na ang macOS mula sa nakaraang session. I-restart ba ito ngayon upang magkabisa ang %1$s?</string>
     <string name="mac_desktop_restart_now">I-restart at Simulan</string>
     <string name="mac_desktop_open_without_restart">Buksan ang kasalukuyang session</string>
+
+    <string name="mac_external_display">External</string>
+    <string name="mac_use_external_display">Gamitin ang external</string>
 </resources>

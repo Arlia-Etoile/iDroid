@@ -70,6 +70,26 @@ void full_path(const char* what, const char* guest, int fd, const char* want) {
   expect_text(what, reinterpret_cast<const char*>(g_page + 0x1004 + at), want);
 }
 
+// ATTR_CMN_FSID | ATTR_CMN_FILEID, which also makes the file's name known by its number.
+struct Id { int32_t fsid[2]; uint64_t ino; };
+Id id_of(const char* guest) {
+  const uint32_t list[6] = {5, 0x02000004u, 0, 0, 0, 0};
+  memcpy(reinterpret_cast<void*>(g_page + 0x2000), list, sizeof list);
+  expect("the id of a file", result(call(B_getattrlist, name(guest), g_page + 0x2000, g_page + 0x1000, 0x800, 0)), 0);
+  Id id{};
+  memcpy(&id, reinterpret_cast<void*>(g_page + 0x1004), sizeof id);
+  return id;
+}
+long long path_of(const Id& id, uint64_t size) {
+  memcpy(reinterpret_cast<void*>(g_page + 0x2000), id.fsid, sizeof id.fsid);
+  return result(call(B_fsgetpath, g_page + 0x1000, size, g_page + 0x2000, id.ino));
+}
+long long open_id(const Id& id, int flags) {
+  char text[64];
+  snprintf(text, sizeof text, "/.vol/%d/%llu", id.fsid[0], static_cast<unsigned long long>(id.ino));
+  return result(call(B_open, name(text), static_cast<uint64_t>(flags), 0644));
+}
+
 const char* g_image;  // the real name the exec under way must have
 long long exec(const char* guest) {
   auto* argv = reinterpret_cast<uint64_t*>(g_page + 0x3000);
@@ -108,6 +128,7 @@ extern "C" bool __wrap__ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequest
 
 int main() {
   start("chroottest");
+  trap::init_ino_cache();  // names by number, as main.cpp does
   for (const char* d : {"/jail", "/jail/bin", "/jail/in", "/jail/in/bulk", "/out", "/System", "/System/Library", "/System/Library/Fonts"})
     dir(d);
   file("/jail/in/file", "in", 0644);
@@ -143,6 +164,14 @@ int main() {
 
   in_child("chroot", [] {
     const int out = open_is("a directory outside", kCwd, "/out", "/out");
+    const Id in_file = id_of("/jail/in/file"), out_file = id_of("/out/file"), jail = id_of("/jail");
+    expect("fsgetpath", path_of(out_file, 0x400), static_cast<long long>(sizeof "/out/file"));
+    expect_text("fsgetpath", reinterpret_cast<const char*>(g_page + 0x1000), "/out/file");
+    // open(2) of a directory with O_CREAT, by name and by id.
+    constexpr int kCreat = 0x200, kExcl = 0x800;
+    expect("O_CREAT of a directory", result(call(B_open, name("/jail"), kCreat, 0644)), -darwin::EISDIR_);
+    expect("O_CREAT of a directory by id", open_id(jail, kCreat), -darwin::EISDIR_);
+    expect("O_EXCL of a directory by id", open_id(jail, kCreat | kExcl), -darwin::EEXIST_);
     expect("chroot of a file", result(call(B_chroot, name("/out/file"))), -darwin::ENOTDIR_);
     expect("chroot", result(call(B_chroot, name("/jail"))), 0);
     char shared_root[path::kMax];
@@ -150,6 +179,15 @@ int main() {
            proc::root_of(proc::self_pid(), shared_root, sizeof shared_root) &&
                strcmp(shared_root, "/jail") == 0,
            1);
+
+    // By number: a file is named from the new root, and one outside it is not found. The
+    // buffer has to hold no more than the name given.
+    expect("fsgetpath inside", path_of(in_file, sizeof "/in/file"), static_cast<long long>(sizeof "/in/file"));
+    expect_text("fsgetpath inside", reinterpret_cast<const char*>(g_page + 0x1000), "/in/file");
+    expect("fsgetpath into a short buffer", path_of(in_file, sizeof "/in/file" - 1), -darwin::ENOSPC_);
+    expect("fsgetpath outside", path_of(out_file, 0x400), -darwin::ENOENT_);
+    expect("fsgetpath of the root", path_of(jail, 0x400), static_cast<long long>(sizeof "/"));
+    expect_text("fsgetpath of the root", reinterpret_cast<const char*>(g_page + 0x1000), "/");
 
     open_is("an absolute name", kCwd, "/in/file", "/jail/in/file");
     expect("a name outside", result(call(B_open, name("/out/file"), 0, 0)), -darwin::ENOENT_);

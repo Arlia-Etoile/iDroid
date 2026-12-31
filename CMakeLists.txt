@@ -41,6 +41,7 @@ add_executable(ikernel
   kernel/bsd_sysctl.cpp
   kernel/bsd_proc.cpp
   kernel/bsd_fs.cpp
+  kernel/sysv_msg.cpp
   kernel/sysv_sem.cpp
   kernel/sysv_shm.cpp
   kernel/bsd_net.cpp

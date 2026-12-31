@@ -34,6 +34,7 @@ final class BootedSettings {
             // iOS has the microphone at once, but its camera only as the boot describes it (GuestFiles).
             now.put("camera", !panel.getBoolean(CameraLink.ENABLED, true) ? "off" : MicLink.enabled(c) ? "sound" : "silent");
             now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
+            now.put("home_cores", "" + panel.getBoolean(Kernel.HOME_CORES, false));
         } else if (device == Device.MAC) {
             now.put("orientation", Device.MacOrientation.current(c).name());
             now.put("resolution", Device.MacResolutionCap.current(c).name());

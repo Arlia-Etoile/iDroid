@@ -269,6 +269,7 @@
     <string name="settings_mac_touch">Сенсорне введення macOS</string>
     <string name="settings_mac_touchscreen">Звичайний сенсорний екран</string>
     <string name="settings_mac_trackpad">Трекпад</string>
+    <string name="settings_mac_trackpad_hint">1 палець переміщує · Торкання натискає · 2 пальці правий клік і прокручування</string>
     <string name="settings_mac_touch_external">Коли macOS виводиться на зовнішній екран, цей пристрій працює як трекпад.</string>
     <string name="settings_mac_keyboard_button">Плаваюча кнопка клавіатури</string>
     <string name="settings_mac_top_handle">Верхня ручка витяжної панелі</string>
@@ -386,4 +387,76 @@
     <string name="media_previous">Назад</string>
     <string name="settings_background_audio">Відтворення у фоні</string>
     <string name="settings_background_audio_detail">iOS продовжує відтворення після виходу з iDroid або блокування екрана з керуванням у сповіщенні та на гарнітурі.</string>
+
+    <string name="welcome_more">Інші системи</string>
+    <string name="device_memory_bad">%1$s: потрібно щонайменше 6 GB. З меншим обсягом iOS не працює.</string>
+    <string name="device_supported_list">Переглянути підтримувані пристрої</string>
+    <string name="battery_warn_title">Через оптимізацію батареї можливі пригальмовування</string>
+    <string name="battery_warn_body">Оптимізацію батареї для iDroid досі ввімкнено. Android може обмежувати продуктивність, спричиняти сильні пригальмовування під час повернення, заморожувати або перезапускати iOS (втрачаючи відкриті застосунки) та переривати завантаження прошивки.</string>
+    <string name="battery_skip_confirm">Усе одно продовжити</string>
+    <string name="battery_dont_ask">Більше не нагадувати</string>
+    <string name="battery_settings_banner_detail">Торкніться, щоб вимкнути оптимізацію батареї й уникнути пригальмовувань, повільного повернення та несподіваних перезапусків iOS.</string>
+    <string name="settings_mac_capture_keys">Передавати всі клавіші в macOS</string>
+    <string name="settings_mac_capture_keys_on">Поки iDroid на передньому плані, фізична клавіатура належить лише macOS: Win/Command, Ctrl, Alt та їхні сполучення (Command-Tab, Control-Space…) потрапляють у Mac, а не в Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Потрібен привілейований міст (Shizuku або root) нижче. До того Android залишає Win/Command, Alt-Tab, Ctrl-Space та інші системні сполучення собі.</string>
+    <string name="settings_mac_orientation">Орієнтація дисплея</string>
+    <string name="settings_mac_orientation_landscape">Альбомна</string>
+    <string name="settings_mac_orientation_portrait">Портретна</string>
+    <string name="settings_bootstrap_section">Середовище пакетів</string>
+    <string name="settings_bootstrap_status">Бутстрап</string>
+    <string name="settings_bootstrap_layout_roothide">RootHide</string>
+    <string name="settings_bootstrap_layout_roothide_recommended">RootHide (рекомендовано)</string>
+    <string name="settings_bootstrap_layout_rootless">Rootless</string>
+    <string name="settings_bootstrap_layout_rootless_deprecated">Rootless (застаріло)</string>
+    <string name="settings_bootstrap_rootless_warning">Бутстрап Rootless має неповну сумісність із новішими версіями iOS і може спричиняти проблеми. Настійно рекомендуємо встановити RootHide.</string>
+    <string name="settings_bootstrap_install">Установити бутстрап…</string>
+    <string name="settings_bootstrap_install_title">Установлення бутстрапа</string>
+    <string name="settings_bootstrap_install_message">Виберіть схему бутстрапа. У гостьовій системі буде встановлено останній випуск Irisin.</string>
+    <string name="settings_bootstrap_install_message_tv">Установлює останній випуск Irisin для tvOS зі схемою RootHide.</string>
+    <string name="settings_bootstrap_also_owngoal">Також установити OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_not_running_title">Система не запущена</string>
+    <string name="settings_bootstrap_not_running_message">Спершу запустіть iOS і дочекайтеся завершення завантаження, потім спробуйте ще раз.</string>
+    <string name="settings_bootstrap_phase_preparing">Підготовка бутстрапа…</string>
+    <string name="settings_bootstrap_phase_downloading">Завантаження Irisin…</string>
+    <string name="settings_bootstrap_phase_downloading_progress">Завантаження Irisin: %1$s з %2$s</string>
+    <string name="settings_bootstrap_phase_extracting">Розпакування Irisin…</string>
+    <string name="settings_bootstrap_phase_installing">Реєстрація Irisin…</string>
+    <string name="settings_bootstrap_phase_firmware">Запис версії прошивки…</string>
+    <string name="settings_bootstrap_phase_packages">Установлення OwnGoal Bootstrap…</string>
+    <string name="settings_bootstrap_installed_title">Бутстрап установлено</string>
+    <string name="settings_bootstrap_installed_summary">Установлено Irisin %1$s у %2$s.</string>
+    <string name="settings_bootstrap_installed_summary_no_version">Установлено Irisin у %1$s.</string>
+    <string name="settings_bootstrap_service_warning">Деякі служби не запустилися, але бутстрап готовий до використання.</string>
+    <string name="settings_bootstrap_packages_installed">Установлено: %1$s.</string>
+    <string name="settings_bootstrap_packages_skipped">Початкові пакети не встановлено: %1$s.</string>
+    <string name="settings_bootstrap_packages_failed">Початкові пакети не встановлено.
+
+%1$s
+
+Відкрийте Irisin у гостьовій системі та запустіть установлення бутстрапа, щоб завершити.</string>
+    <string name="settings_bootstrap_already_installed">Бутстрап уже встановлено. Перед повторним установленням видаліть його.</string>
+    <string name="settings_bootstrap_install_failed_title">Не вдалося встановити бутстрап</string>
+    <string name="settings_bootstrap_install_failed">Не вдалося встановити бутстрап.
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall">Видалити бутстрап…</string>
+    <string name="settings_bootstrap_uninstall_title">Видалення бутстрапа</string>
+    <string name="settings_bootstrap_uninstall_confirm">Назавжди видалити ці середовища бутстрапа?
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall_restart">Видалити й перезапустити</string>
+    <string name="settings_bootstrap_uninstall_only">Лише видалити</string>
+    <string name="settings_bootstrap_uninstalling">Видалення бутстрапа…</string>
+    <string name="settings_bootstrap_uninstall_none">Середовище бутстрапа не знайдено.</string>
+    <string name="settings_bootstrap_uninstalled_restarting">Бутстрап видалено. Гостьова система перезапускається.</string>
+    <string name="settings_bootstrap_uninstalled">Бутстрап видалено. Гостьову систему не перезапущено.</string>
+    <string name="settings_bootstrap_uninstall_failed">Не вдалося видалити бутстрап.
+
+%1$s</string>
+    <string name="settings_bootstrap_legacy_title">Видалити застаріле середовище /var/jb</string>
+    <string name="settings_bootstrap_legacy_detail">У /var/jb знайдено старіший бутстрап iDroid. Видаліть його перед установленням нового бутстрапа.</string>
+    <string name="settings_bootstrap_legacy_confirm">Назавжди видалити застарілий бутстрап /var/jb і всі встановлені в ньому пакети?</string>
+    <string name="settings_bootstrap_legacy_delete">Видалити</string>
+    <string name="settings_bootstrap_legacy_deleting">Видалення застарілого середовища /var/jb…</string>
+    <string name="settings_bootstrap_legacy_failed">Не вдалося видалити застаріле середовище /var/jb.</string>
 </resources>

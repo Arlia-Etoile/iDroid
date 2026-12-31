@@ -107,6 +107,16 @@ void reset_keeping(const Range* kept, int nkept);
 // overlapping them forces a full remap on the next exec.
 void set_ro_cache_ranges(const Range* ranges, int nranges);
 void note_ro_cache_write(uint64_t addr, uint64_t len);
+// The shared cache's data, mapped writable whatever its initial protection. While a range is
+// as the loader mapped it, the guest turning it read-only or writable needs no host call.
+void set_cache_data(const Range* ranges, int nranges);
+// Something else than that happened to [addr, addr+len): its ranges are the host's to answer for.
+void note_cache_data_change(uint64_t addr, uint64_t len);
+// Whether the range set_cache_data had at `index` still is as the loader mapped it.
+bool cache_data_plain(int index);
+// Whether `prot` (host bits) on this range is already granted. A store to a constant dyld
+// turned read-only then succeeds where XNU faults: nothing but a stray one does it.
+bool cache_data_protect(uint64_t addr, uint64_t len, int prot);
 bool ro_cache_dirty();
 void clear_ro_cache_dirty();
 

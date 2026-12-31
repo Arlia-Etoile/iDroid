@@ -91,7 +91,7 @@ final class BluetoothLink {
     private final Activity activity;
     private final Runnable powerOn, reconcile;
     private final BluetoothPairing pairing;
-    private final LocalSocket bound = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
+    private final LocalSocket bound;
     private final LocalServerSocket listener;
     private volatile boolean closed;
     private LocalSocket current, le, classic, visibility, gatt;
@@ -112,14 +112,19 @@ final class BluetoothLink {
         } catch (ErrnoException e) {
             if (e.errno != OsConstants.ENOENT) throw e;
         }
+        LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_SEQPACKET);
+        LocalServerSocket server = null;
         try {
-            bound.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-            listener = new LocalServerSocket(bound.getFileDescriptor());
-        } catch (IOException | RuntimeException e) {
-            bound.close();
+            socket.bind(new LocalSocketAddress(path.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
+            server = new LocalServerSocket(socket.getFileDescriptor());
+            bound = socket;
+            listener = server;
+            new Thread(this::serve, "bluetooth-discovery").start();
+        } catch (IOException | RuntimeException | Error e) {
+            if (server != null) try { server.close(); } catch (IOException ignored) { }
+            try { socket.close(); } catch (IOException ignored) { }
             throw e;
         }
-        new Thread(this::serve, "bluetooth-discovery").start();
     }
 
     static void shutdown(FileDescriptor fd) {

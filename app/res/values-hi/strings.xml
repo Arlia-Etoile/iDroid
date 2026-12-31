@@ -269,6 +269,7 @@
     <string name="settings_mac_touch">macOS टच इनपुट</string>
     <string name="settings_mac_touchscreen">नेटिव टचस्क्रीन</string>
     <string name="settings_mac_trackpad">ट्रैकपैड</string>
+    <string name="settings_mac_trackpad_hint">1 उंगली से खिसकाएँ · टैप से क्लिक · 2 उंगलियों से राइट-क्लिक और स्क्रॉल</string>
     <string name="settings_mac_touch_external">जब macOS बाहरी स्क्रीन पर दिखाया जाता है, तो यह डिवाइस ट्रैकपैड के रूप में कार्य करता है।</string>
     <string name="settings_mac_keyboard_button">फ़्लोटिंग कीबोर्ड बटन</string>
     <string name="settings_mac_top_handle">शीर्ष शॉर्टकट पुल-डाउन हैंडल</string>

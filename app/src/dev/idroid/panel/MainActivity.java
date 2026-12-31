@@ -274,6 +274,11 @@ public class MainActivity extends Activity {
         a.link.key(PanelLink.USAGE_HOME, false);
     }
 
+    /** The system's window, if there is one (DesktopWindow.openAs places the next one where it is). */
+    static Activity window() {
+        return visible == null ? null : visible.get();
+    }
+
     /** Closes this task when Settings shuts down all instances. */
     static void closeTask() {
         MainActivity a = visible == null ? null : visible.get();
@@ -1022,6 +1027,7 @@ public class MainActivity extends Activity {
             new android.hardware.input.InputManager.InputDeviceListener() {
                 @Override public void onInputDeviceAdded(int id) { inputDevicesChanged(); }
                 @Override public void onInputDeviceRemoved(int id) {
+                    if (keyCapture != null) keyCapture.inputDeviceRemoved(id);
                     if (macControls != null) macControls.inputDeviceRemoved(id);
                     if (tv && panel != null) panel.tvInputDeviceRemoved(id);
                     inputDevicesChanged();
@@ -2127,7 +2133,7 @@ public class MainActivity extends Activity {
     private Device windowDevice;
     /**
      * The size this window opened at, as the system gave it (DesktopWindow.left compares); its
-     * own, not shared.
+     * own, not shared: the next system's window opens before this one stops (openAs).
      */
     private android.graphics.Point openedSize;
     /** The desktop display openedSize was taken on; -1 while not in a desktop window. */
@@ -2185,8 +2191,8 @@ public class MainActivity extends Activity {
         if (macControls != null) macControls.releaseAllKeys();
         volumeKeys.cancel();
         if (motionLink != null) { motionLink.release(); motionLink = null; }
-        LocationLink.stop(this);
-        CellularLink.stop();
+        LocationLink.stopFor(this);
+        CellularLink.stopFor(this);
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
         lastDisplayRotationState = -1;

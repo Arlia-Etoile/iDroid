@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Gives macOS the keys of a physical keyboard before Android takes them for its own shortcuts, only while macOS is in front and “Send all keys to macOS” is on. It does not read the screen, and no key is recorded or sent anywhere else.</string>
+    <string name="key_access_title">Accessibility service for the keyboard</string>
+    <string name="key_access_on">On: Command-A, -H, -N, -Tab and every other shortcut reach macOS.</string>
+    <string name="key_access_off">Off: tap to turn it on in Android’s accessibility settings. It needs neither Shizuku nor root.</string>
+    <string name="key_access_help">Android keeps some shortcuts from every app, such as Command-A, which opens its assistant. An accessibility service is offered each key first, and this one hands the keys to macOS.\n\nIt acts only while macOS is in front. It does not read the screen, and no key is recorded.\n\nIf Android says the setting is restricted, open this app’s page in Android’s settings, tap the menu at the top right, allow restricted settings, and try again.</string>
+</resources>

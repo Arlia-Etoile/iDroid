@@ -266,6 +266,7 @@
     <string name="settings_mac_touch">Touch input ng macOS</string>
     <string name="settings_mac_touchscreen">Native na touchscreen</string>
     <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_trackpad_hint">1 daliri para gumalaw · I-tap para mag-click · 2 daliri para sa right-click at pag-scroll</string>
     <string name="settings_mac_touch_external">Kapag ipinapakita ang macOS sa external na screen, gumaganap ang device na ito bilang trackpad.</string>
     <string name="settings_mac_keyboard_button">Lumulutang na button ng keyboard</string>
     <string name="settings_mac_top_handle">Pull-down handle ng shortcut sa itaas</string>
@@ -382,4 +383,76 @@
     <string name="media_previous">Nakaraan</string>
     <string name="settings_background_audio">I-play sa background</string>
     <string name="settings_background_audio_detail">Patuloy na nagpe-play ang iOS kapag umalis ka sa iDroid o ni-lock ang screen, na may mga kontrol sa notification at sa iyong headset.</string>
+
+    <string name="welcome_more">Iba pang system</string>
+    <string name="device_memory_bad">%1$s: kailangan ng hindi bababa sa 6 GB. Hindi tumatakbo ang iOS nang mas kaunti.</string>
+    <string name="device_supported_list">Tingnan ang mga sinusuportahang device</string>
+    <string name="battery_warn_title">Maaaring magdulot ng lag ang pag-optimize ng baterya</string>
+    <string name="battery_warn_body">Naka-on pa rin ang pag-optimize ng baterya para sa iDroid. Maaaring limitahan ng Android ang performance, magdulot ng matinding lag kapag bumalik ka, i-freeze o i-restart ang iOS (mawawala ang mga bukas na app), o gambalain ang pag-download ng firmware.</string>
+    <string name="battery_skip_confirm">Ituloy pa rin</string>
+    <string name="battery_dont_ask">Huwag na akong paalalahanan</string>
+    <string name="battery_settings_banner_detail">I-tap upang i-off ang pag-optimize ng baterya para maiwasan ang lag, mabagal na pagbalik, o biglaang pag-restart ng iOS.</string>
+    <string name="settings_mac_capture_keys">Ipadala ang lahat ng key sa macOS</string>
+    <string name="settings_mac_capture_keys_on">Habang nasa harapan ang iDroid, ang pisikal na keyboard ay para lamang sa macOS: ang Win/Command, Ctrl, Alt at ang mga shortcut nito (Command-Tab, Control-Space…) ay napupunta sa Mac at hindi sa Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Kailangan ang privileged bridge (Shizuku o Root) sa ibaba. Hanggang doon, pinapanatili ng Android ang Win/Command, Alt-Tab, Ctrl-Space at iba pang system shortcut para sa sarili nito.</string>
+    <string name="settings_mac_orientation">Orientasyon ng display</string>
+    <string name="settings_mac_orientation_landscape">Landscape</string>
+    <string name="settings_mac_orientation_portrait">Portrait</string>
+    <string name="settings_bootstrap_section">Environment ng package</string>
+    <string name="settings_bootstrap_status">Bootstrap</string>
+    <string name="settings_bootstrap_layout_roothide">RootHide</string>
+    <string name="settings_bootstrap_layout_roothide_recommended">RootHide (Inirerekomenda)</string>
+    <string name="settings_bootstrap_layout_rootless">Rootless</string>
+    <string name="settings_bootstrap_layout_rootless_deprecated">Rootless (Deprecated)</string>
+    <string name="settings_bootstrap_rootless_warning">Hindi kumpleto ang compatibility ng Rootless bootstrap sa mga mas bagong bersyon ng iOS at maaaring magdulot ng problema. Lubos na inirerekomenda ang pag-install ng RootHide.</string>
+    <string name="settings_bootstrap_install">I-install ang Bootstrap…</string>
+    <string name="settings_bootstrap_install_title">I-install ang Bootstrap</string>
+    <string name="settings_bootstrap_install_message">Pumili ng bootstrap layout. Ini-install nito ang pinakabagong release ng Irisin sa guest.</string>
+    <string name="settings_bootstrap_install_message_tv">Ini-install nito ang pinakabagong release ng Irisin para sa tvOS gamit ang RootHide layout.</string>
+    <string name="settings_bootstrap_also_owngoal">I-install din ang OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_not_running_title">Hindi tumatakbo ang system</string>
+    <string name="settings_bootstrap_not_running_message">Simulan muna ang iOS at hintayin na matapos itong mag-boot, pagkatapos ay subukan muli.</string>
+    <string name="settings_bootstrap_phase_preparing">Inihahanda ang bootstrap…</string>
+    <string name="settings_bootstrap_phase_downloading">Dina-download ang Irisin…</string>
+    <string name="settings_bootstrap_phase_downloading_progress">Dina-download ang Irisin: %1$s sa %2$s</string>
+    <string name="settings_bootstrap_phase_extracting">Ina-extract ang Irisin…</string>
+    <string name="settings_bootstrap_phase_installing">Ipinaparehistro ang Irisin…</string>
+    <string name="settings_bootstrap_phase_firmware">Itinatala ang bersyon ng firmware…</string>
+    <string name="settings_bootstrap_phase_packages">Ini-install ang OwnGoal Bootstrap…</string>
+    <string name="settings_bootstrap_installed_title">Naka-install ang Bootstrap</string>
+    <string name="settings_bootstrap_installed_summary">Na-install ang Irisin %1$s sa %2$s.</string>
+    <string name="settings_bootstrap_installed_summary_no_version">Na-install ang Irisin sa %1$s.</string>
+    <string name="settings_bootstrap_service_warning">May ilang serbisyong hindi nagsimula, pero handa nang gamitin ang bootstrap.</string>
+    <string name="settings_bootstrap_packages_installed">Na-install ang %1$s.</string>
+    <string name="settings_bootstrap_packages_skipped">Walang na-install na paunang package: %1$s.</string>
+    <string name="settings_bootstrap_packages_failed">Hindi na-install ang mga paunang package.
+
+%1$s
+
+Buksan ang Irisin sa guest at patakbuhin ang Bootstrap Install para matapos.</string>
+    <string name="settings_bootstrap_already_installed">Naka-install na ang bootstrap. I-uninstall muna ito bago mag-install muli.</string>
+    <string name="settings_bootstrap_install_failed_title">Nabigo ang Pag-install ng Bootstrap</string>
+    <string name="settings_bootstrap_install_failed">Hindi ma-install ang bootstrap.
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall">I-uninstall ang Bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_title">I-uninstall ang Bootstrap</string>
+    <string name="settings_bootstrap_uninstall_confirm">Permanenteng tanggalin ang mga bootstrap environment na ito?
+
+%1$s</string>
+    <string name="settings_bootstrap_uninstall_restart">Tanggalin at I-restart</string>
+    <string name="settings_bootstrap_uninstall_only">Tanggalin Lang</string>
+    <string name="settings_bootstrap_uninstalling">Tinatanggal ang bootstrap…</string>
+    <string name="settings_bootstrap_uninstall_none">Walang nahanap na bootstrap environment.</string>
+    <string name="settings_bootstrap_uninstalled_restarting">Natanggal ang bootstrap. Nire-restart ang guest.</string>
+    <string name="settings_bootstrap_uninstalled">Natanggal ang bootstrap. Hindi ni-restart ang guest.</string>
+    <string name="settings_bootstrap_uninstall_failed">Hindi matanggal ang bootstrap.
+
+%1$s</string>
+    <string name="settings_bootstrap_legacy_title">Tanggalin ang lumang /var/jb environment</string>
+    <string name="settings_bootstrap_legacy_detail">May nahanap na lumang iDroid bootstrap sa ilalim ng /var/jb. Tanggalin ito bago mag-install ng bagong bootstrap.</string>
+    <string name="settings_bootstrap_legacy_confirm">Permanenteng tanggalin ang lumang /var/jb bootstrap at lahat ng naka-install na package dito?</string>
+    <string name="settings_bootstrap_legacy_delete">Tanggalin</string>
+    <string name="settings_bootstrap_legacy_deleting">Tinatanggal ang lumang /var/jb environment…</string>
+    <string name="settings_bootstrap_legacy_failed">Hindi matanggal ang lumang /var/jb environment.</string>
 </resources>

@@ -338,13 +338,14 @@ the colour it draws into (`[[color(n)]]`), checked pixel by pixel against what M
 leaves. Its arguments shape the pass after the one Core Animation composites in:
 
 ```sh
-# metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE [SHORT [OVERLAP [PLAIN [MIXED [NOSEED [BLEND [READ0 [TILES [DRAWS [ROUNDED [SMALL]]]]]]]]]]]]]]]]]]
+# metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE [SHORT [OVERLAP [PLAIN [MIXED [NOSEED [BLEND [READ0 [TILES [DRAWS [ROUNDED [SMALL [TIME]]]]]]]]]]]]]]]]]]]
 scripts/test-gpu.sh /usr/local/bin/metalfetch 512 512 115 4 2                                  # the plain shape
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1170 2532 80 10 2 0 1 1                          # three attachments, over a surface
 scripts/test-gpu.sh /usr/local/bin/metalfetch 256 256 80 4 4 0 1 1 0 0 1 0 1                   # NOSEED: unloaded scratch reads
 scripts/test-gpu.sh /usr/local/bin/metalfetch 256 256 80 4 3 0 1 1 0 0 1 0 1 0 1 4             # READ0 + TILES: overlapping primitives
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 30        # DRAWS: long pass over colour 0
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 8 0 1 1 0 0 0 0 1 0 1 0 1 0 1   # SMALL: load colour 0 under a tight scissor
+scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 10 0 0 100   # TIME: how long that pass takes
 ```
 
 Run `scripts/test-gpu.sh /usr/local/bin/metalroute` for the Maps route case (#3709).
@@ -360,6 +361,27 @@ Where scaled vertex formats are missing the vertex shader reads the bytes itself
 round clears the stored output and subsequent rounds load it, with no full-frame seed draw.
 Check every pixel, including those outside the scissor. For GPU timings compare the
 `Load+Store` rounds with `HOST_FLAGS='-v --env M2V_TRACE_PASSES=1'`.
+
+`TIME` runs the pass that many times more once the checked rounds are done, without the copy
+and the check, and prints the 50th and 95th percentile of the later half: the GPU's time for
+the pass, and the time from commit to completion. A driver without calibrated timestamps gives
+no GPU time (Turnip on a Linux 5.15 vendor kernel), and the second is then the one to compare.
+
+To compare the device's own driver with a bundled one, run the same arguments with each. The
+installed app's library directory has the bundled drivers, and `Gpu.java` the environment it
+gives each of them (`driver`, `TurnipMode`):
+
+```sh
+export IDROID_TARGET=app
+LIBS=$(adb shell pm path dev.idroid.panel | tr -d '\r' | sed -n 's|^package:\(.*\)/base.apk$|\1|p')/lib/arm64
+TURNIP="--env IDROID_VULKAN_DRIVER_NAME=libvulkan_freedreno.so --env TU_DEBUG=noubwc --driver $LIBS"
+PASS="1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 10 0 0 100"
+scripts/test-gpu.sh /usr/local/bin/metalfetch $PASS                            # the device's own
+HOST_FLAGS="-v $TURNIP" scripts/test-gpu.sh /usr/local/bin/metalfetch $PASS    # Turnip
+```
+
+Run them in turn more than once: a warm phone holds its clocks down. A device under the normal
+floor needs `--env M2V_SMALL_FLOOR=1` for both.
 
 `THREE` gives the pass three colour attachments as Core Animation's have (the stored one,
 then `RGBA16Float` and `R32Float` neither loaded nor stored), `SURFACE` renders into an

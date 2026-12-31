@@ -7,4 +7,6 @@
     <string name="settings_waiting_detail">Berkuat kuasa selepas iOS dimulakan semula</string>
     <string name="settings_waiting_restart">Mulakan semula</string>
     <string name="settings_waiting_restart_detail">Apl yang berjalan dalam %1$s akan ditutup, dan kerja yang belum disimpan di dalamnya akan hilang.</string>
+
+    <string name="phone_points_short">%1$d pt</string>
 </resources>

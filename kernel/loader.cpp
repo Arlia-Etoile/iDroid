@@ -157,6 +157,13 @@ bool range_in_wr_cache(uint64_t addr, uint64_t len) {
   return false;
 }
 
+void publish_wr_cache() {
+  static vm::Range ranges[kMaxWrMaps];
+  for (int i = 0; i < g_nwr_maps; ++i)
+    ranges[i] = {g_wr_maps[i].addr, g_wr_maps[i].addr + vm::round_up(g_wr_maps[i].size)};
+  vm::set_cache_data(ranges, g_nwr_maps);
+}
+
 void build_cache_index() {
   g_cache_index.clear();
   const uint64_t base = g_cache.base;
@@ -367,10 +374,13 @@ void map_cache_file(const char* host_path, bool first) {
     CacheMapping cm{rd<uint64_t>(m), rd<uint64_t>(m + 8), rd<uint64_t>(m + 16),
                     rd<uint32_t>(m + 24), rd<uint32_t>(m + 28)};
     if (!vm::range_in_guest(cm.addr, cm.size)) fatal("cache mapping %#llx outside the guest", (unsigned long long)cm.addr);
-    // __TPRO_CONST and __DATA_CONST start read-only; dyld makes them writable with
-    // mprotect when it must. TPRO hardware is not there: dyld is told so (no
+    // __TPRO_CONST and __DATA_CONST start read-only on XNU, and dyld turns them writable and
+    // back some forty times a launch. They are writable here from the start and stay so
+    // (vm::cache_data_protect answers those calls). TPRO hardware is not there: dyld is told so (no
     // dyld_hw_tpro in apple[]).
-    void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, to_host_prot(cm.init_prot),
+    const bool keeps_writable = (cm.max_prot & 2) || (cm.init_prot & 2);
+    void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size,
+                   to_host_prot(keeps_writable ? cm.init_prot | 2 : cm.init_prot),
                    MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
     vm::mark(cm.addr, cm.size, true);
@@ -385,7 +395,7 @@ void map_cache_file(const char* host_path, bool first) {
     if (first && (!g_cache.base || cm.addr < g_cache.base)) g_cache.base = cm.addr;
     if ((cm.addr & (vm::kPage - 1)) || (cm.size & (vm::kPage - 1))) {
       g_cache_overflow = true;
-    } else if ((cm.max_prot & 2) || (cm.init_prot & 2)) {
+    } else if (keeps_writable) {
       if (wr_file_idx < 0) {
         if (g_nwr_files < kMaxWrFiles) {
           wr_file_idx = g_nwr_files++;
@@ -1306,6 +1316,7 @@ void map_shared_cache(const char* guest_dir) {
     }
     if (!overlap) {
       vm::set_ro_cache_ranges(g_ro_ranges, g_nro_ranges);
+      publish_wr_cache();
       g_cache_ready = true;
       build_cache_index();
     }
@@ -1461,25 +1472,43 @@ void reset_and_map_shared_cache(const char* guest_dir) {
   g_pacga_lock.clear();
   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
-    vm::reset_keeping(g_ro_ranges, g_nro_ranges);
+    // The cache's data stays where it is too, unless something replaced it: only the pages
+    // the last program wrote are dropped, and the file's show again.
+    static vm::Range kept[kMaxRoRanges + kMaxWrMaps];
+    static bool data_kept[kMaxWrMaps];
+    int nkept = 0;
+    for (int i = 0; i < g_nro_ranges; ++i) kept[nkept++] = g_ro_ranges[i];
+    for (int m = 0; m < g_nwr_maps; ++m) {
+      const WrMap& wm = g_wr_maps[m];
+      data_kept[m] = vm::cache_data_plain(m) &&
+                     mprotect(reinterpret_cast<void*>(wm.addr), wm.size, PROT_READ | PROT_WRITE) == 0 &&
+                     madvise(reinterpret_cast<void*>(wm.addr), wm.size, MADV_DONTNEED) == 0;
+      if (data_kept[m]) kept[nkept++] = {wm.addr, wm.addr + wm.size};
+    }
+    std::sort(kept, kept + nkept, [](const vm::Range& a, const vm::Range& b) { return a.lo < b.lo; });
+    vm::reset_keeping(kept, nkept);
     g_nknown = 0;
     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
+    int remapped = 0;
     for (int f = 0; f < g_nwr_files; ++f) {
-      int fd = open(g_wr_files[f], O_RDONLY | O_CLOEXEC);
-      if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));
+      int fd = -1;
       for (int m = 0; m < g_nwr_maps; ++m) {
-        if (g_wr_maps[m].file_idx != f) continue;
+        if (g_wr_maps[m].file_idx != f || data_kept[m]) continue;
+        if (fd < 0) fd = open(g_wr_files[f], O_RDONLY | O_CLOEXEC);
+        if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));
+        ++remapped;
         const WrMap& wm = g_wr_maps[m];
-        void* r = mmap(reinterpret_cast<void*>(wm.addr), wm.size, to_host_prot(wm.init_prot),
+        void* r = mmap(reinterpret_cast<void*>(wm.addr), wm.size, to_host_prot(wm.init_prot | 2),
                        MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
         if (r == MAP_FAILED)
           fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
         vm::mark(wm.addr, wm.size, true);
       }
-      close(fd);
+      if (fd >= 0) close(fd);
     }
-    ILOG(kLoad, "shared cache reused (%d ro ranges kept, %d wr maps from %d files)",
-         g_nro_ranges, g_nwr_maps, g_nwr_files);
+    publish_wr_cache();
+    ILOG(kLoad, "shared cache reused (%d ro ranges kept, %d of %d wr maps remapped)",
+         g_nro_ranges, remapped, g_nwr_maps);
     return;
   }
   if (g_cache.base)
@@ -1868,6 +1897,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
           if (!segment_in_file(fileoff, filesize, limit)) { close(fd); return 8; }
           mapped = (filesize + host_page - 1) & ~(host_page - 1);
           int prot = to_host_prot(initprot) | (initprot ? PROT_READ : 0);
+          vm::note_ro_cache_write(vmaddr, mapped);
           const bool sealed_dyld = filetype == 7 && (initprot & 4) && filesize <= UINT32_MAX &&
                                    (!darwin::g_macos_ssv || darwin::is_macos_sealed_guest_path(canonical));
           const bool whole_text = !fileoff && prot == (PROT_READ | PROT_EXEC) && vmaddr == vm::round_down(vmaddr);
@@ -1949,6 +1979,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
           if (fileoff == 0) mh = vmaddr;
         }
         if (vmsize > mapped) {
+          vm::note_ro_cache_write(vmaddr + mapped, vmsize - mapped);
           void* r = mmap(reinterpret_cast<void*>(vmaddr + mapped), vmsize - mapped,
                          to_host_prot(initprot), MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
           if (r == MAP_FAILED) { close(fd); return darwin::err(errno); }

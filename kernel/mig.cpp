@@ -1044,6 +1044,15 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     return -1;
   };
+  // The task a routine acts on, and nothing else: the port's own task, or the task a task_info
+  // port names. A port that is no task port still carries a number in kobj_data (an eventlink
+  // end carries 0, a memory entry or fileport its own id), so a routine that read that field
+  // raw acted on whichever task happened to have that slot.
+  auto require_task = [&]() -> int {
+    const int t = resolve_task();
+    if (t < 0) n = r.simple(KERN_INVALID_ARGUMENT);
+    return t;
+  };
   if ((kind == Kobj::kTaskInfo && rq.id != gen::MIG_task_info_from_user &&
        rq.id != gen::MIG_mach_port_space_basic_info && rq.id != gen::MIG_mach_vm_region_recurse &&
        rq.id != gen::MIG_mach_vm_deferred_reclamation_buffer_query) ||
@@ -1198,19 +1207,23 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_task_get_special_port_from_user: {
       // A send right is inserted into the caller's space and moved into the reply.
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
-      int kr = ipc::special_port_get(static_cast<int>(rq.kobj_data), arg<int32_t>(rq, 0), &name);
-      ILOG(kTrap, "  task_get_special_port task %llu which %d -> kr %d name %#x",
-           (unsigned long long)rq.kobj_data, arg<int32_t>(rq, 0), kr, name);
+      int kr = ipc::special_port_get(target_task, arg<int32_t>(rq, 0), &name);
+      ILOG(kTrap, "  task_get_special_port task %d which %d -> kr %d name %#x", target_task,
+           arg<int32_t>(rq, 0), kr, name);
       n = kr ? r.simple(kr) : r.ports(&name, &disp, 1);
       return 0;
     }
     case gen::MIG_task_set_special_port_from_user: {
       // (which, special_port: port descriptor, COPY_SEND)
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       uint32_t name = rq.nports ? rq.ports[0] : 0;
-      ILOG(kLoad, "task_set_special_port task %llu which %d name %#x", (unsigned long long)rq.kobj_data,
+      ILOG(kLoad, "task_set_special_port task %d which %d name %#x", target_task,
            arg<int32_t>(rq, 0), name);
-      n = r.simple(ipc::special_port_set(static_cast<int>(rq.kobj_data), arg<int32_t>(rq, 0), name));
+      n = r.simple(ipc::special_port_set(target_task, arg<int32_t>(rq, 0), name));
       return 0;
     }
     case gen::MIG_task_threads_from_user: {
@@ -1424,8 +1437,10 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     case gen::MIG_mach_ports_lookup: {
       // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
-      for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
+      for (int k = 0; k < 3; ++k) ipc::registered_get(target_task, k, &names[k]);
       n = r.ports(names, disp, 3);
       return 0;
     }
@@ -1516,11 +1531,14 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       // (which, port descriptor)
       n = r.simple(ipc::host_special_set(arg<int32_t>(rq, 0), rq.nports ? rq.ports[0] : 0));
       return 0;
-    case gen::MIG_mach_ports_register:  // _kernelrpc_mach_ports_register3: three ports
+    case gen::MIG_mach_ports_register: {  // _kernelrpc_mach_ports_register3: three ports
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       for (uint32_t k = 0; k < 3 && k < rq.nports; ++k)
-        ipc::registered_set(static_cast<int>(rq.kobj_data), static_cast<int>(k), rq.ports[k]);
+        ipc::registered_set(target_task, static_cast<int>(k), rq.ports[k]);
       n = r.simple(KERN_SUCCESS);
       return 0;
+    }
     case gen::MIG_host_set_atm_diagnostic_flag:
       n = r.simple(KERN_SUCCESS);
       return 0;
@@ -1536,9 +1554,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case gen::MIG_task_suspend:
-    case gen::MIG_task_resume:
-      n = r.simple(proc::task_suspend_resume(static_cast<int>(rq.kobj_data), rq.id == gen::MIG_task_suspend));
+    case gen::MIG_task_resume: {
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
+      n = r.simple(proc::task_suspend_resume(target_task, rq.id == gen::MIG_task_suspend));
       return 0;
+    }
     case gen::MIG_mach_make_memory_entry:
     case gen::MIG__mach_make_memory_entry:
     case gen::MIG_mach_make_memory_entry_64: {
@@ -1687,7 +1708,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t size = arg<uint64_t>(rq, 8), mask = arg<uint64_t>(rq, 16);
       uint32_t flags = arg<uint32_t>(rq, 24);
       int32_t cur = arg<int32_t>(rq, 40);
-      int target_task = static_cast<int>(rq.kobj_data);
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       if (rq.nports && rq.ports[0]) {
         uint64_t idx = 0;
         if (ipc::kobject_of(rq.ports[0], &idx) != Kobj::kMemEntry) {
@@ -1772,7 +1794,8 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       uint64_t src = arg<uint64_t>(rq, 28);
       bool copy = arg<int32_t>(rq, 36) != 0;
       int cur = 0, max = 0;
-      int target_task = static_cast<int>(rq.kobj_data);
+      const int target_task = require_task();
+      if (target_task < 0) return 0;
       if (is_new) {
         // VM_FLAGS_USER_REMAP: FIXED(0) | ANYWHERE(1) | RANDOM_ADDR(8) | RESILIENT_CODESIGN(0x20) |
         // RESILIENT_MEDIA(0x40) | OVERWRITE(0x4000) | RETURN_DATA_ADDR(0x100000).

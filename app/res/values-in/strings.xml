@@ -283,12 +283,13 @@
     <string name="settings_mac_touch">Input sentuh macOS</string>
     <string name="settings_mac_touchscreen">Sentuh langsung</string>
     <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_trackpad_hint">1 jari gerakkan · Ketuk untuk klik · 2 jari klik kanan &amp; gulir</string>
     <string name="settings_mac_touch_external">Saat macOS ditampilkan di layar eksternal, perangkat ini berfungsi sebagai trackpad.</string>
     <string name="settings_mac_keyboard_button">Tombol keyboard mengambang</string>
     <string name="settings_mac_top_handle">Tab tarik pintasan atas</string>
     <string name="settings_mac_capture_keys">Teruskan semua tombol ke macOS</string>
     <string name="settings_mac_capture_keys_on">Saat iDroid aktif di layar, keyboard fisik sepenuhnya dipakai macOS: tombol Win/Command, Ctrl, Alt, beserta pintasannya (Command-Tab, Control-Space…) diteruskan ke Mac, bukan ke Android.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan bridge akses khusus (Shizuku atau Root) di bawah. Sebelum aktif, pintasan sistem seperti Win/Command, Alt-Tab, dan Ctrl-Space tetap ditangani Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan layanan aksesibilitas atau bridge akses khusus (Shizuku atau Root) di bawah. Sebelum aktif, pintasan sistem seperti Win/Command, Alt-Tab, dan Ctrl-Space tetap ditangani Android.</string>
     <string name="mac_bar_handle_desc">Buka bilah kontrol Mac</string>
     <string name="settings_mac_resolution">Resolusi layar</string>
     <string name="settings_mac_resolution_auto_detail">Otomatis (%1$s)</string>

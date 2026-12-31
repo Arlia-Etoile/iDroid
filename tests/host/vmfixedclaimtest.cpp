@@ -428,6 +428,29 @@ static void test_exec_reservations() {
   }
 }
 
+// The shared cache's data: turning it read-only or writable needs no host call while it is as
+// the loader mapped it, and anything else done to one range leaves only that one to the host.
+static void test_cache_data() {
+  constexpr uint64_t lo = vm::kGuestLo + 128 * vm::kPage, k = vm::kPage;
+  const vm::Range data[] = {{lo, lo + 4 * k}, {lo + 8 * k, lo + 10 * k}};
+  const auto granted = [](uint64_t at, uint64_t len, int prot) { return vm::cache_data_protect(at, len, prot); };
+  vm::set_cache_data(data, 2);
+  check(granted(lo, 4 * k, PROT_READ) && granted(lo + k, k, PROT_READ | PROT_WRITE) &&
+            granted(lo + 8 * k, 2 * k, PROT_READ),
+        "cache data grants read-only and writable");
+  check(!granted(lo, k, PROT_NONE) && !granted(lo, k, PROT_READ | PROT_EXEC) &&
+            !granted(lo, 5 * k, PROT_READ) && !granted(lo + 4 * k, k, PROT_READ) &&
+            !granted(lo - k, 2 * k, PROT_READ) && !granted(lo + 9 * k, 2 * k, PROT_READ),
+        "but no other protection, and nothing past a range's ends");
+  vm::note_cache_data_change(lo + 4 * k, 4 * k);
+  check(vm::cache_data_plain(0) && vm::cache_data_plain(1), "a change between two ranges is neither's");
+  vm::note_ro_cache_write(lo + 3 * k, 2 * k);
+  check(!vm::cache_data_plain(0) && !granted(lo, k, PROT_READ) && granted(lo + 8 * k, k, PROT_READ),
+        "a changed range is the host's again, alone");
+  vm::reset();
+  check(!vm::cache_data_plain(1) && !granted(lo + 8 * k, k, PROT_READ), "and none is left after a reset");
+}
+
 static void test_reclaim_fault_safety() {
   struct sigaction sa{}, old_segv{}, old_bus{};
   sa.sa_handler = reclaim_fault_handler;
@@ -540,6 +563,7 @@ int main() {
   check(vm::guest_lo() == vm::kGuestLo, "non-Mac guests keep the default floor");
   test_reclaim_fault_safety();
   test_exec_reservations();
+  test_cache_data();
   test_claim_if_free_unit();
   test_fault_classification();
   test_deterministic_fixed_claim_toctou();

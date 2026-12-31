@@ -262,6 +262,7 @@
     <string name="settings_mac_touch">إدخال اللمس في macOS</string>
     <string name="settings_mac_touchscreen">شاشة لمس أصلية</string>
     <string name="settings_mac_trackpad">لوحة اللمس</string>
+    <string name="settings_mac_trackpad_hint">إصبع واحد للتحريك · نقرة للضغط · إصبعان للضغط بالزر الأيمن والتمرير</string>
     <string name="settings_mac_touch_external">عند عرض macOS على شاشة خارجية، يعمل هذا الجهاز كلوحة لمس.</string>
     <string name="settings_mac_keyboard_button">زر لوحة المفاتيح العائم</string>
     <string name="settings_mac_top_handle">مقبض شريط الاختصارات العلوي</string>

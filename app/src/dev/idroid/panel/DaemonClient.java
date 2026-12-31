@@ -255,7 +255,8 @@ final class DaemonClient {
     }
 
     static File socketFile(File root) {
-        File parent = root != null ? root.getParentFile() : null;
+        if (root == null) throw new IllegalArgumentException("root is null");
+        File parent = root.getParentFile();
         return parent != null
                 ? new File(parent, DAEMON_SOCKET_NAME)
                 : new File(root, "private/var/idroid/daemon.sock");
@@ -311,7 +312,16 @@ final class DaemonClient {
         String message = asString(result.get("message"));
         if (message == null || message.isEmpty()) message = asString(result.get("error"));
         String detail = asString(result.get("detail"));
-        int progressPermille = (int) asLong(result.get("progress_permille"), -1L);
+        // Read as a number before truncating: 1000.5 and -0.5 both truncate into the valid
+        // range and would read as progress the daemon did not report.
+        Object rawPermille = result.get("progress_permille");
+        int progressPermille = -1;
+        if (rawPermille instanceof Number) {
+            double permille = ((Number) rawPermille).doubleValue();
+            if (permille >= 0d && permille <= 1000d && permille == Math.rint(permille)) {
+                progressPermille = (int) permille;
+            }
+        }
         List<String> packages = result.containsKey("packages") && result.get("packages") instanceof List
                 ? asStringList(result.get("packages"))
                 : null;
@@ -458,7 +468,13 @@ final class DaemonClient {
             throw new RpcException(response.status, code, message);
         }
         Map<String, Object> result = asMap(envelope.get("result"));
-        return result == null ? Collections.<String, Object>emptyMap() : result;
+        if (result == null) {
+            // Every reply here is {"result": {...}}. Without one the call did not answer, and the
+            // callers' defaults (deleted, reboot_scheduled, installed) would report work that
+            // never happened.
+            throw new IOException("Reply from idroid-daemon has no result object");
+        }
+        return result;
     }
 
     // ---- Offline bootstrap record & legacy detection ----
@@ -729,7 +745,7 @@ final class DaemonClient {
     }
 
     private static void readChunkedBodyRaw(InputStream in, ByteArrayOutputStream raw) throws IOException {
-        int totalBody = 0;
+        int totalBody = 0, trailers = 0;
         while (true) {
             String sizeLine = readCrLfLine(in, raw);
             int chunkSize = parseChunkSize(sizeLine);
@@ -737,10 +753,17 @@ final class DaemonClient {
                 throw new IOException("Invalid or oversized HTTP chunk: " + chunkSize);
             }
             if (chunkSize == 0) {
-                // Consume optional trailers until the blank terminating line.
+                // Consume optional trailers until the blank terminating line, bounded like the
+                // body: a peer that never sends one must not grow the response without limit.
                 while (true) {
                     String trailer = readCrLfLine(in, raw);
                     if (trailer.isEmpty()) return;
+                    // The line as it sits in raw, terminator included: counting only the
+                    // characters would let a peer send short fields forever.
+                    trailers += trailer.length() + 2;
+                    if (trailers > MAX_BODY_BYTES) {
+                        throw new IOException("HTTP trailers exceeded limit");
+                    }
                 }
             }
             byte[] buf = new byte[Math.min(chunkSize, 8192)];
@@ -1075,8 +1098,11 @@ final class DaemonClient {
     // ---- Minimal RFC 8259 JSON encoder & parser (zero Android/third-party dependency) ----
 
     static final class Json {
+        /** Deepest object or array nesting accepted: every reply the daemon sends is three levels. */
+        private static final int MAX_DEPTH = 64;
         private final String src;
         private int pos;
+        private int depth;
 
         private Json(String src) {
             this.src = src;
@@ -1160,8 +1186,16 @@ final class DaemonClient {
             if (pos >= src.length()) throw new IOException("Unexpected end of JSON");
             char ch = src.charAt(pos);
             switch (ch) {
-                case '{': return readObject();
-                case '[': return readArray();
+                case '{':
+                case '[':
+                    if (++depth > MAX_DEPTH) {
+                        throw new IOException("JSON nested more than " + MAX_DEPTH + " levels deep");
+                    }
+                    try {
+                        return ch == '{' ? readObject() : readArray();
+                    } finally {
+                        --depth;
+                    }
                 case '"': return readString();
                 case 't': return readLiteral("true", Boolean.TRUE);
                 case 'f': return readLiteral("false", Boolean.FALSE);
@@ -1239,11 +1273,15 @@ final class DaemonClient {
                         case 't': sb.append('\t'); break;
                         case 'u':
                             if (pos + 4 > src.length()) throw new IOException("Truncated \\u escape");
-                            try {
-                                sb.append((char) Integer.parseInt(src.substring(pos, pos + 4), 16));
-                            } catch (NumberFormatException e) {
-                                throw new IOException("Invalid \\u escape", e);
+                            int code = 0;
+                            for (int i = 0; i < 4; i++) {
+                                int digit = Character.digit(src.charAt(pos + i), 16);
+                                if (digit < 0 || src.charAt(pos + i) > 127) {
+                                    throw new IOException("Invalid \\u escape");
+                                }
+                                code = code * 16 + digit;
                             }
+                            sb.append((char) code);
                             pos += 4;
                             break;
                         default:

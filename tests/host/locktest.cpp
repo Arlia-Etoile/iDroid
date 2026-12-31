@@ -28,6 +28,7 @@
 #include "../../kernel/lock.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/shm.h"
+#include "../../kernel/signals.h"
 #include "../../kernel/vm.h"
 
 static std::atomic<int> g_recoveries{0};
@@ -76,6 +77,9 @@ extern "C" int __wrap_clock_gettime(clockid_t clock, timespec* t) {
 }
 
 namespace idroid {
+bool thread_ending() { return false; }
+ThreadHost* current_thread() { return nullptr; }
+bool guest_signal_has_pending(ThreadHost*) { return false; }
 void logf(const char* fmt, ...) {
   if (fmt && strstr(fmt, "recovered a lock")) g_recoveries.fetch_add(1, std::memory_order_relaxed);
   va_list ap;
@@ -93,6 +97,7 @@ void logf(const char* fmt, ...) {
   abort();
 }
 namespace trap {
+void note_description_lock(int) {}
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!vm::range_in_guest(src, n)) return false;
   iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};

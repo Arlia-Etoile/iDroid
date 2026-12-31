@@ -269,6 +269,7 @@
     <string name="settings_mac_touch">อินพุตสัมผัสของ macOS</string>
     <string name="settings_mac_touchscreen">หน้าจอสัมผัสเนทีฟ</string>
     <string name="settings_mac_trackpad">แทร็กแพด</string>
+    <string name="settings_mac_trackpad_hint">1 นิ้วเลื่อน · แตะเพื่อคลิก · 2 นิ้วคลิกขวาและเลื่อน</string>
     <string name="settings_mac_touch_external">เมื่อแสดง macOS บนหน้าจอภายนอก อุปกรณ์นี้จะทำหน้าที่เป็นแทร็กแพด</string>
     <string name="settings_mac_keyboard_button">ปุ่มลอยคีย์บอร์ด</string>
     <string name="settings_mac_top_handle">ที่จับดึงลงทางลัดด้านบน</string>

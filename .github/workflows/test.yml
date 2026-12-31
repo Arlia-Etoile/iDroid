@@ -121,6 +121,8 @@ jobs:
                 android=true ;;
               tests/host/test_*.py)
                 host_py=true ;;
+              spikes/camera/test-stream.py)
+                host_py=true ;;
               tests/host/*|scripts/test-host.sh|scripts/triage-log.sh|gpu/host/*)
                 host=true ;;
               app/*|tests/android/*|scripts/check-translations.py)
@@ -242,7 +244,7 @@ jobs:
             app/src/dev/idroid/panel/FirmwareConnections.java tests/host/FirmwareConnectionsTest.java \
             app/src/dev/idroid/panel/IpaPayload.java app/src/dev/idroid/panel/IpaSpace.java \
             tests/host/IpaSpaceTest.java tests/host/IpaPayloadTest.java \
-            app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java \
+            app/src/dev/idroid/panel/InstallJobs.java tests/host/InstallJobsTest.java tests/host/IpaPathContainmentTest.java \
             app/src/dev/idroid/panel/GamepadRumble.java tests/host/GamepadRumbleTest.java \
             app/src/dev/idroid/panel/GamepadTouch.java tests/host/GamepadTouchTest.java \
             app/src/dev/idroid/panel/MotionAxes.java tests/host/MotionAxesTest.java \
@@ -290,7 +292,7 @@ jobs:
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
                      GamepadRumbleTest GamepadTouchTest \
-                     InstallJobsTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
+                     InstallJobsTest IpaPathContainmentTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
                      VolumeKeysTest VolumeSyncTest RimTouchTest TouchSlotsTest VisionPointerTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
@@ -312,6 +314,16 @@ jobs:
             app/src/dev/idroid/panel/FirmwareInstall.java app/src/dev/idroid/panel/FirmwareStaging.java \
             tests/host/FirmwareInstallTest.java
           java -cp build/host/firmware-classes dev.idroid.panel.FirmwareInstallTest
+          # The two native clock links' wire, against a peer that only replays a reply.
+          mkdir -p build/host/clock-classes
+          javac --release 8 -encoding UTF-8 -Xlint:-options -nowarn -d build/host/clock-classes \
+            $(find tests/host/clock-stubs -name '*.java') \
+            app/src/dev/idroid/panel/ClockLink.java app/src/dev/idroid/panel/NativeCountdown.java \
+            app/src/dev/idroid/panel/NativeStopwatch.java app/src/dev/idroid/panel/NativeAlarms.java \
+            app/src/dev/idroid/panel/CountdownPair.java app/src/dev/idroid/panel/StopwatchPair.java \
+            app/src/dev/idroid/panel/AlarmPair.java \
+            tests/host/NativeClockProtocolTest.java
+          java -cp build/host/clock-classes dev.idroid.panel.NativeClockProtocolTest
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"
           mkdir -p build/host/hidden-classes
           javac --release 8 -encoding UTF-8 -Xlint:-options -cp "$ANDROID_JAR" -d build/host/hidden-classes \

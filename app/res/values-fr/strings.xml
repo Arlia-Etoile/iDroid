@@ -259,6 +259,7 @@
     <string name="settings_mac_touch">Entrée tactile de macOS</string>
     <string name="settings_mac_touchscreen">Écran tactile natif</string>
     <string name="settings_mac_trackpad">Pavé tactile</string>
+    <string name="settings_mac_trackpad_hint">1 doigt déplacer · Toucher clique · 2 doigts clic droit et défilement</string>
     <string name="settings_mac_touch_external">Quand macOS est affiché sur un écran externe, cet appareil sert de pavé tactile.</string>
     <string name="settings_mac_keyboard_button">Bouton flottant de clavier</string>
     <string name="settings_mac_top_handle">Poignée supérieure des raccourcis</string>

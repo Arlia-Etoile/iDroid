@@ -1,18 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">Wi-Fi</string>
-    <string name="nav_location">位置情報</string>
     <string name="nav_restart">長押しでiOSを再起動</string>
     <string name="nav_unavailable">ショートカットを利用できません</string>
-    <string name="nav_control">コントロールセンター</string>
-    <string name="nav_offline">オフライン</string>
-    <string name="nav_mobile">モバイル通信</string>
-    <string name="nav_ethernet">イーサネット</string>
-    <string name="nav_network">ネットワーク</string>
-    <string name="nav_online">オンライン</string>
-    <string name="nav_limited">未検証</string>
-    <string name="nav_assist">AssistiveTouch</string>
-    <string name="nav_enable_assist">iOSのAssistiveTouchを有効にする</string>
     <string name="nav_control_hint">タップでコントロールセンター、長押しで通知センター</string>
     <string name="nav_title">ゲストクイックアクション</string>
     <string name="nav_button">フローティングクイックアクションボタン</string>
@@ -20,7 +9,6 @@
     <string name="nav_confirm_restart">実行中のiOSゲストを再起動しますか？</string>
     <string name="nav_back">戻る</string>
     <string name="nav_switcher">Appスイッチャー</string>
-    <string name="nav_output">メディア出力</string>
     <string name="nav_pin">画面を固定</string>
     <string name="nav_unpin">画面の固定を解除</string>
     <string name="nav_pin_unavailable">先にAndroidのセキュリティ設定で「アプリ固定」を有効にしてください</string>

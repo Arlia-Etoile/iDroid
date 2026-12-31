@@ -265,6 +265,7 @@
     <string name="settings_mac_touch">macOS স্পর্শ ইনপুট</string>
     <string name="settings_mac_touchscreen">নেটিভ টাচস্ক্রিন</string>
     <string name="settings_mac_trackpad">ট্র্যাকপ্যাড</string>
+    <string name="settings_mac_trackpad_hint">১ আঙুলে সরান · ট্যাপে ক্লিক · ২ আঙুলে রাইট-ক্লিক ও স্ক্রল</string>
     <string name="settings_mac_touch_external">এক্সটার্নাল স্ক্রিনে macOS দেখালে এই ডিভাইসটি ট্র্যাকপ্যাড হিসেবে কাজ করে।</string>
     <string name="settings_mac_keyboard_button">ভাসমান কীবোর্ড বাটন</string>
     <string name="settings_mac_top_handle">উপরের শর্টকাট পুল-ডাউন হ্যান্ডেল</string>

@@ -57,6 +57,12 @@ int g_nro_ranges = 0;
 uint64_t g_ro_lo = 0, g_ro_hi = 0;
 std::atomic<bool> g_ro_dirty{false};
 
+constexpr int kMaxCacheData = 256;
+Range g_cache_data[kMaxCacheData];
+std::atomic<bool> g_cache_data_plain[kMaxCacheData];
+int g_ncache_data = 0;
+uint64_t g_cache_data_lo = UINT64_MAX, g_cache_data_hi = 0;
+
 bool overlaps_ro_cache(uint64_t addr, uint64_t len) {
   int n = g_nro_ranges;
   if (!n || !len) return false;
@@ -266,6 +272,7 @@ void reserve_all() {
 void reset() {
   memobj::reset_local();
   reset_low();
+  g_ncache_data = 0;
   mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
@@ -283,6 +290,7 @@ void reset() {
 void reset_keeping(const Range* kept, int nkept) {
   memobj::reset_local();
   reset_low();
+  g_ncache_data = 0;
   uint64_t cur = kGuestLo;
   for (int i = 0; i < nkept; ++i) {
     if (kept[i].lo > cur) {
@@ -321,7 +329,40 @@ void set_ro_cache_ranges(const Range* ranges, int nranges) {
   g_ro_dirty.store(false, std::memory_order_relaxed);
 }
 
+void set_cache_data(const Range* ranges, int nranges) {
+  g_ncache_data = nranges < kMaxCacheData ? nranges : kMaxCacheData;
+  g_cache_data_lo = UINT64_MAX;
+  g_cache_data_hi = 0;
+  for (int i = 0; i < g_ncache_data; ++i) {
+    g_cache_data[i] = ranges[i];
+    g_cache_data_plain[i].store(true, std::memory_order_relaxed);
+    g_cache_data_lo = std::min(g_cache_data_lo, ranges[i].lo);
+    g_cache_data_hi = std::max(g_cache_data_hi, ranges[i].hi);
+  }
+}
+
+void note_cache_data_change(uint64_t addr, uint64_t len) {
+  if (!len || addr >= g_cache_data_hi || addr + len <= g_cache_data_lo) return;
+  for (int i = 0; i < g_ncache_data; ++i)
+    if (addr < g_cache_data[i].hi && addr + len > g_cache_data[i].lo)
+      g_cache_data_plain[i].store(false, std::memory_order_relaxed);
+}
+
+bool cache_data_plain(int index) {
+  return index < g_ncache_data && g_cache_data_plain[index].load(std::memory_order_relaxed);
+}
+
+bool cache_data_protect(uint64_t addr, uint64_t len, int prot) {
+  if (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE)) return false;
+  if (!len || addr < g_cache_data_lo || addr >= g_cache_data_hi) return false;
+  for (int i = 0; i < g_ncache_data; ++i)
+    if (addr >= g_cache_data[i].lo && addr < g_cache_data[i].hi)
+      return len <= g_cache_data[i].hi - addr && g_cache_data_plain[i].load(std::memory_order_relaxed);
+  return false;
+}
+
 void note_ro_cache_write(uint64_t addr, uint64_t len) {
+  note_cache_data_change(addr, len);
   if (overlaps_ro_cache(addr, len) && !g_ro_dirty.exchange(true, std::memory_order_relaxed))
     ILOG(kLoad, "shared cache written on at %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
 }
@@ -798,6 +839,7 @@ int protect(uint64_t a, uint64_t size, int prot) {
   uint64_t addr = round_down(a), len = round_up(end) - addr;
   if (!len) return 0;
   if (!range_in_guest(addr, len)) return 1;
+  if (cache_data_protect(addr, len, prot)) return 0;
   const bool ro_hit = overlaps_ro_cache(addr, len);
   if (prot & PROT_WRITE) note_ro_cache_write(addr, len);
   const bool check_exec_ro = ro_hit && (prot & PROT_WRITE) && !(prot & PROT_EXEC) && len <= (4ull << 20);

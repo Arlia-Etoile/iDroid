@@ -2350,18 +2350,15 @@ bool prepare_write(uint64_t addr, uint64_t len) {
       if (pool_page + step > gpulink::kPoolWatchPages) break;
       const uint32_t w = static_cast<uint32_t>(pool_page >> 6);
       const uint64_t bits = step_mask << (pool_page & 63u);
-      bool saw_protected = false;
       for (;;) {
         uint8_t st = g_watch_page_state[pool_page].load(std::memory_order_acquire);
         if (st == kPoolPageNone || st == kPoolPageGuestBlocked) break;
         if (st == kPoolPageRestored) {
-          if (saw_protected) changed = true;
+          // Another thread may have restored the page since the caller's host call failed on it,
+          // before or after this function began: the call is worth one more try either way.
+          changed = true;
           break;
         }
-        // Any protected or in-transition watch state means this caller observed a watched
-        // protection cycle; if another writer finishes restoring RW (even after a lost CAS on
-        // Protected/Protecting), preserve retry eligibility when kPoolPageRestored is reached.
-        saw_protected = true;
         if (st == kPoolPagePublishing || st == kPoolPageRestoring || st == kPoolPageCancel) {
           gpulink::shm_rpc_pause();
           continue;
