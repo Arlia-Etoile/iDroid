@@ -135,6 +135,10 @@ struct LiveThread {
 // task_threads. The caller makes the send rights from the keys; a thread that ended since is
 // then simply not found by thread_info and the like.
 uint32_t live_threads(LiveThread* out, uint32_t max);
+// Whether a thread of this process goes by `port`: by the name it has now, or by the one in its
+// TSD, which it has from its start and marks its locks with. The two differ once it has dropped
+// the right to its own port and asked for it again (thread_self_trap).
+bool live_thread_named(uint32_t port);
 // The calling thread is about to end (pthread_exit follows): its block may be reused once
 // it is gone.
 void thread_retire();
@@ -146,6 +150,8 @@ ThreadHost* self_thread();     // valid on any host thread after thread_prepare
 bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void* ctx);
 // Same as thread_with_port, also passing the validated stable kThread port key.
 bool thread_with_port_key(uint32_t port, void (*fn)(ThreadHost* th, uint64_t key, void* ctx), void* ctx);
+// Invokes `fn` on every live thread of this task, none of which can go meanwhile.
+void each_live_thread(void (*fn)(ThreadHost* th));
 // Serializes leaving PTHREAD_START_SUSPENDED hold with peer thread_set_mach_voucher.
 void thread_mark_started(ThreadHost* th);
 // Marks a newly created thread as standing in a kernel startup call with its initial

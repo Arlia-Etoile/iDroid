@@ -244,23 +244,33 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
 `app/` (package `dev.idroid.panel`, Java and Kotlin + JNI, built with Gradle by
 `scripts/build-apk.sh`):
 
-- **The app's own screens (`ui/`, `ScreenActivity.kt`).** They are moving from views made by hand
-  (`Ui.java`, `Dialogs.java`) to Compose: the setup guide (`SetupActivity.kt`) and the settings'
-  display page (`DisplayActivity.kt`) have. `ui/` is the kit: `Theme.kt` (colours, Inter, text
+- **The app's own screens (`ui/`, `ScreenActivity.kt`).** The setup guide (`SetupActivity.kt`) and
+  the settings (`SettingsActivity.kt`) are Compose. `ui/` is the kit: `Theme.kt` (colours, Inter, text
   sizes), `Page.kt` (a scrolling page under a glass header), `Guide.kt` (the pages of a guide),
   `Settings.kt` (the rows), `Overlay.kt` (menus and alerts), `Controls.kt`, `Signs.kt` and
   `Glass.kt`. A page says what is on it, as `Section`s of `SwitchItem`, `ChoiceItem`, `RowItem`,
   `NoteItem` and `CustomItem`; the kit decides how they look. Only what floats over a page is glass, in
   three grades (`GlassTier`): blurred and bent at the edge from Android 13, blurred on Android
   12, solid before it and where the user turned blurs off or saves power.
+  `Dialogs.kt` is the same alert made of views, in a window of its own, so that it can also stand
+  over a running iOS.
+- **What stands over a running system.** Views and not Compose, whose start would cost the picture
+  below it frames; `Views.kt` has their part of the kit. `GuestQuickActions.kt` is the quick panel,
+  which the floating `QuickButton.java` and the settings open, `BootHelp.java` the button of a slow boot,
+  `MacControls.java`, `TvControls.java` and `VisionKeyboard.java` what those systems need besides
+  touch. Buttons that float are dark in both themes (`Floating`).
 - **The setup guide (`SetupActivity.kt`, `Setup.java`).** Five pages: which system, the check of
   the device and its GPU, Android's limits, the firmware, the first start. Each is made from one
   snapshot of the state (`Seen`), read anew twice a second, and `settle` moves on from a page
   that has nothing left to do: while a download runs it is the firmware's, and once the firmware
   is installed the last one.
+- **The settings (`SettingsActivity.kt`, `SettingsPage.kt`, a class for each page).** A page tells
+  what is on it now as data (`sections()`), made anew at every change. The activity draws that,
+  and the search on the first page (`SettingsSearch.kt`) reads the same from every page. What
+  shuts systems down or deletes them is in `SystemActions.kt`.
 - **Settings that wait for a boot (`BootedSettings.java`).** `Kernel.boot` keeps what the settings
-  that iOS takes only as it boots were; the display page counts those that differ now and offers
-  the restart. A new setting of that kind goes into `BootedSettings.now`.
+  that iOS takes only as it boots were; the settings count those that differ now and offer the
+  restart. A new setting of that kind goes into `BootedSettings.now`.
 
 - **Display & input (`PanelView.java`, `DisplayLink.java`, `PanelLink.java`, `OrientationLockSync.java`).** Shows the
   panel full-screen under Android's hidden system bars and around camera cutouts (sized as
@@ -273,7 +283,9 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   tablet's lock is lifted first and set once SpringBoard faces the panel's way, after iOS
   confirmed the lift and, when it is not upright, the panel has re-sent its orientation (again
   if it went while the lock held), and iPadOS's own lock is put back
-  so after a respring and for an app process that finds iOS running), and with no lock screen the side
+  so after a respring and for an app process that finds iOS running; Android's turn of the
+  window is cut, not animated, `ROTATION_ANIMATION_JUMPCUT`, the picture turned back in it at
+  once, so iOS's own rotation is the one animation), and with no lock screen the side
   button does not lock (tapping wakes the panel if iOS turns it off). Edge swipes forward
   directly to iOS (Home, Control Center); Android briefly overlays system bars when a swipe
   starts at an edge.
@@ -371,8 +383,13 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   into touches; iOS handles the pointer and clicks.
 - **Stylus.** What an Android stylus means is decided in one place, `PenState` (plain Java,
   `tests/android/PenStateTest.java`); `PanelView` feeds it the pen's samples and carries out
-  what it says. Nothing in it is particular to one brand of pen: it reads Android's stylus
-  tool types, buttons and axes. On the iPad the pen is an Apple Pencil: `PanelLink.stylus`
+  what it says. It reads Android's stylus tool types, buttons (including Android 14+
+  `KEYCODE_STYLUS_BUTTON_*` key events) and axes, and on the iPad `MainActivity` also listens
+  while foregrounded for OPLUS/OnePlus `com.oplus.ipemanager` click broadcasts
+  (`PENCIL_DOUBLE_CLICK` / `PENCIL_SINGLE_CLICK`, gated by the normal-level
+  `com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK` permission) because OnePlus Stylo
+  side buttons are not delivered as standard Android `MotionEvent` or `KeyEvent` button events.
+  On the iPad the pen is an Apple Pencil: `PanelLink.stylus`
   samples (pressure, tilt, azimuth, hovering, eraser) become the panel's stylus digitizer
   events, and a click of the pen's button is the Pencil's double-tap: stylus phase 7, which
   ikernel sends from the Pencil's service as a generic gesture tap (`pencil_tap_from_host`,
@@ -871,7 +888,10 @@ the app's network access:
   synthetic service and `idroid-dns` removes the global key. A failed read or invalid
   service order leaves the previous value in place. The daemon's entitlement allows
   writes to all three keys. With a gateway, configd can select the primary service. On a
-  direct route, the daemon publishes a supplemental resolver matching the root domain. It
+  direct default route (cellular, 464XLAT CLAT, full-tunnel VPN) or an NECP-routed
+  split-exclusion VPN, the daemon publishes `en0`'s own IPv4 address as `Router` so
+  configd still elects `dev.idroid.en0` primary and builds a default DNS configuration;
+  it falls back to a supplemental root-domain resolver only when no route is present. It
   checks the link, IPv4, DNS and proxy keys every 10 seconds, including after a configd
   restart. Proxy publication is independent of IPv4/DNS publication. The macOS daemon
   leaves proxy management to macOS.

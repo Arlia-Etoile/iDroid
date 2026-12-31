@@ -161,7 +161,7 @@ private fun MenuPanel(overlay: Overlay, menu: Overlay.Menu, progress: () -> Floa
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 46.dp)
                         .selectable(i == menu.selected, enabled = overlay.open, role = Role.RadioButton) {
-                            if (overlay.answer(menu) && i != menu.selected) menu.onPick(i)
+                            if (overlay.answer(menu)) menu.onPick(i)
                         }
                         .padding(horizontal = 18.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

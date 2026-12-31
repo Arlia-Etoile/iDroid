@@ -32,6 +32,8 @@ void logf(const char* fmt, ...) {
 
 ThreadHost* current_thread() { return nullptr; }
 bool thread_ending() { return false; }
+// signals.cpp's: no guest signal is pending for a thread here.
+bool guest_signal_has_pending(ThreadHost*) { return false; }
 int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
   return pthread_create(t, attr, main, arg);
 }

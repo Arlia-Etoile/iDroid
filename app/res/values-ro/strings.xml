@@ -129,7 +129,6 @@
     <string name="staging_changed">Dispozitivul selectat sau instalarea acestuia s-a schimbat. Nu a fost șters nimic.</string>
     <string name="staging_failed">Au rămas câteva fișiere temporare. Încearcă să le cureți din nou.</string>
 
-
     <string name="first_boot_title">Prima pornire</string>
     <string name="first_boot_body">La prima pornire, iOS își construiește registrul aplicațiilor și ecranul principal. Durează <b>aproximativ un minut</b>. Pornirile următoare sunt mai rapide.</string>
     <string name="first_boot_keep_open">Ține iDroid deschis și ecranul aprins. Nu îl închide din aplicațiile recente: configurarea se poate întrerupe.</string>
@@ -150,7 +149,6 @@
     <string name="notification_title">Se descarcă firmware-ul iOS</string>
     <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
     <string name="ipa_pick">Instalează IPA</string>
-    <string name="ipa_pick_detail">Alege un fișier local .ipa sau .tipa pentru a-l instala în %1$s</string>
     <string name="share_install">iDroid Assistant</string>
     <string name="folder_title">Folder Android partajat</string>
     <string name="folder_detail">Alege un folder pentru acces doar în citire de către aplicațiile iOS, apoi conectează-te în iDroid Assistant. Copiile descărcate rămân în iOS.</string>
@@ -197,7 +195,6 @@
     <string name="local_cancel">Anulează pregătirea</string>
     <string name="local_hint">Selectează IPSW-ul original pentru iPhone 14 din stocarea locală. Pot fi necesare totuși câteva cereri mici către Apple pentru chei.</string>
 
-
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
     <string name="settings_title">Setări</string>
     <string name="settings_search_hint">Caută în setări</string>
@@ -205,22 +202,17 @@
     <string name="settings_version">Versiunea %1$s</string>
     <string name="settings_update">Verifică actualizările</string>
     <string name="settings_beta">Versiuni beta</string>
-    <string name="settings_beta_detail">Oferă și versiuni din cel mai recent cod, construite la fiecare modificare</string>
     <string name="settings_beta_note">Versiunile beta sunt publicate fără a fi testate. Dacă dezactivezi opțiunea, versiunea instalată rămâne până la următoarea lansare: Android nu instalează o versiune mai veche peste una mai nouă.</string>
     <string name="settings_language">Limbă</string>
     <string name="settings_language_app">Limba aplicației</string>
     <string name="settings_language_system">Prestabilită de sistem</string>
-    <string name="settings_language_note">Interfața iDroid folosește această limbă.</string>
     <string name="settings_language_guest">Limba sistemului oaspete</string>
     <string name="settings_language_guest_system">Urmează Android</string>
-    <string name="settings_language_guest_note">Sistemul oaspete folosește această limbă la următoarea pornire.</string>
     <string name="settings_appearance">Aspect</string>
     <string name="settings_theme">Temă</string>
     <string name="theme_system">Urmează sistemul</string>
     <string name="theme_light">Luminoasă</string>
     <string name="theme_dark">Întunecată</string>
-    <string name="settings_color_style">Culoare dinamică</string>
-    <string name="settings_color_style_detail">Folosește culorile imaginii de fundal (Monet) în locul verdelui implicit</string>
     <string name="settings_device">Dispozitiv</string>
     <string name="settings_cat_display">Afișaj și grafică</string>
     <string name="settings_cat_controls">Navigare și introducere</string>
@@ -230,34 +222,19 @@
     <string name="settings_cat_about">Despre și actualizări</string>
     <string name="settings_advanced">Avansat</string>
     <string name="settings_download_connections">Conexiuni descărcare firmware</string>
-    <string name="settings_download_connections_help">Serverele Apple limitează viteza fiecărei conexiuni, așa că firmware-ul este descărcat în mai multe segmente simultan. Folosește o singură conexiune dacă rețeaua blochează sau încetinește descărcările paralele. Mai puține conexiuni consumă mai puțin CPU, memorie și baterie, dar descărcarea poate fi mai lentă. Modificarea se aplică la următoarea pornire a unei descărcări; dacă una este în curs, întrerupe-o și reia-o.</string>
     <string name="firmware_connections_hint">Folosește o singură conexiune dacă rețeaua blochează sau încetinește descărcările paralele.</string>
     <string name="settings_download_connections_one">1 conexiune</string>
     <string name="settings_download_connections_many">%1$d conexiuni</string>
-    <string name="settings_device_current">rulează acum</string>
     <string name="settings_device_switch">Comuți la %1$s?</string>
     <string name="settings_device_switch_detail">%1$s se oprește; tot ce conține se păstrează. Un dispozitiv care nu are încă firmware își descarcă mai întâi propriul firmware.</string>
     <string name="settings_nav_bar">Bara de navigare Android</string>
     <string name="settings_nav_bar_on">Păstrată vizibilă sub ecran, astfel încât o glisare în sus din marginea de jos ajunge întotdeauna la iOS</string>
-    <string name="settings_nav_bar_off">Ascunsă; o glisare din marginea de jos o poate readuce</string>
     <string name="settings_status_room">Spațiu pentru glisarea barei de stare Android</string>
-    <string name="settings_status_room_on">O bandă din partea de sus este lăsată pentru Android, astfel încât este mai puțin probabil ca Android să preia glisările și atingerile de la marginea de sus a iOS</string>
-    <string name="settings_status_room_off">Imaginea ajunge până la marginea de sus; glisarea barei de stare Android poate prelua glisările și atingerile de acolo</string>
     <string name="settings_bottom_room">Spațiu pentru gestul de jos Android</string>
-    <string name="settings_bottom_room_on">O bandă neagră din partea de jos este lăsată pentru Android cât timp bara sa rămâne ascunsă, astfel încât glisarea în sus din marginea de jos a iOS nu deschide ecranul de pornire Android</string>
-    <string name="settings_bottom_room_off">Imaginea ajunge până la marginea de jos; gestul Android pentru ecranul de pornire poate prelua glisările în sus de acolo</string>
     <string name="settings_right_edge_home">Gestul Înapoi din marginea dreaptă deschide ecranul principal</string>
-    <string name="settings_right_edge_home_on">Glisarea din marginea dreaptă a Android apasă butonul principal din iOS în loc să fie transmisă către iOS</string>
-    <string name="settings_right_edge_home_off">Glisările din marginea dreaptă nu acționează ca Înapoi în Android și sunt transmise către iOS</string>
     <string name="settings_pin_screen">Fixează ecranul pentru a bloca gesturile Android</string>
-    <string name="settings_pin_screen_on">Solicită Fixarea aplicației la deschidere, blocând ecranul de pornire, Recente și glisările panoului de notificări Android</string>
-    <string name="settings_pin_screen_off">Gesturile de sistem Android rămân active la marginile de sus și de jos</string>
     <string name="location_access">Permisiune locație Android</string>
-    <string name="location_allowed">Permisă. Fiecare aplicație are nevoie și de permisiune în sistemul oaspete.</string>
-    <string name="location_denied">Dezactivată. Pentru a folosi locația în Hărți, deschide Permisiuni → Locație și permite accesul în timp ce folosești iDroid.</string>
     <string name="settings_audio_effects">Efecte audio de sistem</string>
-    <string name="settings_audio_effects_on">Direcționează sunetul sistemului oaspete prin mixerul normal, astfel încât dispozitivul să poată aplica efecte de sistem (de ex. Dolby Atmos / sunet spațial, dacă sunt acceptate de dispozitiv și căști), ceea ce poate îmbunătăți calitatea sunetului. Dezactivează dacă observi probleme de sincronizare haptică.</string>
-    <string name="settings_audio_effects_off">Cale cu latență redusă (implicit), păstrează tonul de apel și vibrația sincronizate</string>
     <string name="settings_background_audio">Redare în fundal</string>
     <string name="settings_background_audio_detail">iOS continuă redarea după ce părăsești iDroid sau blochezi ecranul, cu comenzi în notificare și pe căști.</string>
     <string name="media_play">Redă</string>
@@ -265,32 +242,24 @@
     <string name="media_next">Următorul</string>
     <string name="media_previous">Anteriorul</string>
     <string name="settings_camera">Camera iPhone</string>
-    <string name="settings_camera_detail">Dezactivează pentru a reduce utilizarea memoriei și a GPU atunci când nu ai nevoie de cameră. Are efect la următoarea pornire iOS.</string>
+    <string name="settings_camera_detail">Dezactivează pentru a reduce utilizarea memoriei și a GPU atunci când nu ai nevoie de cameră.</string>
     <string name="bluetooth_permission_off">Pentru a descoperi dispozitive Bluetooth în iOS, permite Dispozitive din apropiere în permisiunile Android pentru iDroid, apoi reactivează Bluetooth în iOS.</string>
     <string name="camera_permission_off">Permite accesul la cameră în setările aplicației Android pentru iDroid.</string>
     <string name="camera_wide">Preferă camera ultra wide</string>
-    <string name="camera_wide_detail">Folosește cea mai largă vedere la următoarea deschidere a camerei spate iPhone. Etichetele de zoom din iOS rămân aceleași.</string>
     <string name="settings_pip">Imagine în imagine</string>
     <string name="settings_pip_on">Afișează %1$s într-o fereastră mică atunci când revii la ecranul de pornire Android</string>
     <string name="stop_on_remove">Oprește iOS la glisare</string>
     <string name="stop_on_remove_detail">Dacă închizi iPhone-ul din aplicațiile recente Android, această sesiune se încheie. Munca nesalvată se poate pierde. Revenirea la ecranul de pornire îl lasă să ruleze.</string>
-    <string name="settings_pip_off">Trimite %1$s în fundal atunci când revii la ecranul de pornire Android</string>
     <string name="settings_watch_charger">Ceas pe încărcător</string>
     <string name="settings_watch_charger_on">Se încarcă împreună cu acest telefon și afișează modul Noptieră când nu este folosit</string>
-    <string name="settings_watch_charger_off">La încheietură, funcționează pe baterie</string>
     <string name="settings_serial">Număr de serie</string>
-    <string name="settings_serial_default">%1$s (implicit)</string>
-    <string name="settings_serial_detail">Raportat către %1$s (Configurări › General › Despre). Doar litere și cifre; lasă gol pentru valoarea implicită (%2$s). Are efect după ce repornești %1$s.</string>
+    <string name="settings_serial_detail">Raportat către %1$s (Configurări › General › Despre). Doar litere și cifre; lasă gol pentru valoarea implicită (%2$s).</string>
     <string name="settings_serial_random">Aleatoriu</string>
     <string name="settings_serial_invalid">Folosește 1–32 de litere sau cifre ASCII.</string>
-    <string name="settings_serial_saved">Număr de serie salvat. Repornește %1$s pentru a aplica.</string>
     <string name="settings_serial_failed">Nu s-a putut salva numărul de serie: %1$s</string>
     <string name="settings_serial_restart">Repornești %1$s acum?</string>
-    <string name="settings_serial_restart_detail">Noul număr de serie are efect la următoarea pornire. Dacă repornești %1$s, sesiunea curentă se oprește.</string>
-    <string name="settings_serial_restart_now">Repornește</string>
     <string name="settings_device_busy">Un firmware se descarcă sau se instalează. Pune pauză sau așteaptă finalizarea mai întâi.</string>
     <string name="settings_delete_system">Șterge un sistem</string>
-    <string name="settings_delete_system_detail">Eliberează spațiul ocupat de un sistem instalat</string>
     <string name="settings_delete_system_choose">Ce sistem ștergi?</string>
     <string name="settings_delete_system_confirm">Ștergi %1$s de pe %2$s?</string>
     <string name="settings_delete_system_confirm_detail">Aplicațiile și datele sale sunt șterse odată cu el. Pentru a folosi din nou %1$s, firmware-ul său va fi descărcat și pregătit din nou.</string>
@@ -300,7 +269,6 @@
     <string name="settings_delete_system_failed">Nu tot sistemul a putut fi șters.</string>
     <string name="settings_delete_system_installing">Se instalează o aplicație. Încearcă din nou după finalizare.</string>
     <string name="settings_shutdown_all">Oprește toate instanțele</string>
-    <string name="settings_shutdown_all_detail">Oprește fiecare sistem iDroid care rulează și închide aplicația pentru a elibera memoria</string>
     <string name="settings_shutdown_all_confirm">Oprești toate instanțele?</string>
     <string name="settings_shutdown_all_confirm_detail">Fiecare sistem iDroid care rulează se oprește și aplicația se închide. Aplicațiile și datele instalate rămân.</string>
     <string name="settings_shutdown_all_action">Oprește</string>
@@ -309,9 +277,7 @@
     <string name="settings_mac_trackpad">Trackpad</string>
     <string name="settings_mac_touch_external">Când macOS este afișat pe un ecran extern, acest dispozitiv funcționează ca trackpad.</string>
     <string name="settings_mac_keyboard_button">Buton flotant tastatură</string>
-    <string name="settings_mac_keyboard_button_detail">Afișează butonul ⌨ în colțul din dreapta jos. Poți deschide tastatura și din bara de sus dacă mânerul acesteia este activat; dacă le ascunzi pe amândouă, va trebui să reactivezi unul în Setări.</string>
     <string name="settings_mac_top_handle">Mâner superior de tragere în jos</string>
-    <string name="settings_mac_top_handle_detail">Afișează mânerul barei de scurtături în centrul de sus al barei de meniu. Dacă ascunzi atât acest mâner, cât și butonul flotant al tastaturii, va trebui să reactivezi unul în Setări pentru a deschide tastatura pe ecran.</string>
     <string name="mac_bar_handle_desc">Deschide bara de comenzi Mac</string>
     <string name="settings_mac_resolution">Rezoluție afișaj</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>
@@ -334,19 +300,15 @@
     <string name="settings_turnip_ubwc">UBWC activat</string>
     <string name="settings_turnip_sysmem">Revenire la Sysmem</string>
     <string name="settings_performance">Suprapunere de performanță</string>
-    <string name="settings_performance_detail">Rata de cadre livrată, reîmprospătarea ecranului și ținta sistemului oaspete</string>
     <string name="settings_feedback">Raportează o problemă</string>
-    <string name="settings_feedback_detail">Pe GitHub: un raport de eroare, o întrebare sau o idee</string>
     <string name="feedback_prefill">Deschide raport de eroare cu aceste detalii</string>
     <string name="feedback_chooser">Alege pe GitHub fără a partaja detalii</string>
     <string name="settings_logs">Partajează jurnalele</string>
-    <string name="settings_logs_detail">Jurnalele iOS, GPU și de configurare, într-un fișier ZIP</string>
     <string name="logs_text">Jurnale ca text</string>
     <string name="logs_text_detail">Dacă încărcarea arhivei ZIP eșuează, verifică detaliile dispozitivului și extrasele din jurnal. Elimină informațiile personale înainte de partajare.</string>
     <string name="logs_collecting">Se colectează jurnalele…</string>
     <string name="logs_failed">Nu s-au putut colecta jurnalele: %1$s</string>
     <string name="settings_licenses">Licențe</string>
-    <string name="about_body">iDroid rulează sistemul unui iPhone, iOS, într-o aplicație Android, direct pe procesorul acestui dispozitiv.</string>
     <string name="about_site">Site web</string>
     <string name="about_source">Cod sursă</string>
     <string name="about_releases">Toate versiunile</string>
@@ -391,14 +353,12 @@
 
     <string name="exit_title">Ultima eroare a sistemului oaspete</string>
     <string name="crashes_title">Blocări ale aplicațiilor și extensiilor</string>
-    <string name="crashes_detail">Vezi numele proceselor, semnalele și contoarele pe acest dispozitiv</string>
     <string name="crashes_reading">Se citesc rapoartele recente…</string>
     <string name="crashes_scope">Până la %1$d grupuri din ultimii %2$d KiB ai jurnalului sistemului oaspete, cele mai noi primele. Sunt incluse doar numele recunoscute care corespund pachetelor lor. Contoarele grupează rapoartele după nume proces, tip și semnal. O blocare aici poate apărea în timp ce sistemul continuă să ruleze.</string>
     <string name="crashes_empty">Nu s-au găsit rapoarte de blocare potrivite.</string>
     <string name="crashes_failed">Nu s-a putut citi acest jurnal. Încearcă din nou mai târziu.</string>
     <string name="crashes_app">Aplicație · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">Extensie · %1$s\n%2$s × %3$d</string>
-    <string name="exit_detail">Previzualizează un rezumat local fără jurnale sau capturi de ecran</string>
     <string name="exit_empty">Nicio eroare înregistrată.</string>
     <string name="exit_share">Partajează rezumatul</string>
     <string name="exit_clear">Șterge</string>
@@ -408,16 +368,8 @@
     <string name="running_channel">Sistem în rulare</string>
     <string name="running_title">iOS rulează</string>
     <string name="running_text">Menținut activ în fundal, astfel încât notificările și cronometrele sale continuă.</string>
-    <string name="settings_packages">Irisin și bootstrap rootless</string>
-    <string name="settings_packages_detail">Descarcă și instalează instrumentele CLI Procursus, dpkg/apt și Irisin sub /var/jb</string>
-    <string name="settings_packages_confirm">Activezi Irisin?</string>
-    <string name="settings_packages_enable">Activează</string>
-    <string name="settings_packages_warning">Doar în scop educațional. Irisin este dezactivat implicit. Irisin și bootstrap-ul Procursus nu fac parte din iDroid: activarea le descarcă (aproximativ 26 MB) din proiectele lor (github.com/Lakr233 și apt.procurs.us), sub propriile licențe, iar următoarea pornire le instalează. Reactivarea folosește mediul existent fără a restaura pachetele eliminate. Instalează doar pachete de încredere. Acestea pot rula scripturi și modifica fișierele sistemului oaspete.\n\nInjectarea de tweak-uri necesită propriul comutator separat și un injector instalat. Dezactivarea Irisin păstrează pachetele și pictogramele instalate.</string>
-    <string name="settings_packages_replace">Mediul instalat de o versiune anterioară de iDroid (Sileo) va fi șters, împreună cu toate pachetele și setările lor.</string>
-    <string name="settings_packages_downloading">Se descarcă Irisin și bootstrap-ul Procursus… %1$d%%</string>
-    <string name="settings_packages_download_failed">Nu s-au putut descărca Irisin și bootstrap-ul Procursus. Irisin rămâne dezactivat.\n\n%1$s</string>
     <string name="settings_tweaks">Activează injectarea de tweak-uri</string>
-    <string name="settings_tweaks_detail">Încarcă tweak-urile instalate în SpringBoard, aplicațiile sistemului oaspete și daemonii de sistem menționați la următoarea pornire</string>
+    <string name="settings_tweaks_detail">Încarcă tweak-urile instalate în SpringBoard, aplicațiile sistemului oaspete și daemonii de sistem menționați.</string>
     <string name="settings_tweaks_confirm">Activezi injectarea de tweak-uri?</string>
     <string name="settings_tweaks_enable">Activează injectarea</string>
     <string name="settings_tweaks_warning">Dezactivat implicit. Această setare are efect la următoarea pornire și încarcă tweak-uri doar dacă sunt instalate un injector compatibil și tweak-uri. Tweak-urile rulează în SpringBoard, în aplicațiile sistemului oaspete și în daemonii de sistem pe care îi menționează. Ele pot citi sau modifica datele sistemului oaspete, pot cauza blocări sau pot împiedica pornirea acestuia. Instalează doar tweak-uri în care ai încredere și care sunt compatibile cu această versiune de iOS.\n\nDupă blocări repetate ale SpringBoard, iDroid încearcă să îl pornească fără tweak-uri și afișează o notificare privind modul sigur; acest lucru poate să nu rezolve fiecare eroare. Pentru recuperare, dezactivează acest comutator și repornește sistemul oaspete, apoi elimină tweak-ul cu probleme din Irisin. Dezactivarea comutatorului nu dezinstalează pachetele și nu anulează modificările acestora.</string>
@@ -426,15 +378,12 @@
     <string name="safemode_body_culprit">SpringBoard s-a blocat repetat cu tweak-urile activate, așa că tweak-urile au fost dezactivate temporar.\n\nTweak suspect: %1$s\n\nDeschide Irisin pentru a elimina acest tweak.</string>
     <string name="safemode_body_loaded">SpringBoard s-a blocat repetat cu tweak-urile activate, așa că tweak-urile au fost dezactivate temporar.\n\nTweak-uri încărcate: %1$s\n\nDeschide Irisin pentru a elimina tweak-urile incompatibile.</string>
     <string name="safemode_body_unknown">SpringBoard s-a blocat repetat cu tweak-urile activate, așa că tweak-urile au fost dezactivate temporar.\n\nDeschide Irisin pentru a elimina tweak-urile instalate recent.</string>
-    <string name="settings_privilege">Punte privilegiată (Shizuku / Root)</string>
-    <string name="settings_privilege_help">Backend opțional pentru scanare Wi-Fi nelimitată și interogări privilegiate ale stării Wi-Fi prin Shizuku sau Direct Root. API-urile standard Android SDK rămân active când este dezactivat sau indisponibil.</string>
-    <string name="settings_priv_mode_off">Dezactivat (Android SDK standard)</string>
-    <string name="settings_priv_mode_auto">Auto (Shizuku sau Direct Root)</string>
+    <string name="settings_priv_mode_off">Dezactivat</string>
+    <string name="settings_priv_mode_auto">Auto</string>
     <string name="settings_priv_mode_shizuku">Doar Shizuku</string>
     <string name="settings_priv_mode_root">Doar Direct Root</string>
-    <string name="settings_priv_status_off">Dezactivat · Android SDK standard</string>
     <string name="settings_priv_status_root">Activ (Direct Root)</string>
     <string name="settings_priv_status_shizuku_root">Activ (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">Activ (Shizuku ADB)</string>
-    <string name="settings_priv_status_waiting">%1$s · Atinge pentru a conecta sau schimba modul</string>
+    <string name="settings_priv_status_waiting">%1$s · Neconectat</string>
 </resources>

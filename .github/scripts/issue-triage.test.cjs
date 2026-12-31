@@ -238,6 +238,17 @@ test('reads the issue form, with "_No response_" as no answer', () => {
     assert.deepEqual(parseFields('just text'), { version: null, device: null, stage: null, what: null, logs: null });
 });
 
+test('an unexpected first-run check failure keeps its stage and logs in triage', () => {
+    const body = FORM()
+        .replace('### App version', '- [X] I read the known issues and searched the issues, closed ones too.\n'
+            + '- [X] The first-run checks passed, or a check itself failed unexpectedly on supported hardware (I describe which check and include its logs below).\n\n### App version')
+        .replace('After the Home Screen shows', 'First-run device checks')
+        .replace('The screen freezes about 20 seconds after the Home Screen.', 'The GPU probe fails to start on supported hardware.');
+    assert.equal(parseFields(body).stage, 'First-run device checks');
+    assert.equal(parseFields(body).what, 'The GPU probe fails to start on supported hardware.');
+    assert.deepEqual(attachments(issue(1700, { body }), []), [LOG_URL]);
+});
+
 test('split uploads keep kernel and Android logs within the five attachment limit', () => {
     const upload = name => 'https://github.com/user-attachments/files/123/' + name;
     const files = ['device.txt', 'fwprep-job.log', 'fwprep-registry.log', 'fwprep.log', 'gpu-host.log',
@@ -640,6 +651,95 @@ test('a snapshot the model changed is refused or found stale', async t => {
     fs.writeFileSync(forgedFile, JSON.stringify({ ...forgedSnapshot, input_id: 'f'.repeat(64) }));
     await forged.publish(answer());
     assert.deepEqual(forged.state.posts, []);
+});
+
+test('diagnostic URLs in inline commands stay copyable alongside prose links', () => {
+    const commands = 'Run `curl -I https://192.0.2.1` and `curl -I https://example.com`.';
+    assert.equal(sanitize(commands + ' See https://example.org for details.', 'tiann/iDroid'),
+        commands + ' See ``https://example.org`` for details.');
+    const nested = "Try ``echo '`' https://example.org``";
+    assert.equal(sanitize(nested, 'tiann/iDroid'), nested);
+    assert.equal(sanitize('Unclosed `command https://example.org', 'tiann/iDroid'),
+        'Unclosed `command ``https://example.org``');
+    assert.equal(sanitize('Escaped \\`see https://example.org here\\`', 'tiann/iDroid'),
+        'Escaped \\`see ``https://example.org`` here\\`');
+});
+
+test('a fenced command keeps its URL, and quoting resumes after the fence', () => {
+    for (const [open, close] of [['```', '```'], ['```sh', '````'], ['~~~sh', '~~~']]) {
+        const block = [open, 'curl -I https://192.0.2.1', 'curl -I https://example.com', close].join('\r\n');
+        assert.equal(sanitize(block + '\r\nSee www.example.org', 'tiann/iDroid'),
+            block + '\r\nSee ``www.example.org``');
+    }
+    const block = '````sh\n```\n~~~\ncurl -I https://example.org\n````';
+    assert.equal(sanitize(block, 'tiann/iDroid'), block);
+});
+
+test('code fences on list items end before prose outside the list', () => {
+    for (const [open, indent, close] of [
+        ['- Check:\n  ```sh', '\t', '  '], ['-\t```sh', '  \t', '\t'],
+        ['- Check:\n  ```sh\n\t\t```', '\t', '\t'],
+    ]) {
+        const block = open + '\n' + indent + 'curl -I https://example.com\n' + close + '```\n\n';
+        assert.equal(sanitize(block + 'See https://example.org', 'tiann/iDroid'),
+            block + 'See ``https://example.org``');
+    }
+    for (const [prefix, fence] of [['- ', '~~~'], ['12. ', '```']]) {
+        const gap = ' '.repeat(prefix.length);
+        const command = prefix + fence + 'sh\n' + gap + 'curl -I https://example.com';
+        for (const block of [command, command + '\n' + gap + fence]) {
+            assert.equal(sanitize(block + '\n\nSee https://example.org', 'tiann/iDroid'),
+                block + '\n\nSee ``https://example.org``');
+        }
+    }
+});
+
+test('command fences follow the nesting order of lists and quotes', () => {
+    for (const [first, next] of [
+        ['- > ', '  > '], ['> 12. ', '>     '], ['- > - ', '  >   '], ['1. Logs\n   > ', '   > '],
+    ]) {
+        const block = first + '```sh\n' + next + 'curl -I https://example.com\n';
+        const closed = block + next + '```\n' + next;
+        for (const prefix of [closed, block + '\n']) {
+            assert.equal(sanitize(prefix + 'See https://example.org', 'tiann/iDroid'),
+                prefix + 'See ``https://example.org``');
+        }
+    }
+});
+
+test('a multiline code span does not hide the prose URL between two spans', () => {
+    const line = 'Check `network\nstatus` at https://example.org then run `curl -V`.';
+    assert.equal(sanitize(line, 'tiann/iDroid'),
+        'Check `network\nstatus` at ``https://example.org`` then run `curl -V`.');
+    const command = 'Run `curl -I\nhttps://example.com`.';
+    assert.equal(sanitize(command, 'tiann/iDroid'), command);
+    assert.equal(sanitize('`network\n\nSee https://example.org and `curl -V`', 'tiann/iDroid'),
+        '`network\n\nSee ``https://example.org`` and `curl -V`');
+});
+
+test('inline code cannot cross a heading or a thematic break', () => {
+    const prose = 'See https://example.org and run `curl -V`.';
+    const quoted = 'See ``https://example.org`` and run `curl -V`.';
+    for (const title of ['## Error near `', '   ###### Error near `', 'Error near `\n===', 'Error near `\n* * *']) {
+        assert.equal(sanitize(title + '\n' + prose, 'tiann/iDroid'), title + '\n' + quoted);
+    }
+    assert.equal(sanitize('Error near `\n# ' + prose, 'tiann/iDroid'), 'Error near `\n# ' + quoted);
+    const command = '## Try `curl -I https://example.com`';
+    assert.equal(sanitize(command + '\n' + prose, 'tiann/iDroid'), command + '\n' + quoted);
+});
+
+test('a block quote can start a paragraph or contain a fenced command', () => {
+    const prose = 'See https://example.org and run `curl -V`.';
+    const quoted = 'See ``https://example.org`` and run `curl -V`.';
+    for (const prefix of ['Error near `\n> ', '> ## Error near `\n> ', '> Error near `\n>\n> ']) {
+        assert.equal(sanitize(prefix + prose, 'tiann/iDroid'), prefix + quoted);
+    }
+    const block = '> ~~~sh\n> curl -I https://example.com\n';
+    assert.equal(sanitize(block + prose, 'tiann/iDroid'), block + quoted);
+    const continuation = '> Check `network\nstatus` and ';
+    assert.equal(sanitize(continuation + prose, 'tiann/iDroid'), continuation + quoted);
+    const prompt = '> ~~~sh\n> > curl -I https://example.com\n> ~~~\n';
+    assert.equal(sanitize(prompt + prose, 'tiann/iDroid'), prompt + quoted);
 });
 
 test('the reply cannot ping, hide markers, sign, or link elsewhere', () => {

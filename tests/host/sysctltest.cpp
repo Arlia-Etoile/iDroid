@@ -631,6 +631,46 @@ static void test_read_only_system_volume() {
   idroid::vm::g_guest_hi = old_hi;
 }
 
+static void test_dyn_table_full_and_null_deref() {
+  using namespace idroid::trap;
+  const uint64_t old_hi = idroid::vm::g_guest_hi;
+  idroid::vm::g_guest_hi = UINT64_MAX;
+  g_ndyn = 0;
+  memset(g_dyn, 0, sizeof g_dyn);
+
+  Ctx ctx{};
+  char name[64];
+  uint32_t val = 0x12345678u;
+  // Write 64 distinct unknown names to fill g_dyn.
+  for (int i = 0; i < 64; ++i) {
+    int n = snprintf(name, sizeof name, "debug.idroid.test.%d", i);
+    uint64_t args[] = {reinterpret_cast<uint64_t>(name), static_cast<uint64_t>(n),
+                       0, 0, reinterpret_cast<uint64_t>(&val), sizeof val};
+    check(!sysctlbyname(ctx, args).err, "dyn fill write succeeds");
+  }
+  // A 65th write with an invalid newp must not copy_in or dereference a null Dyn slot.
+  int n = snprintf(name, sizeof name, "debug.idroid.test.overflow");
+  uint64_t bad_args[] = {reinterpret_cast<uint64_t>(name), static_cast<uint64_t>(n),
+                         0, 0, 1, sizeof val};
+  check(!sysctlbyname(ctx, bad_args).err, "65th dyn write skips copy_in when table is full");
+  // Updating an existing entry still works when the table is full.
+  n = snprintf(name, sizeof name, "debug.idroid.test.0");
+  uint32_t val2 = 0x87654321u;
+  uint64_t upd_args[] = {reinterpret_cast<uint64_t>(name), static_cast<uint64_t>(n),
+                         0, 0, reinterpret_cast<uint64_t>(&val2), sizeof val2};
+  check(!sysctlbyname(ctx, upd_args).err, "updating existing dyn entry succeeds when table is full");
+  uint32_t got = 0;
+  uint64_t got_len = sizeof got;
+  uint64_t rd_args[] = {reinterpret_cast<uint64_t>(name), static_cast<uint64_t>(n),
+                        reinterpret_cast<uint64_t>(&got), reinterpret_cast<uint64_t>(&got_len), 0, 0};
+  check(!sysctlbyname(ctx, rd_args).err && got_len == sizeof got && got == val2,
+        "updated dyn entry reads back new value when table is full");
+
+  g_ndyn = 0;
+  memset(g_dyn, 0, sizeof g_dyn);
+  idroid::vm::g_guest_hi = old_hi;
+}
+
 int main() {
   struct sigaction sa{};
   sa.sa_sigaction = fault_handler;
@@ -641,6 +681,7 @@ int main() {
   test_hw_optional_features();
   test_read_only_system_volume();
   test_hw_packages();
+  test_dyn_table_full_and_null_deref();
   auto make_copy_in = [](GuestMem* m) {
     return [m](void* dst, uint64_t src, size_t n) -> bool {
       if (m->fail_copy_in || src != kLenAddr || n != sizeof(uint64_t)) return false;

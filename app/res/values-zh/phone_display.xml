@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">显示</string>
-    <string name="display_next_boot">下次在 iPhone 上启动时生效。</string>
     <string name="phone_zoom">界面大小</string>
     <string name="phone_quality">渲染质量</string>
     <string name="phone_pixel_perfect">逐像素显示</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">关闭</string>
     <string name="settings_dynamic_island_activities">有实时活动时显示</string>
     <string name="settings_dynamic_island_always">始终显示</string>
-    <string name="settings_dynamic_island_detail">由 iOS 自己显示灵动岛，取代 iPhone 14 的刘海，大小随界面大小而定。“有实时活动时显示”只在有实时活动时出现；“始终显示”在空闲时也显示药丸，与 iPhone 一致。下次在 iPhone 上启动时生效。</string>
     <string name="phone_points_auto_cpu">自动 · 使用 CPU 渲染时为 %1$d 点（%2$s，2×）</string>
     <string name="settings_lock_screen">锁屏</string>
     <string name="settings_lock_screen_detail">离开 iDroid 或安卓熄屏时锁定 iOS，返回时先看到 iOS 的锁屏。它没有密码，不提供保护；请依靠安卓的锁屏。</string>

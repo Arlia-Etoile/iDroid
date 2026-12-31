@@ -84,7 +84,7 @@ if command -v go >/dev/null; then
   scripts/build-fwprep.sh android
   cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
   # The licenses of what it links, Go's and the modules' (the module cache writes a capital
-  # as "!" and the small letter), for the settings' license page (SettingsActivity).
+  # as "!" and the small letter), for the settings' license page (AboutPage.kt).
   MODS="$(go env GOMODCACHE)"
   mkdir -p "$O/assets"
   {

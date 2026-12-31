@@ -204,22 +204,31 @@ function rawKernelLog(text) {
     return lines.length === 3 && lines.every(line => /^ikernel:\s+\S/.test(line));
 }
 
+// An opening fence may have a language. Its closing line may only have more
+// of the same delimiter and whitespace.
+function codeFence(line, fence) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(line);
+    if (!marker) return fence;
+    if (fence) return marker[1].startsWith(fence) && /^[ \t]*$/.test(marker[2]) ? null : fence;
+    return marker[1][0] === '~' || !marker[2].includes('`') ? marker[1] : null;
+}
+
 // Reporters also put a filename on its own line just above a fenced excerpt.
 // Only count diagnostics inside the same complete block.
 function fencedLog(text) {
     let fence, prefix, remaining, matches;
     for (const line of (text ?? '').split(/\r?\n/)) {
         const content = line.trim();
-        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        const next = codeFence(line, fence);
         if (fence) {
-            if (marker && marker[1].startsWith(fence) && /^[ \t]*$/.test(marker[2])) {
+            if (!next) {
                 if (remaining >= 0 && matches >= 2) return true;
                 fence = prefix = null;
             } else if (--remaining >= 0 && prefix?.test(content)) {
                 matches++;
             }
-        } else if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-            fence = marker[1];
+        } else if (next) {
+            fence = next;
             remaining = 100;
             matches = 0;
         } else if (content) {
@@ -804,17 +813,81 @@ function decide(result, live, target, env) {
     };
 }
 
-function sanitize(text, repository) {
+// URLs already in code are plain text. Adding backticks there changes
+// the command the reporter copies into a terminal (#4408).
+function quoteLinks(text, repository) {
     const allowed = `https://github.com/${repository}`;
-    return text
+    const result = [], paragraph = [];
+    function flush() {
+        if (!paragraph.length) return;
+        // Equal runs of backticks can enclose several lines in one paragraph.
+        // In prose, only links to this repository may stay clickable.
+        result.push(paragraph.join('\n').replace(
+            /(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|\b(?:https?:\/\/|www\.)[^\s)\]>`]+/gs,
+            (part, code) => code || part === allowed || part.startsWith(`${allowed}/`)
+                || part.startsWith(`${allowed}#`) ? part : `\`\`${part}\`\``));
+        paragraph.length = 0;
+    }
+    // On the next line, a quote needs another '>' and a list item needs
+    // indentation in place of its marker. They can nest in either order.
+    const quote = /^ {0,3}> ?/;
+    const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
+    const containers = [];
+    let fence;
+    for (const line of text.split('\n')) {
+        // A tab can finish a list indent and leave columns for the next
+        // container or fence. Expand to four-column stops only for matching.
+        let content = line.split('\t').reduce((left, right) =>
+            left + ' '.repeat(4 - left.length % 4) + right);
+        let depth = 0;
+        for (const container of containers) {
+            const prefix = container === '>' ? quote.exec(content)?.[0] : container;
+            // Blank lines in list items need no indentation.
+            if (!prefix || (!content.startsWith(prefix) && content.trim())) break;
+            content = content.slice(prefix.length);
+            depth++;
+        }
+        // Leaving a container ends its fence. Within it additional markers
+        // are literal parts of the example.
+        if (fence && depth === containers.length) {
+            fence = codeFence(content, fence);
+            result.push(line);
+            continue;
+        }
+        containers.length = depth;
+        for (;;) {
+            const marker = quote.exec(content) || item.exec(content);
+            if (!marker) break;
+            const prefix = marker[0];
+            containers.push(prefix.includes('>') ? '>' : ' '.repeat(prefix.length));
+            content = content.slice(prefix.length);
+        }
+        fence = codeFence(content);
+        // A Setext underline or thematic break ends the paragraph without a blank line.
+        const divider = /^ {0,3}(?:=+|-+|([*_-])(?:[ \t]*\1){2,})[ \t]*\r?$/.test(content);
+        if (!content.trim() || fence || divider) {
+            flush();
+            result.push(line);
+            continue;
+        }
+        // An ATX heading has inline content of its own, separate from both neighbors.
+        const heading = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/.test(content);
+        if (containers.length > depth || heading) flush();
+        paragraph.push(line);
+        if (heading) flush();
+    }
+    flush();
+    return result.join('\n');
+}
+
+function sanitize(text, repository) {
+    const cleaned = text
         .replaceAll(SIGNATURE, 'iDroid Bot')
         // No raw HTML: no hidden markers, no images loaded from elsewhere.
         .replace(/</g, '&lt;')
         // No notifications: GitHub notifies whoever an @name names.
-        .replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b')
-        // Links go to this repository only; anything else stays visible but not clickable.
-        .replace(/\b(?:https?:\/\/|www\.)[^\s)\]>`]+/g, url => url === allowed || url.startsWith(`${allowed}/`)
-            || url.startsWith(`${allowed}#`) ? url : `\`\`${url}\`\``);
+        .replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b');
+    return quoteLinks(cleaned, repository);
 }
 
 const TEXT = {

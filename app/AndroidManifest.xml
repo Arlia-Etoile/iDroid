@@ -42,6 +42,9 @@
          when the user turns it on. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Normal-level permission on OPLUS/OnePlus devices for receiving non-root stylus side-button
+         broadcasts from com.oplus.ipemanager; ignored on other OEMs. -->
+    <uses-permission android:name="com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
@@ -103,13 +106,7 @@
             android:label="@string/settings_title"
             android:theme="@style/Theme.Idroid"
             android:taskAffinity="dev.idroid.panel.settings"
-            android:screenOrientation="portrait" />
-        <activity
-            android:name=".DisplayActivity"
-            android:exported="false"
-            android:label="@string/settings_cat_display"
-            android:theme="@style/Theme.Idroid"
-            android:taskAffinity="dev.idroid.panel.settings"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"
@@ -138,7 +135,7 @@
             android:exported="false" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="dev.idroid.panel.shizuku"
+            android:authorities="${applicationId}.shizuku"
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
@@ -237,7 +234,7 @@
              use here. The emoji one looks for a font in other apps, the lifecycle one is its part. -->
         <provider
             android:name="androidx.startup.InitializationProvider"
-            android:authorities="dev.idroid.panel.androidx-startup"
+            android:authorities="${applicationId}.androidx-startup"
             android:exported="false"
             tools:node="merge">
             <meta-data

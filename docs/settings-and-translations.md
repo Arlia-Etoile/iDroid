@@ -3,14 +3,16 @@
 
 ## Where does a new setting go?
 
-Give it one home in the Android launcher's [SettingsActivity](../app/src/dev/idroid/panel/SettingsActivity.java).
-Its first page lists the categories and each one is a page of its own (a `Page` and its
-method; the display's is [DisplayActivity](../app/src/dev/idroid/panel/DisplayActivity.kt),
-which the others follow one by one). Group by what the person wants to do. Keep everyday controls first, advanced
-choices in a labelled group below them and feedback within reach without enabling a
-developer mode.
+Give it one home in the app's settings. Their first page lists the categories, and each is
+a page of its own: a class such as [HardwarePage](../app/src/dev/idroid/panel/HardwarePage.kt),
+listed in `Pages` ([SettingsPage](../app/src/dev/idroid/panel/SettingsPage.kt)). Group by
+what the person wants to do. Keep everyday controls first, advanced choices in a labelled
+group below them and feedback within reach without enabling a developer mode.
 
-Add a row to the page it belongs to, beside its peers.
+Add a row to the `sections()` of the page it belongs to, beside its peers. The search finds
+it from there, by its texts in any of the app's languages, by the page's and the group's
+title, and by the row's `keywords`: other names that people look for it by.
+A setting that iOS takes only as it boots also goes into `BootedSettings.now`.
 
 | Page | Examples | When to show it |
 | --- | --- | --- |
@@ -24,8 +26,8 @@ Add a row to the page it belongs to, beside its peers.
 | About and updates (`about`) | Version, updates, beta builds, project links, licenses | All devices |
 
 **Desktop on a computer** (Mac) and **Shut down all instances** stay on the first page.
-A page with nothing to show for the running device is left out: list it in `available`,
-which is also asked of a page restored after the device changed.
+A page with nothing to show for the running device says so in `available`. It is then left
+out, also where the app was on it as the device changed.
 
 - Prefer **Settings → category → control**. Reserve another page for a real task such
   as reading a license. A new top-level category needs a reason the existing ones do
@@ -39,9 +41,8 @@ which is also asked of a page restored after the device changed.
   that a change waits for iOS to restart: the bar at the bottom says so when one does.
   What a person has to know goes, in a sentence or two, below the group (a `Section`'s
   `footer`; a row that needs its own is a group of its own) or beside the choice it is
-  about (an `Option`'s `detail`, a menu's `note`). No information buttons: those of the
-  older pages go as they are redrawn. Keep warnings, consent and confirmations in the
-  action itself.
+  about (an `Option`'s `detail`, a menu's `note`). No information buttons. Keep warnings,
+  consent and confirmations in the action itself.
 
 On the **Language** page, **App language** offers the system default
 and the translated languages listed in [AppLanguage](../app/src/dev/idroid/panel/AppLanguage.java);
@@ -56,13 +57,12 @@ The refresh rate, from the kit in [ui/Settings.kt](../app/src/dev/idroid/panel/u
 
 ```kotlin
 ChoiceItem(
-    getString(R.string.settings_refresh), getString(refresh.label),
-    { Gpu.RefreshMode.entries.map { Option(getString(it.label), getString(it.detail)) } }, refresh.ordinal,
-) { Gpu.RefreshMode.entries[it].save(c); changed() }
+    text(R.string.settings_refresh), text(refresh.label),
+    { Gpu.RefreshMode.entries.map { Option(text(it.label), text(it.detail)) } }, refresh.ordinal,
+) { Gpu.RefreshMode.entries[it].save(a); a.changed() }
 ```
 
 The row shows the choice made and opens a menu of them, each with a line on what it is for.
-The older pages use the [Ui](../app/src/dev/idroid/panel/Ui.java) helper.
 
 ## New text anywhere in the Android app
 
@@ -84,13 +84,13 @@ Run `python3 scripts/check-translations.py --missing values-es` for a list of so
 files and keys, even before the Spanish directory exists. Follow the same steps for
 another locale, e.g. `values-fr`, `values-pt-rBR` or `values-b+zh+Hant`.
 
-For example, a translation of the information button goes in
-`app/res/values-es/settings_help.xml`.
+For example, a translation of the clipboard's title goes in
+`app/res/values-es/clipboard.xml`.
 
 ```xml
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="settings_help_button">Ayuda sobre %1$s</string>
+    <string name="clip_title">Portapapeles</string>
 </resources>
 ```
 
@@ -146,8 +146,7 @@ with `--require-complete`. This counts keys present in each named directory, bef
 
 Review placement and wording separately. Test the applicable device types and one
 unsupported case. Check a long translation, large text, screen reader focus and, for
-right-to-left languages, direction and button order. Open and dismiss help without
-changing the setting or collecting data. Check the primary action still works. Try a
+right-to-left languages, direction and button order. Search for the setting. Try a
 missing translation and a language change. Verify that changing App language leaves
 guest preferences alone, and that changing Guest system language takes effect on the
 guest at the next boot.

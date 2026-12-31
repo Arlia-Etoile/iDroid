@@ -224,7 +224,11 @@ static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
   // before it has a frame: the codec is configured for the first frame (encode).
   bool ready = connectCodec(e) && (e->screen || configure(e));
   atomic_fetch_sub_explicit(&configuring, 1, memory_order_relaxed);
-  if (!ready) return kVTVideoEncoderNotAvailableNowErr;
+  if (!ready) {
+    if (e->socket >= 0) close(e->socket);
+    e->socket = -1;
+    return kVTVideoEncoderNotAvailableNowErr;
+  }
   e->queue = dispatch_queue_create("dev.idroid.video-encoder", DISPATCH_QUEUE_SERIAL);
 #endif
   // Accept a full capture pool while the first encoded replies are pending.
@@ -247,7 +251,9 @@ static int start(CFTypeRef object, void *session, CMVideoDimensions size) {
   if (status) invalidate(object);
   return status;
 #else
-  return setAttributes(session, (CFDictionaryRef)attributes);
+  OSStatus status = setAttributes(session, (CFDictionaryRef)attributes);
+  if (status) invalidate(object);
+  return status;
 #endif
 }
 

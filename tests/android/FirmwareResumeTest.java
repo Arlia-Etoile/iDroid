@@ -60,7 +60,7 @@ public final class FirmwareResumeTest {
             // An unreadable progress log must not discard the bytes it describes.
             Files.write(part.toPath(), valid);
             check(list.mkdir());
-            FirmwareDownload unreadable = new FirmwareDownload(context);
+            FirmwareDownload unreadable = new FirmwareDownload(context, false);
             unreadable.stop();
             try {
                 unreadable.fetch(member);
@@ -124,16 +124,25 @@ public final class FirmwareResumeTest {
             new FirmwareDownload(context, false).fetch(member);
             check(Arrays.equals(Files.readAllBytes(whole.toPath()), new byte[]{97}));
             check(!part.exists() && !list.exists() && other.exists());
-            // An unreadable log for the only part must still allow explicit cancellation.
             File only = FirmwareDownload.file(context, Device.current(context).members[0]);
             File partial = new File(only + ".part");
-            File unreadableLog = new File(partial + ".chunks");
+            File chunkLog = new File(partial + ".chunks");
             check(!FirmwareDownload.hasDownload(context));
-            Files.write(partial.toPath(), valid);
-            check(unreadableLog.mkdir());
+            check(Setup.buttonAfterPause(context) == R.string.firmware_download);
+            // Wi-Fi can drop after the part and log are created but before the first progress record.
+            check(chunkLog.createNewFile());
+            check(partial.createNewFile());
             check(FirmwareDownload.have(context) == 0 && FirmwareDownload.hasDownload(context));
+            check(Setup.buttonAfterPause(context) == R.string.firmware_resume);
+            check(chunkLog.delete());
+            // An unreadable log for the only part must still allow explicit cancellation.
+            Files.write(partial.toPath(), valid);
+            check(chunkLog.mkdir());
+            check(FirmwareDownload.have(context) == 0 && FirmwareDownload.hasDownload(context));
+            check(Setup.buttonAfterPause(context) == R.string.firmware_resume);
             FirmwareDownload.delete(context);
-            check(!partial.exists() && !unreadableLog.exists() && !FirmwareDownload.hasDownload(context));
+            check(!partial.exists() && !chunkLog.exists() && !FirmwareDownload.hasDownload(context));
+            check(Setup.buttonAfterPause(context) == R.string.firmware_download);
             check(whole.exists() && other.exists());
             System.out.println("FirmwareResumeTest passed");
         } finally {

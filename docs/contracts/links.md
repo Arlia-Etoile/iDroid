@@ -25,7 +25,7 @@ headers are the normative text; this table is the index. All integers are little
 | Wi-Fi | `--wifi-socket PATH` | `ikernel` (the first process) | in: state and scan tables. out: scan requests and other commands | `kernel/wifi.h` |
 | Bluetooth | `--bluetooth-socket PATH` | see [architecture.md](../architecture.md#bluetooth-discovery-pairing-and-gatt) | discovery, pairing, GATT, audio | `kernel/bluetooth.h`, `bluetooth_audio.h` |
 | GPU | `--gpu SOCKET` | the GPU host | the Metal driver's calls, memory grants, swaps | `kernel/gpu_link.h`, [gpu.md](gpu.md) |
-| Display | none (abstract socket `idroid-display`) | the host backend | GPU frames as buffer handles, with fences and timing | `kernel/display_link.h`, [gpu.md](gpu.md) |
+| Display | none (abstract socket `idroid-display-<uid>`) | the host backend | GPU frames as buffer handles, with fences and timing | `kernel/display_link.h`, [gpu.md](gpu.md) |
 
 ### What holds for every link
 

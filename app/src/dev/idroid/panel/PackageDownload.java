@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -108,23 +109,53 @@ final class PackageDownload {
     }
 
     static List<Item> items(File fwprep) throws IOException {
-        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "list")).start();
+        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "list"))
+                .redirectError(new File("/dev/null"))
+                .start();
         try (InputStream in = p.getInputStream()) {
+            try {
+                p.getOutputStream().close();
+            } catch (IOException ignored) {
+            }
             java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[4096];
-            for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
+            for (int n; (n = in.read(buf)) != -1; ) {
+                if (n > 0) all.write(buf, 0, n);
+            }
             int status;
             try {
                 status = p.waitFor();
             } catch (InterruptedException e) {
-                p.destroyForcibly();
+                reap(p);
                 Thread.currentThread().interrupt();
                 throw new InterruptedIOException("interrupted waiting for fwprep bootstrap list");
             }
             if (status != 0) throw new IOException("fwprep bootstrap list failed (exit " + status + ")");
             return parse(new String(all.toByteArray(), StandardCharsets.UTF_8));
         } finally {
-            p.destroy();
+            try {
+                p.getErrorStream().close();
+            } catch (IOException ignored) {
+            }
+            reap(p);
+        }
+    }
+
+    private static void reap(Process p) {
+        if (!p.isAlive()) return;
+        p.destroy();
+        try {
+            if (p.waitFor(500, TimeUnit.MILLISECONDS)) return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            p.destroyForcibly();
+            return;
+        }
+        p.destroyForcibly();
+        try {
+            p.waitFor(500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

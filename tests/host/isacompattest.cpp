@@ -107,6 +107,7 @@ void patch_pacga(uint64_t site, uint32_t insn) {
   last_pacga_insn = insn;
 }
 bool is_pacga_branch(uint64_t, uint32_t) { return false; }
+void corecrypto_trap(uint64_t) {}
 }  // namespace loader
 
 namespace trap {

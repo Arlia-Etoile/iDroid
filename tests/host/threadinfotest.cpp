@@ -321,7 +321,13 @@ int spawn_state(const GuestState&, uint32_t) { return EAGAIN; }
 }  // namespace threads
 
 namespace proc {
+static uint64_t remote_min_address;
 bool image_of(int32_t pid, char*, size_t, ExecImage* out) {
+  if (pid == 4242 && remote_min_address) {
+    *out = {};
+    out->min_address = remote_min_address;
+    return true;
+  }
   if (pid != getpid()) return false;
   *out = {};
   memset(out->uuid, 0x42, sizeof out->uuid);
@@ -566,7 +572,8 @@ struct ReplyView {
 };
 
 static bool call_thread_info(uint32_t port, mig::Kobj kind, int32_t flavor, uint32_t count,
-                             uint32_t payload_bytes, ReplyView* out, uint32_t id = kMigThreadInfo) {
+                             uint32_t payload_bytes, ReplyView* out, uint32_t id = kMigThreadInfo,
+                             int32_t pid = -1) {
   uint8_t body[16] = {};
   static const uint8_t kNdr[8] = {0, 0, 0, 0, 1, 0, 0, 0};
   memcpy(body, kNdr, 8);
@@ -576,6 +583,7 @@ static bool call_thread_info(uint32_t port, mig::Kobj kind, int32_t flavor, uint
   mig::Request rq{};
   rq.size = 24 + 8 + payload_bytes;
   rq.remote = port;
+  rq.kobj_pid = pid;
   rq.local = 0x2003;
   rq.id = id;
   rq.body = body;
@@ -645,6 +653,25 @@ static void check_method_replies() {
     }
   }
   check(true, "IOConnect reply and trailer");
+}
+
+static void check_task_min_address() {
+  auto minimum = [](int32_t pid) -> uint64_t {
+    ReplyView r{};
+    if (!call_thread_info(0x4003, mig::Kobj::kTask, 22, 93, 8, &r, 3405, pid) ||
+        r.ret || r.count < 40) return 0;
+    uint64_t value;
+    memcpy(&value, r.words + 152 / 4, sizeof value);
+    return value;
+  };
+  vm::g_reserved_lo = vm::kMacLowBase;
+  vm::g_guest_lo = vm::kMacLowBase;
+  proc::remote_min_address = 2ull << 30;
+  check(minimum(getpid()) == vm::kMacLowBase && minimum(4242) == proc::remote_min_address,
+        "TASK_VM_INFO reports the target's image floor");
+  proc::remote_min_address = 0;
+  check(minimum(4242) == vm::kGuestLo, "an unknown image retains the default floor");
+  vm::g_guest_lo = vm::g_reserved_lo = vm::kGuestLo;
 }
 
 // Both os_proc_available_memory and TASK_VM_INFO use the same RSS budget.
@@ -1323,6 +1350,7 @@ int main() {
   __atomic_store_n(&self->thread_port, kSelfPort, __ATOMIC_RELEASE);
   ipc::owned_self = kSelfPort;
 
+  check_task_min_address();
   check_budget(6000, 60, false);
   check_budget(-1, 60, true);  // MemTotal only
   check_budget(-1, 60, true);

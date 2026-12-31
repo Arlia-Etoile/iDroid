@@ -1693,11 +1693,16 @@ void* volume_main(void* arg) {
           memcpy(&magic, inrec, 4);
           // A volume the phone set goes to the guest, which applies it to iOS's own.
           if (magic == kVolumeMagic) {
-            send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
-            // The guest applies it: what a link that comes back is told is this, not the
-            // level from before the phone set its own.
-            memcpy(last, inrec, sizeof last);
-            have_last = true;
+            ssize_t w;
+            do {
+              w = send(in, inrec, sizeof inrec, MSG_DONTWAIT | MSG_NOSIGNAL);
+            } while (w < 0 && errno == EINTR);
+            // Record `last` only when the guest socket accepted the full record so
+            // reconnect replay never advertises a dropped level the guest never saw.
+            if (w == static_cast<ssize_t>(sizeof inrec)) {
+              memcpy(last, inrec, sizeof last);
+              have_last = true;
+            }
           }
           have_in = 0;
         }

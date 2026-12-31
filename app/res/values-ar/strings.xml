@@ -127,7 +127,6 @@
     <string name="staging_changed">تغيّر الجهاز المحدد أو تثبيته. لم يُحذف شيء.</string>
     <string name="staging_failed">لا تزال بعض الملفات المؤقتة موجودة. حاول مسحها مرة أخرى.</string>
 
-
     <string name="first_boot_title">التشغيل الأول</string>
     <string name="first_boot_body">في التشغيل الأول لنظام iOS يُبنى سجل التطبيقات والشاشة الرئيسية. ويستغرق ذلك <b>نحو دقيقة</b>. التشغيلات اللاحقة أسرع.</string>
     <string name="first_boot_keep_open">أبقِ iDroid مفتوحًا والشاشة مضاءة. لا تُزِله من التطبيقات الحديثة بالسحب: فقد يقطع ذلك الإعداد.</string>
@@ -148,7 +147,6 @@
     <string name="notification_title">جارٍ تنزيل البرامج الثابتة لنظام iOS</string>
     <!-- Installing an IPA file shared to iDroid or opened with it (InstallActivity, Installer). -->
     <string name="ipa_pick">تثبيت ملف IPA</string>
-    <string name="ipa_pick_detail">اختر ملف ‎.ipa أو ‎.tipa محليًا لتثبيته في %1$s</string>
     <string name="share_install">iDroid Assistant</string>
     <string name="folder_title">مجلد Android مشترك</string>
     <string name="folder_detail">اختر مجلدًا لتصل إليه تطبيقات iOS للقراءة فقط، ثم اتصل به في iDroid Assistant. تبقى النسخ المنزَّلة في iOS.</string>
@@ -193,7 +191,6 @@
     <string name="local_cancel">إلغاء التجهيز</string>
     <string name="local_hint">اختر ملف IPSW الأصلي لجهاز iPhone 14 من التخزين المحلي. قد تظل هناك حاجة إلى طلبات صغيرة لمفاتيح Apple.</string>
 
-
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
     <string name="settings_title">الإعدادات</string>
     <string name="settings_search_hint">البحث في الإعدادات</string>
@@ -201,15 +198,12 @@
     <string name="settings_version">الإصدار %1$s</string>
     <string name="settings_update">التحقق من وجود تحديثات</string>
     <string name="settings_beta">الإصدارات التجريبية</string>
-    <string name="settings_beta_detail">عرض إصدارات من أحدث شيفرة أيضًا، تُبنى مع كل تغيير</string>
     <string name="settings_beta_note">تُنشر الإصدارات التجريبية دون اختبار. عند إيقاف هذا الخيار يبقى الإصدار المثبَّت حتى الإصدار الرسمي التالي: فـ Android لا يثبّت إصدارًا أقدم فوق إصدار أحدث.</string>
     <string name="settings_language">اللغة</string>
     <string name="settings_language_app">لغة التطبيق</string>
     <string name="settings_language_system">الافتراضي للنظام</string>
-    <string name="settings_language_note">تستخدم واجهة iDroid هذه اللغة.</string>
     <string name="settings_language_guest">لغة النظام الضيف</string>
     <string name="settings_language_guest_system">اتباع Android</string>
-    <string name="settings_language_guest_note">يستخدم النظام الضيف هذه اللغة عند الإقلاع القادم.</string>
     <string name="settings_appearance">المظهر</string>
     <string name="settings_theme">السمة</string>
     <string name="theme_system">حسب إعدادات النظام</string>
@@ -224,52 +218,35 @@
     <string name="settings_cat_about">حول التطبيق والتحديثات</string>
     <string name="settings_advanced">متقدم</string>
     <string name="settings_download_connections">اتصالات تنزيل البرامج الثابتة</string>
-    <string name="settings_download_connections_help">تمنح خوادم Apple كل اتصال سرعة محدودة، لذا تُجلب البرامج الثابتة عبر عدة نطاقات في آنٍ واحد. استخدم اتصالًا واحدًا إذا كانت الشبكة تحظر التنزيلات المتوازية أو تبطئها. الاتصالات الأقل تستهلك قدرًا أقل من المعالج والذاكرة والبطارية، لكن التنزيل قد يكون أبطأ. يُطبَّق التغيير عند بدء التنزيل التالي؛ وإن كان هناك تنزيل جارٍ، فأوقفه مؤقتًا ثم تابعه.</string>
     <string name="firmware_connections_hint">استخدم اتصالًا واحدًا إذا كانت الشبكة تحظر التنزيلات المتوازية أو تبطئها.</string>
     <string name="settings_download_connections_one">اتصال واحد</string>
     <string name="settings_download_connections_many">عدد الاتصالات: %1$d</string>
-    <string name="settings_device_current">قيد التشغيل الآن</string>
     <string name="settings_device_switch">التبديل إلى %1$s؟</string>
     <string name="settings_device_switch_detail">سيُطفأ %1$s، ويبقى ما عليه. الجهاز الذي لا يملك برامج ثابتة بعد يُنزّل برامجه أولًا.</string>
     <string name="settings_nav_bar">شريط التنقل في Android</string>
     <string name="settings_nav_bar_on">يبقى ظاهرًا أسفل الشاشة، لذا يصل السحب لأعلى من الحافة السفلية إلى iOS دائمًا</string>
-    <string name="settings_nav_bar_off">مخفي؛ ويمكن إظهاره بالسحب من الحافة السفلية</string>
     <string name="settings_status_room">مساحة لسحب شريط الحالة في Android</string>
-    <string name="settings_status_room_on">يُترك شريط في الأعلى لـ Android، فيقل احتمال أن يلتقط Android عمليات السحب والنقر عند الحافة العلوية لنظام iOS</string>
-    <string name="settings_status_room_off">تمتد الصورة إلى الحافة العلوية؛ وقد يلتقط سحب شريط الحالة في Android عمليات السحب والنقر هناك</string>
     <string name="location_access">إذن الموقع في Android</string>
-    <string name="location_allowed">مسموح. يحتاج كل تطبيق أيضًا إلى إذن داخل النظام الضيف.</string>
-    <string name="location_denied">متوقف. لاستخدام موقعك في «الخرائط»، افتح الأذونات ← الموقع واسمح بالوصول أثناء استخدام iDroid.</string>
     <string name="settings_audio_effects">مؤثرات الصوت في النظام</string>
-    <string name="settings_audio_effects_on">يُمرَّر صوت النظام الضيف عبر الخلّاط العادي ليتمكن الجهاز من تطبيق مؤثرات النظام (مثل Dolby Atmos أو الصوت المحيطي، إن كان جهازك وسماعاتك يدعمانها)، مما قد يحسّن جودة الصوت. أوقفه إذا لاحظت مشكلات في تزامن الاهتزاز.</string>
-    <string name="settings_audio_effects_off">مسار منخفض زمن الاستجابة (افتراضي)، يُبقي نغمة الرنين والاهتزاز متزامنين</string>
     <string name="settings_camera">كاميرا iPhone</string>
-    <string name="settings_camera_detail">أوقفها لتقليل استهلاك الذاكرة ومعالج الرسوميات عندما لا تحتاج إلى الكاميرا. يسري ذلك في المرة القادمة التي يبدأ فيها iOS.</string>
+    <string name="settings_camera_detail">أوقفها لتقليل استهلاك الذاكرة ومعالج الرسوميات عندما لا تحتاج إلى الكاميرا.</string>
     <string name="bluetooth_permission_off">للعثور على أجهزة Bluetooth في iOS، اسمح لتطبيق iDroid بالوصول إلى «الأجهزة المجاورة» في أذونات التطبيق على Android، ثم أعد تشغيل Bluetooth في iOS.</string>
     <string name="camera_permission_off">اسمح بالوصول إلى الكاميرا من إعدادات تطبيق iDroid في Android.</string>
     <string name="camera_wide">تفضيل الزاوية فائقة الاتساع</string>
-    <string name="camera_wide_detail">استخدام أوسع زاوية عند فتح الكاميرا الخلفية لجهاز iPhone في المرة القادمة. تبقى تسميات التكبير في iOS كما هي.</string>
     <string name="settings_pip">صورة داخل صورة</string>
     <string name="settings_pip_on">عرض %1$s في نافذة صغيرة عند الانتقال إلى الشاشة الرئيسية في Android</string>
     <string name="stop_on_remove">إيقاف iOS عند السحب</string>
     <string name="stop_on_remove_detail">سحب iPhone بعيدًا من التطبيقات الحديثة في Android يُنهي هذه الجلسة. قد يضيع العمل غير المحفوظ. أما الانتقال إلى الشاشة الرئيسية فيُبقيه قيد التشغيل.</string>
-    <string name="settings_pip_off">إرسال %1$s إلى الخلفية عند الانتقال إلى الشاشة الرئيسية في Android</string>
     <string name="settings_watch_charger">الساعة على شاحنها</string>
     <string name="settings_watch_charger_on">تُشحن مع هذا الهاتف، وتعرض وضع «منضدة السرير» عند تركها</string>
-    <string name="settings_watch_charger_off">على المعصم، تعمل ببطاريتها</string>
     <string name="settings_serial">الرقم التسلسلي</string>
-    <string name="settings_serial_default">%1$s (افتراضي)</string>
-    <string name="settings_serial_detail">يُبلَّغ إلى %1$s (الإعدادات › عام › حول). حروف وأرقام فقط؛ اتركه فارغًا لاستخدام القيمة الافتراضية (%2$s). يسري بعد إعادة تشغيل %1$s.</string>
+    <string name="settings_serial_detail">يُبلَّغ إلى %1$s (الإعدادات › عام › حول). حروف وأرقام فقط؛ اتركه فارغًا لاستخدام القيمة الافتراضية (%2$s).</string>
     <string name="settings_serial_random">عشوائي</string>
     <string name="settings_serial_invalid">استخدم من 1 إلى 32 حرفًا أو رقمًا بترميز ASCII.</string>
-    <string name="settings_serial_saved">حُفظ الرقم التسلسلي. أعد تشغيل %1$s لتطبيقه.</string>
     <string name="settings_serial_failed">تعذّر حفظ الرقم التسلسلي: %1$s</string>
     <string name="settings_serial_restart">إعادة تشغيل %1$s الآن؟</string>
-    <string name="settings_serial_restart_detail">يسري الرقم التسلسلي الجديد عند الإقلاع القادم. إعادة تشغيل %1$s تُطفئ الجلسة الجارية.</string>
-    <string name="settings_serial_restart_now">إعادة التشغيل</string>
     <string name="settings_device_busy">تجري حاليًا عملية تنزيل أو تثبيت لبرامج ثابتة. أوقفها مؤقتًا أو انتظر انتهاءها أولًا.</string>
     <string name="settings_delete_system">حذف نظام</string>
-    <string name="settings_delete_system_detail">تحرير مساحة التخزين التي يشغلها نظام مثبَّت</string>
     <string name="settings_delete_system_choose">أي نظام تريد حذفه؟</string>
     <string name="settings_delete_system_confirm">حذف %1$s من %2$s؟</string>
     <string name="settings_delete_system_confirm_detail">تُحذف تطبيقاته وبياناته معه. لاستخدام %1$s مرة أخرى، ستُنزَّل برامجه الثابتة وتُجهَّز من جديد.</string>
@@ -279,7 +256,6 @@
     <string name="settings_delete_system_failed">تعذّر حذف النظام بالكامل.</string>
     <string name="settings_delete_system_installing">يجري تثبيت تطبيق. حاول مرة أخرى عند انتهائه.</string>
     <string name="settings_shutdown_all">إيقاف جميع النسخ</string>
-    <string name="settings_shutdown_all_detail">إيقاف كل أنظمة iDroid العاملة وإغلاق التطبيق لتحرير ذاكرته</string>
     <string name="settings_shutdown_all_confirm">إيقاف جميع النسخ؟</string>
     <string name="settings_shutdown_all_confirm_detail">ستتوقف كل أنظمة iDroid العاملة ويُغلق التطبيق. تبقى التطبيقات المثبَّتة والبيانات.</string>
     <string name="settings_shutdown_all_action">إيقاف</string>
@@ -288,9 +264,7 @@
     <string name="settings_mac_trackpad">لوحة اللمس</string>
     <string name="settings_mac_touch_external">عند عرض macOS على شاشة خارجية، يعمل هذا الجهاز كلوحة لمس.</string>
     <string name="settings_mac_keyboard_button">زر لوحة المفاتيح العائم</string>
-    <string name="settings_mac_keyboard_button_detail">عرض زر ⌨ في الزاوية السفلية اليمنى. يظل بإمكانك فتح لوحة المفاتيح من الشريط العلوي عند تفعيل مقبضه؛ وإذا أخفيت كليهما فيلزم إعادة تفعيل أحدهما من الإعدادات.</string>
     <string name="settings_mac_top_handle">مقبض شريط الاختصارات العلوي</string>
-    <string name="settings_mac_top_handle_detail">عرض مقبض شريط الاختصارات القابل للسحب لأسفل في منتصف أعلى شريط القوائم. إذا أخفيت هذا المقبض وزر لوحة المفاتيح العائم معًا، فيلزم إعادة تفعيل أحدهما من الإعدادات لفتح لوحة المفاتيح على الشاشة.</string>
     <string name="mac_bar_handle_desc">فتح شريط عناصر تحكم Mac</string>
     <string name="settings_refresh">معدل التحديث</string>
     <string name="settings_refresh_auto">تلقائي</string>
@@ -309,19 +283,15 @@
     <string name="settings_turnip_ubwc">UBWC مفعّل</string>
     <string name="settings_turnip_sysmem">الرجوع إلى ذاكرة النظام</string>
     <string name="settings_performance">طبقة الأداء</string>
-    <string name="settings_performance_detail">معدل الإطارات الفعلي وتحديث الشاشة والهدف في النظام الضيف</string>
     <string name="settings_feedback">الإبلاغ عن مشكلة</string>
-    <string name="settings_feedback_detail">على GitHub: بلاغ عن خطأ أو سؤال أو فكرة</string>
     <string name="feedback_prefill">فتح بلاغ خطأ بهذه التفاصيل</string>
     <string name="feedback_chooser">الاختيار على GitHub دون مشاركة التفاصيل</string>
     <string name="settings_logs">مشاركة السجلات</string>
-    <string name="settings_logs_detail">سجلات iOS ومعالج الرسوميات والإعداد، في ملف ZIP</string>
     <string name="logs_text">السجلات كنص</string>
     <string name="logs_text_detail">إذا فشل رفع ملف ZIP، فراجع تفاصيل الجهاز ومقتطفات السجل. أزِل المعلومات الشخصية قبل المشاركة.</string>
     <string name="logs_collecting">جارٍ جمع السجلات…</string>
     <string name="logs_failed">تعذّر جمع السجلات: %1$s</string>
     <string name="settings_licenses">التراخيص</string>
-    <string name="about_body">يشغّل iDroid نظام iPhone، أي iOS، داخل تطبيق Android، مباشرة على معالج هذا الجهاز.</string>
     <string name="about_site">الموقع الإلكتروني</string>
     <string name="about_source">الشيفرة المصدرية</string>
     <string name="about_releases">جميع الإصدارات</string>
@@ -366,14 +336,12 @@
 
     <string name="exit_title">آخر عطل في النظام الضيف</string>
     <string name="crashes_title">أعطال التطبيقات والامتدادات</string>
-    <string name="crashes_detail">عرض أسماء العمليات والإشارات وأعدادها على هذا الجهاز</string>
     <string name="crashes_reading">جارٍ قراءة التقارير الأخيرة…</string>
     <string name="crashes_scope">حتى %1$d مجموعة من آخر %2$d كيلوبايت من سجل النظام الضيف، الأحدث أولًا. لا تُدرج إلا الأسماء المعروفة المطابقة لحزمها. تُجمَّع التقارير حسب اسم العملية ونوعها والإشارة. قد يقع العطل هنا بينما يستمر النظام في العمل.</string>
     <string name="crashes_empty">لم يُعثر على تقارير أعطال مطابقة.</string>
     <string name="crashes_failed">تعذّرت قراءة هذا السجل. حاول مرة أخرى لاحقًا.</string>
     <string name="crashes_app">تطبيق · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">امتداد · %1$s\n%2$s × %3$d</string>
-    <string name="exit_detail">معاينة ملخص محلي دون سجلات أو لقطات شاشة</string>
     <string name="exit_empty">لم يُسجَّل أي عطل.</string>
     <string name="exit_share">مشاركة الملخص</string>
     <string name="exit_clear">حذف</string>
@@ -383,16 +351,8 @@
     <string name="running_channel">النظام قيد التشغيل</string>
     <string name="running_title">iOS قيد التشغيل</string>
     <string name="running_text">يبقى قيد التشغيل في الخلفية، لتستمر إشعاراته ومؤقتاته.</string>
-    <string name="settings_packages">Irisin وبيئة rootless الأساسية</string>
-    <string name="settings_packages_detail">تثبيت أدوات سطر الأوامر من Procursus وdpkg/apt وIrisin في ‎/var/jb</string>
-    <string name="settings_packages_confirm">تفعيل Irisin؟</string>
-    <string name="settings_packages_enable">تفعيل</string>
-    <string name="settings_packages_warning">للاستخدام التعليمي فقط. Irisin متوقف افتراضيًا. لا يُعدّ Irisin ولا بيئة Procursus الأساسية جزءًا من iDroid: يؤدي التفعيل إلى تنزيلهما (نحو 26 MB) من مشروعيهما (github.com/Lakr233 وapt.procurs.us) بموجب تراخيصهما الخاصة، ثم يُثبَّتان عند الإقلاع التالي. إعادة التفعيل تستخدم البيئة الموجودة دون استعادة الحزم المحذوفة. لا تثبّت إلا الحزم الموثوقة، فهي قادرة على تشغيل سكربتات وتعديل ملفات النظام الضيف.\n\nيتطلب حقن التعديلات (tweaks) مفتاح تفعيل منفصلًا وأداة حقن مثبَّتة. إيقاف Irisin يُبقي الحزم والأيقونات المثبَّتة.</string>
-    <string name="settings_packages_replace">ستُحذف البيئة التي ثبّتها إصدار سابق من iDroid (Sileo) مع كل حزمها وإعداداتها.</string>
-    <string name="settings_packages_downloading">جارٍ تنزيل Irisin وبيئة Procursus الأساسية… %1$d%%</string>
-    <string name="settings_packages_download_failed">تعذّر تنزيل Irisin وبيئة Procursus الأساسية. سيظل Irisin معطّلًا.\n\n%1$s</string>
     <string name="settings_tweaks">تفعيل حقن التعديلات</string>
-    <string name="settings_tweaks_detail">تحميل التعديلات المثبَّتة في SpringBoard وتطبيقات النظام الضيف عند الإقلاع القادم</string>
+    <string name="settings_tweaks_detail">يحمّل التعديلات المثبَّتة في SpringBoard وتطبيقات النظام الضيف وخدمات النظام التي تحددها.</string>
     <string name="settings_tweaks_confirm">تفعيل حقن التعديلات؟</string>
     <string name="settings_tweaks_enable">تفعيل الحقن</string>
     <string name="settings_tweaks_warning">متوقف افتراضيًا. يسري هذا الإعداد عند الإقلاع القادم، ولا يحمّل التعديلات إلا إذا كانت أداة حقن متوافقة وتعديلات مثبَّتة. تعمل التعديلات داخل SpringBoard وتطبيقات النظام الضيف، ويمكنها قراءة بيانات النظام الضيف أو تغييرها، أو التسبب في أعطال، أو منع النظام الضيف من البدء. لا تثبّت إلا التعديلات التي تثق بها والتي تدعم إصدار iOS هذا.\n\nبعد تكرار أعطال SpringBoard، يحاول iDroid تشغيله دون تعديلات ويعرض إشعارًا بالوضع الآمن؛ وقد لا ينجح ذلك في كل حالة. للاستعادة، أوقف هذا المفتاح وأعد تشغيل النظام الضيف، ثم أزِل التعديل المسبب للمشكلة من Irisin. إيقاف المفتاح لا يُلغي تثبيت الحزم ولا يتراجع عن تغييراتها.</string>
@@ -401,15 +361,12 @@
     <string name="safemode_body_culprit">تعطّل SpringBoard مرارًا مع تفعيل التعديلات، لذا عُطّلت التعديلات مؤقتًا.\n\nالتعديل المشتبه به: %1$s\n\nافتح Irisin لإزالة هذا التعديل.</string>
     <string name="safemode_body_loaded">تعطّل SpringBoard مرارًا مع تفعيل التعديلات، لذا عُطّلت التعديلات مؤقتًا.\n\nالتعديلات المحمَّلة: %1$s\n\nافتح Irisin لإزالة التعديلات غير المتوافقة.</string>
     <string name="safemode_body_unknown">تعطّل SpringBoard مرارًا مع تفعيل التعديلات، لذا عُطّلت التعديلات مؤقتًا.\n\nافتح Irisin لإزالة التعديلات المثبَّتة مؤخرًا.</string>
-    <string name="settings_privilege">جسر الصلاحيات (Shizuku / Root)</string>
-    <string name="settings_privilege_help">واجهة خلفية اختيارية لفحص Wi-Fi دون قيود ولاستعلامات حالة Wi-Fi المميزة عبر Shizuku أو Root المباشر. تظل واجهات Android SDK القياسية فعالة عند إيقافها أو عدم توفرها.</string>
-    <string name="settings_priv_mode_off">متوقف (Android SDK القياسي)</string>
-    <string name="settings_priv_mode_auto">تلقائي (Shizuku أو Root المباشر)</string>
+    <string name="settings_priv_mode_off">متوقف</string>
+    <string name="settings_priv_mode_auto">تلقائي</string>
     <string name="settings_priv_mode_shizuku">Shizuku فقط</string>
     <string name="settings_priv_mode_root">Root المباشر فقط</string>
-    <string name="settings_priv_status_off">متوقف · Android SDK القياسي</string>
     <string name="settings_priv_status_root">نشط (Root المباشر)</string>
     <string name="settings_priv_status_shizuku_root">نشط (Shizuku Root)</string>
     <string name="settings_priv_status_shizuku_adb">نشط (Shizuku ADB)</string>
-    <string name="settings_priv_status_waiting">%1$s · انقر للاتصال أو لتغيير الوضع</string>
+    <string name="settings_priv_status_waiting">%1$s · غير متصل</string>
 </resources>

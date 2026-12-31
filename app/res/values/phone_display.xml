@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Display</string>
-    <string name="display_next_boot">Applies at the next iPhone boot.</string>
     <string name="phone_zoom">Interface size</string>
     <string name="phone_quality">Rendering quality</string>
     <string name="phone_immersive">Immersive</string>
@@ -20,7 +19,6 @@
     <string name="settings_dynamic_island_off">Off</string>
     <string name="settings_dynamic_island_activities">With Live Activities</string>
     <string name="settings_dynamic_island_always">Always</string>
-    <string name="settings_dynamic_island_detail">iOS shows its own Dynamic Island where the iPhone 14 has its notch, sized to the interface. With Live Activities, the island appears only while one runs; Always also shows its pill when idle, as on an iPhone. Applies at the next iPhone boot.</string>
     <string name="settings_lock_screen">Lock Screen</string>
     <string name="settings_lock_screen_detail">Locks iOS when you leave iDroid or Android\'s screen turns off. There is no passcode, so this is not protection; Android\'s lock is.</string>
 </resources>

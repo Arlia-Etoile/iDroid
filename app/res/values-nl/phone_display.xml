@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Beeldscherm</string>
-    <string name="display_next_boot">Wordt toegepast bij de volgende herstart van de iPhone.</string>
     <string name="phone_zoom">Interfacegrootte</string>
     <string name="phone_quality">Renderingkwaliteit</string>
     <string name="phone_pixel_perfect">Pixel-perfecte weergave</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">Uit</string>
     <string name="settings_dynamic_island_activities">Met Live Activiteiten</string>
     <string name="settings_dynamic_island_always">Altijd</string>
-    <string name="settings_dynamic_island_detail">iOS toont zijn eigen Dynamic Island waar de iPhone 14 zijn inkeping heeft, aangepast aan de interface. Met Live Activiteiten verschijnt het eiland alleen wanneer er een actief is; Altijd toont de pil ook in rust, net als op een iPhone. Wordt toegepast bij de volgende herstart van de iPhone.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt voor apps met toetsenbordoverlap</string>
     <string name="phone_immersive">Meeslepend</string>
     <string name="phone_immersive_detail">Geeft de iPhone-indeling meer verticale ruimte op telefoons langer dan 21:9, tot 22.5:9, zodat het beeld zijn verhouding behoudt en het scherm vult zonder zwarte balken.</string>

@@ -8,6 +8,7 @@
 //   0               indirect BSD syscall, number in x0, arguments from x1
 //   positive        BSD syscall; on error PSTATE.C is set and x0 = errno
 #pragma once
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,9 @@
 
 namespace idroid {
 struct ThreadHost;
+namespace darwin {
+struct stat64_;
+}
 namespace proc {
 struct ResponsibleProcess;
 }
@@ -257,6 +261,10 @@ bool identity_matches(int32_t fsid, const char* host_path);
 // fsid itself otherwise.
 int32_t joined_dev(int32_t fsid);
 int32_t volume_dev(int fd);
+// What the guest's stat tells of the file at host_path (bsd.cpp), from the host's `st` of it:
+// the guest's owner, mode, flags and times, and the device of its volume. fd: the file opened
+// by this process, or -1.
+darwin::stat64_ stat_of_file(const char* host_path, struct stat st, int fd = -1, bool follow = true);
 Sys quarantine_file(uint32_t call, uint64_t arg);
 Sys unlink_file(const char* name);
 Sys rename_files(const char* from, const char* to, unsigned flags);

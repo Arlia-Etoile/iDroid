@@ -3,7 +3,6 @@
 package dev.idroid.panel
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -26,8 +25,8 @@ import dev.idroid.panel.ui.Palette
 /** An activity drawn with Compose: in the app's language and colours, and up to the screen's edges. */
 abstract class ScreenActivity : ComponentActivity() {
     /** Counts what may have changed what is shown: it is made anew from what is stored. */
-    protected var revision by mutableIntStateOf(0)
-    protected var look by mutableIntStateOf(ThemePrefs.SYSTEM)
+    internal var revision by mutableIntStateOf(0)
+    internal var look by mutableIntStateOf(ThemePrefs.SYSTEM)
 
     @Composable
     protected abstract fun Content()
@@ -53,18 +52,12 @@ abstract class ScreenActivity : ComponentActivity() {
         if (AppLanguage.needsRefresh(this)) recreate() else changed()
     }
 
-    protected fun changed() {
+    internal fun changed() {
         look = ThemePrefs.mode(this)
         revision++
     }
 
-    /** The system's own light or dark is the application's: this activity's is [ThemePrefs.wrap]'s. */
-    protected fun dark(mode: Int) = when (mode) {
-        ThemePrefs.LIGHT -> false
-        ThemePrefs.DARK -> true
-        else -> applicationContext.resources.configuration.uiMode and
-            Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    }
+    internal fun dark(mode: Int) = ThemePrefs.isDark(this, mode)
 
     private fun bars(dark: Boolean) {
         val clear = android.graphics.Color.TRANSPARENT

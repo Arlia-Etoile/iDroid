@@ -337,7 +337,7 @@ class SetupActivity : ScreenActivity() {
                 "${d.system} ${d.version}",
                 "${d.name} · " + if (d in s.installed) getString(R.string.welcome_installed)
                     else getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())),
-                icon = tile(d), selected = d == chosen,
+                icon = d.tile(), selected = d == chosen,
             ) { if (d != chosen) choose(d) }
         }
         val more = RowItem(
@@ -357,16 +357,6 @@ class SetupActivity : ScreenActivity() {
             // or the pages that follow would be that one's.
             GuideAction(getString(R.string.welcome_start), switching == null) { go(Step.CHECK) },
         ) { DevicePicture(chosen) }
-    }
-
-    private fun tile(d: Device) = when (d) {
-        Device.PHONE -> Tile(Signs.Phone, Hue.Blue)
-        Device.PAD -> Tile(Signs.Tablet, Hue.Indigo)
-        Device.MAC -> Tile(Signs.Laptop, Hue.Slate)
-        Device.WATCH -> Tile(Signs.Watch, Hue.Orange)
-        Device.TV -> Tile(Signs.Tv, Hue.Purple)
-        Device.HOMEVIEW -> Tile(Signs.Square, Hue.Teal)
-        Device.VISION -> Tile(Signs.Goggles, Hue.Green)
     }
 
     /**
@@ -511,7 +501,7 @@ class SetupActivity : ScreenActivity() {
             finding.takeIf { hardware },
             sections,
             GuideAction(getString(R.string.device_supported_list)) {
-                UpdateCheck.open(this, SettingsActivity.SITE + "/devices/")
+                UpdateCheck.open(this, UpdateCheck.SITE + "/devices/")
             },
             byCpu,
         ) {

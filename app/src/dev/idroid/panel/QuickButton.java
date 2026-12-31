@@ -3,7 +3,6 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.DisplayCutout;
 import android.view.MotionEvent;
@@ -14,18 +13,25 @@ import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 
-/** Only the button takes touches. The rest of this layer lets them reach the panel. */
+import dev.idroid.panel.ui.Floating;
+
+/**
+ * Only the button takes touches. The rest of this layer lets them reach the panel. Left alone for
+ * a while, it lets more of the picture below it through.
+ */
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
     private static final String RIGHT = "quick-actions-right", HEIGHT = "quick-actions-height";
     private final SharedPreferences prefs;
     private final ImageButton button;
     private final int margin, slop;
+    private static final int IDLE_MS = 3000;
+    private static final float IDLE_ALPHA = .5f;
     private boolean right, tracking, dragging;
     private float height, downX, downY;
     private int startX, startY, x, y;
 
-    QuickButton(Context context, SharedPreferences prefs, Drawable background, Runnable show, Runnable home) {
+    QuickButton(Context context, SharedPreferences prefs, Runnable show, Runnable home) {
         super(context);
         this.prefs = prefs;
         right = prefs.getBoolean(RIGHT, true);
@@ -34,9 +40,10 @@ final class QuickButton extends FrameLayout {
         margin = Math.round(12 * density);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         button = new ImageButton(context);
-        button.setBackground(background);
+        button.setBackground(Floating.button(context, 24));
+        button.setPadding(0, 0, 0, 0);
         button.setImageResource(R.drawable.nav_assist);
-        button.setColorFilter(context.getColor(R.color.text_primary));
+        button.setColorFilter(Floating.INK);
         button.setScaleType(ImageButton.ScaleType.CENTER);
         button.setContentDescription(context.getString(R.string.nav_title));
         button.setOnClickListener(v -> show.run());
@@ -84,11 +91,27 @@ final class QuickButton extends FrameLayout {
 
     @Override public void onVisibilityAggregated(boolean visible) {
         super.onVisibilityAggregated(visible);
-        if (visible) requestApplyInsets();
-        else {
+        if (visible) {
+            requestApplyInsets();
+            used();
+        } else {
             button.removeCallbacks(hold);
+            button.removeCallbacks(fade);
             tracking = dragging = false;
         }
+    }
+
+    private final Runnable fade = this::fade;
+
+    private void fade() {
+        button.animate().alpha(IDLE_ALPHA).setDuration(400);
+    }
+
+    private void used() {
+        button.animate().cancel();
+        button.setAlpha(1f);  // the view: an int would be its icon's
+        button.removeCallbacks(fade);
+        button.postDelayed(fade, IDLE_MS);
     }
 
     private final Runnable hold = this::holdForHome;
@@ -101,11 +124,13 @@ final class QuickButton extends FrameLayout {
 
     @Override protected void onDetachedFromWindow() {
         button.removeCallbacks(hold);
+        button.removeCallbacks(fade);
         super.onDetachedFromWindow();
     }
 
     private boolean touch(View v, MotionEvent event) {
         int action = event.getActionMasked();
+        used();
         if (action == MotionEvent.ACTION_DOWN) {
             v.removeCallbacks(hold);
             v.postDelayed(hold, ViewConfiguration.getLongPressTimeout());

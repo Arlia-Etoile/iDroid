@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Tela</string>
-    <string name="display_next_boot">Aplica-se na próxima inicialização do iPhone.</string>
     <string name="phone_zoom">Tamanho da interface</string>
     <string name="phone_quality">Qualidade de renderização</string>
     <string name="phone_pixel_perfect">Exibição pixel-perfect</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">Desligado</string>
     <string name="settings_dynamic_island_activities">Com Atividades ao Vivo</string>
     <string name="settings_dynamic_island_always">Sempre</string>
-    <string name="settings_dynamic_island_detail">O iOS mostra sua própria Dynamic Island onde o iPhone 14 tem o notch, dimensionada para a interface. Com Atividades ao Vivo, a ilha aparece apenas enquanto uma está em execução; Sempre também mostra a pílula quando ociosa, como em um iPhone. Aplica-se na próxima inicialização do iPhone.</string>
     <string name="phone_immersive">Imersivo</string>
     <string name="phone_immersive_detail">Dá ao layout do iPhone mais espaço vertical em telefones mais altos que 21:9, até 22,5:9, para que a imagem mantenha a proporção e preencha a tela em vez de deixar barras pretas.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt para apps com sobreposição do teclado</string>

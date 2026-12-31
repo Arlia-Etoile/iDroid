@@ -1463,6 +1463,29 @@ uint32_t live_threads(LiveThread* out, uint32_t max) {
   return n;
 }
 
+bool live_thread_named(uint32_t port) {
+  // One the table had no room for cannot be asked: it may be the one.
+  if (g_unregistered.load()) return true;
+  for (auto& slot : g_live) {
+    uint64_t tsd = 0;
+    {
+      RetiredHold h;
+      ThreadHost* th = slot.load(std::memory_order_acquire);
+      if (!th) continue;
+      if (__atomic_load_n(&th->thread_port, __ATOMIC_ACQUIRE) == port) return true;
+      tsd = __atomic_load_n(&th->tsd, __ATOMIC_RELAXED);
+    }
+    // The program's own memory, gone where the thread has ended since. The program gave both numbers:
+    // only its memory counts, and a sum that wraps is below that.
+    const uint64_t at = tsd + threads::g_reg.mach_thread_self_offset;
+    uint64_t name = 0;
+    if (vm::range_in_guest(at, sizeof port) &&
+        !idroid_guest_load_acq(reinterpret_cast<const void*>(at), &name, sizeof port) && name == port)
+      return true;
+  }
+  return false;
+}
+
 ThreadHost* thread_prepare() {
   // 256 KiB, aligned to its size so the handler finds the block from sp.
   constexpr uint64_t kSize = ThreadHost::kStackSize;
@@ -1583,6 +1606,12 @@ bool thread_with_port(uint32_t port, void (*fn)(ThreadHost* th, void* ctx), void
         wp->fn(th, wp->ctx);
       },
       &w);
+}
+
+void each_live_thread(void (*fn)(ThreadHost* th)) {
+  RetiredHold h;
+  for (auto& slot : g_live)
+    if (ThreadHost* th = slot.load(std::memory_order_acquire)) fn(th);
 }
 
 void thread_mark_started(ThreadHost* th) {
@@ -2102,7 +2131,7 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
   uint64_t expected_val = 0;
   bool masked_low3 = false;
   for (uint32_t k = 1; k <= 6; ++k) {
-    if (pc < vm::kGuestLo + 4ull * k || !vm::range_in_guest(pc - 4ull * k, 4)) break;
+    if (pc < vm::guest_lo() + 4ull * k || !vm::range_in_guest(pc - 4ull * k, 4)) break;
     uint32_t prev = 0;
     if (!read_guest(pc - 4ull * k, &prev, sizeof prev)) break;
     if ((prev & 0x7c000000u) == 0x14000000u || (prev & 0xfe000000u) == 0x54000000u ||
@@ -2987,10 +3016,16 @@ void guest_signals_on_exec(ThreadHost* th) {
 }
 
 void install_seccomp() {
-  // Trap every syscall whose pc is in [kGuestLo, kGuestHi): the guest's code.
+  // The filter survives guest fork and exec, so cover the entire reserved window.
+  // With a low reservation, compare both halves of PCs below 4 GiB to keep
+  // ikernel's own code outside the trap. Otherwise skip directly to ALLOW.
+  const uint64_t lo = vm::reserved_lo();
+  const uint8_t skip_low = lo == vm::kGuestLo ? 4 : 0;
   struct sock_filter f[] = {
       BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
-      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(vm::kGuestLo >> 32), 0, 2),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 1, 2, skip_low),
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer)),
+      BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(lo), 1, 2),
       BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, static_cast<uint32_t>(vm::guest_hi() >> 32), 1, 0),
       BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
       BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),

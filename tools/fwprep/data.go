@@ -122,6 +122,9 @@ func prepareData(root, ikernel string, lockscreen bool, islandFill string) error
 		}
 	} else if !isWatch(root) {
 		seedScreenRecording(root)
+		if err := preparePadSpeakerAudio(root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot prepare iPad speaker audio: %v\n", err)
+		}
 	}
 	// No lock screen: the phone is a window on an Android device, which has its own. With
 	// SpringBoard's SBDontLockEver the boot ends at the Home Screen, the screen stays on (no

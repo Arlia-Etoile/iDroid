@@ -665,6 +665,8 @@ func TestMacTouchRegistry(t *testing.T) {
 		{"PrimaryUsagePage", vNum(0x01)},
 		{"PrimaryUsage", vNum(0x02)},
 		{"SupportedHIDEventMask", vNum(1<<17 | 1<<6)},
+		{"ApplePreferenceIdentifier", vStr("com.apple.AppleMultitouchTrackpad")},
+		{"ApplePreferenceCapability", vNum(2)},
 		{"HIDPointerButtonCount", vU32(5)},
 		{"HIDPointerAccelerationType", vStr("HIDTrackpadAcceleration")},
 		{"HIDScrollAccelerationType", vStr("HIDTrackpadScrollAcceleration")},
@@ -674,6 +676,15 @@ func TestMacTouchRegistry(t *testing.T) {
 		if got, _ := pointer.props.get(want.k); got != want.v {
 			t.Errorf("pointer %s = %v, want %v", want.k, got, want.v)
 		}
+	}
+	if !slices.Contains(pointer.chain, "AppleMultitouchTrackpadHIDEventDriver") ||
+		len(pointer.children) != 1 || pointer.children[0].class != "AppleMultitouchDevice" {
+		t.Fatal("trackpad preference provider or multitouch device missing")
+	}
+	child := pointer.children[0]
+	if match, _ := child.props.get("MTHIDDevice"); match != vBool(true) ||
+		slices.Contains(child.chain, "IOHIDEventService") {
+		t.Fatal("expected a discoverable multitouch device without a duplicate pointer")
 	}
 	if _, idx := pointer.props.get("RelativePointer"); idx < 0 {
 		t.Error("pointer is missing RelativePointer elements")
@@ -1790,5 +1801,48 @@ func TestFillZeroDeviceTreeProperties(t *testing.T) {
 				t.Fatalf("second refresh after %q migration: made=%v err=%v", oldStamp, made, err)
 			}
 		})
+	}
+}
+
+func TestScalerHDRCapabilityScopedToAppleTV(t *testing.T) {
+	hasScalerHDR := func(model string, camera bool) (foundScaler, hasHDR bool) {
+		dt := &dtNode{
+			props: []dtProp{
+				{name: "name", value: []byte("device-tree\x00")},
+				{name: "model", value: []byte(model + "\x00")},
+			},
+		}
+		reg := buildRegistry(dt, camera)
+		var walk func(*regNode)
+		walk = func(n *regNode) {
+			if n.class == "AppleM2ScalerCSCDriver" {
+				foundScaler = true
+				if v, i := n.props.get("IOSurfaceAcceleratorCapabilitiesDict"); i >= 0 {
+					if d, ok := v.(vDict); ok {
+						if hv, j := d.get("IOSurfaceAcceleratorCapabilitiesHDR"); j >= 0 && hv == vBool(true) {
+							hasHDR = true
+						}
+					}
+				}
+			}
+			for _, c := range n.children {
+				walk(c)
+			}
+		}
+		walk(reg)
+		return
+	}
+
+	if found, hdr := hasScalerHDR("iPad14,1", true); !found || hdr {
+		t.Fatalf("iPad14,1 camera scaler: found=%v hdr=%v, want found=true hdr=false", found, hdr)
+	}
+	if found, hdr := hasScalerHDR("iPhone14,7", true); !found || hdr {
+		t.Fatalf("iPhone14,7 camera scaler: found=%v hdr=%v, want found=true hdr=false", found, hdr)
+	}
+	if found, hdr := hasScalerHDR("HomeAccessory17,1", false); found || hdr {
+		t.Fatalf("HomeAccessory17,1 scaler: found=%v hdr=%v, want found=false hdr=false", found, hdr)
+	}
+	if found, hdr := hasScalerHDR("AppleTV14,1", false); !found || !hdr {
+		t.Fatalf("AppleTV14,1 scaler: found=%v hdr=%v, want found=true hdr=true", found, hdr)
 	}
 }

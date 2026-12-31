@@ -168,8 +168,14 @@ final class InstallJobs {
 
     // 先释放解包空间，再写失败记录。磁盘已满时，状态写入本身也可能失败。
     void fail(Job job, File staging, String reason) throws IOException {
+        fail(job, staging, "unpack_failed", reason);
+    }
+
+    // The stage says where it failed, as the daemon's receipt does: "invalid" is its word for a
+    // payload it refused, "failed" for a step that ran and broke.
+    void fail(Job job, File staging, String stage, String reason) throws IOException {
         if (staging != null) deletePart(staging);
-        save(job, "unpack_failed", reason);
+        save(job, stage, reason);
     }
 
     // Match the daemon's LaunchServices decision, even when both clients have cached pipes.

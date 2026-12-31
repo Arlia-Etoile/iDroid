@@ -40,9 +40,9 @@ int en0_flags(const NetIfInfo& info) {
   return up ? 0x8863 : 0x8822;
 }
 
-// Without a panel (shell and local targets), ask Linux for this route. A direct
-// route, e.g. a cellular link, need not have a gateway. Never guess one from the IP.
-uint32_t gateway_to(uint32_t dest, uint32_t src, bool& routed) {
+// Without a panel (shell and local targets), ask Linux for this route's gateway. A
+// direct route, e.g. a cellular or CLAT link, need not have a gateway. Never guess one.
+uint32_t gateway_to(uint32_t dest, uint32_t src) {
   int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
   if (fd < 0) return 0;
   struct Request {
@@ -70,7 +70,6 @@ uint32_t gateway_to(uint32_t dest, uint32_t src, bool& routed) {
   if (n < static_cast<ssize_t>(NLMSG_LENGTH(sizeof(rtmsg))) || h->nlmsg_type != RTM_NEWROUTE ||
       h->nlmsg_len > n || h->nlmsg_len < NLMSG_LENGTH(sizeof(rtmsg))) return 0;
   if (reinterpret_cast<rtmsg*>(NLMSG_DATA(h))->rtm_type != RTN_UNICAST) return 0;
-  routed = true;
   int len = static_cast<int>(RTM_PAYLOAD(h));
   for (auto* a = RTM_RTA(NLMSG_DATA(h)); RTA_OK(a, len); a = RTA_NEXT(a, len)) {
     if (a->rta_type == RTA_GATEWAY && RTA_PAYLOAD(a) == 4) {
@@ -120,7 +119,11 @@ NetIfInfo net_if_info() {
     freeifaddrs(list);
   }
   if (!found) return {};
-  info.gateway = gateway_to(dest, info.addr, info.has_default);
+  // route.addr came from ipv4_source(192.0.2.1), so Linux already routes Internet
+  // traffic on this interface even when Android SELinux or netd fwmark policy
+  // routing prevents RTM_GETROUTE from returning a route.
+  info.has_default = true;
+  info.gateway = gateway_to(dest, info.addr);
   return info;
 }
 

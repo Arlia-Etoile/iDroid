@@ -113,6 +113,7 @@ namespace gpu {
 struct Record { uint64_t region_size = 64 * 1024; };
 Record g_record{};
 std::string g_host = "@pool-test";
+std::atomic<uint32_t> g_releases_begun{0}, g_releases_ended{0};
 std::mutex g_lock, g_connect_lock, g_ordered_lock, g_plain_lock, g_ram_lock, g_calls_lock, g_color_lock;
 bool g_color_unsupported = false, g_color_sent = false, g_color_in_flight = false, g_color_pending = false;
 uint64_t g_color_gen = 0;

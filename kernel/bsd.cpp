@@ -779,7 +779,7 @@ int acquire_open(void* arg) {
   // Closing inherited file descriptors isn't enough: an inherited mmap
   // also pins its open description. This clone has a private address space
   // and runs on a host stack, outside the guest reservation.
-  if (munmap(reinterpret_cast<void*>(vm::kGuestLo), vm::guest_hi() - vm::kGuestLo)) return errno;
+  if (munmap(reinterpret_cast<void*>(vm::reserved_lo()), vm::guest_hi() - vm::reserved_lo())) return errno;
   int dir = open("/proc/self/fd", O_DIRECTORY | O_RDONLY);
   if (dir < 0) return errno;
   alignas(dirent) char entries[4096];
@@ -1020,6 +1020,14 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   uint32_t rdev;
   char image[path::kMax];
   if (disk_node(host_path, &raw, &rdev, image)) {
+    // A disk is uid 0, group operator (5), mode 0640 (disk_stat), and the node opens a file
+    // of the host beside the guest tree, which no path policy covers: uid 0 may open one, and
+    // a member of operator only for reading.
+    // Membership, not the effective group alone: operator can be one of the groups a login
+    // gave the caller, and the mode the disk reports (0640, group operator) reads that way.
+    const auto& cr = proc::cred();
+    if (cr.euid != 0 && ((lflags & O_ACCMODE) != O_RDONLY || !proc::in_group(cr, 5, cr.egid)))
+      return Sys::fail(d::EACCES_);
     forced_cloexec = true;
     int fd = open(image, (lflags & O_ACCMODE) | O_CLOEXEC);
     ILOG(kPath, "open %s (disk image %s) -> %d", host_path, image, fd);
@@ -1225,6 +1233,23 @@ void stat_volume(const char* host, d::stat64_* st, bool real = false) {
   }
 }
 
+}  // namespace
+
+d::stat64_ stat_of_file(const char* host_path, struct stat st, int fd, bool follow) {
+  d::stat64_ dst{};
+  d::apply_guest_mode(st, host_path, fd, follow);
+  d::sealed_volume_times(host_path, st);
+  d::stat_from_linux(st, &dst);
+  dst.flags = d::get_guest_flags(host_path, fd, follow);
+  if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
+                         d::get_guest_crtime(host_path, fd, follow, &sec, &nsec))
+    dst.birthtime = {sec, nsec};
+  stat_volume(host_path, &dst);
+  return dst;
+}
+
+namespace {
+
 // fstatat's AT_REALDEV: the answer at `out` with the volume the file is on (macOS joins two).
 Sys stat_real_volume(Sys r, const char* host, uint64_t out) {
   d::stat64_ st;
@@ -1264,14 +1289,7 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
     return copy_out(out, &dst, sizeof dst) ? Sys::ok() : Sys::fail(d::EFAULT_);
   }
   if (r != 0) return Sys::fail(d::err(errno));
-  d::apply_guest_mode(st, host_path, -1, follow);
-  d::sealed_volume_times(host_path, st);
-  d::stat_from_linux(st, &dst);
-  dst.flags = d::get_guest_flags(host_path, -1, follow);
-  if (int64_t sec, nsec; (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
-                         d::get_guest_crtime(host_path, -1, follow, &sec, &nsec))
-    dst.birthtime = {sec, nsec};
-  stat_volume(host_path, &dst);
+  dst = stat_of_file(host_path, st, -1, follow);
   return copy_out(out, &dst, sizeof dst) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
@@ -1402,7 +1420,18 @@ Sys do_mmap(const uint64_t* a) {
   if (len == 0) return Sys::fail(d::EINVAL_);
   bool anon = flags & d::MAP_ANON_;
   if (flags & d::MAP_FIXED_) {
-    if ((addr & (vm::kPage - 1)) || !vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
+    if (addr & (vm::kPage - 1)) return Sys::fail(d::EINVAL_);
+    // Check the guest offset before anonymous mappings discard it. An invalid
+    // request must never reach MAP_FIXED and replace a live page.
+    constexpr int sharing = d::MAP_PRIVATE_ | d::MAP_SHARED_;
+    if (anon && (off < 0 || (off & (vm::kPage - 1)) || !(flags & sharing) || (flags & d::MAP_JIT_)))
+      return Sys::fail(d::EINVAL_);
+    // XNU reports ENOMEM for an otherwise valid anonymous fixed mapping
+    // below the map minimum. Never pass such an address to the host.
+    constexpr int ordinary = d::MAP_FIXED_ | d::MAP_ANON_ | d::MAP_NORESERVE_ | d::MAP_UNIX03_ | sharing;
+    if (addr < vm::guest_lo() && anon && !(flags & ~ordinary) && len <= UINT64_MAX - addr)
+      return Sys::fail(d::ENOMEM_);
+    if (!vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
   } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::claim_if_free(addr, len))) {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
@@ -1872,25 +1901,28 @@ Sys do_fcntl(const uint64_t* a) {
     case 51:   // F_FULLFSYNC
     case 85:   // F_BARRIERFSYNC
     case 101: { // F_SPECULATIVE_READ
-      // Hints about a file's own reading and writing: accepted and not acted on, but of a
-      // file only. XNU answers EBADF for a descriptor that is not open and for one that is
-      // no file's (a pipe, a socket).
+      // Hints about a file's own reading and writing: of a file only. XNU answers EBADF
+      // for a descriptor that is not open and for one that is no file's (a pipe, a socket).
+      // Regular-file read/cache hints translate to posix_fadvise; sync barriers are no-ops.
       struct stat st;
       if (fstat(fd, &st) != 0) return Sys::fail(d::EBADF_);
       if (S_ISSOCK(st.st_mode) || (S_ISFIFO(st.st_mode) && anonymous_pipe(fd))) return Sys::fail(d::EBADF_);
       // The two that name a range to read ahead are EINVAL of a directory, which has none.
       if ((cmd == 44 || cmd == 101) && S_ISDIR(st.st_mode)) return Sys::fail(d::EINVAL_);
       if (S_ISREG(st.st_mode)) {
+        auto fadvise_willneed = [fd](uint64_t off, uint64_t n) {
+          (void)posix_fadvise(fd, static_cast<off_t>(off), static_cast<off_t>(n),
+                              POSIX_FADV_WILLNEED);
+        };
         if (cmd == 44 && arg) {
           struct {
             int64_t ra_offset;
             int32_t ra_count;
           } ra{};
-          if (copy_in(&ra, arg, sizeof ra) && ra.ra_offset >= 0 && ra.ra_count > 0) {
-            const off_t count =
-                static_cast<off_t>(std::min<uint64_t>(static_cast<uint64_t>(ra.ra_count),
-                                                      readahead::kMaxGuestMadvWillneed));
-            (void)posix_fadvise(fd, static_cast<off_t>(ra.ra_offset), count, POSIX_FADV_WILLNEED);
+          if (copy_in(&ra, arg, sizeof ra)) {
+            readahead::advise_file_willneed_chunked(
+                ra.ra_offset, ra.ra_count, static_cast<int64_t>(st.st_size),
+                readahead::kMaxGuestMadvWillneed, fadvise_willneed);
           }
         } else if (cmd == 101 && arg) {
           struct {
@@ -1899,11 +1931,10 @@ Sys do_fcntl(const uint64_t* a) {
             int64_t fsr_offset;
             int64_t fsr_length;
           } sr{};
-          if (copy_in(&sr, arg, sizeof sr) && sr.fsr_offset >= 0 && sr.fsr_length > 0) {
-            const off_t count =
-                static_cast<off_t>(std::min<uint64_t>(static_cast<uint64_t>(sr.fsr_length),
-                                                      readahead::kMaxGuestMadvWillneed));
-            (void)posix_fadvise(fd, static_cast<off_t>(sr.fsr_offset), count, POSIX_FADV_WILLNEED);
+          if (copy_in(&sr, arg, sizeof sr)) {
+            readahead::advise_file_willneed_chunked(
+                sr.fsr_offset, sr.fsr_length, static_cast<int64_t>(st.st_size),
+                readahead::kMaxGuestMadvWillneed, fadvise_willneed);
           }
         } else if (cmd == 45) {
           (void)posix_fadvise(fd, 0, 0, arg ? POSIX_FADV_NORMAL : POSIX_FADV_RANDOM);
@@ -3014,6 +3045,7 @@ void open_after_fork(bool child) {
     g_fork_had_in_flight_cloexec = g_in_flight_cloexec_opens.exchange(0, std::memory_order_relaxed) > 0;
     for (int fd : g_pending_opens) close(fd);
     g_pending_opens.clear();
+    g_record_locked = false;  // a child has none of its parent's
     if (g_collector_fd >= 0) {
       close(g_collector_fd);
       g_collector_fd = -1;
@@ -3528,6 +3560,19 @@ int32_t ulock_waiter_leave(uint64_t addr) {
   return left;
 }
 
+// Whether the unfair lock at addr still has the word `value`, and that names no thread of this task.
+// The word is its holder's thread port, whose two low bits are the lock's flags.
+bool ulock_owner_gone(uint64_t addr, uint32_t value) {
+  const uint32_t owner = value | 3;
+  // A thread may have dropped the right to its own port, and hold the lock under that name yet.
+  if (ipc::kobject_key(owner, mig::Kobj::kThread) || live_thread_named(owner)) return false;
+  uint64_t now = 0;
+  if (idroid_guest_load_acq(reinterpret_cast<const void*>(addr), &now, 4) != 0 || static_cast<uint32_t>(now) != value)
+    return false;
+  logf("ikernel: the lock at %#llx is held by no thread (%#x)", static_cast<unsigned long long>(addr), value);
+  return true;
+}
+
 Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_ns) {
   uint32_t type = op & 0xFF;
   bool shared = ulock_shared(type);
@@ -3585,12 +3630,24 @@ Sys do_ulock_wait(ThreadHost* th, uint32_t op, uint64_t addr, uint64_t value, ui
   if (did_futex) {
     threads::BlockingGuard bg;
     const int fop = shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE;
-    long r = pthread_cancel::use_cancel_syscall()
-                 ? pthread_cancel::raw_or_cancel(SYS_futex, static_cast<long>(addr), fop,
-                                                 static_cast<long>(static_cast<uint32_t>(value)),
-                                                 reinterpret_cast<long>(tp), 0, 0)
-                 : syscall(SYS_futex, addr, fop, static_cast<uint32_t>(value), tp, 0, 0);
-    err = r < 0 ? errno : 0;
+    const auto wait = [&](const struct timespec* limit) {
+      long r = pthread_cancel::use_cancel_syscall()
+                   ? pthread_cancel::raw_or_cancel(SYS_futex, static_cast<long>(addr), fop,
+                                                   static_cast<long>(static_cast<uint32_t>(value)),
+                                                   reinterpret_cast<long>(limit), 0, 0)
+                   : syscall(SYS_futex, addr, fop, static_cast<uint32_t>(value), limit, 0, 0);
+      return r < 0 ? errno : 0;
+    };
+    if (type == 2 && !tp) {
+      // XNU answers EOWNERDEAD where the word names no thread of the task: the program ends ("os_unfair_lock
+      // is corrupt") and launchd starts it again, where it would wait here for ever, and with it whoever
+      // waits for its answer. The look takes the IPC lock, so only a wait that has lasted this long has one.
+      constexpr struct timespec kLook{1, 0};
+      err = wait(&kLook);
+      if (err == ETIMEDOUT) err = ulock_owner_gone(addr, static_cast<uint32_t>(value)) ? EOWNERDEAD : wait(nullptr);
+    } else {
+      err = wait(tp);
+    }
   }
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);
@@ -4890,7 +4947,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           return p > 0 ? static_cast<uint64_t>(p) : 4096ull;
         }();
         uint64_t plo = 0, plen = 0;
-        if (readahead::align_advice_range(a[0], a[1], host_page, vm::kGuestLo, vm::guest_hi(),
+        if (readahead::align_advice_range(a[0], a[1], host_page, vm::guest_lo(), vm::guest_hi(),
                                           &plo, &plen)) {
           if (ladvice == MADV_WILLNEED) {
             readahead::advise_willneed_chunked(
@@ -5558,8 +5615,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         threads::g_reg.mach_thread_self_offset = mts_off;
         // An app's main thread draws its frames: the GPU's host gives it the frame's
         // performance hint (gpu.h). Cold-launching foreground apps already registered in
-        // exec_image_impl before dyld ran.
-        if (app && !proc::frame_thread_sent()) gpu::frame_thread();
+        // exec_image_impl before dyld ran, and background widget/poster/complication .appex
+        // extensions are excluded so they do not evict foreground apps from the 31-slot ADPF
+        // guest session.
+        if (proc::should_send_frame_thread()) gpu::frame_thread();
       }
       threads::registered();
       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |

@@ -7,5 +7,4 @@
     <string name="clip_failed">Нет текста или буфер обмена недоступен</string>
     <string name="clip_long">Текст превышает 4087 байт UTF-8</string>
     <string name="clip_title">Буфер обмена</string>
-    <string name="clip_detail">Передача текста через Помощник iDroid</string>
 </resources>

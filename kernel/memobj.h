@@ -136,7 +136,7 @@ void forget_region(uint64_t addr, uint64_t len);
 void note_fresh(uint64_t addr, uint64_t len);
 void on_protect(uint64_t addr, uint64_t len, int new_prot);
 // Advances the per-process VMA snapshot generation. Any path that creates, replaces,
-// unmaps, or changes protection on a host mapping in [vm::kGuestLo, vm::guest_hi()) must
+// unmaps, or changes protection on a host mapping in [vm::reserved_lo(), vm::guest_hi()) must
 // call bump_maps_gen() after its final mmap/munmap/mprotect/mremap syscall completes so
 // concurrent mach_vm_region snapshots never retain pre-mutation or intermediate reservations.
 // A change that knows its range says so (bump_maps_gen(lo, hi)): a thread's snapshot then

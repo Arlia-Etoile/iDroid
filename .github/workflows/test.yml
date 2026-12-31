@@ -117,7 +117,7 @@ jobs:
                 guest=true ;;
               scripts/device.sh|guest/installer/*)
                 guest=true; host=true ;;
-              tests/host/*Test.java)
+              tests/host/*Test.java|tests/host/firmware-stubs/*)
                 android=true ;;
               tests/host/test_*.py)
                 host_py=true ;;
@@ -142,11 +142,13 @@ jobs:
               app/src/dev/idroid/panel/BluetoothCarPlay.java|app/src/dev/idroid/panel/BluetoothRfcomm.java|\
               app/src/dev/idroid/panel/BluetoothHandoff.java|app/src/dev/idroid/panel/BootWait.java|\
               app/src/dev/idroid/panel/BootStats.java|app/src/dev/idroid/panel/Kernel.java|\
+              app/src/dev/idroid/panel/MacControls.java|\
               app/src/dev/idroid/panel/CameraLink.java|app/src/dev/idroid/panel/CarPlay.java|app/src/dev/idroid/panel/CarPlayRoute.java|\
               app/src/dev/idroid/panel/LocalSocketInput.java|app/src/dev/idroid/panel/LocationLink.java|\
               app/src/dev/idroid/panel/Gpu.java|app/src/dev/idroid/panel/NetworkLink.java|app/src/dev/idroid/panel/PanelView.java|\
               app/src/dev/idroid/panel/WifiLink.java|fw/isa_census.py|gpu/host/*|guest/dns/idroid-dns.c|kernel/*|\
               app/src/dev/idroid/panel/MainActivity.java|\
+              app/src/dev/idroid/panel/SendToAndroid.java|\
               tests/host/queuewaiterstest.cpp|tests/host/surfacewritestest.cpp)
                 host_py=true ;;
             esac
@@ -211,6 +213,7 @@ jobs:
             app/src/dev/idroid/panel/AudioCatchUp.java tests/android/AudioCatchUpTest.java \
             app/src/dev/idroid/panel/DesktopShape.java tests/android/DesktopShapeTest.java \
             app/src/dev/idroid/panel/AudioIdlePolicy.java app/tests/AudioIdlePolicyTest.java \
+            app/src/dev/idroid/panel/AudioReconnectPolicy.java tests/android/AudioReconnectPolicyTest.java \
             app/src/dev/idroid/panel/AlarmPair.java app/tests/AlarmPairTest.java \
             app/src/dev/idroid/panel/CountdownPair.java app/tests/CountdownPairTest.java \
             app/src/dev/idroid/panel/StopwatchPair.java app/tests/StopwatchPairTest.java \
@@ -282,7 +285,7 @@ jobs:
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java
           for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest DesktopShapeTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest TouchpadScrollTest MacKeyMapTest \
-                     AudioIdlePolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
+                     AudioIdlePolicyTest AudioReconnectPolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
                      FirmwareConnectionsTest IpaSpaceTest IpaPayloadTest \
@@ -303,6 +306,12 @@ jobs:
             app/src/dev/idroid/panel/AirDropProvider.java app/src/dev/idroid/panel/GuestAirDrop.java \
             tests/host/AirDropProviderTest.java
           java -cp build/host/airdrop-classes dev.idroid.panel.AirDropProviderTest
+          mkdir -p build/host/firmware-classes
+          javac --release 8 -encoding UTF-8 -Xlint:-options -nowarn -d build/host/firmware-classes \
+            $(find tests/host/firmware-stubs -name '*.java') \
+            app/src/dev/idroid/panel/FirmwareInstall.java app/src/dev/idroid/panel/FirmwareStaging.java \
+            tests/host/FirmwareInstallTest.java
+          java -cp build/host/firmware-classes dev.idroid.panel.FirmwareInstallTest
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"
           mkdir -p build/host/hidden-classes
           javac --release 8 -encoding UTF-8 -Xlint:-options -cp "$ANDROID_JAR" -d build/host/hidden-classes \

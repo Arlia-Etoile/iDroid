@@ -659,6 +659,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         boolean now = c instanceof android.app.Activity && DesktopWindow.onDesktop((android.app.Activity) c);
         if (now == desktop) return false;
         desktop = now;
+        if (padDesktop()) {
+            // An iPad's desktop window has no zoom of its own (no button, two fingers are
+            // iPadOS's): the window is sized instead. A view magnified before comes back whole.
+            zooming = false;
+            synchronized (lock) {
+                zoom = 1f;
+                zoomX = zoomY = 0.5f;
+            }
+            draw();
+        }
+        refreshControls();
         return true;
     }
 
@@ -742,9 +753,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         draw();
     }
 
+    /**
+     * An iPad's desktop window, whose zoom is the window's size (HomeView's, whose zoom frames
+     * its picture, keeps it).
+     */
+    private boolean padDesktop() {
+        return desktop && zoomButton != null && !homeView;
+    }
+
     private void updateControls() {
         if (zoomButton != null) {
-            int visibility = !failed && showsIos() ? VISIBLE : INVISIBLE;
+            int visibility = !failed && showsIos() && !padDesktop() ? VISIBLE : INVISIBLE;
             if (zoomButton.getVisibility() != visibility) {
                 zoomButton.setVisibility(visibility);
                 // The SurfaceView left a hole across the whole window at startup.
@@ -2876,6 +2895,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             flags |= PanelLink.STYLUS_FLAG_TOUCH;
             stylusX = x;
             stylusY = y;
+            pen.noteTipContact();
         }
         if (e.getToolType(i) == MotionEvent.TOOL_TYPE_ERASER) flags |= PanelLink.STYLUS_FLAG_ERASER;
         // The pen's button is no barrel: a Pencil 2 has none, and its click is the double-tap (penButtonClick).
@@ -2888,11 +2908,27 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (link != null && pen.button(e.getEventTime(), penButton(e), touching)) penClicked(e);
     }
 
+    /** Sends an Apple Pencil 2nd-gen double-tap gesture when this panel accepts Pencil input. */
+    void triggerPencilDoubleTap(long sampleTimeNs) {
+        if (!pencil || link == null || !showsIos() || stylusPointerId >= 0) return;
+        if (!pen.allowTap(android.os.SystemClock.uptimeMillis())) return;
+        link.stylus(sampleTimeNs, PanelLink.STYLUS_PENCIL_TAP, 0, stylusX, stylusY, 0f, 0f, 0f);
+    }
+
+    /** Handles a non-root OPLUS IPeManager stylus click broadcast while enforcing no-contact rules. */
+    void onOplusStylusClick(boolean doubleClick, String actionExtra) {
+        if (!pencil || link == null || !showsIos()) return;
+        long nowMs = android.os.SystemClock.uptimeMillis();
+        if (pen.broadcastClick(nowMs, doubleClick, actionExtra, stylusPointerId >= 0)) {
+            triggerPencilDoubleTap(nowMs * 1_000_000L);
+        }
+    }
+
     /** A click of the pen's button, as PenState.click says: the Pencil's double-tap, or a right click where the pen hovers. */
     private void penClicked(MotionEvent e) {
         switch (pen.click()) {
             case PENCIL_TAP:
-                link.stylus(timeOf(e), PanelLink.STYLUS_PENCIL_TAP, 0, stylusX, stylusY, 0f, 0f, 0f);
+                triggerPencilDoubleTap(timeOf(e));
                 break;
             case RIGHT_CLICK:
                 if (mac) {
@@ -2906,6 +2942,36 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             default:
                 break;
         }
+    }
+
+    /**
+     * Handles Android 14+ standard stylus side-button KeyEvents (KEYCODE_STYLUS_BUTTON_*)
+     * as an Apple Pencil double-tap on iPad.
+     */
+    boolean stylusButtonKey(android.view.KeyEvent e) {
+        if (!pencil) return false;
+        int code = e.getKeyCode();
+        if (code != android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY
+                && code != android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY
+                && code != android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_TERTIARY
+                && code != android.view.KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL) {
+            return false;
+        }
+        int action = e.getAction();
+        boolean touching = stylusPointerId >= 0;
+        if (action == android.view.KeyEvent.ACTION_DOWN) {
+            if (e.getRepeatCount() == 0) pen.keyButton(e.getEventTime(), true, touching);
+            return true;
+        }
+        if (action == android.view.KeyEvent.ACTION_UP) {
+            if (e.isCanceled()) {
+                pen.cancelKeyButton();
+            } else if (pen.keyButton(e.getEventTime(), false, touching)) {
+                triggerPencilDoubleTap(e.getEventTime() * 1_000_000L);
+            }
+            return true;
+        }
+        return true;
     }
 
     @Override
@@ -3285,7 +3351,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
-        if (zoomButton != null && zoomTouch(e)) return true;
+        if (zoomButton != null && !padDesktop() && zoomTouch(e)) return true;
         trackScroll(e);
         if (menuBar != null && touchMode != MacTouchMode.TRACKPAD) {
             if (action == MotionEvent.ACTION_DOWN) {

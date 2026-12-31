@@ -203,6 +203,7 @@ class FrameHint {
     for (int field = 3; field <= 15; ++field) {
       while (*p == ' ' || *p == '\t') ++p;
       if (!*p || *p == '\n' || *p == '\r') return false;
+      if (field == 3 && (*p == 'Z' || *p == 'X' || *p == 'x')) return false;
       if (field == 14 || field == 15) {
         if (*p < '0' || *p > '9') return false;
         errno = 0;
@@ -239,6 +240,26 @@ class FrameHint {
   // rejects TIDs recycled into another process).
   static bool proc_thread_alive(int32_t tid) {
     return tid > 0 && syscall(SYS_tgkill, getpid(), static_cast<pid_t>(tid), 0) == 0;
+  }
+
+  // Any thread's name, by its id alone; reads /proc/<tid>/stat via parse_proc_stat so unreaped
+  // zombie/dead guest processes ('Z'/'X'/'x') — whose /proc/<tid>/comm still succeeds until
+  // wait4() runs — are rejected and pruned before PowerHintSession setThreads rejects them.
+  static bool any_thread_comm(int32_t tid, char (&comm)[64]) {
+    if (tid <= 0) return false;
+    char path[48];
+    snprintf(path, sizeof path, "/proc/%d/stat", tid);
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[512];
+    const ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0) return false;
+    buf[n] = '\0';
+    std::string parsed;
+    if (!parse_proc_stat(buf, &parsed, nullptr)) return false;
+    snprintf(comm, sizeof comm, "%s", parsed.c_str());
+    return true;
   }
 
   // The hint service's functions, this process's threads and clock, and what each of those
@@ -541,17 +562,6 @@ class FrameHint {
       return false;
     }
     return true;
-  }
-
-  // Any thread's name, by its id alone.
-  static bool any_thread_comm(int32_t tid, char (&comm)[64]) {
-    char path[48];
-    snprintf(path, sizeof path, "/proc/%d/comm", tid);
-    const int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    const ssize_t n = read(fd, comm, sizeof comm - 1);
-    close(fd);
-    return n > 0;
   }
 
   // What `tid` is, from one comm read: `reims-vgpu.wind` draws the window; the translator's

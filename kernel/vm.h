@@ -9,7 +9,18 @@
 namespace idroid::vm {
 
 inline constexpr uint64_t kPage = 0x4000;
-inline constexpr uint64_t kGuestLo = 0x100000000ull;    // 4 GiB: end of __PAGEZERO
+inline constexpr uint64_t kGuestLo = 0x100000000ull;    // 4 GiB: normal __PAGEZERO and allocator base
+// The static host executable and its heap use low addresses. On a Mac reserve
+// the top 3 GiB of the low word when free. Only a main image explicitly linked
+// with a smaller guard can use it. The reservation survives exec, the floor
+// belongs to the current image and is inherited across fork.
+inline constexpr uint64_t kMacLowBase = 1ull << 30;
+inline uint64_t g_reserved_lo = kGuestLo;
+inline uint64_t g_guest_lo = kGuestLo;
+inline uint64_t reserved_lo() { return g_reserved_lo; }
+inline uint64_t guest_lo() { return g_guest_lo; }
+void set_pagezero(uint64_t size);
+
 // WebKit needs a contiguous 32 GiB mmap for Gigacage on iOS, and a 128 GiB mmap
 // (trimmed to a 64 GiB-aligned 64 GiB region) on macOS. The fixed 34–50 GiB
 // reservation splits the address space below the commpages.
@@ -46,10 +57,13 @@ inline bool heap_fits_range(uint64_t len, uint64_t align) {
 
 inline uint64_t round_up(uint64_t v) { return (v + kPage - 1) & ~(kPage - 1); }
 inline uint64_t round_down(uint64_t v) { return v & ~(kPage - 1); }
-inline bool in_guest(uint64_t a) { return a >= kGuestLo && a < guest_hi(); }
-inline bool range_in_guest(uint64_t a, uint64_t len) {
+inline bool in_guest(uint64_t a) { return a >= guest_lo() && a < guest_hi(); }
+inline bool range_in_guest_from(uint64_t a, uint64_t len, uint64_t lo) {
   uint64_t hi = guest_hi();
-  return a >= kGuestLo && a <= hi && len <= hi - a;
+  return a >= lo && a <= hi && len <= hi - a;
+}
+inline bool range_in_guest(uint64_t a, uint64_t len) {
+  return range_in_guest_from(a, len, guest_lo());
 }
 
 // Validates BSD mprotect(addr, len) bounds against guest 16 KiB page granularity: XNU

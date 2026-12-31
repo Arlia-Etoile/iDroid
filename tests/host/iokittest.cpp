@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -299,7 +300,12 @@ void gamepad_motor(unsigned, uint32_t) {}
 void player_light(unsigned, uint32_t, uint32_t) {}
 void start() {}
 void set_input_sink(InputSink sink) { deliver_input = sink; }
-void power(bool) {}
+static int g_hostlink_power_calls = 0;
+static bool g_hostlink_last_power = true;
+void power(bool on) {
+  ++g_hostlink_power_calls;
+  g_hostlink_last_power = on;
+}
 void brightness(uint32_t) {}
 static int g_hostlink_color_calls = 0;
 static float g_hostlink_last_color[9] = {};
@@ -3123,7 +3129,256 @@ static void test_user_volume() {
   g_test_homeview = false;
 }
 
+static int run_apple_tv_subtest(const char* tv_root_dir, bool is_homeview) {
+  auto b64_decode = [](const std::string& in) -> std::vector<uint8_t> {
+    static const int8_t kDec[256] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+        52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+        15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+        41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    };
+    std::vector<uint8_t> out;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned char c : in) {
+      if (c == '=') break;
+      int8_t v = kDec[c];
+      if (v < 0) continue;
+      acc = (acc << 6) | static_cast<uint32_t>(v);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        out.push_back(static_cast<uint8_t>((acc >> bits) & 0xFF));
+      }
+    }
+    return out;
+  };
+  auto find_open = [](const char* cls) -> uint64_t {
+    std::string match, type;
+    std::string xml = std::string("<dict><key>IOProviderClass</key><string>") + cls + "</string></dict>";
+    putCStr(match, xml.c_str());
+    put32(type, 0);
+    uint64_t iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+    uint64_t node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+    if (node == ~0ull) return ~0ull;
+    return ask_port(2862, mig::Kobj::kIoObject, node, type);
+  };
+  auto call_var_out = [](uint64_t conn, uint32_t selector, std::string* ool) {
+    std::string req;
+    put32(req, selector);
+    put32(req, 0);
+    put32(req, 0);
+    put64(req, 0);
+    put64(req, 0);
+    put32(req, 0);
+    put32(req, 0);
+    return ask(2872, static_cast<uint32_t>(conn), req, nullptr, mig::Kobj::kIoConnect, nullptr, ool);
+  };
+  auto read_scalar0 = [](const mig::ReplySpec& r) -> uint64_t {
+    if (r.payload.size() < 4) return ~0ull;
+    uint32_t inband_len = 0;
+    memcpy(&inband_len, r.payload.data(), 4);
+    size_t off = 4 + ((size_t{inband_len} + 3) & ~size_t{3});
+    if (off + 4 + 8 > r.payload.size()) return ~0ull;
+    uint32_t sc_cnt = 0;
+    memcpy(&sc_cnt, r.payload.data() + off, 4);
+    if (sc_cnt < 1) return ~0ull;
+    uint64_t val = 0;
+    memcpy(&val, r.payload.data() + off + 4, 8);
+    return val;
+  };
+  auto read_inband = [](const mig::ReplySpec& r) -> std::vector<uint8_t> {
+    if (r.payload.size() < 4) return {};
+    uint32_t len = 0;
+    memcpy(&len, r.payload.data(), 4);
+    if (4 + len > r.payload.size()) return {};
+    return std::vector<uint8_t>(r.payload.begin() + 4, r.payload.begin() + 4 + len);
+  };
+
+  int cf = 0;
+  auto chk = [&](const char* what, bool ok) {
+    if (!ok) { printf("FAIL %s\n", what); fflush(stdout); ++cf; }
+  };
+
+  g_test_tv = !is_homeview;
+  g_test_homeview = is_homeview;
+  g_test_identity.panel_width = is_homeview ? 1088 : 3840;
+  g_test_identity.panel_height = is_homeview ? 1088 : 2160;
+  g_test_identity.panel_ppi = is_homeview ? 144 : 160;
+  hostlink::g_refresh_hz = 60;
+  shm::init();
+  iokit::init();
+  iokit::init_panel_power();
+  path::set_root(tv_root_dir);
+
+  uint64_t fb_conn = find_open("IOMobileFramebufferShim");
+  uint64_t ctrl_conn = find_open("IOAVController");
+  uint64_t svc_conn = find_open("IOAVService");
+  uint64_t vid_conn = find_open("IOAVVideoInterface");
+  chk(is_homeview ? "homeview open services" : "tv open services",
+      fb_conn != ~0ull && ctrl_conn != ~0ull && svc_conn != ~0ull && vid_conn != ~0ull);
+
+  if (!is_homeview) {
+    std::string attrs_xml;
+    chk("tv IOAVVideoInterface selector 13", call_var_out(vid_conn, 13, &attrs_xml) == 0);
+    chk("tv DisplayAttributes XML contains SupportsPQEOTF",
+        attrs_xml.find("<key>SupportsPQEOTF</key>") != std::string::npos);
+
+    auto fetch_edid = [&](int hz) -> std::vector<uint8_t> {
+      hostlink::g_refresh_hz = hz;
+      std::string edid_xml;
+      chk("tv IOAVService selector 26", call_var_out(svc_conn, 26, &edid_xml) == 0);
+      auto bpos = edid_xml.find("<data>");
+      auto epos = edid_xml.find("</data>");
+      chk("tv EDID wrapped in <data>", bpos != std::string::npos && epos != std::string::npos);
+      if (bpos == std::string::npos || epos == std::string::npos) return {};
+      return b64_decode(edid_xml.substr(bpos + 6, epos - (bpos + 6)));
+    };
+    auto edid_block_sum = [](const std::vector<uint8_t>& edid, size_t off) -> uint8_t {
+      uint8_t s = 0;
+      for (size_t i = 0; i < 128; ++i) s = static_cast<uint8_t>(s + edid[off + i]);
+      return s;
+    };
+
+    auto edid = fetch_edid(60);
+    chk("tv EDID is 256 bytes", edid.size() == 256);
+    if (edid.size() == 256) {
+      chk("tv EDID block 0 checksum", edid_block_sum(edid, 0) == 0);
+      chk("tv EDID block 1 checksum", edid_block_sum(edid, 128) == 0);
+      chk("tv EDID header", edid[0] == 0x00 && edid[1] == 0xFF && edid[7] == 0x00);
+      chk("tv EDID 4K60 marks DTD 1 preferred", (edid[24] & 0x02) != 0 && edid[126] == 1);
+      uint32_t pclk = uint32_t(edid[54]) | (uint32_t(edid[55]) << 8);
+      uint32_t hact = uint32_t(edid[56]) | (uint32_t(edid[58] >> 4) << 8);
+      uint32_t hblk = uint32_t(edid[57]) | (uint32_t(edid[58] & 0x0F) << 8);
+      uint32_t vact = uint32_t(edid[59]) | (uint32_t(edid[61] >> 4) << 8);
+      uint32_t vblk = uint32_t(edid[60]) | (uint32_t(edid[61] & 0x0F) << 8);
+      double hz = (double(pclk) * 10000.0) / (double(hact + hblk) * double(vact + vblk));
+      chk("tv EDID 4K60 DTD decodes to 3840x2160@60",
+          hact == 3840 && vact == 2160 && std::fabs(hz - 60.0) < 0.05);
+      chk("tv EDID CTA single 4K60 SVD VIC 97 (0x61)", edid[132] == 0x41 && edid[133] == 97);
+      bool found_hdr = false;
+      for (size_t i = 132; i + 3 < 128 + edid[130]; ++i) {
+        if (edid[i] == 0xE6 && edid[i + 1] == 0x06) found_hdr = true;
+      }
+      chk("tv EDID contains HDR Static Metadata block", found_hdr);
+    }
+
+    auto check_did_edid = [&](int target_hz, uint8_t want_svd) {
+      auto e = fetch_edid(target_hz);
+      chk("tv high-refresh EDID is 384 bytes", e.size() == 384);
+      if (e.size() != 384) return;
+      chk("tv high-refresh EDID extension count is 2", e[126] == 2);
+      chk("tv high-refresh EDID block 0 checksum", edid_block_sum(e, 0) == 0);
+      chk("tv high-refresh EDID block 1 checksum", edid_block_sum(e, 128) == 0);
+      chk("tv high-refresh EDID block 2 checksum", edid_block_sum(e, 256) == 0);
+      chk("tv high-refresh EDID clears legacy preferred DTD bit", (e[24] & 0x02) == 0);
+      chk("tv high-refresh EDID emits no clamped Block 0 DTD",
+          e[54] == 0 && e[55] == 0 && e[72] == 0 && e[73] == 0 &&
+          e[90] == 0 && e[91] == 0 && e[108] == 0 && e[109] == 0);
+      if (want_svd != 0) {
+        chk("tv high-refresh EDID CTA SVD matches", e[132] == 0x41 && e[133] == want_svd);
+      } else {
+        chk("tv high-refresh EDID omits non-standard CTA SVD", e[132] != 0x41);
+      }
+      bool found_frl = false;
+      for (size_t i = 132; i + 7 < 128 + e[130]; ++i) {
+        if (e[i] == 0x67 && e[i + 1] == 0xD8 && e[i + 2] == 0x5D && e[i + 3] == 0xC4) {
+          found_frl = (e[i + 7] & 0xF0) == 0x60;
+        }
+      }
+      chk("tv high-refresh EDID sets HF-VSDB Max_FRL_Rate", found_frl);
+      const uint8_t* did = e.data() + 256;
+      uint8_t dsum = 0;
+      for (int i = 1; i <= 28; ++i) dsum = static_cast<uint8_t>(dsum + did[i]);
+      chk("tv DisplayID extension header & checksum", did[0] == 0x70 && did[5] == 0x03 && dsum == 0);
+      const uint8_t* t = did + 8;
+      auto rd16 = [](const uint8_t* p) -> uint32_t { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); };
+      uint32_t pclk_raw = uint32_t(t[0]) | (uint32_t(t[1]) << 8) | (uint32_t(t[2]) << 16);
+      uint32_t hact = rd16(t + 4) + 1u;
+      uint32_t hblk = rd16(t + 6) + 1u;
+      uint32_t vact = rd16(t + 12) + 1u;
+      uint32_t vblk = rd16(t + 14) + 1u;
+      double hz = (double(pclk_raw) + 1.0) * 10000.0 / (double(hact + hblk) * double(vact + vblk));
+      chk("tv DisplayID Type I preferred bit set", (t[3] & 0x80) != 0);
+      chk("tv DisplayID decodes to 3840x2160 at requested refresh",
+          hact == 3840 && vact == 2160 && std::fabs(hz - double(target_hz)) < 0.05);
+    };
+    check_did_edid(120, 118);
+    check_did_edid(90, 0);
+    hostlink::g_refresh_hz = 60;
+
+    hostlink::g_hostlink_power_calls = 0;
+    hostlink::g_hostlink_last_power = true;
+    chk("tv IOMFB RequestPowerChange(0)", call_method(fb_conn, 12, {0}, nullptr, 0, 0).ret == 0);
+    chk("tv IOMFB RequestPowerChange(0) blanked host panel",
+        hostlink::g_hostlink_power_calls == 1 && !hostlink::g_hostlink_last_power);
+    auto s25 = call_method(fb_conn, 25, {}, nullptr, 0, 0, 1);
+    chk("tv IOMFB selector 25 stays 1 when blanked", s25.ret == 0 && read_scalar0(s25) == 1);
+    chk("tv IOMFB RequestPowerChange(1)", call_method(fb_conn, 12, {1}, nullptr, 0, 0).ret == 0);
+    chk("tv IOMFB RequestPowerChange(1) unblanked host panel",
+        hostlink::g_hostlink_power_calls == 2 && hostlink::g_hostlink_last_power);
+    chk("tv IOAVController SleepDisplay (10)", call_method(ctrl_conn, 10, {}, nullptr, 0, 0).ret == 0);
+    chk("tv IOAVController WakeDisplay (9)", call_method(ctrl_conn, 9, {}, nullptr, 0, 0).ret == 0);
+    chk("tv IOAVController SetPower (6)", call_method(ctrl_conn, 6, {0}, nullptr, 0, 0).ret == 0);
+    chk("tv IOAVController unknown selector rejected", call_method(ctrl_conn, 99, {}, nullptr, 0, 0).ret != 0);
+
+    auto s57 = call_method(fb_conn, 57, {}, nullptr, 0, 0, 1);
+    chk("tv IOMFB selector 57 -> 4", s57.ret == 0 && read_scalar0(s57) == 4);
+
+    chk("tv SetDigitalOutMode accepts (4, 1)", call_method(fb_conn, 23, {4, 1}, nullptr, 0, 0).ret == 0);
+    chk("tv SetDigitalOutMode rejects timing 2", call_method(fb_conn, 23, {4, 2}, nullptr, 0, 0).ret != 0);
+    chk("tv SetDigitalOutMode rejects color 99", call_method(fb_conn, 23, {99, 1}, nullptr, 0, 0).ret != 0);
+    auto s79 = call_method(fb_conn, 79, {0x41, 0}, nullptr, 0, 12, 0);
+    auto s79_bytes = read_inband(s79);
+    uint32_t cm = 0, tm = 0;
+    if (s79_bytes.size() >= 12) {
+      memcpy(&cm, s79_bytes.data() + 4, 4);
+      memcpy(&tm, s79_bytes.data() + 8, 4);
+    }
+    chk("tv GetDigitalOutMode returns (4, 1)", s79.ret == 0 && cm == 4 && tm == 1);
+  } else {
+    chk("homeview RequestPowerChange(0)", call_method(fb_conn, 12, {0}, nullptr, 0, 0).ret == 0);
+    auto s25 = call_method(fb_conn, 25, {}, nullptr, 0, 0, 1);
+    chk("homeview selector 25 follows panel power (0)", s25.ret == 0 && read_scalar0(s25) == 0);
+    auto s57 = call_method(fb_conn, 57, {}, nullptr, 0, 0, 1);
+    chk("homeview selector 57 does not return Apple TV mode 4", read_scalar0(s57) != 4);
+    auto s79 = call_method(fb_conn, 79, {0x41, 0}, nullptr, 0, 12, 0);
+    auto s79_bytes = read_inband(s79);
+    uint32_t cm = 0, tm = 0;
+    if (s79_bytes.size() >= 12) {
+      memcpy(&cm, s79_bytes.data() + 4, 4);
+      memcpy(&tm, s79_bytes.data() + 8, 4);
+    }
+    chk("homeview selector 79 does not return Apple TV mode", cm == 0 && tm == 0);
+    std::string ool;
+    chk("homeview IOAVVideoInterface selector 13 unsupported", call_var_out(vid_conn, 13, &ool) != 0);
+    chk("homeview IOAVService selector 26 unsupported", call_var_out(svc_conn, 26, &ool) != 0);
+    chk("homeview IOAVController WakeDisplay unsupported",
+        call_method(ctrl_conn, 9, {}, nullptr, 0, 0).ret == static_cast<int32_t>(0xe00002c7));
+    auto s25_after = call_method(fb_conn, 25, {}, nullptr, 0, 0, 1);
+    chk("homeview IOAVController WakeDisplay did not power on panel", read_scalar0(s25_after) == 0);
+  }
+  fflush(stdout);
+  return cf ? 1 : 0;
+}
+
 int main() {
+  if (const char* tv_root = getenv("IOKIT_TV_TEST_ROOT")) {
+    const char* mode = getenv("IOKIT_TV_TEST_MODE");
+    return run_apple_tv_subtest(tv_root, mode && strcmp(mode, "homeview") == 0);
+  }
   test_swap();
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -5985,6 +6240,18 @@ auto test_compass_motion = []() {
     expect("xml paired boolean matches", match_xml(kPaired) != ~0ull, 1);
     expect("xml mismatched boolean rejected", match_xml(kMismatch) == ~0ull, 1);
     expect("xml unclosed boolean rejected", match_xml(kUnclosed) == ~0ull, 1);
+    // AssistiveTouch shares an integer between two press timeouts. Define it
+    // on an ignored key and match a real service through the referenced usage.
+    expect("xml shared integer resolves to the original value",
+           match_xml("<dict><key>PrimaryUsagePage</key><integer>65280</integer>"
+                     "<key>IOProbeScore</key><integer ID=\"0\" size=\"32\">0x4</integer>"
+                     "<key>PrimaryUsage</key><integer IDREF=\"0\"/></dict>") != ~0ull, 1);
+    expect("xml duplicate integer definition rejected",
+           match_xml("<dict><key>IOProbeScore</key><integer ID=\"1\">4</integer>"
+                     "<key>IOKitDebug</key><integer ID=\"1\">5</integer></dict>") == ~0ull, 1);
+    expect("xml integer reference without a definition rejected",
+           match_xml("<dict><key>IOPropertyMatch</key><dict><key>Whole</key><true/></dict>"
+                     "<key>IOProbeScore</key><integer IDREF=\"0\"/></dict>") == ~0ull, 1);
   }
 
   {
@@ -6028,6 +6295,90 @@ auto test_compass_motion = []() {
       expect("ambient light negative Y level clamped to 0", level, 0);
       expect("ambient light negative Y CCT stays 0", cct == 0.0, 1);
     }
+  }
+
+  {
+    // Apple TV HDMI/HDR10 runtime handlers vs HomeView exclusion (fresh exec so iokit loads tvroot).
+    auto make_tv_registry = [&]() -> std::string {
+      std::vector<Val> color_arr;
+      for (uint64_t id = 1; id <= 7; ++id)
+        color_arr.push_back(Val::dictOf({{"ID", Val(id)}}));
+      Val timing_arr = Val::arrOf({Val::dictOf({{"ID", Val(uint64_t{1})}})});
+      Val tv_fb = Val::dictOf({
+          {"name", Val("disp0")},
+          {"class", Val("IOMobileFramebufferShim")},
+          {"chain", Val::arrOf({Val("IOMobileFramebufferShim"), Val("IOMobileFramebuffer"),
+                                Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
+          {"id", Val(201)},
+          {"planes", Val(1)},
+          {"props", Val::dictOf({
+              {"AppleTV", Val(true)},
+              {"DisplayAttributes", Val::dictOf({
+                  {"SupportsPQEOTF", Val(true)},
+                  {"SupportsHDRStaticMetadataType1", Val(true)},
+              })},
+              {"ColorElements", Val::arrOf(color_arr)},
+              {"TimingElements", timing_arr},
+          })},
+          {"children", Val::arrOf({})},
+      });
+      auto av_node = [](const char* cls, uint64_t id) {
+        return Val::dictOf({
+            {"name", Val(cls)},
+            {"class", Val(cls)},
+            {"chain", Val::arrOf({Val(cls), Val("IOService"), Val("IORegistryEntry"), Val("OSObject")})},
+            {"id", Val(id)},
+            {"planes", Val(1)},
+            {"props", Val::dictOf({{"IOClass", Val(cls)}})},
+            {"children", Val::arrOf({})},
+        });
+      };
+      Val tv_root = Val::dictOf({
+          {"name", Val("Root")},
+          {"class", Val("IORegistryEntry")},
+          {"chain", Val::arrOf({Val("IORegistryEntry"), Val("OSObject")})},
+          {"id", Val(1)},
+          {"planes", Val(3)},
+          {"props", Val::dictOf({})},
+          {"children", Val::arrOf({
+              tv_fb,
+              av_node("IOAVController", 202),
+              av_node("IOAVService", 203),
+              av_node("IOAVVideoInterface", 204),
+          })},
+      });
+      std::string bytes("\xd3\x00\x00\x00", 4);
+      encode(tv_root, true, bytes);
+      return bytes;
+    };
+    const std::string tv_bytes = make_tv_registry();
+    char tv_root_dir[128], tv_cache_dir[192], tv_reg_path[256], mk_tv[256];
+    snprintf(tv_root_dir, sizeof tv_root_dir, "%s/tvroot", root);
+    snprintf(tv_cache_dir, sizeof tv_cache_dir, "%s/System/Library/Caches/idroid", tv_root_dir);
+    snprintf(mk_tv, sizeof mk_tv, "mkdir -p %s", tv_cache_dir);
+    expect("mkdir tvroot cache dir", system(mk_tv), 0);
+    snprintf(tv_reg_path, sizeof tv_reg_path, "%s/registry.bin", tv_cache_dir);
+    FILE* tf = fopen(tv_reg_path, "wb");
+    expect("open tv registry.bin", tf != nullptr, 1);
+    if (tf) {
+      fwrite(tv_bytes.data(), 1, tv_bytes.size(), tf);
+      fclose(tf);
+    }
+    auto run_mode = [&](const char* mode) {
+      fflush(stdout);
+      pid_t child = fork();
+      if (child == 0) {
+        setenv("IOKIT_TV_TEST_ROOT", tv_root_dir, 1);
+        setenv("IOKIT_TV_TEST_MODE", mode, 1);
+        char* const args[] = {const_cast<char*>("iokittest"), nullptr};
+        execv("/proc/self/exe", args);
+        _exit(127);
+      }
+      int status = 0;
+      return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    };
+    expect("Apple TV HDMI/HDR10 runtime handlers", run_mode("tv"), 1);
+    expect("HomeView excluded from Apple TV HDMI/HDR10 handlers", run_mode("homeview"), 1);
   }
 
   std::string rm = std::string("rm -rf ") + root;

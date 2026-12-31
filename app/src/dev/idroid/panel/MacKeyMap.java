@@ -130,6 +130,23 @@ final class MacKeyMap {
             });
         }
 
+        /** Moves here all that `from` has of each keyboard that holds either key there. */
+        void takeKeyboardsHolding(HeldKeys from, int key, int orKey) {
+            from.devices.entrySet().removeIf(held -> {
+                BitSet keys = held.getValue();
+                if (!keys.get(key) && !keys.get(orKey)) return false;
+                keys.stream().forEach(usage -> press(held.getKey(), usage));
+                return true;
+            });
+        }
+
+        /** Forgets every hold, telling each with its keyboard. */
+        void drain(java.util.function.BiConsumer<Integer, Integer> each) {
+            Map<Integer, BitSet> held = new HashMap<>(devices);
+            devices.clear();
+            held.forEach((device, keys) -> keys.stream().forEach(key -> each.accept(device, key)));
+        }
+
         BitSet clear() {
             BitSet released = new BitSet();
             for (BitSet keys : devices.values()) released.or(keys);

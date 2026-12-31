@@ -45,6 +45,8 @@ static void test_leave(bool active) {
 }
 }  // namespace threads
 
+void logf(const char*, ...) {}
+
 namespace proc {
 int32_t guest_pid_of(pid_t host_pid) {
   return host_pid > 0 ? static_cast<int32_t>(host_pid + 1000) : host_pid;

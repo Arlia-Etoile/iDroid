@@ -285,6 +285,16 @@ final class PanelLink {
         send(chord(PAGE_CONSUMER, changes));
     }
 
+    // A soft key's down, up and any temporary Shift belong to one outbox entry.
+    void keyboardTap(int usage, boolean shift) {
+        if (shift) {
+            int modifier = MacKeyMap.HID_LSHIFT;
+            send(chord(PAGE_KEYBOARD, new int[]{modifier, usage, -usage, -modifier}));
+        } else {
+            keyPair(PAGE_KEYBOARD, usage, true, usage, false);
+        }
+    }
+
     private static ByteBuffer chord(int page, int[] changes) {
         ByteBuffer packet = ByteBuffer.allocate(changes.length * 20).order(ByteOrder.LITTLE_ENDIAN);
         for (int k : changes)

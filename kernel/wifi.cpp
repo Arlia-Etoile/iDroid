@@ -1367,6 +1367,15 @@ void set_bind_socket_path(const char* wifi_path) {
   memcpy(g_shared->bind_path + n, ".bind", sizeof ".bind");
 }
 
+bool set_remaining_timeout(int fd, int opt, std::chrono::steady_clock::time_point deadline) {
+  const auto left = std::chrono::duration_cast<std::chrono::microseconds>(
+      deadline - std::chrono::steady_clock::now());
+  if (left.count() <= 0) return false;
+  timeval tv{static_cast<time_t>(left.count() / 1000000),
+             static_cast<suseconds_t>(left.count() % 1000000)};
+  return setsockopt(fd, SOL_SOCKET, opt, &tv, sizeof tv) == 0;
+}
+
 // Network.bindSocket belongs to the Android panel. Transfer one descriptor
 // on its private Unix socket, with the session checked on both sides. Never
 // hold the arena lock while waiting for Android.
@@ -1411,13 +1420,25 @@ BindResult bind_carplay_socket(int fd, const CarPlayLink& link) {
     c->cmsg_len = CMSG_LEN(sizeof fd);
     memcpy(CMSG_DATA(c), &fd, sizeof fd);
     // Unix streams deliver SCM_RIGHTS with the first byte. Even a short
-    // write may have handed the socket to the panel.
-    ssize_t sent = sendmsg(ctrl, &msg, MSG_NOSIGNAL);
+    // write may have handed the socket to the panel; only retry EINTR,
+    // when nothing was transferred, under one shared 500 ms deadline.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    ssize_t sent;
+    do {
+      sent = sendmsg(ctrl, &msg, MSG_NOSIGNAL);
+    } while (sent < 0 && errno == EINTR && set_remaining_timeout(ctrl, SO_SNDTIMEO, deadline));
     if (sent > 0) {
       result = BindResult::kUnconfirmed;
       char answer;
-      if (sent == sizeof bytes && recv(ctrl, &answer, 1, 0) == 1 && answer == '1')
-        result = BindResult::kConfirmed;
+      if (sent == sizeof bytes) {
+        if (set_remaining_timeout(ctrl, SO_RCVTIMEO, deadline)) {
+          ssize_t got;
+          do {
+            got = recv(ctrl, &answer, 1, 0);
+          } while (got < 0 && errno == EINTR && set_remaining_timeout(ctrl, SO_RCVTIMEO, deadline));
+          if (got == 1 && answer == '1') result = BindResult::kConfirmed;
+        }
+      }
     }
   }
   close(ctrl);

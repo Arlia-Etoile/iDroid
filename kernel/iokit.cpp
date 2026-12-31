@@ -29,6 +29,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -81,11 +82,17 @@ bool g_dynamic_island = false;
 
 namespace {
 std::atomic<bool>* g_panel_on;
+std::atomic<uint32_t>* g_tv_color_mode;
+std::atomic<uint32_t>* g_tv_timing_mode;
+// Apple TV (AppleTV14,1) only; excludes HomeView (HomeAccessory17,1).
+bool is_apple_tv() { return identity::tv() && !identity::homeview(); }
 }
 
 void init_panel_power() {
   // As iBoot leaves the display. All IOMobileFramebuffer clients see the same panel.
   g_panel_on = new (shm::alloc(sizeof(*g_panel_on))) std::atomic<bool>(true);
+  g_tv_color_mode = new (shm::alloc(sizeof(*g_tv_color_mode))) std::atomic<uint32_t>(2);
+  g_tv_timing_mode = new (shm::alloc(sizeof(*g_tv_timing_mode))) std::atomic<uint32_t>(1);
 }
 
 namespace {
@@ -406,19 +413,43 @@ class XmlParser {
 
  private:
   void skip() { while (p_ < s_.size() && (s_[p_] == ' ' || s_[p_] == '\n' || s_[p_] == '\t' || s_[p_] == '\r')) ++p_; }
-  bool tag(std::string* name, bool* close, bool* empty) {
+  bool tag(std::string* name, bool* close, bool* empty, std::string_view* integer_id = nullptr) {
     skip();
     if (p_ >= s_.size() || s_[p_] != '<') return false;
     size_t e = s_.find('>', p_);
     if (e == std::string::npos) return false;
-    std::string t = s_.substr(p_ + 1, e - p_ - 1);
+    std::string_view t(s_.data() + p_ + 1, e - p_ - 1);
     p_ = e + 1;
     *close = !t.empty() && t[0] == '/';
     *empty = !t.empty() && t.back() == '/';
-    if (*close) t = t.substr(1);
-    if (*empty) t.pop_back();
-    size_t sp = t.find_first_of(" \t");
-    *name = sp == std::string::npos ? t : t.substr(0, sp);
+    if (*close && *empty) return false;
+    if (*close) t.remove_prefix(1);
+    if (*empty) t.remove_suffix(1);
+    size_t sp = t.find_first_of(" \t\r\n");
+    *name = t.substr(0, sp);
+    // IOHIDUserDevice can serialize equal press timeouts as an integer and a
+    // reference to it. Remember only scalar values, never entire object trees.
+    if (integer_id && *name == "integer" && sp != std::string::npos) {
+      auto attrs = t.substr(sp);
+      while ((sp = attrs.find_first_not_of(" \t\r\n")) != attrs.npos) {
+        attrs.remove_prefix(sp);
+        size_t end = attrs.find_first_of(" \t\r\n");
+        auto attr = attrs.substr(0, end);
+        attrs.remove_prefix(attr.size());
+        size_t eq = attr.find('=');
+        auto key = attr.substr(0, eq);
+        if (key == "ID" || key == "IDREF") {
+          if (eq == attr.npos) return false;
+          auto quoted = attr.substr(eq + 1);
+          if (quoted.size() < 3 || (quoted.front() != '"' && quoted.front() != '\'') ||
+              quoted.back() != quoted.front()) return false;
+          auto id = quoted.substr(1, quoted.size() - 2);
+          if (!integer_id->empty() || *empty != (key == "IDREF") ||
+              id.find_first_not_of("0123456789") != id.npos) return false;
+          *integer_id = id;
+        }
+      }
+    }
     return true;
   }
   std::string text() {
@@ -447,7 +478,15 @@ class XmlParser {
     if (depth > 64) return false;
     std::string name;
     bool close, empty;
-    if (!tag(&name, &close, &empty) || close) return false;
+    std::string_view id;
+    if (!tag(&name, &close, &empty, &id) || close) return false;
+    if (empty && !id.empty()) {
+      auto it = integers_.find(id);
+      if (it == integers_.end()) return false;
+      v->t = Value::kNumber;
+      v->num = it->second;
+      return true;
+    }
     if (name == "true" || name == "false") {
       if (!empty) {
         std::string n2;
@@ -499,7 +538,7 @@ class XmlParser {
         return false;
       v->t = Value::kNumber;
       v->num = num;
-      return true;
+      return id.empty() || integers_.emplace(id, num).second;
     }
     if (surface_ && name == "real") {
       char* end;
@@ -529,6 +568,7 @@ class XmlParser {
     return true;
   }
   const std::string& s_;
+  std::map<std::string_view, uint64_t> integers_;
   const bool surface_;
   size_t p_ = 0;
 };
@@ -1326,6 +1366,10 @@ void sync_display_timing() {
       }
       set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
       if (Value* da = find_mut(n.props, "DisplayAttributes")) {
+        if (find_mut(*da, "NativeFormatHorizontalPixels"))
+          set_prop(*da, "NativeFormatHorizontalPixels", make_num(w, 32));
+        if (find_mut(*da, "NativeFormatVerticalPixels"))
+          set_prop(*da, "NativeFormatVerticalPixels", make_num(h, 32));
         if (Value* pa = find_mut(*da, "ProductAttributes")) {
           uint32_t w_cm = std::max(1u, static_cast<uint32_t>((uint64_t)w * 254 / (ppi * 100)));
           uint32_t h_cm = std::max(1u, static_cast<uint32_t>((uint64_t)h * 254 / (ppi * 100)));
@@ -1344,6 +1388,10 @@ void sync_display_timing() {
         set_prop(*va, "SyncRate", make_num(rate16, 32));
         set_prop(*va, "PreciseSyncRate", make_num(rate16, 32));
       }
+    }
+    if (Value* pref = find_mut(n.props, "PreferredTimingElements");
+        pref && pref->t == Value::kArray && !pref->arr.empty()) {
+      pref->arr[0] = elem;
     }
     if (identity::mac()) {
       Value layers;
@@ -7278,6 +7326,207 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       std::vector<uint64_t> scalars(std::min(rd.u32(), 16u));  // io_scalar_inband64_t: 16 at most
       rd.scalars(scalars);
       const Node& n = g_nodes[conn->node];
+      if (is_apple_tv() && n.cls == "IOAVVideoInterface" && selector == 13) {
+        // IOAVVideoInterfaceCopyDisplayAttributes: return the DisplayAttributes dictionary
+        // published on the virtual IOMobileFramebufferShim.
+        const Value* attrs = nullptr;
+        for (const auto& fn : g_nodes) {
+          if (fn.cls == "IOMobileFramebufferShim") {
+            attrs = fn.props.get("DisplayAttributes");
+            if (attrs) break;
+          }
+        }
+        if (!attrs) { out.ret = kIOReturnNotFound; return true; }
+        std::string x;
+        xml(x, *attrs);
+        std::vector<uint8_t> bytes(x.begin(), x.end());
+        bytes.push_back(0);
+        ool_reply(out, bytes);
+        out.inband(nullptr, 0);
+        out.u32(0);
+        out.u32(static_cast<uint32_t>(g_ool.size()));
+        return true;
+      }
+      if (is_apple_tv() && n.cls == "IOAVService" && selector == 26) {
+        // IOAVServiceCopyEDID: synthetic VESA E-EDID 1.4 + CTA-861-G block matching the active
+        // panel dimensions and boot refresh rate so PineBoard can derive a stable display
+        // identifier without advertising unsupported timing switches. Timings that exceed a
+        // legacy 16-bit EDID DTD (e.g. 4K90/4K100/4K120 > 655.35 MHz) omit the Block 0 DTD and
+        // append a DisplayID v1.2 Type I detailed timing block instead of clamping pixel clock.
+        const uint32_t ew = kPanelWidth;
+        const uint32_t eh = kPanelHeight;
+        const uint32_t ehz = hostlink::g_refresh_hz > 0 ? static_cast<uint32_t>(hostlink::g_refresh_hz) : 60u;
+        uint32_t hblank = 80u, hfp = 16u, hsync = 32u;
+        uint32_t vblank = 60u, vfp = 8u, vsync = 4u;
+        uint64_t pclk_10khz = 0;
+        if (ew == 3840 && eh == 2160 && ehz == 60) {
+          hblank = 560u; hfp = 176u; hsync = 88u;
+          vblank = 90u; vfp = 8u; vsync = 10u;
+          pclk_10khz = 59400u;
+        } else if (ew == 3840 && eh == 2160 && ehz == 120) {
+          hblank = 560u; hfp = 176u; hsync = 88u;
+          vblank = 90u; vfp = 8u; vsync = 10u;
+          pclk_10khz = 118800u;
+        } else if (ew == 3840 && eh == 2160 && ehz == 100) {
+          hblank = 1440u; hfp = 1056u; hsync = 88u;
+          vblank = 90u; vfp = 8u; vsync = 10u;
+          pclk_10khz = 118800u;
+        } else {
+          pclk_10khz = (static_cast<uint64_t>(ew + hblank) * (eh + vblank) * ehz + 5000u) / 10000u;
+        }
+        const bool fits_legacy_dtd = ew >= 1u && ew <= 4095u && eh >= 1u && eh <= 4095u &&
+                                     hblank <= 4095u && vblank <= 4095u &&
+                                     pclk_10khz >= 1u && pclk_10khz <= 65535u;
+        std::vector<uint8_t> edid(fits_legacy_dtd ? 256 : 384, 0);
+        static const uint8_t kHdr[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+        memcpy(edid.data(), kHdr, 8);
+        edid[8] = 0x06; edid[9] = 0x10;    // Manufacturer "APP"
+        edid[10] = 0x50; edid[11] = 0xA0;  // Product ID 0xA050
+        edid[12] = 0x01;                   // Serial 1
+        edid[16] = 1; edid[17] = 36;       // Week 1, 2026
+        edid[18] = 1; edid[19] = 4;        // EDID 1.4
+        edid[20] = 0xB2;                   // Digital, 10bpc, HDMIa
+        edid[21] = 160; edid[22] = 90;     // 160cm x 90cm (16:9)
+        edid[23] = 120;                    // Gamma 2.20
+        edid[24] = fits_legacy_dtd ? 0x0A : 0x08;  // RGB + YCbCr 4:4:4; DTD 1 preferred only when present
+        static const uint8_t kChroma[10] = {0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54};
+        memcpy(edid.data() + 25, kChroma, 10);
+        memset(edid.data() + 38, 0x01, 16);
+        static const uint8_t kName[18] = {
+            0x00, 0x00, 0x00, 0xFC, 0x00, 'V', 'i', 'r', 't', 'u', 'a', 'l', ' ', 'T', 'V', '\n', ' ', ' '};
+        if (fits_legacy_dtd) {
+          if (ew == 3840 && eh == 2160 && ehz == 60) {
+            static const uint8_t kDtd4k60[18] = {
+                0x08, 0xE8, 0x00, 0x30, 0xF2, 0x70, 0x5A, 0x80, 0xB0,
+                0x58, 0x8A, 0x00, 0x40, 0x84, 0x63, 0x00, 0x00, 0x1E};
+            memcpy(edid.data() + 54, kDtd4k60, 18);
+          } else {
+            uint8_t* dtd = edid.data() + 54;
+            dtd[0] = static_cast<uint8_t>(pclk_10khz & 0xFF);
+            dtd[1] = static_cast<uint8_t>((pclk_10khz >> 8) & 0xFF);
+            dtd[2] = static_cast<uint8_t>(ew & 0xFF);
+            dtd[3] = static_cast<uint8_t>(hblank & 0xFF);
+            dtd[4] = static_cast<uint8_t>(((ew >> 8) << 4) | (hblank >> 8));
+            dtd[5] = static_cast<uint8_t>(eh & 0xFF);
+            dtd[6] = static_cast<uint8_t>(vblank & 0xFF);
+            dtd[7] = static_cast<uint8_t>(((eh >> 8) << 4) | (vblank >> 8));
+            dtd[8] = static_cast<uint8_t>(hfp & 0xFF);
+            dtd[9] = static_cast<uint8_t>(hsync & 0xFF);
+            dtd[10] = static_cast<uint8_t>(((vfp & 0x0F) << 4) | (vsync & 0x0F));
+            dtd[11] = static_cast<uint8_t>(((hfp >> 8) << 6) | ((hsync >> 8) << 4) |
+                                           ((vfp >> 4) << 2) | (vsync >> 4));
+            dtd[12] = 0x40; dtd[13] = 0x84; dtd[14] = 0x63;  // 1600mm x 900mm
+            dtd[17] = 0x1E;
+          }
+          memcpy(edid.data() + 72, kName, 18);
+          edid[93] = 0x10;
+          edid[111] = 0x10;
+          edid[126] = 1;  // 1 CTA-861 extension block
+        } else {
+          memcpy(edid.data() + 54, kName, 18);
+          edid[75] = 0x10;
+          edid[93] = 0x10;
+          edid[111] = 0x10;
+          edid[126] = 2;  // Block 1 CTA-861 + Block 2 DisplayID
+        }
+        uint8_t sum0 = 0;
+        for (int i = 0; i < 127; ++i) sum0 += edid[i];
+        edid[127] = static_cast<uint8_t>(0 - sum0);
+
+        uint8_t* cta = edid.data() + 128;
+        cta[0] = 0x02;  // CTA-861 tag
+        cta[1] = 0x03;  // Revision 3
+        cta[3] = 0xF0;  // Underscan, basic audio, YCbCr 4:4:4 & 4:2:2
+        uint8_t svd = 0;
+        if (ew == 3840 && eh == 2160) {
+          if (ehz == 120) svd = 118;     // VIC 118 (0x76; VICs >= 65 have no native bit 7)
+          else if (ehz == 100) svd = 117;
+          else if (ehz == 60) svd = 97;  // VIC 97 (0x61)
+          else if (ehz == 50) svd = 96;
+          else if (ehz == 30) svd = 95;
+          else if (ehz == 25) svd = 94;
+          else if (ehz == 24) svd = 93;
+        } else if (ew == 1920 && eh == 1080) {
+          if (ehz == 120) svd = 0xBF;    // Native VIC 63
+          else if (ehz == 100) svd = 0xC0;  // Native VIC 64
+          else if (ehz == 60) svd = 0x90;   // Native VIC 16
+          else if (ehz == 50) svd = 0x9F;   // Native VIC 31
+          else if (ehz == 24) svd = 0xA0;   // Native VIC 32
+        }
+        size_t pos = 4;
+        if (svd != 0) {
+          cta[pos++] = 0x41;  // Video Data Block, 1 SVD
+          cta[pos++] = svd;
+        }
+        uint8_t common_blocks[] = {
+            0x23, 0x09, 0x07, 0x07,                              // Audio: LPCM 2ch 32/44.1/48kHz 16/20/24-bit
+            0x65, 0x03, 0x0C, 0x00, 0x10, 0x00,                  // HDMI 1.4 VSDB (CEC 1.0.0.0)
+            0x67, 0xD8, 0x5D, 0xC4, 0x01, 0x78, 0x80, 0x00,      // HDMI 2.0/2.1 Forum VSDB (600 MHz TMDS)
+            0xE3, 0x05, 0xC0, 0x00,                              // Colorimetry: BT.2020 YCC & RGB
+            0xE6, 0x06, 0x0E, 0x01, 0x78, 0x60, 0x00,            // HDR Static Metadata: SDR/PQ/HLG, Type 1
+        };
+        if (pclk_10khz > 60000u) common_blocks[17] = 0x60;  // HF-VSDB byte 7: Max_FRL_Rate = 6 (48 Gbps)
+        memcpy(cta + pos, common_blocks, sizeof common_blocks);
+        pos += sizeof common_blocks;
+        cta[2] = static_cast<uint8_t>(pos);
+        uint8_t sum1 = 0;
+        for (int i = 0; i < 127; ++i) sum1 += cta[i];
+        cta[127] = static_cast<uint8_t>(0 - sum1);
+
+        if (!fits_legacy_dtd) {
+          auto put_le16 = [](uint8_t* p, uint32_t v) {
+            p[0] = static_cast<uint8_t>(v & 0xFFu);
+            p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+          };
+          uint8_t* did = edid.data() + 256;
+          did[0] = 0x70;  // DisplayID EDID extension tag
+          did[1] = 0x12;  // DisplayID v1.2 structure version
+          did[2] = 23;    // Payload: 3-byte Type I header + 20-byte timing descriptor
+          did[3] = 0x00;  // Extension section
+          did[4] = 0x00;  // 0 further extensions
+          did[5] = 0x03;  // Type I Detailed Timing Data Block
+          did[6] = 0x00;  // Revision 0
+          did[7] = 20;    // 1 x 20-byte descriptor
+          uint8_t* t = did + 8;
+          const uint32_t pclk_raw =
+              static_cast<uint32_t>(std::clamp<uint64_t>(pclk_10khz, 1u, 0x1000000u) - 1u);
+          t[0] = static_cast<uint8_t>(pclk_raw & 0xFFu);
+          t[1] = static_cast<uint8_t>((pclk_raw >> 8) & 0xFFu);
+          t[2] = static_cast<uint8_t>((pclk_raw >> 16) & 0xFFu);
+          uint8_t aspect = 4;  // 16:9
+          if (ew == eh) aspect = 0;
+          else if (uint64_t(ew) * 3 == uint64_t(eh) * 4) aspect = 2;
+          else if (uint64_t(ew) * 10 == uint64_t(eh) * 16) aspect = 5;
+          t[3] = static_cast<uint8_t>(0x80u | aspect);  // Preferred detailed timing, progressive
+          put_le16(t + 4, ew - 1u);
+          put_le16(t + 6, hblank - 1u);
+          put_le16(t + 8, ((hfp - 1u) & 0x7FFFu) | 0x8000u);  // Positive HSync
+          put_le16(t + 10, hsync - 1u);
+          put_le16(t + 12, eh - 1u);
+          put_le16(t + 14, vblank - 1u);
+          put_le16(t + 16, ((vfp - 1u) & 0x7FFFu) | 0x8000u);  // Positive VSync
+          put_le16(t + 18, vsync - 1u);
+          uint8_t dsum = 0;
+          for (int i = 1; i < 28; ++i) dsum += did[i];
+          did[28] = static_cast<uint8_t>(0 - dsum);
+          uint8_t sum2 = 0;
+          for (int i = 0; i < 127; ++i) sum2 += did[i];
+          did[127] = static_cast<uint8_t>(0 - sum2);
+        }
+
+        Value data;
+        data.t = Value::kData;
+        data.s.assign(reinterpret_cast<const char*>(edid.data()), edid.size());
+        std::string x;
+        xml(x, data);
+        std::vector<uint8_t> bytes(x.begin(), x.end());
+        bytes.push_back(0);
+        ool_reply(out, bytes);
+        out.inband(nullptr, 0);
+        out.u32(0);
+        out.u32(static_cast<uint32_t>(g_ool.size()));
+        return true;
+      }
       // APFSExtendedSpaceInfo: AppleAPFSContainer's selector 8 answers a dictionary of the
       // container (by its disk's BSD name) and of each volume, as APFS.framework reads it on a
       // Mac. One host file system holds every volume: its use is all the Data volume's. A disk
@@ -7760,8 +8009,36 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         } else if (selector == 18 && scalar_out >= 1) {  // IsMainDisplay
           // The virtual framebuffer drives the sole built-in panel.
           oscal[0] = 1;
-        } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState
-          oscal[0] = g_panel_on->load(std::memory_order_acquire);
+        } else if (is_apple_tv() && selector == 57 && scalar_out >= 1) {  // GetColorRemapMode
+          oscal[0] = 4;  // full color remap (SDR + HDR10 + wide color)
+        } else if (selector == 25 && scalar_out >= 1) {  // GetPowerState / GetDigitalOutState
+          // On Apple TV, selector 25 is IOMobileFramebufferGetDigitalOutState (HDMI link state:
+          // 1 = connected), which stays connected even when RequestPowerChange(0) blanks the panel.
+          oscal[0] = is_apple_tv() ? 1u : g_panel_on->load(std::memory_order_acquire);
+        } else if (is_apple_tv() && selector == 23 && scalars.size() >= 2) {  // SetDigitalOutMode(color, timing)
+          auto has_element_id = [](const Value* arr, uint64_t id) {
+            if (!arr || arr->t != Value::kArray) return false;
+            for (const auto& elem : arr->arr) {
+              const Value* elem_id = elem.get("ID");
+              if (elem_id && elem_id->t == Value::kNumber && elem_id->num == id) return true;
+            }
+            return false;
+          };
+          const Node& fb_node = g_nodes[cn.node];
+          if ((scalars[0] && !has_element_id(fb_node.props.get("ColorElements"), scalars[0])) ||
+              (scalars[1] && !has_element_id(fb_node.props.get("TimingElements"), scalars[1]))) {
+            out.ret = kIOReturnUnsupported;
+            return true;
+          }
+          if (scalars[0]) g_tv_color_mode->store(static_cast<uint32_t>(scalars[0]), std::memory_order_release);
+          if (scalars[1]) g_tv_timing_mode->store(static_cast<uint32_t>(scalars[1]), std::memory_order_release);
+        } else if (is_apple_tv() && selector == 79 && scalars.size() >= 2 && scalars[0] == 0x41 && inband_out >= 12) {
+          // IOMobileFramebufferGetBlock(0x41) -> IOMobileFramebufferGetDigitalOutMode:
+          // offset +4 = colorModeID (u32), offset +8 = timingModeID (u32).
+          uint32_t cm = g_tv_color_mode->load(std::memory_order_acquire);
+          uint32_t tm = g_tv_timing_mode->load(std::memory_order_acquire);
+          memcpy(obytes.data() + 4, &cm, 4);
+          memcpy(obytes.data() + 8, &tm, 4);
         } else if (selector == 74 && !scalars.empty() && scalar_out >= 2) {  // frame info: a name
           // None where nothing tells when a swap was on the glass: the compositor's timer
           // then runs free, as it does on a display that reports no timing.
@@ -7980,9 +8257,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
         std::vector<uint8_t> resp;
+        std::string unsupported_op;
         int32_t r = aks::ref_key_method(static_cast<int32_t>(scalars[0]),
-                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), resp);
+                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), resp,
+                                        aks::default_random, nullptr, &unsupported_op);
         if (r) {
+          // Which operation a client asked for and this model does not implement: the name,
+          // never the key material, so a refusal for an unimplemented operation says which.
+          if (!unsupported_op.empty())
+            ILOG(kMissing, "AppleKeyStore ref_key: operation \"%s\" is not modelled",
+                 aks::printable_op(unsupported_op).c_str());
           ILOG(kMissing, "AppleKeyStore ref_key -> %#x (in %zu)", r, inband.size());
           out.ret = r;
           return true;
@@ -8009,6 +8293,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           }
           obytes.assign(resp.begin(), resp.end());
           inband_out = static_cast<uint32_t>(resp.size());
+        }
+      } else if (is_apple_tv() && cls == "IOAVController") {
+        // IOAVControllerUserClient: selector 6 = SetPower(bool), 9 = WakeDisplay(),
+        // 10 = SleepDisplay(). ATVSystemState (SSDisplay) wakes the virtual HDMI link
+        // through selector 9 before PineBoard closes its wake-complete latch.
+        if (selector == 6 || selector == 9 || selector == 10) {
+          if (selector == 9) g_panel_on->store(true, std::memory_order_release);
+          else if (selector == 10) g_panel_on->store(false, std::memory_order_release);
+          else if (!scalars.empty())
+            g_panel_on->store(scalars[0] != 0, std::memory_order_release);
+        } else {
+          out.ret = kIOReturnUnsupported;
+          return true;
         }
       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).

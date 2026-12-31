@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Màn hình</string>
-    <string name="display_next_boot">Áp dụng ở lần khởi động iPhone tiếp theo.</string>
     <string name="phone_zoom">Kích thước giao diện</string>
     <string name="phone_quality">Chất lượng kết xuất</string>
     <string name="phone_pixel_perfect">Hiển thị chuẩn điểm ảnh</string>
@@ -22,5 +21,4 @@
     <string name="phone_immersive_detail">Tăng thêm không gian dọc cho giao diện iPhone trên điện thoại có tỉ lệ dài hơn 21:9, lên đến 22.5:9, giúp hình ảnh giữ đúng tỉ lệ và lấp đầy màn hình thay vì để viền đen.</string>
     <string name="settings_lock_screen">Màn hình khóa</string>
     <string name="settings_lock_screen_detail">Khóa iOS khi bạn rời iDroid hoặc tắt màn hình Android, và mở lại vào màn hình khóa riêng của iOS khi quay lại. Không có mật mã trong hệ thống khách nên đây không phải lớp bảo vệ; khóa màn hình của Android mới là bảo vệ chính.</string>
-    <string name="settings_dynamic_island_detail">iOS hiển thị Dynamic Island riêng ở vị trí tai thỏ iPhone 14, tỉ lệ theo giao diện. Khi có Live Activities, island chỉ hiện khi có hoạt động đang chạy; Luôn bật sẽ hiện cả viên thuốc khi chờ như trên iPhone. Áp dụng ở lần khởi động iPhone tiếp theo.</string>
 </resources>

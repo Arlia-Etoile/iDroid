@@ -31,6 +31,7 @@
 #include "fileport.h"
 #include "ipc.h"
 #include "isa_compat.h"
+#include "loader.h"
 #include "lock.h"
 #include "log.h"
 #include "maps_reader.h"
@@ -1283,7 +1284,7 @@ int zero_refusal(uint64_t addr, int prot, bool shared, const char* path) {
   // What is a file on the host only: shared anonymous memory, memory mapped twice, surfaces,
   // shared memory objects and memory entries (a copy too, once it is written to).
   if (!strncmp(path, "/dev/", 5) || !strncmp(path, "/memfd:", 7) || !strncmp(path, "/dmabuf", 7) ||
-      strstr(path, "/.ikernel-shm/"))
+      (strstr(path, "/.ikernel-shm/") && !strstr(path, loader::kDyldTextName)))
     return 0;
   return shared ? kKernProtectionFailure : kKernNoAccess;
 }
@@ -1740,7 +1741,7 @@ bool host_region(uint64_t at, Region* out) {
     return true;
   };
 
-  const uint64_t glo = vm::kGuestLo;
+  const uint64_t glo = vm::guest_lo();
   const uint64_t ghi = vm::guest_hi();
   const uint64_t gen = g_maps_gen.load(std::memory_order_acquire);
   const pid_t pid = getpid();
@@ -1851,7 +1852,8 @@ void coalesce_subpage_tails(std::vector<Region>& regs) {
 }
 
 bool region_from_maps_fd(int fd, uint64_t at, Region* out) {
-  const uint64_t glo = vm::kGuestLo;
+  // The other process can use more of the reservation. Skip its PROT_NONE pages as usual.
+  const uint64_t glo = vm::reserved_lo();
   const uint64_t ghi = vm::guest_hi();
   const uint64_t start = at > glo ? at : glo;
   bool found = false, need_snapshot = false;

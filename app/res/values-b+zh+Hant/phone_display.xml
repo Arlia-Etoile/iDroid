@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">顯示</string>
-    <string name="display_next_boot">下次在 iPhone 上啟動時生效。</string>
     <string name="phone_zoom">介面大小</string>
     <string name="phone_quality">渲染質量</string>
     <string name="phone_pixel_perfect">像素對點顯示</string>
@@ -12,7 +11,6 @@
     <string name="settings_dynamic_island_off">關閉</string>
     <string name="settings_dynamic_island_activities">有即時動態時顯示</string>
     <string name="settings_dynamic_island_always">始終顯示</string>
-    <string name="settings_dynamic_island_detail">由 iOS 自己顯示動態島，取代 iPhone 14 的瀏海，大小隨介面大小而定。「有即時動態時顯示」只在有即時動態時出現；「始終顯示」在閒置時也顯示藥丸，與 iPhone 一致。下次在 iPhone 上啟動時生效。</string>
     <string name="phone_points_auto">自動 · %1$d 點（%3$d× 下 %2$s，符合螢幕）</string>
     <string name="phone_points_auto_native">自動 · %1$d 點（%3$d× 下 %2$s，原生 1:1）</string>
     <string name="phone_points_auto_min">自動 · %1$d 點（%3$d× 下 %2$s，最小寬度）</string>

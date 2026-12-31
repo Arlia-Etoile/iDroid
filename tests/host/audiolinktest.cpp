@@ -3,6 +3,7 @@
 // its replacement. Use real record and loopback sockets, no guest or audio device.
 // Build with kernel/hostlink.cpp and -ffunction-sections -fdata-sections -Wl,--gc-sections.
 #include <arpa/inet.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -38,13 +39,36 @@ int create_host_thread(pthread_t* t, const pthread_attr_t*, void* (*fn)(void*), 
 }  // namespace idroid
 
 namespace {
-// Deterministic fault injection for volume_main()'s outbound send() calls (works under -static).
+// Deterministic fault injection for volume_main()'s send() calls (works under -static).
 std::atomic<bool> g_inject_volume_send{false};
 std::atomic<int> g_inject_step{0};
 std::atomic<int> g_inject_hits{0};
+std::atomic<int> g_inbound_fd{-1};
+std::atomic<int> g_inject_inbound_mode{0};  // 0: off, 1: one EINTR, 2: EAGAIN
+std::atomic<int> g_inject_inbound_hits{0};
 }  // namespace
 
 extern "C" ssize_t send(int fd, const void* buf, size_t len, int flags) {
+  const int saved_errno = errno;
+  int inbound_mode = g_inject_inbound_mode.load(std::memory_order_acquire);
+  if (inbound_mode != 0 && buf != nullptr && len > 0) {
+    int sock_type = -1;
+    socklen_t sock_type_len = sizeof sock_type;
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &sock_type, &sock_type_len) == 0 &&
+        sock_type == SOCK_SEQPACKET && fd != g_inbound_fd.load(std::memory_order_acquire)) {
+      if (inbound_mode == 1) {
+        if (g_inject_inbound_hits.fetch_add(1, std::memory_order_acq_rel) == 0) {
+          errno = EINTR;
+          return -1;
+        }
+      } else if (inbound_mode == 2) {
+        g_inject_inbound_hits.fetch_add(1, std::memory_order_acq_rel);
+        errno = EAGAIN;
+        return -1;
+      }
+    }
+  }
+  errno = saved_errno;
   if (g_inject_volume_send.load(std::memory_order_acquire) && buf != nullptr && len > 0) {
     int step = g_inject_step.fetch_add(1, std::memory_order_acq_rel);
     if (step == 0) {
@@ -250,7 +274,62 @@ static void check_volume_link() {
   int c2 = connect_client();
   recv_rec(c2, &m, &v);
   check(m == kVolumeReplayMagic && v == 0.75f, "volume replay after reconnect");
+
+  // Inbound client -> guest updates (volume fd is O_NONBLOCK, so wait with poll()):
+  // an EAGAIN drop must leave replay at the last delivered level, and a single EINTR
+  // must retry and deliver the update to both the guest and subsequent replays.
+  g_inbound_fd.store(volume, std::memory_order_release);
+  auto send_client_rec = [&](int fd, uint32_t magic, float level) {
+    uint8_t rec[8];
+    memcpy(rec, &magic, 4);
+    memcpy(rec + 4, &level, 4);
+    check(syscall(SYS_sendto, fd, rec, sizeof rec, MSG_NOSIGNAL, nullptr, 0) ==
+              static_cast<long>(sizeof rec),
+          "client volume send");
+  };
+  auto recv_guest_rec = [&](uint32_t* magic, float* level, int timeout_ms) {
+    pollfd pfd{volume, POLLIN, 0};
+    int pr = poll(&pfd, 1, timeout_ms);
+    if (pr <= 0) return false;
+    uint8_t rec[8];
+    ssize_t gn = recv(volume, rec, sizeof rec, 0);
+    if (gn != static_cast<ssize_t>(sizeof rec)) return false;
+    memcpy(magic, rec, 4);
+    memcpy(level, rec + 4, 4);
+    return true;
+  };
+
+  g_inject_inbound_hits.store(0, std::memory_order_release);
+  g_inject_inbound_mode.store(2, std::memory_order_release);
+  send_client_rec(c2, kVolumeMagic, 0.15f);
+  for (int i = 0; i < 200 && g_inject_inbound_hits.load(std::memory_order_acquire) == 0; ++i) {
+    usleep(5000);
+  }
+  check(g_inject_inbound_hits.load(std::memory_order_acquire) == 1,
+        "inbound EAGAIN fault injected");
+  g_inject_inbound_mode.store(0, std::memory_order_release);
+  check(!recv_guest_rec(&m, &v, 50), "dropped inbound update must not reach guest");
   close(c2);
+
+  int c3 = connect_client();
+  recv_rec(c3, &m, &v);
+  check(m == kVolumeReplayMagic && v == 0.75f,
+        "volume replay must stay at last delivered level after inbound EAGAIN");
+
+  g_inject_inbound_hits.store(0, std::memory_order_release);
+  g_inject_inbound_mode.store(1, std::memory_order_release);
+  send_client_rec(c3, kVolumeMagic, 0.35f);
+  check(recv_guest_rec(&m, &v, 1000), "guest received retried inbound volume");
+  g_inject_inbound_mode.store(0, std::memory_order_release);
+  check(g_inject_inbound_hits.load(std::memory_order_acquire) == 2,
+        "inbound send retried after EINTR");
+  check(m == kVolumeMagic && v == 0.35f, "guest inbound volume payload");
+  close(c3);
+
+  int c4 = connect_client();
+  recv_rec(c4, &m, &v);
+  check(m == kVolumeReplayMagic && v == 0.35f, "volume replay after retried inbound update");
+  close(c4);
 
   close(volume);
   check(pthread_join(idroid::volume_thread, nullptr) == 0, "volume shutdown");

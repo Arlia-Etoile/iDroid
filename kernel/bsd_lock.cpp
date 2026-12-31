@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "darwin.h"
+#include "open_guard.h"
 #include "proc.h"
 #include "pthread_cancel.h"
 #include "threads.h"
@@ -43,6 +44,10 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
   lf.l_pid = 0;
   int lcmd = cmd == 7 ? F_GETLK64 : cmd == 8 ? F_SETLK64 : cmd == 9 ? F_SETLKW64
            : cmd == 90 ? F_OFD_SETLK : cmd == 91 ? F_OFD_SETLKW : F_OFD_GETLK;
+  if ((cmd == 8 || cmd == 9 || cmd == 10) && lf.l_type != F_UNLCK) {
+    Hold guard(g_open_lock);
+    g_record_locked = true;
+  }
   if (cmd == 10 || cmd == 93) {
     // struct flocktimeout: the flock, then a timespec. Linux has no timed lock wait:
     // cap each sleep at 5 ms and count actual elapsed time since the first conflict.

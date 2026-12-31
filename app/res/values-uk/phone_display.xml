@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Дисплей</string>
-    <string name="display_next_boot">Застосовується під час наступного завантаження iPhone.</string>
     <string name="phone_zoom">Розмір інтерфейсу</string>
     <string name="phone_quality">Якість рендерингу</string>
     <string name="phone_pixel_perfect">Відображення піксель у піксель</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">Вимкнено</string>
     <string name="settings_dynamic_island_activities">Із Live Activities</string>
     <string name="settings_dynamic_island_always">Завжди</string>
-    <string name="settings_dynamic_island_detail">iOS показує власний Dynamic Island там, де в iPhone 14 розташовано виріз, підігнаний під розмір інтерфейсу. У режимі «Із Live Activities» острівець з’являється лише під час активної події; у режимі «Завжди» також показується в стані спокою, як на iPhone. Застосовується під час наступного завантаження iPhone.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt для застосунків, де клавіатура перекриває вміст</string>
     <string name="phone_immersive">Повноекранний</string>
     <string name="phone_immersive_detail">Надає макету iPhone більше вертикального простору на телефонах, довших за 21:9 (до 22.5:9), щоб зображення зберігало пропорції та заповнювало екран без чорних смуг.</string>

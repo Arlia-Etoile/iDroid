@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -26,8 +27,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -43,19 +48,28 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -136,6 +150,40 @@ fun ActionBar(title: String, detail: String, action: String, onAction: () -> Uni
     CapsuleButton(action, onClick = onAction)
 }
 
+/** Where to type what is looked for: a capsule of glass, for a page's bottom, that the keyboard carries up. */
+@Composable
+fun SearchField(query: String, hint: String, clear: String, onQuery: (String) -> Unit) {
+    val palette = LocalPalette.current
+    val focus = LocalFocusManager.current
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).padding(start = 18.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Sign(Signs.Search, 20.dp, palette.secondary)
+        BasicTextField(
+            query, onQuery,
+            Modifier.weight(1f).heightIn(min = 52.dp).wrapContentHeight()
+                .semantics { contentDescription = hint },
+            textStyle = Type.body.merge(fontFamily = LocalFonts.current.of(null), color = palette.ink),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions { focus.clearFocus() },
+            singleLine = true,
+            cursorBrush = SolidColor(palette.tint),
+        ) { field ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) Text(hint, Modifier.clearAndSetSemantics { }, color = palette.secondary, maxLines = 1)
+                field()
+            }
+        }
+        if (query.isNotEmpty()) Box(
+            Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { onQuery("") }
+                .semantics { contentDescription = clear },
+            Alignment.Center,
+        ) { Sign(Signs.Cross, 18.dp, palette.secondary) }
+    }
+}
+
 /** The picture of a switch. The row it stands in is what is tapped and read out. */
 @Composable
 fun Toggle(on: Boolean, enabled: Boolean = true) {
@@ -174,6 +222,16 @@ fun Slider(label: String, value: Float, enabled: Boolean, modifier: Modifier = M
                 progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
                 if (enabled) setProgress { change(it.coerceIn(0f, 1f)); true } else disabled()
             }
+            .onKeyEvent { key ->
+                val step = when (key.key) {
+                    Key.DirectionLeft -> if (rtl) .05f else -.05f
+                    Key.DirectionRight -> if (rtl) -.05f else .05f
+                    else -> return@onKeyEvent false
+                }
+                if (enabled && key.type == KeyEventType.KeyDown) change((latest + step).coerceIn(0f, 1f))
+                enabled
+            }
+            .focusable(enabled)
             .draggable(drag, Orientation.Horizontal, enabled, onDragStarted = { held = latest })
             .onSizeChanged { width = (it.width - 38f * it.height / 44f).coerceAtLeast(1f) }
             .drawBehind {

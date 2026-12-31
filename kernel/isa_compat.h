@@ -23,9 +23,15 @@ bool emulate(ucontext_t* uc);
 // of its file after it, executable and private to this process. Its pages lose the instructions
 // this processor lacks as they first trap. Nothing for bytes that are no arm64 Mach-O.
 void note_image(uint64_t header, uint64_t len);
+// All at once what note_image does page by page, for an image that is writable still.
+void rewrite_image(uint64_t header, uint64_t len);
 // Code of such an image mapped a second time, at dst (libobjc makes methods from blocks by
 // remapping a page of trampolines, each of which ends in an authenticated branch).
 void note_copy(uint64_t src, uint64_t dst, uint64_t len);
+// Instructions of the shared cache at [lo, hi) that the cache keeps as they are (corecrypto, once
+// its own check has passed: loader.h's corecrypto_trap): their pages lose the instructions this
+// processor lacks as they first trap, as note_image's.
+void note_code(uint64_t lo, uint64_t hi);
 // The memory goes, or becomes something else.
 void forget(uint64_t addr, uint64_t len);
 // The address space starts anew (exec); and in a fork's child, whose images stay.

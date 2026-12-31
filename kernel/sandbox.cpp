@@ -41,6 +41,9 @@ bool g_bypass_entitlement = false;
 bool g_container_manager_entitlement = false;
 RootlessInstall g_rootless_install;  // this process's; a spawned one starts with its parent's
 char g_exe_path[path::kMax] = {};
+// The bundle this process's executable is in (/private/var/containers/Bundle/Application/<ID>),
+// set at exec: another app's bundle is not this process's to write.
+char g_self_bundle[kMaxPathLen] = {};
 
 bool fill_random_key(uint8_t out[kKeyLen]) {
   size_t got = 0;
@@ -109,7 +112,8 @@ bool evaluate_guest_path_denied(const char* guest_path, bool need_write,
   if (!current_self_container(self_container, sizeof self_container)) return false;
 
   char norm[kMaxSubjectLen];
-  if (!target_requires_extension(self_container, guest_path, norm, sizeof norm, test_existence))
+  if (!target_requires_extension(self_container, guest_path, norm, sizeof norm, test_existence,
+                                 g_self_bundle))
     return false;
 
   std::lock_guard<std::mutex> lock(g_ext_mu);
@@ -159,12 +163,14 @@ void on_exec(const char* canonical_exe_path) {
         sealed && trap::entitlement(canonical_exe_path, "com.apple.rootless.install.heritable", yes, sizeof yes));
   }
   g_exe_path[0] = '\0';
+  g_self_bundle[0] = '\0';
   if (!canonical_exe_path || !canonical_exe_path[0]) {
     proc::set_sandbox_bypass(false);
     return;
   }
 
   snprintf(g_exe_path, sizeof g_exe_path, "%s", canonical_exe_path);
+  extract_app_bundle_root(canonical_exe_path, g_self_bundle, sizeof g_self_bundle);
   load_exception_grants(canonical_exe_path, "com.apple.security.temporary-exception.files.absolute-path.read-only",
                         Access::kReadOnly);
   load_exception_grants(canonical_exe_path, "com.apple.security.temporary-exception.files.absolute-path.read-write",
@@ -250,8 +256,15 @@ CheckResult check_path_for_pid(int32_t target_pid, const char* guest_path, bool 
   }
 
   char norm[kMaxSubjectLen];
+  char target_bundle[kMaxPathLen] = {};
+  {
+    char image[path::kMax];
+    proc::ExecImage img;
+    if (proc::image_of(target_pid, image, sizeof image, &img))
+      extract_app_bundle_root(image, target_bundle, sizeof target_bundle);
+  }
   if (!target_requires_extension(target_container, guest_path, norm, sizeof norm,
-                                 test_existence)) {
+                                 test_existence, target_bundle)) {
     return CheckResult::kAllow;
   }
 

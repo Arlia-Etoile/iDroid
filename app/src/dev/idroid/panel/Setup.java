@@ -197,10 +197,13 @@ final class Setup {
         return storageNeededWhole(c) - have;
     }
 
-    /** What a download that waits for Wi-Fi says: after Pause the guide's button is Download while nothing is saved. */
+    /** The guide offers Continue after Pause even before the first chunk has recorded any bytes. */
+    static int buttonAfterPause(Context c) {
+        return FirmwareDownload.hasDownload(c) ? R.string.firmware_resume : R.string.firmware_download;
+    }
+
     static String waitingForWifi(Context c) {
-        return c.getString(R.string.firmware_waiting_wifi, c.getString(
-                FirmwareDownload.have(c) > 0 ? R.string.firmware_resume : R.string.firmware_download));
+        return c.getString(R.string.firmware_waiting_wifi, c.getString(buttonAfterPause(c)));
     }
 
     /** For testing the guide on a device without the room: a file `setup-ignore-space` beside the root. */

@@ -141,11 +141,16 @@ static void init_speaker_format(void) {
   if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0) {
     if (strncmp(machine, "iPad", 4) == 0) {
       gIsIPad = true;
-      gSpeakerChannels = 4;
-      gSpeakerFormat = kStereoFormat;
-      gSpeakerFormat.mChannelsPerFrame = 4;
-      gSpeakerFormat.mBytesPerFrame = 4 * 2;
-      gSpeakerFormat.mBytesPerPacket = 4 * 2;
+      // When fwprep rewrote the iPad speaker DSP graphs to 2-channel passthrough,
+      // stay on kFormat (48 kHz stereo Float32) like iPhone and tvOS. Keep the
+      // legacy 4-channel PCM16 fallback only for older roots without the stamp.
+      if (access("/Library/Audio/Tunings/.idroid-stereo-speaker", F_OK) != 0) {
+        gSpeakerChannels = 4;
+        gSpeakerFormat = kStereoFormat;
+        gSpeakerFormat.mChannelsPerFrame = 4;
+        gSpeakerFormat.mBytesPerFrame = 4 * 2;
+        gSpeakerFormat.mBytesPerPacket = 4 * 2;
+      }
     } else if (strncmp(machine, "AppleTV", 7) == 0) {
       gIsAppleTV = true;
     }

@@ -53,6 +53,7 @@ final class CellularLink {
     private boolean networkRegistered;
     private boolean subscriptionsRegistered;
     private List<Sim> sims;      // null: not read yet
+    private Network defaultNetwork;
     private boolean mobileData;  // Android's Internet connection is a SIM card's
 
     private final SubscriptionManager.OnSubscriptionsChangedListener subscriptionListener =
@@ -65,12 +66,17 @@ final class CellularLink {
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
         public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+            if (running != CellularLink.this) return;
+            defaultNetwork = network;
             mobileData = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
             changed();
         }
 
         @Override
         public void onLost(Network network) {
+            if (running != CellularLink.this) return;
+            if (defaultNetwork != null && !defaultNetwork.equals(network)) return;
+            defaultNetwork = null;
             mobileData = false;
             changed();
         }
@@ -210,6 +216,8 @@ final class CellularLink {
             try { link.subscriptions.removeOnSubscriptionsChangedListener(link.subscriptionListener); }
             catch (RuntimeException ignored) { }
         }
+        link.defaultNetwork = null;
+        link.mobileData = false;
         link.drop(link.sims);
         link.sims = null;
     }

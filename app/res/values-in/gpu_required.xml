@@ -8,7 +8,7 @@
     <string name="gpu_required_before">Versi sebelumnya otomatis merender iOS dengan prosesor di perangkat ini. Sekarang Anda dapat memilihnya sendiri di bagian bawah halaman ini. Yang sudah terinstal tidak dihapus.</string>
     <string name="gpu_required_android">Rendering perangkat keras memerlukan Android 11 atau lebih baru: perangkat ini tidak didukung.</string>
     <string name="gpu_required_build">Build aplikasi ini tidak memiliki dukungan GPU.</string>
-    <string name="gpu_required_report">Untuk melaporkan GPU perangkat ini, salin detail di bawah.</string>
+    <string name="gpu_required_report">Sertakan detail tersebut saat melaporkan GPU perangkat ini.</string>
     <string name="gpu_cpu_anyway">Tetap gunakan rendering CPU</string>
     <string name="gpu_cpu_title">Gunakan rendering CPU?</string>
     <string name="gpu_cpu_detail">Jika dirender lewat prosesor alih-alih GPU, iOS akan terasa patah-patah dengan frame rate rendah, dan sebagian layar maupun aplikasi tidak tampil dengan benar.\n\nIni memang perilaku wajar, bukan bug: laporan soal performa atau tampilan di perangkat ini tidak akan ditangani.</string>

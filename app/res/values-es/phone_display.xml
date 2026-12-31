@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Pantalla</string>
-    <string name="display_next_boot">Se aplica en el próximo arranque del iPhone.</string>
     <string name="phone_zoom">Tamaño de la interfaz</string>
     <string name="phone_quality">Calidad de renderizado</string>
     <string name="phone_pixel_perfect">Pantalla con píxeles exactos</string>
@@ -16,5 +15,4 @@
     <string name="settings_dynamic_island_off">Desactivada</string>
     <string name="settings_dynamic_island_activities">Con actividades en directo</string>
     <string name="settings_dynamic_island_always">Siempre</string>
-    <string name="settings_dynamic_island_detail">iOS muestra su propia Dynamic Island en el lugar de la muesca del iPhone 14, con un tamaño acorde a la interfaz. Con actividades en directo, solo aparece mientras haya una activa. En modo Siempre, también muestra la cápsula cuando no hay ninguna actividad, como en un iPhone. Se aplica en el próximo arranque del iPhone.</string>
 </resources>

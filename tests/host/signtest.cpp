@@ -403,7 +403,7 @@ int main() {
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
     AdhocPlistVal *from_xml = nullptr, *from_der = nullptr;
-    check(adhoc_app_entitlements_with_group("IDROIDAPPS", "dev.demo.widget", "group.dev.demo",
+    check(adhoc_app_entitlements_with_group("IDROIDAPPS", "dev.demo.widget", "group.dev.demo", nullptr,
                                            &xml, &xml_len, &der, &der_len) &&
               adhoc_plist_parse_xml(xml, xml_len, &from_xml) &&
               adhoc_plist_parse_der(der, der_len, &from_der) &&
@@ -1140,7 +1140,7 @@ int main() {
 
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
-    check(adhoc_app_entitlements_full("IDROIDAPPS", "mobile.byteplayer", nullptr, true,
+    check(adhoc_app_entitlements_full("IDROIDAPPS", "mobile.byteplayer", nullptr, nullptr, 0, true,
                                       &xml, &xml_len, &der, &der_len),
           "7: build CloudKit app entitlements");
     AdhocPlistVal *from_xml = nullptr, *from_der = nullptr;

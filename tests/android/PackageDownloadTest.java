@@ -120,6 +120,28 @@ final class PackageDownloadTest {
             check(fakeFwprep.setExecutable(true), "chmod fake-fwprep.sh");
             expectIOError(() -> PackageDownload.items(fakeFwprep), "non-zero fwprep bootstrap list exit rejected");
 
+            // 4b. items() must not stall when the helper writes more than a pipe buffer to stderr.
+            File noisyFwprep = tmp.resolve("noisy-fwprep.sh").toFile();
+            Files.write(noisyFwprep.toPath(), ("#!/bin/sh\nhead -c 262144 /dev/zero >&2\nprintf '"
+                    + validLine.replace("\n", "\\n") + "'\n").getBytes(StandardCharsets.UTF_8));
+            check(noisyFwprep.setExecutable(true), "chmod noisy-fwprep.sh");
+            List<PackageDownload.Item> noisyItems = PackageDownload.items(noisyFwprep);
+            check(noisyItems.size() == 1 && "pkg.deb".equals(noisyItems.get(0).name),
+                    "items() succeeds despite 256 KiB stderr");
+
+            // 4c. Repeated items() failures must not accumulate open pipe descriptors.
+            File fdDir = new File("/proc/self/fd");
+            if (!fdDir.isDirectory()) fdDir = new File("/dev/fd");
+            String[] beforeFds = fdDir.list();
+            for (int i = 0; i < 16; i++) {
+                expectIOError(() -> PackageDownload.items(fakeFwprep), "repeated non-zero exit rejected");
+            }
+            String[] afterFds = fdDir.list();
+            if (beforeFds != null && afterFds != null) {
+                check(afterFds.length - beforeFds.length <= 2,
+                        "fd count grew after repeated failures: " + beforeFds.length + " -> " + afterFds.length);
+            }
+
             // 5. archive().close() must reap child process and report non-zero exit.
             File fakeTar = tmp.resolve("fake-tar.sh").toFile();
             Files.write(fakeTar.toPath(), "#!/bin/sh\necho hi\nexit 3\n".getBytes(StandardCharsets.UTF_8));

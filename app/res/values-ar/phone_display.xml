@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">العرض</string>
-    <string name="display_next_boot">يُطبَّق عند الإقلاع القادم لجهاز iPhone.</string>
     <string name="phone_zoom">حجم الواجهة</string>
     <string name="phone_quality">جودة العرض</string>
     <string name="phone_pixel_perfect">عرض مطابق للبكسل</string>
@@ -17,5 +16,4 @@
     <string name="settings_dynamic_island_off">إيقاف</string>
     <string name="settings_dynamic_island_activities">مع الأنشطة المباشرة</string>
     <string name="settings_dynamic_island_always">دائمًا</string>
-    <string name="settings_dynamic_island_detail">يعرض iOS ميزة Dynamic Island في موضع النتوء أعلى شاشة iPhone 14، ويضبط حجمها بحسب حجم الواجهة. عند اختيار «مع الأنشطة المباشرة»، تظهر فقط أثناء نشاط مباشر. وعند اختيار «دائمًا»، يظهر شكلها البيضاوي حتى في وضع الخمول، كما في iPhone. يُطبَّق عند الإقلاع القادم لجهاز iPhone.</string>
 </resources>

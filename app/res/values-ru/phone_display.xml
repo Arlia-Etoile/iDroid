@@ -2,7 +2,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Экран</string>
-    <string name="display_next_boot">Применяется при следующей загрузке iPhone.</string>
     <string name="phone_zoom">Размер интерфейса</string>
     <string name="phone_quality">Качество рендеринга</string>
     <string name="phone_pixel_perfect">Попиксельный экран</string>

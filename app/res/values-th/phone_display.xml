@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">จอแสดงผล</string>
-    <string name="display_next_boot">มีผลเมื่อบูต iPhone ครั้งถัดไป</string>
     <string name="phone_zoom">ขนาดอินเทอร์เฟซ</string>
     <string name="phone_quality">คุณภาพการเรนเดอร์</string>
     <string name="phone_pixel_perfect">การแสดงผลแบบพิกเซลต่อพิกเซล</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">ปิด</string>
     <string name="settings_dynamic_island_activities">เมื่อมีกิจกรรมสด</string>
     <string name="settings_dynamic_island_always">ตลอดเวลา</string>
-    <string name="settings_dynamic_island_detail">iOS จะแสดง Dynamic Island ในตำแหน่งรอยบากของ iPhone 14 โดยปรับขนาดตามอินเทอร์เฟซ เมื่อเลือก “เมื่อมีกิจกรรมสด” Dynamic Island จะปรากฏเฉพาะขณะมีกิจกรรมทำงานอยู่ ส่วน “ตลอดเวลา” จะแสดงแถบเม็ดยาแม้ขณะไม่ได้ใช้งานเช่นเดียวกับบน iPhone มีผลเมื่อบูต iPhone ครั้งถัดไป</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt สำหรับแอปที่คีย์บอร์ดบัง</string>
     <string name="phone_immersive">เต็มหน้าจอ</string>
     <string name="phone_immersive_detail">เพิ่มพื้นที่แนวตั้งให้เลย์เอาต์ iPhone บนโทรศัพท์ที่ยาวกว่า 21:9 สูงสุด 22.5:9 เพื่อให้ภาพคงสัดส่วนและเต็มหน้าจอโดยไม่มีขอบดำ</string>

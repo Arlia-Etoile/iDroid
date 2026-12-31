@@ -649,6 +649,10 @@ final class CarPlay {
                 release(this);
                 return;
             }
+            // Android's request has ended without an association; do not let the stale
+            // 45 s address timer cancel the 200 ms failure wait or 1500 ms factory retry.
+            main.removeCallbacks(expiry);
+            waiting = false;
             if (retryableFailure) {
                 scheduleFactoryRetry();
                 return;

@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Afișaj</string>
-    <string name="display_next_boot">Se aplică la următoarea pornire a iPhone-ului.</string>
     <string name="phone_zoom">Dimensiunea interfeței</string>
     <string name="phone_quality">Calitatea randării</string>
     <string name="phone_immersive">Imersiv</string>
@@ -20,5 +19,4 @@
     <string name="settings_dynamic_island_off">Dezactivat</string>
     <string name="settings_dynamic_island_activities">Cu Activități live</string>
     <string name="settings_dynamic_island_always">Întotdeauna</string>
-    <string name="settings_dynamic_island_detail">iOS afișează propria Dynamic Island în locul decupajului de pe iPhone 14, dimensionată după interfață. Cu Activități live, insula apare doar când una rulează; Întotdeauna îi afișează pilula și în repaus, ca pe un iPhone. Se aplică la următoarea pornire a iPhone-ului.</string>
 </resources>

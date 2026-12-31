@@ -774,7 +774,8 @@ bool is_uuid_suffix(std::string_view s) {
 }
 
 // Matches target-derived sibling temp filenames used for atomic no-clobber publication
-// (`<dst>.tmp`, `<dst>.<suffix>.tmp`, `.<dst>.tmp`, `.<dst>.<suffix>.tmp`, or `<dst>.<uuid>` -> `<dst>`).
+// (`<dst>.tmp`, `<dst>.<suffix>.tmp`, `.<dst>.tmp`, `.<dst>.<suffix>.tmp`, `<dst>.<uuid>`,
+// or `<dst>_partial` -> `<dst>`).
 bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_name) {
   if (dst_name.empty() || dst_name == "." || dst_name == "..") return false;
   if (!dst_name.ends_with(".tmp") && src_name.ends_with(".tmp")) {
@@ -796,6 +797,14 @@ bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_nam
       is_uuid_suffix(src_name.substr(dst_name.size() + 1))) {
     return true;
   }
+  // Same-directory `<dst>_partial` atomic publication (e.g. Telegram Postbox MediaBox).
+  static constexpr std::string_view kPartial = "_partial";
+  if (!dst_name.ends_with(kPartial) &&
+      src_name.size() == dst_name.size() + kPartial.size() &&
+      src_name.starts_with(dst_name) &&
+      src_name.ends_with(kPartial)) {
+    return true;
+  }
   return false;
 }
 
@@ -809,6 +818,64 @@ bool staged_tmp_publish_link(const char* src, const char* dst) {
   if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
     return false;
   return target_derived_tmp_name(src_slash + 1, dst_slash + 1);
+}
+
+// Where a guest path sits inside one of the mobile Containers directories:
+// /private/var/mobile/Containers/<kind><uuid>/... Returns the slash after the UUID, or
+// null when the path is not inside that container kind.
+const char* container_rest(const char* p, const char* kind) {
+  if (!in_guest_root(p)) return nullptr;
+  const char* rel = p + g_root_len;
+  static constexpr char kPrefix[] = "/private/var/mobile/Containers/";
+  const size_t prefix_len = sizeof kPrefix - 1;
+  if (strncmp(rel, kPrefix, prefix_len) != 0) return nullptr;
+  rel += prefix_len;
+  const size_t kind_len = strlen(kind);
+  if (strncmp(rel, kind, kind_len) != 0) return nullptr;
+  rel += kind_len;
+  const std::string_view sv(rel);
+  if (sv.size() < 36 || !is_uuid_suffix(sv.substr(0, 36))) return nullptr;
+  rel += 36;
+  return *rel == '/' ? rel : nullptr;
+}
+
+const char* app_data_container_rest(const char* p) {
+  if (const char* rest = container_rest(p, "Data/Application/")) return rest;
+  return container_rest(p, "Data/PluginKitPlugin/");
+}
+
+// An app stages a completed file in its own data container's tmp/ and publishes it into a
+// Shared/AppGroup container with a hard link (WhatsApp media sending and downloading, #4336).
+// Android SELinux denies link on app_data_file, so copy that cross-container publication.
+// Only a source inside the app container's tmp/ and a destination inside Shared/AppGroup
+// match; links between AppGroups or from a non-tmp source keep the original error, because
+// nothing there says the source is a finished file to dispose of.
+bool app_tmp_appgroup_publish_link(const char* src, const char* dst) {
+  const char* src_rest = app_data_container_rest(src);
+  const char* dst_rest = container_rest(dst, "Shared/AppGroup/");
+  if (!src_rest || !dst_rest) return false;
+  if (webkit_cache_dir(src + g_root_len) || webkit_cache_dir(dst + g_root_len)) return false;
+  if (strncmp(src_rest, "/tmp/", 5) != 0 || src_rest[5] == '\0') return false;
+  if (dst_rest[1] == '\0' || dst[strlen(dst) - 1] == '/') return false;
+  return true;
+}
+
+// WhatsApp also stages outgoing media inside its own app container's tmp/ (from
+// tmp/documents/<uuid>/ into tmp/documents/ChatMediaSend/) and materialises sticker `.was`
+// files with same-directory links in tmp/documents/. Both ends are temporary staging paths in
+// the same container, so copy those same-container publications too; links from tmp/ into the
+// rest of the container or across containers still keep the original error.
+bool app_tmp_same_container_publish_link(const char* src, const char* dst) {
+  const char* src_rest = app_data_container_rest(src);
+  const char* dst_rest = app_data_container_rest(dst);
+  if (!src_rest || !dst_rest) return false;
+  if (webkit_cache_dir(src + g_root_len) || webkit_cache_dir(dst + g_root_len)) return false;
+  const size_t src_prefix = static_cast<size_t>(src_rest - src);
+  if (src_prefix != static_cast<size_t>(dst_rest - dst) || memcmp(src, dst, src_prefix) != 0)
+    return false;
+  if (strncmp(src_rest, "/tmp/", 5) != 0 || src_rest[5] == '\0') return false;
+  if (strncmp(dst_rest, "/tmp/", 5) != 0 || dst_rest[5] == '\0') return false;
+  return dst[strlen(dst) - 1] != '/';
 }
 
 // On macOS, BOMCopier (installd / ditto) stages framework symlinks (.BC.D_*) and payload
@@ -905,7 +972,9 @@ int copy_guest_xattrs(int in, int out) {
 
 // Android SELinux denies file:link / lnk_file:link on app_data_file (EACCES), which breaks
 // dpkg's status-old and .dpkg-tmp backup hard links under /private/var/jb, same-directory
-// staged `.tmp` atomic publication, and macOS BOMCopier `.BC.*` symlink/file publication.
+// staged `.tmp` atomic publication, an app publishing a tmp/ file into a Shared/AppGroup
+// container or within its own tmp/, and macOS BOMCopier `.BC.*` symlink/file publication.
+
 // Materialize an atomic sibling copy (or symlink) with preserved guest metadata/xattrs
 // and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
 int copy_file_link(const char* src, const char* dst, bool allow_symlink, bool single_link_only,
@@ -1072,6 +1141,12 @@ int link_fallback(const char* src, const char* dst, int error) {
     return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
   }
   if (staged_tmp_publish_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
+  }
+  if (app_tmp_appgroup_publish_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
+  }
+  if (app_tmp_same_container_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
   }
   if (macos_bomcopier_link(src, dst)) {

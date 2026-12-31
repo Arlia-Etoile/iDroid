@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -103,46 +104,55 @@ internal fun TopFade(bar: Dp = BAR) {
     val top = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     Box(
         Modifier.fillMaxWidth().height(top + bar).background(
-            Brush.verticalGradient(0f to ground, .7f to ground.copy(alpha = .92f), 1f to ground.copy(alpha = 0f)),
+            Brush.verticalGradient(0f to ground, .8f to ground.copy(alpha = .96f), 1f to ground.copy(alpha = 0f)),
         ),
     )
 }
 
 /**
  * One screen of settings: a column that scrolls under a glass back button and the title, and a
- * glass [bar] at the bottom while there is one.
+ * glass [bar] at the bottom while there is one. The first one, which has no [onBack], begins with
+ * the title in large, and has it above once that is scrolled away.
  */
 @Composable
 fun Page(
     title: String,
     back: String,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     bar: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var barHeight by remember { mutableIntStateOf(0) }
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val top = insets.calculateTopPadding()
+    val scroll = rememberScrollState()
+    val large = onBack == null
+    val gone = with(LocalDensity.current) { 52.dp.roundToPx() }
+    val above by remember(large) { derivedStateOf { !large || scroll.value > gone } }
     Screen(behind = {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).sides()
+            Modifier.fillMaxSize().verticalScroll(scroll).sides()
                 .padding(
-                    top = top + BAR,
+                    top = top + if (large) 20.dp else BAR,
                     bottom = insets.calculateBottomPadding() + 32.dp + if (bar == null) 0.dp
                         else with(LocalDensity.current) { barHeight.toDp() },
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(Modifier.column(), verticalArrangement = Arrangement.spacedBy(22.dp), content = content)
+            Column(Modifier.column(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                if (large) Text(title, Modifier.padding(horizontal = 16.dp).semantics { heading() }, Type.largeTitle)
+                content()
+            }
         }
-        TopFade()
+        if (above) TopFade()
     }) {
-        Box(Modifier.padding(top = top).sides().fillMaxWidth().height(52.dp)) {
-            GlassButton(Signs.Back, back, Modifier.align(Alignment.CenterStart), onBack)
+        if (above) Box(Modifier.padding(top = top).sides().fillMaxWidth().height(52.dp)) {
+            onBack?.let { GlassButton(Signs.Back, back, Modifier.align(Alignment.CenterStart), it) }
             Text(
                 title,
-                Modifier.align(Alignment.Center).padding(horizontal = 56.dp).semantics { heading() },
-                Type.headline, align = TextAlign.Center, maxLines = 1,
+                Modifier.align(Alignment.Center).padding(horizontal = 56.dp)
+                    .then(if (large) Modifier.clearAndSetSemantics { } else Modifier.semantics { heading() }),
+                Type.headline, align = TextAlign.Center, maxLines = 1, shrink = true,
             )
         }
         AnimatedVisibility(

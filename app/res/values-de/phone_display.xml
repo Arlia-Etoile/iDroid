@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Anzeige</string>
-    <string name="display_next_boot">Gilt beim nächsten Start des iPhones.</string>
     <string name="phone_zoom">Schnittstellengröße</string>
     <string name="phone_quality">Darstellungsqualität</string>
     <string name="phone_pixel_perfect">Pixelgenaue Anzeige</string>
@@ -17,5 +16,4 @@
     <string name="settings_dynamic_island_off">Aus</string>
     <string name="settings_dynamic_island_activities">Mit Live-Aktivitäten</string>
     <string name="settings_dynamic_island_always">Immer</string>
-    <string name="settings_dynamic_island_detail">iOS zeigt seine eigene Dynamic Island dort, wo das iPhone 14 seine Notch hat, passend zur Oberfläche. Mit Live-Aktivitäten erscheint die Insel nur, während eine läuft; „Immer“ zeigt die Pille auch im Ruhezustand, wie auf einem iPhone. Gilt beim nächsten Start des iPhones.</string>
 </resources>

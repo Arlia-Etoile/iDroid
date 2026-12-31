@@ -164,7 +164,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         synchronized (NetworkLink.class) {
             if (current != this) return;
             if (!network.equals(defaultNetwork)) {
-                capabilities.remove(network);
+                if (!vpnNetworks.contains(network)) capabilities.remove(network);
                 defaultProperties = null;
             }
             defaultNetwork = network;
@@ -196,7 +196,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 defaultNetwork = null;
                 defaultProperties = null;
             }
-            capabilities.remove(network);
+            if (!vpnNetworks.contains(network)) capabilities.remove(network);
             refreshAll();
         }
     }
@@ -244,7 +244,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             if (vpn == null || seen.contains(vpn)) continue;
             try {
                 LinkProperties lp = vpn.equals(defaultNetwork)
-                        ? defaultProperties
+                        ? (defaultProperties != null ? defaultProperties : vpnProperties.get(vpn))
                         : (vpnProperties.containsKey(vpn) ? vpnProperties.get(vpn) : cm.getLinkProperties(vpn));
                 if (hasFullV4Default(lp)) {
                     seen.add(vpn);

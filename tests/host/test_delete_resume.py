@@ -75,23 +75,23 @@ class DeleteResume {
         IdroidApp app = new IdroidApp();
         IdroidApp.files = new File(args[0]);
         app.onCreate();
-        check(!SettingsActivity.deleting, "nothing was left, yet something is deleted");
+        check(!SystemDeletion.running, "nothing was left, yet something is deleted");
 
         File trash = Kernel.trash(app), left = new File(trash, "iPhone14,7-root-1/System");
         check(left.mkdirs(), "no tree");
         Files.write(new File(left, "file").toPath(), new byte[1]);
         Application.process = "dev.idroid.panel:watch";
         app.onCreate();
-        check(!SettingsActivity.deleting, ":watch deletes beside the main process");
+        check(!SystemDeletion.running, ":watch deletes beside the main process");
 
         Application.process = "dev.idroid.panel";
         app.onCreate();
-        check(SettingsActivity.deleting, "the app started and left the deleted system's files");
-        SettingsActivity.resumeDeleting(app);  // Settings opened meanwhile: one deletion, one message
+        check(SystemDeletion.running, "the app started and left the deleted system's files");
+        SystemDeletion.resume(app);  // Settings opened meanwhile: one deletion, one message
         Runnable done = Handler.posted.poll(5, TimeUnit.SECONDS);
         check(done != null && !trash.exists(), "the deleted system's files are still there");
         done.run();
-        check(!SettingsActivity.deleting, "the deletion does not end");
+        check(!SystemDeletion.running, "the deletion does not end");
         check(Handler.posted.poll(200, TimeUnit.MILLISECONDS) == null, "deleted twice");
         check(android.widget.Toast.said.equals(java.util.Collections.singletonList("freed")), "said " + android.widget.Toast.said);
     }
@@ -104,14 +104,10 @@ class DeleteResumeTest(unittest.TestCase):
         java, javac = shutil.which("java"), shutil.which("javac")
         if not java or not javac:
             self.skipTest("needs a JDK")
-        settings, kernel, install, app = (
+        deletion, kernel, install, app = (
             (PANEL / name).read_text(encoding="utf-8")
-            for name in ("SettingsActivity.java", "Kernel.java", "FirmwareInstall.java", "IdroidApp.java"))
-        resume = "static void resumeDeleting("
+            for name in ("SystemDeletion.java", "Kernel.java", "FirmwareInstall.java", "IdroidApp.java"))
         sources = {
-            "SettingsActivity": ["static boolean deleting;",
-                                 *([block(settings, s) for s in (resume, "private static void finishDeleting(")]
-                                   if resume in settings else ["static void resumeDeleting(Context c) {}"])],
             "Kernel": [block(kernel, "static File trash("), block(kernel, "static boolean finishDeleting(")],
             "FirmwareInstall": [block(install, "static boolean deleteTree(")],
             "IdroidApp extends android.app.Application": [block(app, "public void onCreate(")],
@@ -120,6 +116,7 @@ class DeleteResumeTest(unittest.TestCase):
             src, files = Path(work) / "src", Path(work) / "files"
             files.mkdir()
             texts = dict(STUBS)
+            texts["dev/idroid/panel/SystemDeletion.java"] = deletion
             for name, parts in sources.items():
                 texts[f"dev/idroid/panel/{name.split()[0]}.java"] = (
                     "package dev.idroid.panel; import android.content.Context; import android.os.Build; import java.io.File;\n"

@@ -13,6 +13,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -117,12 +118,25 @@ object Hue {
 
 val LocalPalette = staticCompositionLocalOf { Palette.Light }
 
+/** Inter for a view that is not Compose; before Android 10 the system's font. See [Fonts]. */
+fun typeface(c: Context, weight: Int): Typeface = typefaces.getOrPut(weight) {
+    if (Build.VERSION.SDK_INT < 29) {
+        return@getOrPut Typeface.create(if (weight < 500) "sans-serif" else "sans-serif-medium", Typeface.NORMAL)
+    }
+    val font = android.graphics.fonts.Font.Builder(c.resources, R.font.inter)
+        .setWeight(weight).setFontVariationSettings("'wght' $weight").build()
+    Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(font).build())
+        .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT)).setSystemFallback("sans-serif").build()
+}
+
+private val typefaces = HashMap<Int, Typeface>()
+
 /**
  * Inter for the scripts it has (app/res/font/inter.ttf); the system's fonts have the others. From
  * Android 10 on the typeface says its weight itself: by it the system picks, or makes, a bold for
  * those others too, which Compose asks of the font it was given alone.
  */
-private class Fonts(c: Context) {
+internal class Fonts(c: Context) {
     private val regular = family(c, FontWeight.Normal)
     private val semibold = family(c, FontWeight.SemiBold)
     private val bold = family(c, FontWeight.Bold)
@@ -139,12 +153,7 @@ private class Fonts(c: Context) {
         if (Build.VERSION.SDK_INT < 29) {
             return FontFamily(Font(R.font.inter, weight, variationSettings = FontVariation.Settings(FontVariation.weight(w))))
         }
-        val font = android.graphics.fonts.Font.Builder(c.resources, R.font.inter)
-            .setWeight(w).setFontVariationSettings("'wght' $w").build()
-        return FontFamily(
-            Typeface.CustomFallbackBuilder(android.graphics.fonts.FontFamily.Builder(font).build())
-                .setStyle(FontStyle(w, FontStyle.FONT_SLANT_UPRIGHT)).setSystemFallback("sans-serif").build(),
-        )
+        return FontFamily(typeface(c, w))
     }
 
     companion object {
@@ -153,7 +162,7 @@ private class Fonts(c: Context) {
     }
 }
 
-private val LocalFonts = staticCompositionLocalOf<Fonts> { error("no IdroidTheme") }
+internal val LocalFonts = staticCompositionLocalOf<Fonts> { error("no IdroidTheme") }
 
 private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, spacing: Double = 0.0) = TextStyle(
     fontWeight = weight,
@@ -185,9 +194,11 @@ fun Text(
     color: Color = LocalPalette.current.ink,
     align: TextAlign = TextAlign.Unspecified,
     maxLines: Int = Int.MAX_VALUE,
+    shrink: Boolean = false,
 ) = BasicText(
     text, modifier, style.merge(fontFamily = LocalFonts.current.of(style.fontWeight), textAlign = align), color = { color },
     maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+    autoSize = if (shrink) TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = style.fontSize) else null,
 )
 
 /** [Text] with its `<b>` kept: words from [Context.getText]. */

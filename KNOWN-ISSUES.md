@@ -3,6 +3,20 @@
 Read this before reporting. Please don't open a new issue for what is listed here; if you have
 something new about one, add it with your logs to the issue named.
 
+## Wine shared page on macOS
+
+Wine needs a fixed mapping at `0x7ffe0000` for its shared user data
+([#5390](https://github.com/tiann/iDroid/issues/5390)). An ordinary arm64
+executable reserves the first 4 GiB with `__PAGEZERO`, which covers that address.
+The [mapping test](tests/abi/vmfixed.c) gets `KERN_INVALID_ADDRESS` with this
+layout on native Apple silicon macOS too.
+
+iDroid supports fixed mappings in the gap left by a macOS executable with
+an explicit smaller `__PAGEZERO` and `__TEXT` at or above 4 GiB. This requires
+the host range from 1 GiB to 4 GiB to be free at startup. If it is occupied,
+iDroid keeps the 4 GiB minimum. Check `TASK_VM_INFO.min_address` in the
+loader process. A successful mapping at another address cannot satisfy Wine.
+
 ## Bluetooth stays off in macOS
 
 iDroid does not start its Bluetooth bridge for macOS. Granting Nearby devices access on
@@ -21,6 +35,16 @@ location access in Android Settings. With only approximate location access, Andr
 can hide the network name and scan results.
 If macOS shows only the connected network even with permission granted, see
 [#3806](https://github.com/tiann/iDroid/issues/3806).
+
+## Glass and blur surfaces on v0.14.0
+
+On v0.14.0 some glass and blur surfaces draw wrong, and a macOS guest can fall to a few frames
+a second while they are on screen. v0.13.0 drew them correctly on the same devices. Reported on
+Mali-G925 with a macOS guest ([#5818](https://github.com/tiann/iDroid/issues/5818)), which
+reproduces with both the system driver and PanVK, and on Mali-G925 and Mali-G615 with iPhone
+guests ([#5817](https://github.com/tiann/iDroid/issues/5817),
+[#5808](https://github.com/tiann/iDroid/issues/5808)). On the macOS guest, turning Reduce
+Transparency off makes it worse. It is being looked into in #5818.
 
 ## Camera closes on v0.10
 
@@ -117,8 +141,9 @@ with the logs.
 
 ## What a device needs
 
-The first-run guide checks these; a device with a red item cannot run iDroid for now, and needs
-no issue.
+The first-run guide checks these. A red item showing that a device lacks a documented requirement
+needs no issue. If a check itself fails unexpectedly on supported hardware, report that failure
+with its logs.
 
 | Requirement | Notes |
 | --- | --- |

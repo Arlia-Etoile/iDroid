@@ -219,6 +219,12 @@ at the final store can turn both the Back arrow and its background white.
 
 ## Display timing
 
+To compare Android presentation paths, use `HOST_FLAGS='--display-route reader'`
+with `scripts/boot-gpu.sh` to select AImageReader. The default `auto` offers direct
+AHardwareBuffer delivery and retains the reader fallback. The choice is independent
+of the Shared pool. The host logs the delivery path after its first successful
+send to the panel relay and whenever that path changes.
+
 Pass `HOST_FLAGS=--trace-frames` to a development boot to log each host display
 request, including timeouts and refused pictures. It is independent of `-v` and
 `--trace`: it adds no command-buffer scan. With the switch off there are no extra

@@ -141,7 +141,6 @@ struct SurfaceBlock {
   bool making = false;
   bool releasing = false;
   bool idle = false;
-  bool idle_short = false;
   bool presented = false;
   bool release_refused = false;
   bool unheld = false;
@@ -180,8 +179,11 @@ struct Host {
   static constexpr uint64_t kMaxIdlePresentedBytes = 256ull << 20;
   static constexpr auto kIdlePresentedTtl = std::chrono::seconds(3);
   static constexpr size_t kMaxIdleOtherBlocks = 4;
-  static constexpr uint64_t kMaxIdleOtherBytes = 56ull << 20;
+  static constexpr uint64_t kLowRamIdleOtherBytes = 56ull << 20;
+  static constexpr uint64_t kMaxIdleOtherBytes = 128ull << 20;
+  static constexpr uint64_t kLowRamBytes = 13ull << 29;
   static constexpr auto kIdleOtherTtl = std::chrono::milliseconds(50);
+  uint64_t idle_other_bytes_ = kMaxIdleOtherBytes;
   uint8_t region_buf_[40 * kSurfaceTotal]{};
   volatile uint8_t* region_ = region_buf_;
 
@@ -212,7 +214,6 @@ struct Host {
   std::deque<SurfaceReturn> surface_returns_;
   std::condition_variable surface_returns_changed_;
   std::atomic<size_t> idle_surfaces_{0};
-  std::atomic<size_t> idle_short_surfaces_{0};
   std::atomic<bool> idle_evict_pending_{false};
   uint64_t surface_serials_ = 0;
   uint64_t surface_locks_ = 0, surface_downloads_ = 0;
@@ -492,11 +493,11 @@ int main() {
       Host::store32(h.region_ + off + kSurfaceClientsAt, 1);
       h.surfaces_by_offset_[off] = &b;
       assert(h.surface_let_go(c, off) == kIOReturnSuccess);
-      assert(h.idle_short_surfaces_.load() == 1);
+      assert(h.idle_surfaces_.load() == 2);
       std::unique_lock<std::mutex> g(h.mock_lock_);
       assert(h.mock_cv_.wait_for(g, std::chrono::seconds(2), [&] { return h.reclaimed_count_ == 3; }));
       assert(h.reclaimed_offset_ == off);
-      assert(h.idle_short_surfaces_.load() == 0);
+      assert(h.idle_surfaces_.load() == 1);
     }
     {
       std::unique_lock<std::mutex> g(h.lock_);
@@ -661,8 +662,8 @@ int main() {
   }
 
   // 6. Drop-before-first-present: promoting an idle non-presented block via
-  //    mark_surface_presented_locked decrements idle_short_surfaces_, enforces
-  //    presented-tier limits immediately, and never leaks or underflows counters.
+  //    mark_surface_presented_locked enforces presented-tier limits immediately
+  //    and never leaks or underflows idle_surfaces_.
   {
     auto& h = *new Host();
     h.surface_worker_ = std::thread([&] { h.surface_release_loop(); });
@@ -693,15 +694,14 @@ int main() {
     b3.presented = false;
     h.surfaces_by_offset_[off3] = &b3;
     assert(h.surface_let_go(c, off3) == kIOReturnSuccess);
-    assert(h.idle_surfaces_.load() == 3 && h.idle_short_surfaces_.load() == 1);
+    assert(h.idle_surfaces_.load() == 3);
 
-    // Promote b3 while idle: short counter drops to 0 and oldest presented (200) evicts.
+    // Promote b3 while idle: oldest presented (200) evicts immediately.
     std::vector<Host::SurfaceReturn> evict;
     {
       std::lock_guard<std::mutex> g(h.surface_lock_);
       h.mark_surface_presented_locked(h.surfaces_.at(202), &evict);
     }
-    assert(h.idle_short_surfaces_.load() == 0);
     assert(evict.size() == 1 && evict[0].surface == 200);
     h.enqueue_surface_releases(std::move(evict), /*allow_sync_fallback=*/false);
     {
@@ -709,13 +709,13 @@ int main() {
       assert(h.mock_cv_.wait_for(g, std::chrono::seconds(2), [&] { return h.reclaimed_count_ == 1; }));
       assert(h.reclaimed_offset_ == kSurfaceTotal);
     }
-    // Clearing b3 later must not underflow idle_short_surfaces_.
+    // Clearing b3 and b2 later must leave idle_surfaces_ at 0.
     {
       std::lock_guard<std::mutex> g(h.surface_lock_);
       h.clear_idle_locked(h.surfaces_.at(202));
       h.clear_idle_locked(h.surfaces_.at(201));
     }
-    assert(h.idle_surfaces_.load() == 0 && h.idle_short_surfaces_.load() == 0);
+    assert(h.idle_surfaces_.load() == 0);
     {
       std::unique_lock<std::mutex> g(h.lock_);
       c.closed = true;
@@ -1162,6 +1162,35 @@ int main() {
       assert(c.wakes_changed.wait_for(g, std::chrono::seconds(2), [&] { return c.calls == 0; }));
     }
     h.surface_worker_.detach();
+  }
+
+  // 10. Non-presented idle byte cap keeps 56 MiB on <= 6.5 GiB devices, raises to
+  //     128 MiB above that, and enforces LRU eviction by byte cap independently of
+  //     the presented tier.
+  {
+    assert(Host::idle_other_bytes_for_ram(0) == Host::kMaxIdleOtherBytes);
+    assert(Host::idle_other_bytes_for_ram(6ull << 30) == Host::kLowRamIdleOtherBytes);
+    assert(Host::idle_other_bytes_for_ram(Host::kLowRamBytes) == Host::kLowRamIdleOtherBytes);
+    assert(Host::idle_other_bytes_for_ram(Host::kLowRamBytes + 1) == Host::kMaxIdleOtherBytes);
+    assert(Host::idle_other_bytes_for_ram(8ull << 30) == Host::kMaxIdleOtherBytes);
+
+    auto& h = *new Host();
+    h.idle_other_bytes_ = 8192;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (uint32_t i = 0; i < 3; ++i) {
+      const uint32_t id = 900 + i;
+      auto& b = h.surfaces_[id];
+      b.surface = id;
+      b.offset = (i + 1) * kSurfaceTotal;
+      b.size = 4096;
+      b.length = 4096;
+      b.presented = false;
+      h.enter_idle_locked(b, t0 + std::chrono::milliseconds(i));
+    }
+    auto evict = h.collect_idle_evictions_locked(
+        Host::kMaxIdlePresentedBlocks, Host::kMaxIdlePresentedBytes, t0 + std::chrono::milliseconds(5), true);
+    assert(evict.size() == 1 && evict[0].surface == 900);
+    assert(h.idle_surfaces_.load() == 2);
   }
 
   return 0;

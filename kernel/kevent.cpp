@@ -3104,7 +3104,7 @@ trap::Sys workloop_ctl(const uint64_t* a) {
   }
 }
 
-trap::Sys kevent(trap::Ctx&, int which, const uint64_t* a) {
+trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
   uint32_t flags = which == 369 ? static_cast<uint32_t>(a[5]) : which == 374 ? static_cast<uint32_t>(a[7]) : 0;
   uint64_t timeout_ptr = which == 363 ? a[5] : which == 369 ? a[6] : 0;
   int nchanges = static_cast<int>(a[2]), nevents = static_cast<int>(a[4]);
@@ -3322,13 +3322,19 @@ trap::Sys kevent(trap::Ctx&, int which, const uint64_t* a) {
       rel = {static_cast<time_t>(sec_diff), static_cast<long>(nsec_diff)};
       tp = &rel;
     }
-    {
+    // A signal the thread takes ends the wait, as in XNU, where kevent gives EINTR for it and
+    // is not restarted, SA_RESTART or not. The signal's handler changes the word published in
+    // location_wait (signals.cpp), so one that comes before the futex wait still ends it.
+    ThreadHost* th = c.th;
+    if (th) __atomic_store_n(&th->location_wait, &g_kqs[kq].seq, __ATOMIC_SEQ_CST);
+    if (!th || !guest_signal_has_pending(th)) {
       threads::BlockingGuard bg;
       futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
     }
+    if (th) __atomic_store_n(&th->location_wait, nullptr, __ATOMIC_RELEASE);
     g_kqs[kq].waiters.fetch_sub(1, std::memory_order_release);
-    // thread_terminate has interrupted the wait: the thread ends without taking events.
-    if (thread_ending()) {
+    // thread_terminate or a signal has interrupted the wait: no events are taken.
+    if (thread_ending() || (th && guest_signal_has_pending(th))) {
       KevHold h;
       --g_kqs[kq].active_refs;
       try_reclaim_closed_kq(kq);

@@ -334,7 +334,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.deviceconfigurationd", "com.apple.DeviceConfigurationAgent",
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
-		"com.apple.accessoryd", "com.apple.fitcore",
+		"com.apple.accessoryd", "com.apple.fitcore", "com.apple.StatusKitAgent",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	weather := map[string]any{
@@ -1423,6 +1423,53 @@ func TestHealthdOnDemand(t *testing.T) {
 	}
 }
 
+// StatusKitAgent serves com.apple.StatusKit.subscribe, which Messages retries in a tight
+// loop when opening a chat if it is disabled (freezing MobileSMS and launchd). Keep it on
+// demand on iOS/iPadOS and disabled on watchOS.
+func TestStatusKitAgentOnDemand(t *testing.T) {
+	const label = "com.apple.StatusKitAgent"
+	const key = "/System/Library/LaunchDaemons/com.apple.StatusKitAgent.plist"
+	for _, l := range launchdDisabledLabels {
+		if l == label {
+			t.Errorf("%s is still in launchdDisabledLabels", label)
+		}
+	}
+	reenabled := false
+	for _, l := range launchdReenabledLabels {
+		reenabled = reenabled || l == label
+	}
+	if !reenabled {
+		t.Errorf("%s is missing from launchdReenabledLabels", label)
+	}
+	watchDisabled := false
+	for _, l := range disabledLabels(true) {
+		watchDisabled = watchDisabled || l == label
+	}
+	if !watchDisabled {
+		t.Errorf("%s should stay disabled on watchOS", label)
+	}
+	doc := map[string]any{"LaunchDaemons": map[string]any{key: map[string]any{
+		"Label":        label,
+		"MachServices": map[string]any{"com.apple.StatusKit.subscribe": true},
+		"RunAtLoad":    true,
+		"KeepAlive":    true,
+		"LaunchEvents": map[string]any{"com.apple.notifyd.matching": map[string]any{}},
+	}}}
+	pruneLaunchdDoc(doc)
+	job, ok := doc["LaunchDaemons"].(map[string]any)[key].(map[string]any)
+	if !ok {
+		t.Fatalf("%s was removed from LaunchDaemons", label)
+	}
+	if _, ok := job["MachServices"]; !ok {
+		t.Errorf("%s lost its MachServices", label)
+	}
+	for _, k := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+		if _, ok := job[k]; ok {
+			t.Errorf("%s kept %s: it would start eagerly", label, k)
+		}
+	}
+}
+
 // deviceaccessd answers the DeviceAccess session Settings keeps open: it stays in
 // launchd.plist, on demand, and an existing root's disabled.plist loses it.
 func TestDeviceaccessdOnDemand(t *testing.T) {
@@ -2271,6 +2318,45 @@ func TestEnsureMacLinearWindowServerSurfacesPreservesPreferences(t *testing.T) {
 func TestRefreshMacLaunchdPrunesOnce(t *testing.T) {
 	for _, previous := range []string{"mac-7", "mac-8", "mac-9", "mac-13"} {
 		t.Run(previous, func(t *testing.T) { checkMacLaunchdUpgrade(t, previous) })
+	}
+}
+
+func TestRefreshMacLaunchdRestoresSettingsAgent(t *testing.T) {
+	const name = "com.apple.systemsettingsagent.plist"
+	const key = "/System/Library/LaunchAgents/" + name
+	root := t.TempDir()
+	xpc := filepath.Join(root, "System/Library/xpc")
+	agents := filepath.Join(root, "System/Library/LaunchAgents")
+	for _, dir := range []string{xpc, agents, agents + ".orig"} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := map[string]any{"Label": "com.apple.systemsettingsagent"}
+	full := maps.Clone(old)
+	full["RunAtLoad"] = true
+	full["LaunchEvents"] = map[string]any{"com.apple.iokit.matching": map[string]any{}}
+	cache := filepath.Join(xpc, "launchd.plist")
+	for suffix, job := range map[string]map[string]any{"": old, ".orig": full} {
+		if err := writePlist(cache+suffix, map[string]any{"LaunchDaemons": map[string]any{key: job}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writePlist(filepath.Join(agents+suffix, name), job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(xpc, ".launchd.pruned"), []byte("mac-21\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshMacLaunchd(root); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := readMacPlist(t, cache)["LaunchDaemons"].(map[string]any)
+	if !reflect.DeepEqual(jobs[key], full) {
+		t.Errorf("settings agent in launchd cache = %v, want %v", jobs[key], full)
+	}
+	if got := readMacPlist(t, filepath.Join(agents, name)); !reflect.DeepEqual(got, full) {
+		t.Errorf("settings agent on disk = %v, want %v", got, full)
 	}
 }
 

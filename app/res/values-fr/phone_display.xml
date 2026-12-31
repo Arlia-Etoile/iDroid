@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Affichage</string>
-    <string name="display_next_boot">S’applique au prochain démarrage de l’iPhone.</string>
     <string name="phone_zoom">Taille de l’interface</string>
     <string name="phone_quality">Qualité de rendu</string>
     <string name="phone_pixel_perfect">Affichage pixel perfect</string>
@@ -17,5 +16,4 @@
     <string name="settings_dynamic_island_off">Désactivé</string>
     <string name="settings_dynamic_island_activities">Avec les activités en direct</string>
     <string name="settings_dynamic_island_always">Toujours</string>
-    <string name="settings_dynamic_island_detail">iOS affiche sa propre Dynamic Island là où l’iPhone 14 a son encoche, dimensionnée pour l’interface. Avec les activités en direct, l’îlot n’apparaît que pendant qu’une activité est en cours ; Toujours affiche aussi sa pilule au repos, comme sur un iPhone. S’applique au prochain démarrage de l’iPhone.</string>
 </resources>

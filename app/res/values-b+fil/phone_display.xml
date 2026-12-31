@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Display</string>
-    <string name="display_next_boot">Malalapat sa susunod na pag-boot ng iPhone.</string>
     <string name="phone_zoom">Laki ng interface</string>
     <string name="phone_quality">Kalidad ng rendering</string>
     <string name="phone_pixel_perfect">Pixel-perfect na display</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">Naka-off</string>
     <string name="settings_dynamic_island_activities">May Live Activities</string>
     <string name="settings_dynamic_island_always">Palagi</string>
-    <string name="settings_dynamic_island_detail">Ipinapakita ng iOS ang sarili nitong Dynamic Island kung saan may notch ang iPhone 14, na naka-size ayon sa interface. Sa May Live Activities, lalabas lamang ang island habang may tumatakbo; sa Palagi, ipinapakita rin ang pill nito kapag walang ginagawa, tulad ng sa iPhone. Malalapat sa susunod na pag-boot ng iPhone.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt para sa mga app na natatakpan ng keyboard</string>
     <string name="phone_immersive">Immersive</string>
     <string name="phone_immersive_detail">Nagbibigay ng mas maraming patayong espasyo para sa layout ng iPhone sa mga teleponong mas mahaba sa 21:9, hanggang 22.5:9, upang mapanatili ang hugis ng larawan at mapuno ang screen nang walang itim na border.</string>

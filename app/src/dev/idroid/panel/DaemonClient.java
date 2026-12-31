@@ -704,18 +704,10 @@ final class DaemonClient {
         String transferEncoding = headers.get("transfer-encoding");
         String contentLengthHeader = headers.get("content-length");
 
-        if (transferEncoding != null && transferEncoding.toLowerCase(Locale.ROOT).contains("chunked")) {
+        if (isChunkedTransferEncoding(transferEncoding)) {
             readChunkedBodyRaw(in, raw);
         } else if (contentLengthHeader != null) {
-            int contentLength;
-            try {
-                contentLength = Integer.parseInt(contentLengthHeader.trim());
-            } catch (NumberFormatException e) {
-                throw new IOException("Invalid Content-Length: " + contentLengthHeader, e);
-            }
-            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
-                throw new IOException("Unsupported Content-Length: " + contentLength);
-            }
+            int contentLength = parseContentLength(contentLengthHeader);
             byte[] buf = new byte[Math.min(contentLength, 8192)];
             int remaining = contentLength;
             while (remaining > 0) {
@@ -740,15 +732,8 @@ final class DaemonClient {
         int totalBody = 0;
         while (true) {
             String sizeLine = readCrLfLine(in, raw);
-            int semi = sizeLine.indexOf(';');
-            String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
-            int chunkSize;
-            try {
-                chunkSize = Integer.parseInt(hex, 16);
-            } catch (NumberFormatException e) {
-                throw new IOException("Invalid chunk size: " + sizeLine, e);
-            }
-            if (chunkSize < 0 || chunkSize > MAX_BODY_BYTES - totalBody) {
+            int chunkSize = parseChunkSize(sizeLine);
+            if (chunkSize > MAX_BODY_BYTES - totalBody) {
                 throw new IOException("Invalid or oversized HTTP chunk: " + chunkSize);
             }
             if (chunkSize == 0) {
@@ -780,11 +765,17 @@ final class DaemonClient {
             int b = in.read();
             if (b < 0) throw new EOFException("Unexpected EOF in HTTP chunked stream");
             raw.write(b);
+            if (b == '\r') {
+                int next = in.read();
+                if (next < 0) throw new EOFException("Unexpected EOF in HTTP chunked stream");
+                raw.write(next);
+                if (next != '\n') {
+                    throw new IOException("Malformed HTTP chunk line ending (expected CRLF)");
+                }
+                return new String(line.toByteArray(), StandardCharsets.ISO_8859_1);
+            }
             if (b == '\n') {
-                byte[] bytes = line.toByteArray();
-                int len = bytes.length;
-                if (len > 0 && bytes[len - 1] == '\r') len--;
-                return new String(bytes, 0, len, StandardCharsets.ISO_8859_1);
+                throw new IOException("Malformed HTTP chunk line ending (expected CRLF)");
             }
             line.write(b);
         }
@@ -821,16 +812,18 @@ final class DaemonClient {
         int bodyLen = raw.length - bodyStart;
         byte[] body;
         String te = headers.get("transfer-encoding");
-        if (te != null && te.toLowerCase(Locale.ROOT).contains("chunked")) {
+        if (isChunkedTransferEncoding(te)) {
             body = decodeChunkedBody(raw, bodyStart, bodyLen);
         } else {
+            String cl = headers.get("content-length");
+            if (cl != null) parseContentLength(cl);
             body = new byte[bodyLen];
             System.arraycopy(raw, bodyStart, body, 0, bodyLen);
         }
         return new HttpResponse(status, headers, body);
     }
 
-    private static Map<String, String> parseHeaders(String headerBlock) {
+    private static Map<String, String> parseHeaders(String headerBlock) throws IOException {
         Map<String, String> headers = new LinkedHashMap<>();
         String[] lines = headerBlock.split("\r\n");
         for (int i = 1; i < lines.length; i++) {
@@ -840,9 +833,86 @@ final class DaemonClient {
             if (colon <= 0) continue;
             String name = line.substring(0, colon).trim().toLowerCase(Locale.ROOT);
             String value = line.substring(colon + 1).trim();
-            headers.put(name, value);
+            String prev = headers.get(name);
+            if ("transfer-encoding".equals(name) && prev != null) {
+                headers.put(name, prev + ", " + value);
+            } else if ("content-length".equals(name) && prev != null) {
+                int first = parseContentLength(prev);
+                int second = parseContentLength(value);
+                if (first != second) {
+                    throw new IOException("Conflicting Content-Length headers: " + prev + ", " + value);
+                }
+            } else {
+                headers.put(name, value);
+            }
         }
         return headers;
+    }
+
+    private static boolean isChunkedTransferEncoding(String value) throws IOException {
+        if (value == null) return false;
+        int count = 0;
+        boolean sawChunked = false;
+        for (String part : value.split(",")) {
+            String coding = part.trim().toLowerCase(Locale.ROOT);
+            if (coding.isEmpty()) continue;
+            int semi = coding.indexOf(';');
+            String base = semi >= 0 ? coding.substring(0, semi).trim() : coding;
+            if ("chunked".equals(base)) {
+                if (semi >= 0) {
+                    throw new IOException("Unsupported Transfer-Encoding: " + value);
+                }
+                sawChunked = true;
+            }
+            count++;
+        }
+        if (sawChunked && count != 1) {
+            throw new IOException("Unsupported Transfer-Encoding: " + value);
+        }
+        return sawChunked;
+    }
+
+    private static int parseContentLength(String header) throws IOException {
+        String trimmed = header.trim();
+        if (trimmed.isEmpty()) {
+            throw new IOException("Invalid Content-Length: " + header);
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch < '0' || ch > '9') {
+                throw new IOException("Invalid Content-Length: " + header);
+            }
+        }
+        int contentLength;
+        try {
+            contentLength = Integer.parseInt(trimmed);
+        } catch (NumberFormatException e) {
+            throw new IOException("Unsupported Content-Length: " + header, e);
+        }
+        if (contentLength > MAX_BODY_BYTES) {
+            throw new IOException("Unsupported Content-Length: " + contentLength);
+        }
+        return contentLength;
+    }
+
+    private static int parseChunkSize(String sizeLine) throws IOException {
+        int semi = sizeLine.indexOf(';');
+        String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
+        if (hex.isEmpty()) {
+            throw new IOException("Invalid chunk size: " + sizeLine);
+        }
+        int value = 0;
+        for (int i = 0; i < hex.length(); i++) {
+            int digit = Character.digit(hex.charAt(i), 16);
+            if (digit < 0 || hex.charAt(i) > 127) {
+                throw new IOException("Invalid chunk size: " + sizeLine);
+            }
+            if (value > (MAX_BODY_BYTES - digit) / 16) {
+                throw new IOException("Invalid or oversized HTTP chunk: " + sizeLine);
+            }
+            value = value * 16 + digit;
+        }
+        return value;
     }
 
     private static byte[] decodeChunkedBody(byte[] raw, int offset, int length) throws IOException {
@@ -853,31 +923,35 @@ final class DaemonClient {
             int crlf = findCrLf(raw, pos, end);
             if (crlf < 0) throw new IOException("Malformed chunked body");
             String sizeLine = new String(raw, pos, crlf - pos, StandardCharsets.ISO_8859_1);
-            int semi = sizeLine.indexOf(';');
-            String hex = (semi >= 0 ? sizeLine.substring(0, semi) : sizeLine).trim();
-            int chunkSize;
-            try {
-                chunkSize = Integer.parseInt(hex, 16);
-            } catch (NumberFormatException e) {
-                throw new IOException("Invalid chunk size: " + sizeLine, e);
-            }
+            int chunkSize = parseChunkSize(sizeLine);
             pos = crlf + 2;
-            if (chunkSize == 0) break;
-            if (chunkSize < 0 || chunkSize > end - pos) {
+            if (chunkSize == 0) {
+                while (true) {
+                    int trailerEnd = findCrLf(raw, pos, end);
+                    if (trailerEnd < 0) throw new IOException("Malformed chunked body terminator");
+                    if (trailerEnd == pos) return out.toByteArray();
+                    pos = trailerEnd + 2;
+                }
+            }
+            if (chunkSize > end - pos) {
                 throw new IOException("Truncated chunk payload");
             }
             out.write(raw, pos, chunkSize);
             pos += chunkSize;
-            if (pos + 2 <= end && raw[pos] == '\r' && raw[pos + 1] == '\n') {
-                pos += 2;
+            if (pos + 2 > end || raw[pos] != '\r' || raw[pos + 1] != '\n') {
+                throw new IOException("Missing CRLF after HTTP chunk");
             }
+            pos += 2;
         }
-        return out.toByteArray();
+        throw new IOException("Truncated chunked body");
     }
 
     private static int findCrLf(byte[] raw, int from, int end) {
-        for (int i = from; i + 1 < end; i++) {
-            if (raw[i] == '\r' && raw[i + 1] == '\n') return i;
+        for (int i = from; i < end; i++) {
+            if (raw[i] == '\n') return -1;
+            if (raw[i] == '\r') {
+                return (i + 1 < end && raw[i + 1] == '\n') ? i : -1;
+            }
         }
         return -1;
     }

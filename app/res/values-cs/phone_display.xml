@@ -1,7 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="phone_display">Displej</string>
-    <string name="display_next_boot">Projeví se při příštím spuštění iPhonu.</string>
     <string name="phone_zoom">Velikost rozhraní</string>
     <string name="phone_quality">Kvalita vykreslování</string>
     <string name="phone_pixel_perfect">Zobrazení pixel po pixelu</string>
@@ -17,7 +16,6 @@
     <string name="settings_dynamic_island_off">Vypnuto</string>
     <string name="settings_dynamic_island_activities">Při živých aktivitách</string>
     <string name="settings_dynamic_island_always">Vždy</string>
-    <string name="settings_dynamic_island_detail">iOS zobrazí vlastní Dynamic Island v místě výřezu iPhonu 14, přizpůsobený velikosti rozhraní. Při volbě Při živých aktivitách se ostrov zobrazí jen během jejich běhu; volba Vždy zobrazí jeho pilulku i v nečinnosti, stejně jako na iPhonu. Projeví se při příštím spuštění iPhonu.</string>
     <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt pro aplikace s překryvem klávesnice</string>
     <string name="phone_immersive">Pohlcující</string>
     <string name="phone_immersive_detail">Dává rozvržení iPhonu více svislého prostoru na telefonech delších než 21:9 (až 22.5:9), takže obraz zachová poměr stran a vyplní displej bez černých pruhů.</string>
