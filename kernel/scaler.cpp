@@ -527,6 +527,8 @@ void turn_yuv8_rows(void* ctx, int first, int last) {
   const Walk& w = c.walk[c.plane];
   const int dx = int(w.dyx >> 16), dy = int(w.dxy >> 16);
   const int width = c.x1 - c.x0;
+  // A single source row need not have a representable signed stride.
+  const int64_t step = width == 1 ? 0 : dy * int64_t(src.stride);
   constexpr int n = 16 / channels;  // one vector of luma codes or Cb, Cr pairs
   for (int row = first; row < last; row += n) {
     const int h = std::min(n, last - row);
@@ -536,7 +538,6 @@ void turn_yuv8_rows(void* ctx, int first, int last) {
       const int sy = int(w.y0 >> 16) + dy * col;
       const uint8_t* p = src.p + sy * src.stride + sx * channels;
       uint8_t* q = dst.p + (c.y0 + row) * dst.stride + (c.x0 + col) * channels;
-      const int64_t step = dy * int64_t(src.stride);
       if (h < n || width - col < n) {
         for (int i = 0; i < h; ++i)
           for (int j = 0; j < std::min(n, width - col); ++j)

@@ -326,6 +326,15 @@ int main() {
   expect(check_yuv8_turns(k420f, k420f), "420f turns and mirrors match scalar pixels and padding");
   expect(check_yuv8_turns(k420v, k420f) && check_yuv8_turns(k420f, k420v),
          "turns that change range in either direction match scalar conversion");
+  {
+    // Only the first row exists. A turn must not negate its unused stride.
+    auto s = yuv(17, 1, k420v);
+    s.planes[0].bytes_per_row = s.planes[1].bytes_per_row = uint64_t(1) << 63;
+    const auto d = yuv(1, 17, k420v);
+    expect(scaler::knows(s) && check_yuv8_copy(s, {0, 0, 17, 1}, d, {0, 0, 1, 17}, scaler::kTurn) &&
+           check_yuv8_copy(d, {0, 0, 1, 17}, s, {0, 0, 17, 1}, scaler::kTurn | scaler::kMirrorX),
+           "turning a single row or column ignores the unused stride");
+  }
   expect(check_in_place_turn(), "in-place NV12 turn keeps scalar access order");
 
   // Camera preview scales and turns NV12, while recording also copies it without a turn.
