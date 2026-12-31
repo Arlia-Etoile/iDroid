@@ -332,6 +332,7 @@ int main(int argc, char** argv) {
   // it across all guest fork/exec calls (never derived from guest Mach-O metadata).
   darwin::g_macos_ssv = identity::mac();
   darwin::g_ios_documents = identity::ios();
+  darwin::g_ios_write_gen = identity::ios();
   if (fold_volume && !trap::set_casefold_volume(fold_volume)) {
     logf("ikernel: --casefold-volume requires a casefold directory under /Users/darwin/");
     return 2;
