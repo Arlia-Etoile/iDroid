@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Menyerahkan kekunci papan kekunci fizikal kepada macOS sebelum Android mengambilnya untuk pintasan sendiri, hanya semasa macOS di hadapan dan “Hantar semua kekunci ke macOS” dihidupkan. Ia tidak membaca skrin, dan tiada kekunci direkod atau dihantar ke tempat lain.</string>
-    <string name="key_access_title">Perkhidmatan kebolehcapaian untuk papan kekunci</string>
-    <string name="key_access_on">Hidup: Command-A, -H, -N, -Tab dan semua pintasan lain sampai ke macOS.</string>
-    <string name="key_access_off">Mati: ketik untuk menghidupkannya dalam tetapan kebolehcapaian Android. Ia tidak perlukan Shizuku atau root.</string>
-    <string name="key_access_help">Android menyimpan sesetengah pintasan setiap aplikasi, seperti Command-A yang membuka pembantunya. Setiap kekunci ditawarkan kepada perkhidmatan kebolehcapaian dahulu, dan perkhidmatan ini menyerahkannya kepada macOS.\n\nIa bertindak hanya semasa macOS di hadapan. Ia tidak membaca skrin, dan tiada kekunci direkod.\n\nJika Android menyatakan tetapan ini terhad, buka halaman aplikasi ini dalam tetapan Android, ketik menu di kanan atas, benarkan tetapan terhad, dan cuba lagi.</string>
-</resources>

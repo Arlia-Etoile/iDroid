@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">macOS को भौतिक कीबोर्ड की कुंजियाँ Android के अपने शॉर्टकट के लिए लेने से पहले देता है, केवल तब जब macOS सामने हो और «सभी कुंजियाँ macOS को भेजें» चालू हो। यह स्क्रीन नहीं पढ़ता, और कोई कुंजी दर्ज या कहीं और नहीं भेजी जाती।</string>
-    <string name="key_access_help">Android हर ऐप से कुछ शॉर्टकट अपने पास रखता है, जैसे Command-A जो उसका सहायक खोलता है। हर कुंजी पहले एक एक्सेसिबिलिटी सेवा को दी जाती है, और यह सेवा उन्हें macOS तक पहुँचाती है।\n\nयह केवल तब काम करती है जब macOS सामने हो। यह स्क्रीन नहीं पढ़ती, और कोई कुंजी दर्ज नहीं होती।\n\nअगर Android कहे कि सेटिंग प्रतिबंधित है, तो Android की सेटिंग्स में इस ऐप का पेज खोलें, ऊपर दाएँ मेनू पर टैप करें, प्रतिबंधित सेटिंग्स की अनुमति दें और फिर कोशिश करें।</string>
-    <string name="key_access_off">बंद: Android की एक्सेसिबिलिटी सेटिंग्स में चालू करने के लिए टैप करें। इसे Shizuku या रूट की ज़रूरत नहीं।</string>
-    <string name="key_access_on">चालू: Command-A, -H, -N, -Tab और हर दूसरा शॉर्टकट macOS तक पहुँचता है।</string>
-    <string name="key_access_title">कीबोर्ड के लिए एक्सेसिबिलिटी सेवा</string>
-</resources>

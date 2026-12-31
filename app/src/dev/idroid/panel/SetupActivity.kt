@@ -92,6 +92,9 @@ class SetupActivity : ScreenActivity() {
 
     /** A device chosen on the first page is being made the app's (Kernel.switchTo takes a moment). */
     private var switching by mutableStateOf<Device?>(null)
+
+    /** Start was tapped in that moment: the guide goes on once the switch is made. */
+    private var startNext = false
     private var allSystems by mutableStateOf(false)
 
     /** The user asked for the way with a computer. */
@@ -354,8 +357,11 @@ class SetupActivity : ScreenActivity() {
                 ),
             ),
             // Until the switch is made the app is still the device before: Start waits for it,
-            // or the pages that follow would be that one's.
-            GuideAction(getString(R.string.welcome_start), switching == null) { go(Step.CHECK) },
+            // or the pages that follow would be that one's. It does not look disabled meanwhile:
+            // that is a few hundredths of a second, seen as a blink at every choice.
+            GuideAction(getString(R.string.welcome_start)) {
+                if (switching == null) go(Step.CHECK) else startNext = true
+            },
         ) { DevicePicture(chosen) }
     }
 
@@ -386,6 +392,10 @@ class SetupActivity : ScreenActivity() {
             if (fresh != null) {
                 lastSeen = fresh
                 switching = null
+                if (startNext) {
+                    startNext = false
+                    go(Step.CHECK)
+                }
             } else {  // set up already: the app opens as it
                 startActivity(
                     Intent(app, MainActivity::class.java)

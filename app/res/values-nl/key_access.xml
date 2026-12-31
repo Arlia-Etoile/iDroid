@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Geeft macOS de toetsen van een fysiek toetsenbord voordat Android ze voor zijn eigen sneltoetsen pakt, alleen terwijl macOS op de voorgrond staat en ‘Alle toetsen naar macOS sturen’ aan staat. Het leest het scherm niet en er wordt geen toets vastgelegd of ergens anders naartoe gestuurd.</string>
-    <string name="key_access_title">Toegankelijkheidsservice voor het toetsenbord</string>
-    <string name="key_access_on">Aan: Command-A, -H, -N, -Tab en elke andere sneltoets bereiken macOS.</string>
-    <string name="key_access_off">Uit: tik om het aan te zetten in de toegankelijkheidsinstellingen van Android. Het heeft Shizuku noch root nodig.</string>
-    <string name="key_access_help">Android houdt sommige sneltoetsen van elke app tegen, zoals Command-A, dat zijn assistent opent. Elke toets wordt eerst aan een toegankelijkheidsservice aangeboden, en deze geeft de toetsen aan macOS.\n\nHet werkt alleen terwijl macOS op de voorgrond staat. Het leest het scherm niet en er wordt geen toets vastgelegd.\n\nZegt Android dat de instelling beperkt is, open dan de pagina van deze app in de Android-instellingen, tik op het menu rechtsboven, sta beperkte instellingen toe en probeer het opnieuw.</string>
-</resources>

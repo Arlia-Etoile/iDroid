@@ -436,7 +436,7 @@
     <string name="settings_bottom_room">مساحة لإيماءة Android السفلية</string>
     <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_mac_capture_keys">إرسال كل المفاتيح إلى macOS</string>
-    <string name="settings_mac_capture_keys_needs_bridge">يحتاج خدمة إمكانية الوصول أو الجسر المميّز (Shizuku أو Root) أدناه. حتى ذلك الحين يحتفظ Android بمفاتيح Win/Command وAlt-Tab وCtrl-Space وغيرها من اختصارات النظام لنفسه.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">يحتاج الجسر المميّز (Shizuku أو Root) أدناه. حتى ذلك الحين يحتفظ Android بمفاتيح Win/Command وAlt-Tab وCtrl-Space وغيرها من اختصارات النظام لنفسه.</string>
     <string name="settings_mac_capture_keys_on">ما دام iDroid في المقدمة، تكون لوحة المفاتيح الفعلية لـmacOS وحدها: تصل Win/Command وCtrl وAlt واختصاراتها (Command-Tab وControl-Space…) إلى الـMac بدل Android.</string>
     <string name="settings_mac_orientation">اتجاه العرض</string>
     <string name="settings_mac_orientation_landscape">أفقي</string>

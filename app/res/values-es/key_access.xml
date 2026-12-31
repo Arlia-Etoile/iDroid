@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Da a macOS las teclas de un teclado físico antes de que Android las tome para sus propios atajos, solo mientras macOS está en primer plano y «Enviar todas las teclas a macOS» está activado. No lee la pantalla y ninguna tecla se registra ni se envía a otro sitio.</string>
-    <string name="key_access_help">Android se reserva algunos atajos de todas las apps, como Command-A, que abre su asistente. Cada tecla se ofrece primero a un servicio de accesibilidad, y este se la entrega a macOS.\n\nSolo actúa mientras macOS está en primer plano. No lee la pantalla y no se registra ninguna tecla.\n\nSi Android dice que el ajuste está restringido, abre la página de esta app en los ajustes de Android, toca el menú de arriba a la derecha, permite los ajustes restringidos y vuelve a intentarlo.</string>
-    <string name="key_access_off">Desactivado: toca para activarlo en los ajustes de accesibilidad de Android. No necesita Shizuku ni root.</string>
-    <string name="key_access_on">Activado: Command-A, -H, -N, -Tab y todos los demás atajos llegan a macOS.</string>
-    <string name="key_access_title">Servicio de accesibilidad para el teclado</string>
-</resources>

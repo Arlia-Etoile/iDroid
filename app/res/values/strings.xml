@@ -288,7 +288,7 @@
     <string name="settings_mac_top_handle">Top shortcut pull-down handle</string>
     <string name="settings_mac_capture_keys">Send all keys to macOS</string>
     <string name="settings_mac_capture_keys_on">While iDroid is in front, a physical keyboard belongs to macOS alone: Win/Command, Ctrl, Alt and their shortcuts (Command-Tab, Control-Space…) reach the Mac instead of Android.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Needs the accessibility service or the privileged bridge (Shizuku or Root) below. Until then Android keeps Win/Command, Alt-Tab, Ctrl-Space and other system shortcuts for itself.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Needs the privileged bridge (Shizuku or Root) below. Until then Android keeps Win/Command, Alt-Tab, Ctrl-Space and other system shortcuts for itself.</string>
     <string name="mac_bar_handle_desc">Open Mac controls bar</string>
     <string name="settings_mac_resolution">Display resolution</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>

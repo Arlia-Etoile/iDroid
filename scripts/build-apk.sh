@@ -243,6 +243,20 @@ APK=build/gradle/app/outputs/apk/release/app-release.apk
 unzip -Z1 "$APK" > "$O/packed.txt"
 MISSING="$(cd "$O" && find lib assets -type f ! -name .DS_Store | grep -vxF -f packed.txt || true)"
 [ -z "$MISSING" ] || { echo "build-apk.sh: missing from the package:" $MISSING >&2; exit 1; }
+# Play Protect refuses, in some countries and with no way past it, a downloaded APK that declares
+# one of these, used or not (v0.15.0's accessibility service):
+# https://developers.google.com/android/play-protect/warning-dev-guidance
+# The package's own manifest is read, which has what the libraries declare too.
+AAPT2=
+for cand in "$SDK"/build-tools/*/aapt2 "$SDK"/build-tools/*/aapt2.exe; do
+  if [ -f "$cand" ]; then AAPT2="$cand"; fi
+done
+[ -n "$AAPT2" ] || { echo "build-apk.sh: no aapt2 in $SDK/build-tools" >&2; exit 1; }
+"$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > "$O/manifest.txt"
+if grep -E 'permission\.(BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE|READ_SMS|RECEIVE_SMS)"' "$O/manifest.txt" >&2; then
+  echo "build-apk.sh: Play Protect blocks an APK that declares this" >&2
+  exit 1
+fi
 # The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
 # accept, so the leak check below would silently not run there.
 DEXDUMP=

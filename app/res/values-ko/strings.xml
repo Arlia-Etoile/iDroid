@@ -416,7 +416,7 @@
     <string name="settings_mac_top_handle">상단 바로가기 당김 손잡이</string>
     <string name="settings_mac_capture_keys">모든 키를 macOS로 보내기</string>
     <string name="settings_mac_capture_keys_on">iDroid가 앞에 있는 동안 물리 키보드는 macOS 전용입니다. Win/Command, Ctrl, Alt와 관련 단축키(Command-Tab, Control-Space 등)가 Android 대신 Mac으로 전달됩니다.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">아래의 접근성 서비스 또는 권한 브리지(Shizuku 또는 Root)가 필요합니다. 그전까지는 Win/Command, Alt-Tab, Ctrl-Space 및 기타 시스템 단축키를 Android가 처리합니다.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">아래의 권한 브리지(Shizuku 또는 Root)가 필요합니다. 그전까지는 Win/Command, Alt-Tab, Ctrl-Space 및 기타 시스템 단축키를 Android가 처리합니다.</string>
     <string name="settings_performance">성능 오버레이</string>
     <string name="boot_preparing">iOS 준비 중 · %1$d초</string>
     <string name="boot_panel">패널을 기다리는 중 · %1$d초</string>

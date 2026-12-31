@@ -445,4 +445,7 @@
     <string name="settings_right_edge_home">Le geste Retour du bord droit va à l\'écran d\'accueil</string>
     <string name="status_failed_phantom">Probablement arrêté par la limite de 32 processus enfants d\'Android. Levez-la dans les options pour les développeurs ou avec ADB.</string>
     <string name="welcome_more">Autres systèmes</string>
+    <string name="settings_mac_capture_keys">Envoyer toutes les touches à macOS</string>
+    <string name="settings_mac_capture_keys_on">Quand iDroid est au premier plan, le clavier physique est réservé à macOS : Win/Commande, Ctrl, Alt et leurs raccourcis (Commande-Tab, Contrôle-Espace…) vont au Mac et non à Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Il faut le pont privilégié (Shizuku ou root) ci-dessous. D’ici là, Android garde Win/Commande, Alt-Tab, Ctrl-Espace et d’autres raccourcis système.</string>
 </resources>

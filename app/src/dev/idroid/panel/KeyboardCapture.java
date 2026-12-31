@@ -8,8 +8,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
-import android.view.InputDevice;
-import android.view.KeyEvent;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -40,9 +38,7 @@ import rikka.shizuku.Shizuku;
  * when told to and tags every key with the session it was read in; only keys of the current
  * session reach the guest, and ending it (focus lost, the bridge switched, the helper gone)
  * releases in the guest every key the session pressed. Without the person's opt-in, or
- * without Shizuku or root, nothing runs and Android's key events remain the path, unless the
- * person turned on the accessibility service ({@link KeyAccessService}): Android gives it a
- * keyboard's keys before its window manager, and they take the helper's place here. The helper
+ * without Shizuku or root, nothing runs and Android's key events remain the path. The helper
  * exits when the app's end of its stdin closes, and the kernel then hands the keyboards back
  * to Android: a dead app never keeps them.
  */
@@ -58,7 +54,7 @@ final class KeyboardCapture {
     enum Backend { NONE, SHIZUKU, ROOT }
 
     /** What Settings shows for the keyboard and its bridge: both rows read this one value. */
-    enum Status { OFF, WAITING, SHIZUKU, ROOT, ACCESSIBILITY }
+    enum Status { OFF, WAITING, SHIZUKU, ROOT }
 
     // su answers at its own prompt. A helper started through it that reports anything proves
     // root granted, and that is remembered across launches; one that ends without a word was
@@ -81,10 +77,7 @@ final class KeyboardCapture {
     private int launch;          // the launch whose result is still awaited
     private int sessions;        // the last session number handed out
     private volatile int active; // the session whose keys reach the guest; 0 while none
-    // The key codes this session pressed in the guest, by the keyboard holding them. The helper
-    // reads every keyboard as one, HELPER; the accessibility service names each.
-    private static final int HELPER = Integer.MIN_VALUE;
-    private final MacKeyMap.HeldKeys pressed = new MacKeyMap.HeldKeys();
+    private final BitSet pressed = new BitSet();  // keys this session pressed in the guest
 
     private final HostPrivilege.Listener privilege = tier -> main.post(this::reconcile);
 
@@ -124,7 +117,9 @@ final class KeyboardCapture {
 
     private static void rootAnswer(Context c, boolean granted) {
         prefs(c).edit().putBoolean(PREF_ROOT_OK, granted).putBoolean(PREF_ROOT_REFUSED, !granted).apply();
-        new Handler(Looper.getMainLooper()).post(KeyboardCapture::statusChanged);
+        new Handler(Looper.getMainLooper()).post(() -> {
+            for (Runnable l : statusListeners) l.run();
+        });
     }
 
     /**
@@ -146,57 +141,17 @@ final class KeyboardCapture {
 
     /** Ready only once the backend has worked: Shizuku granted, or root granted at su's prompt. */
     static Status status(Context c) {
-        Backend b = HostPrivilege.getMode(c) == HostPrivilege.Mode.OFF ? Backend.NONE : backend(c);
-        if (b == Backend.SHIZUKU) return Status.SHIZUKU;
-        if (b == Backend.ROOT && prefs(c).getBoolean(PREF_ROOT_OK, false)) return Status.ROOT;
-        if (KeyAccessService.running) return Status.ACCESSIBILITY;
-        return HostPrivilege.getMode(c) == HostPrivilege.Mode.OFF ? Status.OFF : Status.WAITING;
-    }
-
-    static void statusChanged() {
-        for (Runnable l : statusListeners) l.run();
-    }
-
-    /** Main thread: a key KeyAccessService is offered before Android. Whether the guest took it. */
-    static boolean key(KeyEvent e) {
-        InputDevice d = e.getDevice();
-        // The phone's own buttons and a mouse's keys stay Android's.
-        if (d == null || d.isVirtual() || d.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false;
-        boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-        int code = e.getScanCode();
-        if (code <= 0) return false;
-        for (KeyboardCapture k : live) {
-            if (!k.wanted || k.helper != null || (!down && !k.pressed.pressedBy(e.getDeviceId(), code))) continue;
-            k.press(e.getDeviceId(), code, down);
-            return true;
+        if (HostPrivilege.getMode(c) == HostPrivilege.Mode.OFF) return Status.OFF;
+        switch (backend(c)) {
+            case SHIZUKU: return Status.SHIZUKU;
+            case ROOT: return prefs(c).getBoolean(PREF_ROOT_OK, false) ? Status.ROOT : Status.WAITING;
+            default: return Status.WAITING;
         }
-        return false;
-    }
-
-    // Pressed in the guest by the first keyboard to hold the key, whose repeats follow, and released
-    // once no keyboard holds it any more.
-    private void press(int keyboard, int code, boolean down) {
-        if (down ? !pressed.pressedBy(keyboard, code) && !pressed.press(keyboard, code)
-                : !pressed.release(keyboard, code)) return;
-        sink.rawKey(code, down);
-    }
-
-    private void release(BitSet codes) {
-        for (int code = codes.nextSetBit(0); code >= 0; code = codes.nextSetBit(code + 1))
-            sink.rawKey(code, false);
-    }
-
-    /** Main thread: a keyboard is gone, and no key-up follows for what it held. */
-    void inputDeviceRemoved(int id) { release(pressed.removeDevice(id)); }
-
-    /** Main thread: KeyAccessService is gone, and no key-up follows for what it passed on. */
-    static void serviceStopped() {
-        for (KeyboardCapture k : live) if (k.helper == null) k.endSession();
     }
 
     static boolean ready(Context c) {
         Status s = status(c);
-        return s == Status.SHIZUKU || s == Status.ROOT || s == Status.ACCESSIBILITY;
+        return s == Status.SHIZUKU || s == Status.ROOT;
     }
 
     /** Main thread: a window of the guest's screen has (or none has any more) the input focus. */
@@ -238,7 +193,9 @@ final class KeyboardCapture {
     // point can reach the guest afterwards, however late it is reported.
     private void endSession() {
         active = wanted ? ++sessions : 0;
-        release(pressed.clear());
+        for (int code = pressed.nextSetBit(0); code >= 0; code = pressed.nextSetBit(code + 1))
+            sink.rawKey(code, false);
+        pressed.clear();
     }
 
     private void closeHelper() {
@@ -274,7 +231,6 @@ final class KeyboardCapture {
                     started.close();
                     return;
                 }
-                endSession();  // the keyboards change hands: what the service pressed is let go
                 helper = started;
                 new Thread(() -> read(started), "idroid-keygrab").start();
                 reconcile();
@@ -318,8 +274,9 @@ final class KeyboardCapture {
 
     private void deliver(Helper h, int n, int code, boolean down) {
         if (helper != h || !wanted || n != active) return;
-        if (!down && !pressed.pressedBy(HELPER, code)) return;
-        press(HELPER, code, down);
+        if (!down && !pressed.get(code)) return;
+        pressed.set(code, down);
+        sink.rawKey(code, down);
     }
 
     /** The running helper: its stdin takes commands, its stdout reports keys. */

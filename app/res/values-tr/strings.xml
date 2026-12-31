@@ -394,7 +394,7 @@
     <string name="media_previous">Önceki</string>
     <string name="settings_mac_capture_keys">Tüm tuşları macOS\'a gönder</string>
     <string name="settings_mac_capture_keys_on">iDroid öndeyken fiziksel klavye yalnızca macOS\'a aittir: Win/Command, Ctrl, Alt ve bunların kısayolları (Command-Tab, Control-Space…) Android yerine Mac\'e ulaşır.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Aşağıdaki erişilebilirlik hizmetini veya ayrıcalıklı köprüyü (Shizuku ya da Root) gerektirir. O zamana kadar Android Win/Command, Alt-Tab, Ctrl-Space ve diğer sistem kısayollarını kendine saklar.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Aşağıdaki ayrıcalıklı köprüyü (Shizuku ya da Root) gerektirir. O zamana kadar Android Win/Command, Alt-Tab, Ctrl-Space ve diğer sistem kısayollarını kendine saklar.</string>
     <string name="settings_mac_resolution">Ekran çözünürlüğü</string>
     <string name="settings_mac_resolution_auto_detail">Otomatik (%1$s)</string>
     <string name="settings_mac_resolution_desktop_override">Bilgisayarda Masaüstü tarafından geçersiz kılındı</string>

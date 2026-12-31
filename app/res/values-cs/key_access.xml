@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Předává macOS klávesy fyzické klávesnice dřív, než si je Android vezme pro své zkratky, jen když je macOS v popředí a je zapnuté „Posílat všechny klávesy do macOS“. Nečte obrazovku a žádná klávesa se nezaznamenává ani neposílá jinam.</string>
-    <string name="key_access_title">Služba usnadnění pro klávesnici</string>
-    <string name="key_access_on">Zapnuto: Command-A, -H, -N, -Tab a všechny další zkratky se dostanou do macOS.</string>
-    <string name="key_access_off">Vypnuto: klepnutím ji zapnete v nastavení usnadnění Androidu. Nepotřebuje Shizuku ani root.</string>
-    <string name="key_access_help">Android si u každé aplikace nechává některé zkratky, třeba Command-A, které otevírá svého asistenta. Každá klávesa se nejdřív nabídne službě usnadnění a tato ji předá macOS.\n\nPůsobí jen tehdy, když je macOS v popředí. Nečte obrazovku a žádná klávesa se nezaznamenává.\n\nPokud Android oznámí, že je nastavení omezené, otevřete v nastavení Androidu stránku této aplikace, klepněte na nabídku vpravo nahoře, povolte omezená nastavení a zkuste to znovu.</string>
-</resources>

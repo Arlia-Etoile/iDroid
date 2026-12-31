@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">macOS önde ve “Tüm tuşları macOS\'a gönder” açıkken, fiziksel klavyenin tuşlarını Android kendi kısayolları için almadan önce macOS\'a verir. Ekranı okumaz ve hiçbir tuş kaydedilmez ya da başka bir yere gönderilmez.</string>
-    <string name="key_access_title">Klavye için erişilebilirlik hizmeti</string>
-    <string name="key_access_on">Açık: Command-A, -H, -N, -Tab ve diğer tüm kısayollar macOS\'a ulaşır.</string>
-    <string name="key_access_off">Kapalı: Android\'in erişilebilirlik ayarlarında açmak için dokunun. Shizuku veya root gerekmez.</string>
-    <string name="key_access_help">Android her uygulamadan bazı kısayolları kendine saklar, örneğin asistanını açan Command-A. Her tuş önce bir erişilebilirlik hizmetine sunulur ve bu hizmet tuşları macOS\'a verir.\n\nYalnızca macOS öndeyken çalışır. Ekranı okumaz ve hiçbir tuş kaydedilmez.\n\nAndroid ayarın kısıtlı olduğunu söylerse Android ayarlarında bu uygulamanın sayfasını açın, sağ üstteki menüye dokunun, kısıtlı ayarlara izin verin ve yeniden deneyin.</string>
-</resources>

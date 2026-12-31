@@ -397,7 +397,7 @@
     <string name="battery_settings_banner_detail">แตะเพื่อปิดการเพิ่มประสิทธิภาพแบตเตอรี่ เพื่อหลีกเลี่ยงการกระตุก การกลับมาทำงานช้า หรือ iOS รีสตาร์ทโดยไม่คาดคิด</string>
     <string name="settings_mac_capture_keys">ส่งปุ่มทั้งหมดไปยัง macOS</string>
     <string name="settings_mac_capture_keys_on">ขณะที่ iDroid อยู่ด้านหน้า คีย์บอร์ดจริงจะเป็นของ macOS เท่านั้น: Win/Command, Ctrl, Alt และทางลัด (Command-Tab, Control-Space…) จะไปถึง Mac แทน Android</string>
-    <string name="settings_mac_capture_keys_needs_bridge">ต้องใช้บริการการช่วยการเข้าถึงหรือบริดจ์สิทธิ์พิเศษ (Shizuku หรือ Root) ด้านล่าง จนกว่าจะเปิดใช้ Android จะเก็บ Win/Command, Alt-Tab, Ctrl-Space และทางลัดระบบอื่นๆ ไว้เอง</string>
+    <string name="settings_mac_capture_keys_needs_bridge">ต้องใช้บริดจ์สิทธิ์พิเศษ (Shizuku หรือ Root) ด้านล่าง จนกว่าจะเปิดใช้ Android จะเก็บ Win/Command, Alt-Tab, Ctrl-Space และทางลัดระบบอื่นๆ ไว้เอง</string>
     <string name="settings_mac_orientation">ทิศทางจอแสดงผล</string>
     <string name="settings_mac_orientation_landscape">แนวนอน</string>
     <string name="settings_mac_orientation_portrait">แนวตั้ง</string>

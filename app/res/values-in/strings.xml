@@ -289,7 +289,7 @@
     <string name="settings_mac_top_handle">Tab tarik pintasan atas</string>
     <string name="settings_mac_capture_keys">Teruskan semua tombol ke macOS</string>
     <string name="settings_mac_capture_keys_on">Saat iDroid aktif di layar, keyboard fisik sepenuhnya dipakai macOS: tombol Win/Command, Ctrl, Alt, beserta pintasannya (Command-Tab, Control-Space…) diteruskan ke Mac, bukan ke Android.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan layanan aksesibilitas atau bridge akses khusus (Shizuku atau Root) di bawah. Sebelum aktif, pintasan sistem seperti Win/Command, Alt-Tab, dan Ctrl-Space tetap ditangani Android.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Memerlukan bridge akses khusus (Shizuku atau Root) di bawah. Sebelum aktif, pintasan sistem seperti Win/Command, Alt-Tab, dan Ctrl-Space tetap ditangani Android.</string>
     <string name="mac_bar_handle_desc">Buka bilah kontrol Mac</string>
     <string name="settings_mac_resolution">Resolusi layar</string>
     <string name="settings_mac_resolution_auto_detail">Otomatis (%1$s)</string>

@@ -438,7 +438,7 @@
     <string name="settings_bootstrap_uninstalling">Quitando el bootstrap…</string>
     <string name="settings_bottom_room">Espacio para el gesto inferior de Android</string>
     <string name="settings_mac_capture_keys">Enviar todas las teclas a macOS</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Necesita el servicio de accesibilidad o el puente privilegiado (Shizuku o Root) de abajo. Hasta entonces Android se queda con Win/Command, Alt-Tab, Ctrl-Space y otros atajos del sistema.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Necesita el puente privilegiado (Shizuku o Root) de abajo. Hasta entonces Android se queda con Win/Command, Alt-Tab, Ctrl-Space y otros atajos del sistema.</string>
     <string name="settings_mac_capture_keys_on">Mientras iDroid está en primer plano, un teclado físico pertenece solo a macOS: Win/Command, Ctrl, Alt y sus atajos (Command-Tab, Control-Space…) llegan al Mac en lugar de a Android.</string>
     <string name="settings_mac_orientation">Orientación de pantalla</string>
     <string name="settings_mac_orientation_landscape">Horizontal</string>

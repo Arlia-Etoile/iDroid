@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Androidが独自のショートカットに使う前に、物理キーボードのキーをmacOSへ渡します。macOSが前面にあり、「すべてのキーをmacOSに送る」がオンのときだけ働きます。画面は読み取らず、キーは記録も他の場所への送信もされません。</string>
-    <string name="key_access_title">キーボードのユーザー補助サービス</string>
-    <string name="key_access_on">オン：Command-A、-H、-N、-Tabなど、すべてのショートカットがmacOSに届きます。</string>
-    <string name="key_access_off">オフ：Androidのユーザー補助設定でタップしてオンにします。Shizukuもrootも不要です。</string>
-    <string name="key_access_help">Androidは各アプリの一部のショートカット（アシスタントを開くCommand-Aなど）を横取りします。キーはまずユーザー補助サービスに渡され、このサービスがmacOSへ渡します。\n\nmacOSが前面にあるときだけ動作します。画面は読み取らず、キーは記録されません。\n\nAndroidで設定が制限されていると表示されたら、Androidの設定でこのアプリのページを開き、右上のメニューをタップして制限付き設定を許可し、もう一度お試しください。</string>
-</resources>

@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">在 Android 把實體鍵盤的按鍵拿去當自己的快速鍵之前，先把它們交給 macOS，僅在 macOS 位於前景且開啟「將所有按鍵傳給 macOS」時。它不會讀取螢幕，也不會記錄或把任何按鍵傳到其他地方。</string>
-    <string name="key_access_title">鍵盤的無障礙服務</string>
-    <string name="key_access_on">開啟：Command-A、-H、-N、-Tab 及其他所有快速鍵都會送到 macOS。</string>
-    <string name="key_access_off">關閉：點一下即可在 Android 的無障礙設定中開啟。不需要 Shizuku 或 root。</string>
-    <string name="key_access_help">Android 會保留每個 App 的部分快速鍵，例如會開啟其助理的 Command-A。每個按鍵會先交給無障礙服務，而這個服務會把按鍵交給 macOS。\n\n它只在 macOS 位於前景時作用。不會讀取螢幕，也不會記錄任何按鍵。\n\n如果 Android 顯示此設定受到限制，請在 Android 設定中開啟這個 App 的頁面，點右上角的選單，允許受限設定，然後再試一次。</string>
-</resources>

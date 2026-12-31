@@ -290,7 +290,7 @@
     <string name="settings_mac_top_handle">顶部快捷栏下拉条</string>
     <string name="settings_mac_capture_keys">所有按键交给 macOS</string>
     <string name="settings_mac_capture_keys_on">iDroid 在前台时，物理键盘只交给 macOS：Win/Command、Ctrl、Alt 及其快捷键（Command-Tab、Control-空格等）都进入 Mac，不再被 Android 拦截。</string>
-    <string name="settings_mac_capture_keys_needs_bridge">需要开启下方的无障碍服务或特权桥接（Shizuku 或 Root）。开启前，Win/Command、Alt-Tab、Ctrl-空格等系统快捷键仍由 Android 拦截。</string>
+    <string name="settings_mac_capture_keys_needs_bridge">需要开启下方的特权桥接（Shizuku 或 Root）。开启前，Win/Command、Alt-Tab、Ctrl-空格等系统快捷键仍由 Android 拦截。</string>
     <string name="mac_bar_handle_desc">展开 Mac 控制栏</string>
     <string name="settings_refresh">刷新率</string>
     <string name="settings_refresh_auto">自动</string>

@@ -6,9 +6,7 @@ import android.content.Intent
 import android.os.Build
 import dev.idroid.panel.ui.ChoiceItem
 import dev.idroid.panel.ui.Item
-import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.Option
-import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SwitchItem
 
@@ -16,8 +14,6 @@ import dev.idroid.panel.ui.SwitchItem
 internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_cat_controls
     override val available get() = device == Device.PHONE || device == Device.PAD || device == Device.MAC
-
-    override fun shown() = a.changed()
 
     override fun sections(): List<Section> = when (device) {
         Device.PHONE -> phone()
@@ -114,19 +110,11 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
             ),
             // On a Mac the bridge is the keyboard's: its home is here, beside what it enables.
             Section(
-                listOfNotNull(
+                listOf(
                     SwitchItem(text(R.string.settings_mac_capture_keys), capture, "shortcut command 快捷键 组合键") {
                         KeyboardCapture.setEnabled(a, it)
                         a.changed()
                     },
-                    if (capture) RowItem(
-                        text(R.string.key_access_title),
-                        detail = text(if (KeyAccessService.running) R.string.key_access_on else R.string.key_access_off),
-                        mark = Mark.NEXT,
-                        keywords = "accessibility service 无障碍",
-                    ) {
-                        a.openAndroid(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    } else null,
                     privilege(when (KeyboardCapture.status(a)) {
                         KeyboardCapture.Status.ROOT -> HostPrivilege.Tier.DIRECT_ROOT
                         KeyboardCapture.Status.SHIZUKU ->

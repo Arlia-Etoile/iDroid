@@ -1,8 +1,0 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<resources>
-    <string name="key_access_description">Memberikan tombol keyboard fisik ke macOS sebelum Android mengambilnya untuk pintasan bawaan, hanya saat macOS di depan dan “Teruskan semua tombol ke macOS” aktif. Layanan ini tidak membaca layar, dan tidak ada tombol yang direkam atau dikirim ke tempat lain.</string>
-    <string name="key_access_title">Layanan aksesibilitas untuk keyboard</string>
-    <string name="key_access_on">Aktif: Command-A, -H, -N, -Tab, dan semua pintasan lain sampai ke macOS.</string>
-    <string name="key_access_off">Nonaktif: ketuk untuk mengaktifkannya di setelan aksesibilitas Android. Tidak perlu Shizuku atau root.</string>
-    <string name="key_access_help">Android menyimpan sebagian pintasan dari setiap aplikasi, misalnya Command-A yang membuka asistennya. Setiap tombol ditawarkan lebih dulu ke layanan aksesibilitas, dan layanan ini meneruskannya ke macOS.\n\nLayanan ini hanya bekerja saat macOS di depan. Tidak membaca layar, dan tidak ada tombol yang direkam.\n\nJika Android menyatakan setelan ini dibatasi, buka halaman aplikasi ini di setelan Android, ketuk menu di kanan atas, izinkan setelan terbatas, lalu coba lagi.</string>
-</resources>

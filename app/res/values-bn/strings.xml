@@ -392,7 +392,7 @@
     <string name="battery_settings_banner_detail">স্টাটার, ধীরে পুনরায় শুরু বা অপ্রত্যাশিত iOS রিস্টার্ট এড়াতে ব্যাটারি অপ্টিমাইজেশন বন্ধ করতে ট্যাপ করুন।</string>
     <string name="settings_mac_capture_keys">সব কী macOS-এ পাঠান</string>
     <string name="settings_mac_capture_keys_on">iDroid সামনে থাকলে ফিজিক্যাল কীবোর্ড কেবল macOS-এর হয়: Win/Command, Ctrl, Alt ও তাদের শর্টকাট (Command-Tab, Control-Space…) Android-এর বদলে Mac-এ পৌঁছায়।</string>
-    <string name="settings_mac_capture_keys_needs_bridge">অ্যাক্সেসিবিলিটি পরিষেবা অথবা নিচের বিশেষাধিকার ব্রিজ (Shizuku বা Root) দরকার। ততক্ষণ Android Win/Command, Alt-Tab, Ctrl-Space ও অন্যান্য সিস্টেম শর্টকাট নিজের কাছে রাখে।</string>
+    <string name="settings_mac_capture_keys_needs_bridge">নিচের বিশেষাধিকার ব্রিজ (Shizuku বা Root) দরকার। ততক্ষণ Android Win/Command, Alt-Tab, Ctrl-Space ও অন্যান্য সিস্টেম শর্টকাট নিজের কাছে রাখে।</string>
     <string name="settings_mac_orientation">ডিসপ্লে ওরিয়েন্টেশন</string>
     <string name="settings_mac_orientation_landscape">ল্যান্ডস্কেপ</string>
     <string name="settings_mac_orientation_portrait">পোর্ট্রেট</string>

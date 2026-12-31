@@ -397,7 +397,7 @@
     <string name="battery_settings_banner_detail">रुकावट, धीमी वापसी या अचानक iOS रीस्टार्ट से बचने के लिए बैटरी अनुकूलन बंद करने हेतु टैप करें।</string>
     <string name="settings_mac_capture_keys">सभी कुंजियां macOS को भेजें</string>
     <string name="settings_mac_capture_keys_on">जब iDroid सामने हो, भौतिक कीबोर्ड पूरी तरह macOS का होता है: Win/Command, Ctrl, Alt और उनके शॉर्टकट (Command-Tab, Control-Space…) Android के बजाय Mac तक पहुंचते हैं।</string>
-    <string name="settings_mac_capture_keys_needs_bridge">नीचे दी गई एक्सेसिबिलिटी सेवा या विशेषाधिकार ब्रिज (Shizuku या Root) चाहिए। तब तक Android Win/Command, Alt-Tab, Ctrl-Space और दूसरे सिस्टम शॉर्टकट अपने पास रखता है।</string>
+    <string name="settings_mac_capture_keys_needs_bridge">नीचे दिया गया विशेषाधिकार ब्रिज (Shizuku या Root) चाहिए। तब तक Android Win/Command, Alt-Tab, Ctrl-Space और दूसरे सिस्टम शॉर्टकट अपने पास रखता है।</string>
     <string name="settings_mac_orientation">डिस्प्ले ओरिएंटेशन</string>
     <string name="settings_mac_orientation_landscape">लैंडस्केप</string>
     <string name="settings_mac_orientation_portrait">पोर्ट्रेट</string>

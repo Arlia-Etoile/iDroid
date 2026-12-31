@@ -1030,7 +1030,6 @@ public class MainActivity extends Activity {
             new android.hardware.input.InputManager.InputDeviceListener() {
                 @Override public void onInputDeviceAdded(int id) { inputDevicesChanged(); }
                 @Override public void onInputDeviceRemoved(int id) {
-                    if (keyCapture != null) keyCapture.inputDeviceRemoved(id);
                     if (macControls != null) macControls.inputDeviceRemoved(id);
                     if (mac && panel != null) panel.cancelExternalTouches();
                     if (tv && panel != null) panel.tvInputDeviceRemoved(id);
