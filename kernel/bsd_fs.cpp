@@ -2100,11 +2100,20 @@ void reset_volume_uuid_cache_after_fork() {
   for (CachedVolUuid& e : g_vol_uuid_cache) e = {};
 }
 
+// Which file had a document ID when it was last seen. Only a hint: document_inode checks it.
+struct Documents {
+  static constexpr uint32_t kSlots = 1024;
+  shm::Lock lock;
+  struct { uint32_t id; uint64_t ino; } slots[kSlots];
+};
+static Documents* g_documents = nullptr;
+
 void init_ino_cache() {
   if (!g_ino_cache) g_ino_cache = shm::make<InoCache>();
   if (!g_attr_stripes) g_attr_stripes = shm::make<AttrStripe>(kAttrStripes + kNameStripes);
   if (!g_symlink_modes) g_symlink_modes = shm::make<SymlinkModeTable>();
   if (!g_volumes) g_volumes = new (shm::alloc(sizeof(Volumes))) Volumes();
+  if (!g_documents && d::g_ios_documents) g_documents = shm::make<Documents>();
   d::g_read_only_folders = read_only_folders;
   d::g_on_attached_volume = on_attached_volume;
   d::g_set_symlink_mode = set_symlink_mode;
@@ -4516,6 +4525,78 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   }
 }
 
+// The file below the folder host/guest (both end in '/') that has the document ID.
+static bool find_document(char* host, size_t hlen, char* guest, size_t glen, int32_t fsid, uint32_t id,
+                          int depth, int* budget, uint64_t* ino) {
+  host[hlen] = guest[glen] = 0;
+  if (!identity_matches(fsid, host)) return false;
+  DIR* dir = opendir(host);
+  if (!dir) return false;
+  bool found = false;
+  while (dirent* de = readdir(dir)) {
+    if (--*budget <= 0) break;
+    if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+    if (de->d_type != DT_REG && de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) continue;
+    const size_t n = strlen(de->d_name);
+    if (hlen + n + 2 > path::kMax || glen + n + 2 > path::kMax) continue;
+    memcpy(host + hlen, de->d_name, n + 1);
+    memcpy(guest + glen, de->d_name, n + 1);
+    struct stat st;
+    if (lstat(host, &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) continue;
+    uint32_t flags = 0, document = 0;
+    if (!d::read_guest_flags(host, -1, false, &flags, &document) && document) {
+      if (g_documents) {
+        shm::Hold h(g_documents->lock);
+        g_documents->slots[document % Documents::kSlots] = {document, st.st_ino};
+      }
+      if (document == id) {
+        record_inode_path(fsid, st.st_ino, guest);
+        *ino = st.st_ino;
+        found = true;
+        break;
+      }
+    }
+    if (!S_ISDIR(st.st_mode) || depth >= 32) continue;
+    host[hlen + n] = guest[glen + n] = '/';
+    if ((found = find_document(host, hlen + n + 1, guest, glen + n + 1, fsid, id, depth + 1, budget, ino))) break;
+  }
+  closedir(dir);
+  return found;
+}
+
+// The inode of the file in a file provider's folder that has the document ID. Apart from
+// apfs_fsctl for its paths, which would be in the frame of each of that function's calls.
+[[gnu::noinline]] static bool document_inode(int32_t fsid, uint32_t id, uint64_t* ino) {
+  if (!id) return false;
+  char host[path::kMax], guest[path::kMax];
+  uint64_t seen = 0;
+  if (g_documents) {
+    shm::Hold h(g_documents->lock);
+    const auto& slot = g_documents->slots[id % Documents::kSlots];
+    if (slot.id == id) seen = slot.ino;
+  }
+  struct stat st;
+  uint32_t flags = 0, document = 0;
+  if (seen && lookup_inode_path(fsid, seen, guest, sizeof guest) && !path::resolve(guest, false, host) &&
+      !lstat(host, &st) && st.st_ino == seen && identity_matches(fsid, host) &&
+      !d::read_guest_flags(host, -1, false, &flags, &document) && document == id) {
+    *ino = seen;
+    return true;
+  }
+  int budget = 1 << 16;  // entries looked at, for both folders
+  for (const char* folder : {"/private/var/mobile/Library/Mobile Documents/",
+                             "/private/var/mobile/Library/CloudStorage/"}) {
+    if (path::resolve(folder, true, host)) continue;
+    size_t hlen = strlen(host);
+    if (!hlen || hlen + 2 > sizeof host) continue;
+    if (host[hlen - 1] != '/') host[hlen++] = '/';
+    const size_t glen = strlen(folder);
+    memcpy(guest, folder, glen + 1);
+    if (find_document(host, hlen, guest, glen, fsid, id, 0, &budget, ino)) return true;
+  }
+  return false;
+}
+
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
 // Settings > General > iPhone Storage sizing.
 // Interface provenance (CONTRIBUTING.md):
@@ -4530,6 +4611,20 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out) {
   char hp[path::kMax], gpath[path::kMax];
   int e = 0;
+  // GenerationalStorage asks the volume which file has a document ID: that is how fileproviderd
+  // opens a file for "Keep Downloaded". It asks revisiond for one that is not found here.
+  if (req == 0xc0104a5du && d::g_ios_documents) {
+    *out = [&]() -> Sys {
+      if ((e = fd < 0 ? control_path(path_addr, options, gpath) : fd_guest_path(fd, gpath))) return Sys::fail(e);
+      const Mount& m = mount_of(gpath);
+      struct { uint32_t id, version; uint64_t ino; } arg;
+      if (!copy_in(&arg, data, sizeof arg)) return Sys::fail(d::EFAULT_);
+      if (arg.version != 1 || strcmp(m.on, "/private/var") || !document_inode(m.fsid, arg.id, &arg.ino))
+        return Sys::fail(d::ENOTSUP_);
+      return copy_out(data, &arg, sizeof arg) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }();
+    return true;
+  }
   if (req == 0x40024a6cu /*APFSIOC_GET_VOLUME_ROLE*/) {
     if (fd < 0) {
       if ((e = control_path(path_addr, options, gpath))) { *out = Sys::fail(e); return true; }

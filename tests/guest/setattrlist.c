@@ -18,6 +18,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// Darwin bsd/sys/fsctl.h, which the iOS SDK does not have.
+extern int fsctl(const char*, unsigned long, void*, unsigned int);
+extern int ffsctl(int, unsigned long, void*, unsigned int);
+
 static int g_dir = -1;
 
 // Darwin bsd/sys/fsctl.h: FSIOC_CAS_BSDFLAGS. Foundation uses the
@@ -198,6 +202,48 @@ static void lookup_race(const char* dir) {
   CHECK(!unlinkat(g_dir, "first", 0) && !unlinkat(g_dir, "second", 0));
 }
 
+// Which file has a document ID, as GenerationalStorage asks the volume. Only the folders of
+// file providers are looked in.
+static void find_by_document_id(void) {
+  const char* storage = "/private/var/mobile/Library/CloudStorage";
+  const char* one = "/private/var/mobile/Library/CloudStorage/idroid-docid-test/one";
+  const char* two = "/private/var/mobile/Library/CloudStorage/idroid-docid-test/two";
+  char dir[] = "/private/var/mobile/Library/CloudStorage/idroid-docid-test";
+  const unsigned long ask = 0xc0104a5dul;
+  struct { uint32_t id, version; uint64_t ino; } q = {0, 1, 0};
+  struct stat a, b;
+  int made = mkdir(storage, 0755) == 0;
+  CHECK(made || errno == EEXIST);
+  CHECK(mkdir(dir, 0755) == 0);
+  int fd = open(one, O_CREAT | O_EXCL | O_RDWR, 0644);
+  CHECK(fd >= 0 && fstat(fd, &a) == 0 && fchflags(fd, UF_TRACKED) == 0);
+  CHECK((q.id = document_id(fd)) != 0);
+  close(fd);
+  CHECK(fsctl("/private/var", ask, &q, 0) == 0 && q.ino == a.st_ino);
+  // By descriptor, and after a move.
+  CHECK(rename(one, two) == 0);
+  fd = open("/private/var", O_RDONLY | O_DIRECTORY);
+  q.ino = 0;
+  CHECK(fd >= 0 && ffsctl(fd, ask, &q, 0) == 0 && q.ino == a.st_ino);
+  close(fd);
+  // A safe save gives the ID to another file.
+  fd = open(one, O_CREAT | O_EXCL | O_RDWR, 0644);
+  CHECK(fd >= 0 && fstat(fd, &b) == 0 && b.st_ino != a.st_ino);
+  close(fd);
+  CHECK(rename(one, two) == 0);
+  q.ino = 0;
+  CHECK(fsctl("/private/var", ask, &q, 0) == 0 && q.ino == b.st_ino);
+  // What is not found, or not asked of Data, is left to revisiond, with nothing written.
+  q.ino = 7;
+  errno = 0;
+  CHECK(fsctl("/", ask, &q, 0) == -1 && errno == ENOTSUP && q.ino == 7);
+  CHECK(unlink(two) == 0);
+  errno = 0;
+  CHECK(fsctl("/private/var", ask, &q, 0) == -1 && errno == ENOTSUP && q.ino == 7);
+  CHECK(rmdir(dir) == 0);
+  if (made) rmdir(storage);
+}
+
 // What a user who owns nothing here is refused, and the one thing it is not.
 static void as_another_user(void) {
   CHECK(setgid(501) == 0 && setuid(501) == 0);
@@ -271,6 +317,7 @@ int main(void) {
     track_document();
     safe_save();
     lookup_race(dir);
+    if (ios) find_by_document_id();
   }
   struct stat st;
 
