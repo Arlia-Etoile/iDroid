@@ -129,6 +129,75 @@ bool converts(uint32_t format, uint32_t y, uint32_t cb, uint32_t cr, int r, int 
   return near(px, r, g, b) && px[3] == 255;
 }
 
+// Place the two pictures in one allocation for the reference copy. The same
+// base selects the scalar path, but the two regions do not share any pixels.
+bool check_yuv8_copy(const iosurface::Props& s, scaler::Rect from, const iosurface::Props& d,
+                     scaler::Box to, uint32_t transform) {
+  std::vector<uint8_t> src(s.alloc_size), dst(d.alloc_size, 0xab);
+  for (size_t i = 0; i < src.size(); ++i) src[i] = uint8_t(i * 37 + i / 17);
+  std::vector<uint8_t> both(src);
+  both.insert(both.end(), dst.begin(), dst.end());
+  auto shifted = d;
+  for (int i = 0; i < 2; ++i) shifted.planes[i].offset += s.alloc_size;
+  shifted.alloc_size += s.alloc_size;
+  scaler::copy(s, both.data(), from, shifted, both.data(), to, transform);
+  scaler::copy(s, src.data(), from, d, dst.data(), to, transform);
+  if (!memcmp(src.data(), both.data(), src.size()) && !memcmp(dst.data(), both.data() + src.size(), dst.size()))
+    return true;
+  printf("     YUV %ux%u transform %u, formats %08x -> %08x\n", to.w, to.h, transform, s.pixel_format, d.pixel_format);
+  return false;
+}
+
+bool check_yuv8_turns(uint32_t sf, uint32_t df) {
+  // Odd pitches, unaligned starts and padding on both sides of each plane.
+  auto padded = [](uint32_t w, uint32_t h, uint32_t format) {
+    auto p = yuv(w, h, format);
+    p.alloc_size = 3;
+    for (int i = 0; i < 2; ++i) {
+      auto& pl = p.planes[i];
+      pl.offset = p.alloc_size;
+      pl.bytes_per_row += 5;
+      pl.size = pl.height * pl.bytes_per_row;
+      p.alloc_size += pl.size + 7;
+    }
+    p.bytes_per_row = p.planes[0].bytes_per_row;
+    return p;
+  };
+  for (uint32_t t = 0; t < 8; ++t) {
+    for (uint32_t w : {7u, 15u, 16u, 17u, 31u, 32u, 33u, 65u, 513u}) {
+      const uint32_t h = w == 32 ? 32 : w + 6;
+      const uint32_t dw = t & scaler::kTurn ? h : w, dh = t & scaler::kTurn ? w : h;
+      if (!check_yuv8_copy(padded(w, h, sf), {0, 0, float(w), float(h)}, padded(dw, dh, df), {0, 0, dw, dh}, t))
+        return false;
+    }
+    if (!(t & scaler::kTurn)) continue;
+    const auto s = padded(92, 66, sf), d = padded(68, 98, df);
+    for (float x : {4.f, 4.5f})
+      if (!check_yuv8_copy(s, {x, 6, 78, 48}, d, {8, 2, 48, 78}, t)) return false;
+  }
+  return true;
+}
+
+// An in-place turn has to keep the scalar read/write order. Use fewer than
+// 64 rows so that one thread visits each plane in raster order.
+bool check_in_place_turn() {
+  const auto p = yuv(32, 32, k420v);
+  std::vector<uint8_t> data(p.alloc_size);
+  for (size_t i = 0; i < data.size(); ++i) data[i] = uint8_t(i * 13 + i / 31);
+  auto want = data;
+  for (int plane = 0; plane < 2; ++plane) {
+    const auto& pl = p.planes[plane];
+    const int n = pl.bytes_per_element;
+    for (uint64_t y = 0; y < pl.height; ++y)
+      for (uint64_t x = 0; x < pl.width; ++x)
+        for (int i = 0; i < n; ++i)
+          want[pl.offset + y * pl.bytes_per_row + x * n + i] =
+              want[pl.offset + (pl.height - 1 - x) * pl.bytes_per_row + y * n + i];
+  }
+  scaler::copy(p, data.data(), {0, 0, 32, 32}, p, data.data(), {0, 0, 32, 32}, scaler::kTurn);
+  return data == want;
+}
+
 }  // namespace
 
 int main() {
@@ -252,6 +321,12 @@ int main() {
     scaler::copy(s, sm.data(), {0, 0, 4, 4}, d, dm.data(), {0, 0, 4, 4}, 0);
     expect(dm[0] == 0, "420v black still converts to 420f black");
   }
+
+  expect(check_yuv8_turns(k420v, k420v), "420v turns and mirrors match scalar pixels and padding");
+  expect(check_yuv8_turns(k420f, k420f), "420f turns and mirrors match scalar pixels and padding");
+  expect(check_yuv8_turns(k420v, k420f) && check_yuv8_turns(k420f, k420v),
+         "turns that change range in either direction match scalar conversion");
+  expect(check_in_place_turn(), "in-place NV12 turn keeps scalar access order");
 
   // Camera preview scales and turns NV12, while recording also copies it without a turn.
   for (uint32_t fmt : {k420v, k420f}) {

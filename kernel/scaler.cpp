@@ -2,6 +2,9 @@
 
 #include "scaler.h"
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
@@ -502,6 +505,66 @@ void filter_yuv8_rows(void* ctx, int first, int last) {
   }
 }
 
+#if defined(__aarch64__)
+// Each step along a destination row takes one source row, and each step down
+// takes one texel. Only skip the filter if neither axis needs edge clamping.
+bool can_turn_yuv8(const PlaneCopy& c, int rows) {
+  const Walk& w = c.walk[c.plane];
+  constexpr int one = 1 << 16;
+  if (w.dxx || w.dyy || (w.dxy != one && w.dxy != -one) || (w.dyx != one && w.dyx != -one) ||
+      ((w.x0 | w.y0) & (one - 1))) return false;
+  const Plane& src = c.s->pl[c.plane];
+  const int64_t x1 = w.x0 + (rows - 1) * w.dyx, y1 = w.y0 + (c.x1 - c.x0 - 1) * w.dxy;
+  return std::min(w.x0, x1) >= 0 && std::max(w.x0, x1) < src.w * one &&
+         std::min(w.y0, y1) >= 0 && std::max(w.y0, y1) < src.h * one;
+}
+
+template <int channels>
+void turn_yuv8_rows(void* ctx, int first, int last) {
+  const PlaneCopy& c = *static_cast<const PlaneCopy*>(ctx);
+  const Plane& src = c.s->pl[c.plane];
+  const Plane& dst = c.d->pl[c.plane];
+  const Walk& w = c.walk[c.plane];
+  const int dx = int(w.dyx >> 16), dy = int(w.dxy >> 16);
+  const int width = c.x1 - c.x0;
+  constexpr int n = 16 / channels;  // one vector of luma codes or Cb, Cr pairs
+  for (int row = first; row < last; row += n) {
+    const int h = std::min(n, last - row);
+    // Load each source line forwards. A horizontal mirror reverses the order of the stores.
+    const int sx = int(w.x0 >> 16) + dx * row - (dx < 0 ? h - 1 : 0);
+    for (int col = 0; col < width; col += n) {
+      const int sy = int(w.y0 >> 16) + dy * col;
+      const uint8_t* p = src.p + sy * src.stride + sx * channels;
+      uint8_t* q = dst.p + (c.y0 + row) * dst.stride + (c.x0 + col) * channels;
+      const int64_t step = dy * int64_t(src.stride);
+      if (h < n || width - col < n) {
+        for (int i = 0; i < h; ++i)
+          for (int j = 0; j < std::min(n, width - col); ++j)
+            memcpy(q + i * dst.stride + j * channels, p + j * step + (dx > 0 ? i : h - 1 - i) * channels, channels);
+        continue;
+      }
+      // Zip the two halves together log2(n) times to transpose a complete tile.
+      uint8x16_t x[n], y[n];
+      for (int i = 0; i < n; ++i) x[i] = vld1q_u8(p + i * step);
+      for (int round = 1; round < n; round *= 2) {
+        for (int i = 0; i < n / 2; ++i) {
+          if constexpr (channels == 1) {
+            y[2 * i] = vzip1q_u8(x[i], x[i + n / 2]);
+            y[2 * i + 1] = vzip2q_u8(x[i], x[i + n / 2]);
+          } else {
+            const uint16x8_t a = vreinterpretq_u16_u8(x[i]), b = vreinterpretq_u16_u8(x[i + n / 2]);
+            y[2 * i] = vreinterpretq_u8_u16(vzip1q_u16(a, b));
+            y[2 * i + 1] = vreinterpretq_u8_u16(vzip2q_u16(a, b));
+          }
+        }
+        for (int i = 0; i < n; ++i) x[i] = y[i];
+      }
+      for (int i = 0; i < n; ++i) vst1q_u8(q + (dx > 0 ? i : n - 1 - i) * dst.stride, x[i]);
+    }
+  }
+}
+#endif
+
 bool try_copy_or_filter_yuv8(const PlaneCopy& c, int rows, bool turn) {
   const Plane& src = c.s->pl[c.plane];
   const Plane& dst = c.d->pl[c.plane];
@@ -640,6 +703,14 @@ void copy(const iosurface::Props& sp, const uint8_t* sbase, Rect from, const ios
     }
     Pool::Fn rows = copy_rows;
     if (s.f.kind == Kind::kYuv8 && sp.pixel_format == dp.pixel_format) {
+#if defined(__aarch64__)
+      const uintptr_t a = uintptr_t(sbase), b = uintptr_t(dbase);
+      if ((transform & kTurn) && (a < b ? b - a >= sp.alloc_size : a - b >= dp.alloc_size) &&
+          can_turn_yuv8(c, y1 - c.y0)) {
+        Pool::run(y1 - c.y0, dpl ? turn_yuv8_rows<2> : turn_yuv8_rows<1>, &c);
+        continue;
+      }
+#endif
       if (sbase != dbase && try_copy_or_filter_yuv8(c, y1 - c.y0, transform & kTurn)) continue;
       rows = dpl ? copy_yuv8_rows<1> : copy_yuv8_rows<0>;
     }
