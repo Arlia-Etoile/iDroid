@@ -607,11 +607,33 @@ struct WatcherPin {
   WatcherPin& operator=(const WatcherPin&) = delete;
 };
 
+// A short read lease protects a timestamp update. A nonblocking writer
+// would otherwise see EWOULDBLOCK on a regular file. Never retry a FIFO.
+int open_after_lease(const char* name, int flags, mode_t mode = 0) {
+  int fd = open(name, flags, mode);
+  if (fd >= 0 || errno != EWOULDBLOCK || !d::g_ios_write_gen || !(flags & O_NONBLOCK) ||
+      ((flags & O_ACCMODE) == O_RDONLY && !(flags & O_TRUNC)) || (flags & (O_PATH | O_DIRECTORY)))
+    return fd;
+  struct stat st;
+  const int r = (flags & O_NOFOLLOW) ? lstat(name, &st) : stat(name, &st);
+  if (r || !S_ISREG(st.st_mode)) {
+    errno = EWOULDBLOCK;
+    return -1;
+  }
+  // Bound the wait even when an unrelated host lease is not released.
+  for (int i = 0; i < 200 && fd < 0 && errno == EWOULDBLOCK; ++i) {
+    timespec pause{0, 500000};
+    nanosleep(&pause, nullptr);
+    fd = open(name, flags, mode);
+  }
+  return fd;
+}
+
 // A successful exclusive creation is the only proof that this caller
 // created the inode. Never leave O_CREAT on the existing-file retry.
 int open_known(const char* path, int flags, mode_t mode, bool& created) {
   created = false;
-  if (!(flags & O_CREAT)) return open(path, flags);
+  if (!(flags & O_CREAT)) return open_after_lease(path, flags);
   for (int i = 0; i < 16; ++i) {
     int fd = open(path, flags | O_EXCL, mode);
     if (fd >= 0) {
@@ -619,7 +641,7 @@ int open_known(const char* path, int flags, mode_t mode, bool& created) {
       return fd;
     }
     if (errno != EEXIST || (flags & O_EXCL)) return -1;
-    fd = open(path, flags & ~O_CREAT);
+    fd = open_after_lease(path, flags & ~O_CREAT);
     if (fd >= 0 || errno != ENOENT) return fd;
   }
   errno = EAGAIN;
@@ -674,7 +696,7 @@ int reopen_last_slot(int path, int flags) {
   }
   char link[64];
   path::format_proc_pid_fd(link, sizeof link, pid, path);
-  int result = open(link, flags);
+  int result = open_after_lease(link, flags);
   error = errno;
   kill(pid, SIGKILL);
   while (proc::wait_helper(pid, nullptr) < 0 && errno == EINTR) {}
@@ -690,7 +712,7 @@ int cancelable_open(const char* name, int flags, mode_t mode = 0) {
     return static_cast<int>(pthread_cancel::raw_or_cancel(
         SYS_openat, AT_FDCWD, reinterpret_cast<long>(name), flags, static_cast<long>(mode)));
   }
-  return open(name, flags, mode);
+  return open_after_lease(name, flags, mode);
 }
 
 // open(), telling an FSEvents watcher whether it made the file, which a look beforehand cannot:
@@ -792,7 +814,7 @@ int checked_write_open(const char* name, int flags, mode_t mode, bool& created) 
             close(path);
             path = moved;
             path::format_proc_self_fd(link, sizeof link, path);
-            fd = open(link, reopen);
+            fd = open_after_lease(link, reopen);
             if (fd < 0 && errno == EMFILE) return reopen_last_slot(path, reopen);
           }
           error = errno;
@@ -898,7 +920,7 @@ int acquire_open(void* arg) {
     if (S_ISREG(st.st_mode)) {
       char path[64];
       path::format_proc_self_fd(path, sizeof path, fd);
-      int writable = open(path, O_WRONLY | O_NONBLOCK);
+      int writable = open_after_lease(path, O_WRONLY | O_NONBLOCK);
       if (writable < 0) return errno;
       close(writable);
     }

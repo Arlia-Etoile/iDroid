@@ -195,6 +195,7 @@ void lower_guest_crtime(const char* host_path, int fd, const struct ::timespec& 
 extern bool g_macos_ssv;
 // iOS has tracked documents on Data without the Mac sealed volume layout.
 extern bool g_ios_documents;
+extern bool g_ios_write_gen;
 inline bool tracks_documents() { return g_macos_ssv || g_ios_documents; }
 // True when a guest path, host path, or open fd targets the read-only sealed macOS System
 // volume (/System outside its writable Data and Hardware mounts, /usr, /bin, /sbin).
