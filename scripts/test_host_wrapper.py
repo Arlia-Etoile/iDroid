@@ -171,6 +171,7 @@ EXPECTED_HOST_ORDER = [
     "openbyidtest",
     "taskporttest",
     "writegentest",
+    "purgeabletest",
     "workqtest",
     "locktest",
 ]

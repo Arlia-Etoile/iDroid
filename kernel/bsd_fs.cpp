@@ -1138,6 +1138,53 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
   }
 }
 
+static constexpr char kPurgeableKey[] = "user.idroid.purgeable";
+constexpr uint64_t kPurgeableFault = 0x100ull;
+constexpr uint64_t kPurgeableMark = 0x10000ull;
+constexpr uint64_t kPurgeableCheckGen = 0x20000ull;
+constexpr uint64_t kPurgeableUpdate = 0x400000ull;
+constexpr uint64_t kPurgeableStoredMask = 0x0001ffffull;
+struct PurgeableRecord {
+  uint64_t flags;
+  uint64_t syncroot;
+  uint64_t pristine_ns;
+  int64_t content_sec;
+  int64_t content_size;
+  uint32_t content_nsec;
+  uint32_t gen_count;
+  uint8_t residency;
+  uint8_t reserved[3];
+};
+
+
+// A mark is not permission to discard data. Never trust a fault mark
+// without the generation of the regular file that was marked.
+static bool read_purgeable(const char* proc, const struct stat& st, PurgeableRecord* out) {
+  PurgeableRecord pr{};
+  if (getxattr(proc, kPurgeableKey, &pr, sizeof pr) != sizeof pr || !(pr.flags & kPurgeableMark))
+    return false;
+  if (pr.gen_count) {
+    WriteGenRecord wg{};
+    if (read_write_generation(proc, &wg) || wg.count != pr.gen_count || !same_contents(wg, st))
+      return false;
+  } else if (S_ISREG(st.st_mode) && (pr.flags & kPurgeableFault)) {
+    return false;
+  }
+  if (out) *out = pr;
+  return true;
+}
+
+static bool purgeable_flags(int fd, const struct stat& st) {
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return false;
+  char proc[40];
+  path::format_proc_self_fd(proc, sizeof proc, fd);
+  PurgeableRecord pr{};
+  if (!read_purgeable(proc, st, &pr)) return false;
+  if (!S_ISREG(st.st_mode) || !pr.gen_count) return true;
+  struct stat now;
+  return clean_pages(fd) && !fstat(fd, &now) && read_purgeable(proc, now, nullptr);
+}
+
 // Writes an unsettled generation before updating times so a kill right after utimensat
 // cannot hide an edit behind a restored mtime. Fails without changing times if storing fails.
 static int set_times_counted(const char* proc, const timespec* ts, const struct stat& before,
@@ -1286,30 +1333,34 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   } pin;
   Mount mnt = mount_of(guest_path);
   const bool want_wg = d::g_ios_write_gen && (common & 0x80000) && !strcmp(mnt.on, "/private/var");
+  const bool want_mark = d::g_ios_write_gen && (ext & kCmnExtFlags) && !strcmp(mnt.on, "/private/var");
   bool can_wg = want_wg;
+  bool can_mark = want_mark;
   const char* locked_path = fd < 0 && d::tracks_documents() && (common & 0x100000) ? host_path : nullptr;
   std::optional<AttrHold> order;
   if (locked_path) order.emplace(locked_path, locked_path);
-  if (locked_path || (fd < 0 && want_wg)) {
+  if (locked_path || (fd < 0 && (want_wg || want_mark))) {
     pin.fd = open(host_path, O_PATH | O_CLOEXEC | (nofollow ? O_NOFOLLOW : 0));
     if (pin.fd < 0) {
-      if (!locked_path && (errno == EMFILE || errno == ENFILE)) can_wg = false;
+      if (!locked_path && (errno == EMFILE || errno == ENFILE)) can_wg = can_mark = false;
       else return Sys::fail(d::err(errno));
     } else {
       fd = pin.fd;
     }
-  } else if (fd >= 0 && want_wg) {
+  } else if (fd >= 0 && (want_wg || want_mark)) {
     // Pin the open file description before any wait/flush so another thread closing and
     // reusing the fd number cannot redirect write_generation to an unrelated file.
     int h = hold_file(fd);
     if (h < 0) {
       if (errno == ENOENT || errno == EBADF) return Sys::fail(d::EBADF_);
-      can_wg = false;
+      can_wg = can_mark = false;
     } else {
       pin.fd = h;
       fd = pin.fd;
       char wg_guest[path::kMax];
-      can_wg = !fd_guest_path(pin.fd, wg_guest) && !strcmp(mount_of(wg_guest).on, "/private/var");
+      const bool data_file = !fd_guest_path(pin.fd, wg_guest) && !strcmp(mount_of(wg_guest).on, "/private/var");
+      can_wg &= data_file;
+      can_mark &= data_file;
     }
   }
   struct stat st;
@@ -1751,7 +1802,10 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
   }
   // EF_*, each a promise about the file (no xattrs, shared blocks, ...): none is made. Every program
   // asks for its directory's as it starts, and complains to syslogd where there is no answer.
-  if (ext & kCmnExtFlags) o.put64(0);
+  if (ext & kCmnExtFlags) {
+    order.reset();
+    o.put64(can_mark && purgeable_flags(fd, st) ? 0x8ull : 0);  // EF_IS_PURGEABLE
+  }
   uint32_t total = o.var;
   if (o.overflow && !(options & 0x4 /*FSOPT_REPORT_FULLSIZE*/))
     total = static_cast<uint32_t>(std::min<uint64_t>(size, UINT32_MAX));
@@ -4883,6 +4937,186 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   }
 }
 
+static int open_purgeable_target(int fd, uint64_t path_addr, uint64_t options, bool write_access,
+                                 int* out_pin, struct stat* out_st) {
+  *out_pin = -1;
+  if (fd >= 0) {
+    int p = hold_file(fd);
+    if (p < 0) return errno == ENOENT ? d::EBADF_ : d::err(errno);
+    if (sandbox::fd_denied(p, write_access)) { close(p); return d::EPERM_; }
+    if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+    *out_pin = p;
+    return 0;
+  }
+  if (options & kFsoptRestrictedLookup) return d::ENOTSUP_;
+  char name[kDarwinPathMax], hp[path::kMax];
+  if (int e = copy_in_path(path_addr, name)) return e;
+  const bool no_links = (options & kFsoptNoFollowAny) != 0;
+  const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+  if (int e = path::resolve(name, follow, hp, nullptr, nullptr, no_links)) return e;
+  if (sandbox::host_path_denied(hp, write_access)) return d::EPERM_;
+  int p = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
+  if (p < 0) return d::err(errno);
+  if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+  if (dir_only && !S_ISDIR(out_st->st_mode)) { close(p); return d::ENOTDIR_; }
+  *out_pin = p;
+  return 0;
+}
+
+static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options) {
+  if (!data) return Sys::fail(d::EINVAL_);
+  uint64_t in_flags = 0, syncroot = 0;
+  if (req == 0xc0184a4fu) {
+    uint64_t args[3]{};
+    if (!copy_in(args, data, sizeof args)) return Sys::fail(d::EFAULT_);
+    in_flags = args[0];
+    syncroot = args[1];
+    if (!flush_for_generation()) return Sys::fail(d::EPERM_);
+  } else if (req == 0xc0084a44u) {
+    if (!copy_in(&in_flags, data, sizeof in_flags)) return Sys::fail(d::EFAULT_);
+  } else {
+    uint64_t args[6]{};
+    if (!copy_in(args, data, sizeof args)) return Sys::fail(d::EFAULT_);
+    in_flags = args[0];
+  }
+  if ((in_flags & kPurgeableFault) && !flush_for_generation()) return Sys::fail(d::EPERM_);
+
+  struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+  struct stat st{};
+  if (int e = open_purgeable_target(fd, path_addr, options, true, &pin.fd, &st)) return Sys::fail(e);
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return Sys::fail(d::ENOTSUP_);
+  char proc[64], guest[path::kMax];
+  path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+  if (fd_guest_path(pin.fd, guest) || strcmp(mount_of(guest).on, "/private/var"))
+    return Sys::fail(d::ENOTSUP_);
+  if (d::is_read_only_fd(pin.fd)) return Sys::fail(d::EROFS_);
+  struct stat owner = st;
+  d::apply_guest_mode(owner, proc, -1, true);
+  if (proc::cred().euid && proc::cred().euid != owner.st_uid) return Sys::fail(d::EPERM_);
+
+  if (in_flags == 0) {
+    AttrHold hold(st);
+    struct stat now{};
+    if (fstat(pin.fd, &now)) return Sys::fail(d::err(errno));
+    PurgeableRecord old_pr{};
+    if (read_purgeable(proc, now, &old_pr) &&
+        (old_pr.flags & kPurgeableFault) && !flush_for_generation())
+      return Sys::fail(d::EPERM_);
+    if (removexattr(proc, kPurgeableKey) && errno != ENODATA) return Sys::fail(d::err(errno));
+    if (req == 0xc0084a44u) {
+      uint64_t zero = 0;
+      if (!copy_out(data, &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
+    }
+    return Sys::ok();
+  }
+
+  if (!(in_flags & kPurgeableMark)) return Sys::fail(d::EINVAL_);
+  const bool is_fault = (in_flags & kPurgeableFault) != 0;
+  const bool check_gen = (in_flags & kPurgeableCheckGen) != 0;
+  const bool is_update = (in_flags & kPurgeableUpdate) != 0;
+  const uint32_t want_gen = static_cast<uint32_t>(in_flags >> 32);
+
+  // Wait outside the inode lock. A writer can still race the acquisition.
+  const bool track = check_gen || (is_fault && S_ISREG(st.st_mode));
+  struct stat settled{};
+  if (track && S_ISREG(st.st_mode) && !settled_state(pin.fd, settled))
+    return Sys::fail(d::EBUSY_);
+
+  AttrHold hold(st);
+  struct stat now{};
+  if (fstat(pin.fd, &now)) return Sys::fail(d::err(errno));
+  if (track && S_ISREG(now.st_mode) && !same_state(settled, now))
+    return Sys::fail(d::EBUSY_);
+
+  PurgeableRecord old_pr{};
+  const bool had_valid = read_purgeable(proc, now, &old_pr);
+  if (had_valid && (old_pr.flags & kPurgeableFault) && !flush_for_generation())
+    return Sys::fail(d::EPERM_);
+  // Urgency-only updates (_fpfs_update_purgency, 0x400000) must not resurrect cleared state.
+  if (is_update && (!had_valid || !(old_pr.flags & kPurgeableFault)))
+    return Sys::fail(d::ENOTSUP_);
+
+  uint32_t rec_gen = 0;
+  if (track) {
+    WriteGenRecord wg{};
+    if (int e = read_write_generation(proc, &wg)) return Sys::fail(e);
+    const bool match = wg.count && same_contents(wg, now);
+    if (check_gen && (!match || wg.count != want_gen)) return Sys::fail(d::EBUSY_);
+    if (!match) {
+      if (!++wg.count) wg.count = 1;
+      if (int e = store_write_generation(proc, now, wg.count)) return Sys::fail(e);
+    }
+    rec_gen = wg.count;
+  }
+
+  uint8_t residency = static_cast<uint8_t>((in_flags >> 28) & 0xfu);
+  timespec ts{};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  uint64_t pristine_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ull + static_cast<uint64_t>(ts.tv_nsec);
+  if (is_update) {
+    if (!residency) residency = old_pr.residency;
+    if (old_pr.pristine_ns) pristine_ns = old_pr.pristine_ns;
+    if (!syncroot) syncroot = old_pr.syncroot;
+  }
+
+  PurgeableRecord rec{};
+  rec.flags = in_flags & kPurgeableStoredMask;
+  rec.syncroot = (req == 0xc0184a4fu) ? syncroot : 0;
+  rec.pristine_ns = pristine_ns;
+  rec.content_sec = now.st_mtim.tv_sec;
+  rec.content_size = now.st_size;
+  rec.content_nsec = static_cast<uint32_t>(now.st_mtim.tv_nsec);
+  rec.gen_count = rec_gen;
+  rec.residency = residency;
+  if (setxattr(proc, kPurgeableKey, &rec, sizeof rec, 0)) return Sys::fail(d::err(errno));
+  if (req == 0xc0084a44u && !copy_out(data, &rec.flags, sizeof rec.flags)) return Sys::fail(d::EFAULT_);
+  return Sys::ok();
+}
+
+static Sys get_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options) {
+  if (!data) return Sys::fail(d::EINVAL_);
+  PurgeableRecord pr{};
+  bool valid = false;
+  struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+  struct stat st{};
+  if (int e = open_purgeable_target(fd, path_addr, options, false, &pin.fd, &st)) return Sys::fail(e);
+  char guest[path::kMax];
+  if ((S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
+      !fd_guest_path(pin.fd, guest) && !strcmp(mount_of(guest).on, "/private/var")) {
+    char proc[64];
+    path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+    if (S_ISREG(st.st_mode)) {
+      PurgeableRecord peek{};
+      if (getxattr(proc, kPurgeableKey, &peek, sizeof peek) == sizeof peek && peek.gen_count) {
+        if (!clean_pages(pin.fd)) return Sys::fail(d::EIO_);
+        if (fstat(pin.fd, &st)) return Sys::fail(d::err(errno));
+      }
+    }
+    valid = read_purgeable(proc, st, &pr);
+  }
+  if (req == 0x40084a47u) {
+    uint64_t out_flags = valid ? pr.flags : 0;
+    return copy_out(data, &out_flags, sizeof out_flags) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  }
+  if (req == 0x40304a6du) {
+    uint64_t out_ext[6]{};
+    if (valid) {
+      out_ext[0] = pr.flags;
+      out_ext[2] = pr.pristine_ns;
+      out_ext[3] = pr.gen_count;
+      out_ext[4] = pr.syncroot;
+    }
+    return copy_out(data, out_ext, sizeof out_ext) ? Sys::ok() : Sys::fail(d::EFAULT_);
+  }
+  uint64_t out_info[2]{};
+  if (valid && (pr.flags & kPurgeableFault)) {
+    out_info[0] = (1ull << 48) | (static_cast<uint64_t>(pr.residency & 0xfu) << 50);
+    out_info[1] = pr.pristine_ns;
+  }
+  return copy_out(data, out_info, sizeof out_info) ? Sys::ok() : Sys::fail(d::EFAULT_);
+}
+
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
 // Settings > General > iPhone Storage sizing.
 // Interface provenance (CONTRIBUTING.md):
@@ -4897,6 +5131,24 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out) {
   char hp[path::kMax], gpath[path::kMax];
   int e = 0;
+  if (d::g_ios_write_gen) {
+    // A successful single-file purge must actually remove the data.
+    if (req == 0xc0204a5fu) {
+      const int err = fd < 0 ? control_path(path_addr, options, gpath) : fd_guest_path(fd, gpath);
+      if (err || !strcmp(mount_of(gpath).on, "/private/var")) {
+        *out = Sys::fail(err ? err : d::ENOTSUP_);
+        return true;
+      }
+    }
+    if (req == 0xc0184a4fu || req == 0xc0084a44u || req == 0xc0304a6fu) {
+      *out = set_purgeable_fsctl(fd, path_addr, req, data, options);
+      return true;
+    }
+    if (req == 0x40084a47u || req == 0x40304a6du || req == 0x40104a7bu) {
+      *out = get_purgeable_fsctl(fd, path_addr, req, data, options);
+      return true;
+    }
+  }
   // FileProvider uses APFS 'J' 32, version 1. The fifth word is the generation.
   if (req == 0xc0284a20u && d::g_ios_write_gen) {
     if (fd < 0) {
