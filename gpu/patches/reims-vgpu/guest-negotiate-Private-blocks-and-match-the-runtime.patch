@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 01:42:19 +0800
+Subject: [PATCH] guest: negotiate Private blocks and match the runtime
+ allocation unit
+
+iDroid gives each context its own address range and does not advertise
+PrivateTake. Only install the block source when both ends support it,
+so a Private allocation does not have to fail a synchronous call first.
+
+For peers with Private blocks the local runtime uses a 64 MiB allocation
+unit. Match that in the bundle and exercise picks across several blocks
+and the separate accounting for a take longer than a unit.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/heap.rs |  4 ++--
+ crates/reims-vgpu/src/pool/private_blocks.rs     | 13 +++++++------
+ guest/bundle/src/RgfxMetalDevice.mm              |  7 +++++--
+ guest/bundle/src/RgfxObjectModel.hpp             |  4 ++--
+ guest/bundle/tests/serializer_tests.cpp          | 16 ++++++++--------
+ 5 files changed, 24 insertions(+), 20 deletions(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
+index fb4ba3079dbe5201d8a45ae4fec5ed1b391fd2a2..7da9dbaf2771d143dddebcd50195837d8550c9e8 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/heap.rs
+@@ -65,7 +65,7 @@
+ //!
+ //! **Where a heap texture lies.** The guest pins its Private heaps at a multiple of 256 KiB from
+ //! their block's first byte (`kHeapAddressAlign`, `guest/bundle/src/RgfxSerializer.hpp`), and rt
+-//! starts its 16 MiB blocks at a multiple of 2 MiB in their allocation, so a texture Metal places
++//! starts its 64 MiB blocks at a multiple of 2 MiB in their allocation, so a texture Metal places
+ //! there lies at the image's alignment wherever the image asks at most 256 KiB. A heap of its own
+ //! starts at a multiple of its length rounded up to a power of two (64 KiB at least, 2 MiB at
+ //! most), and no texture is aligned past the start of a heap of its own that holds it. The largest
+@@ -857,7 +857,7 @@ mod tests {
+ 
+     /// The guest's Private block, which its heaps are pinned in (`kPrivateBlockBytes`,
+     /// `guest/bundle/src/RgfxObjectModel.hpp`).
+-    const GUEST_BLOCK: u64 = 16 << 20;
++    const GUEST_BLOCK: u64 = 64 << 20;
+ 
+     /// The bytes a texture of the sweep ([`heap_shapes`]) may take at most, counted at 16 bytes a
+     /// texel and sample: Vulkan's least `maxResourceSize`, 2 GiB.
+diff --git a/crates/reims-vgpu/src/pool/private_blocks.rs b/crates/reims-vgpu/src/pool/private_blocks.rs
+index e18fc0c4cd1b68f4a530440854462dd607dbd569..7aafa4b951f4fd6e7d24b05b75a765abde590544 100644
+--- a/crates/reims-vgpu/src/pool/private_blocks.rs
++++ b/crates/reims-vgpu/src/pool/private_blocks.rs
+@@ -8,7 +8,7 @@
+ //! On a source that gives Private blocks (metal2vulkan-runtime's device), a take is one block of
+ //! the source's ([`BlockSource::take_private_block`]): device memory no one maps, at the block's
+ //! own GPU address, the whole of it the context's (the take's length rounded up to rt's 64 KiB,
+-//! carved from one of its 16 MiB allocations where it fits, else the start of an allocation of its
++//! carved from one of its 64 MiB allocations where it fits, else the start of an allocation of its
+ //! own: [`super::BLOCK_LEN`]). The guest asks for blocks of [`UNIT_LEN`], rt's allocation unit,
+ //! each a range of an allocation rt's block maker may have made ahead of need; an object whose span
+ //! is longer takes a block of its own length, which rt allocates in the take ([`SPAN_CODE`]). On a
+@@ -104,7 +104,7 @@ pub const SOURCED_CODE: &str = "private-take-sourced";
+ /// microseconds, summed.
+ pub const SOURCED_US_CODE: &str = "private-take-sourced-us";
+ 
+-/// The length of the guest's Private blocks, `kPrivateBlockBytes` in its Metal bundle: 16 MiB,
++/// The length of the guest's Private blocks, `kPrivateBlockBytes` in its Metal bundle: 64 MiB,
+ /// metal2vulkan-runtime's allocation unit ([`metal2vulkan_runtime::MemoryClass::block_len`]), which
+ /// rt's block maker makes ahead of need while the class's free bytes are fewer than half of one. A
+ /// longer take is an object's own span, which rt makes an allocation for in the take.
+@@ -1482,7 +1482,7 @@ mod tests {
+     /// takes; a take of the unit is not.
+     #[test]
+     fn a_take_longer_than_the_unit_is_counted_as_a_span() {
+-        assert_eq!(UNIT_LEN, 16 << 20, "the guest's kPrivateBlockBytes");
++        assert_eq!(UNIT_LEN, 64 << 20, "the guest's kPrivateBlockBytes");
+         let blocks = ledger(Some(Arc::new(Source::default())));
+         answered(&take(&blocks, 3, UNIT_LEN)).unwrap();
+         assert_eq!(counted(SPAN_CODE), 0);
+@@ -1830,8 +1830,9 @@ mod tests {
+             a_len >= 0x2_0000 && a_len.is_multiple_of(TAKE_ALIGN),
+             "{a_len:#x}"
+         );
+-        let (b, b_len) = answered(&take(&blocks, 3, 64 << 20)).unwrap();
+-        assert!(b_len >= 64 << 20, "{b_len:#x}");
++        let span = UNIT_LEN + TAKE_ALIGN;
++        let (b, b_len) = answered(&take(&blocks, 3, span)).unwrap();
++        assert!(b_len >= span, "{b_len:#x}");
+         assert!(
+             a + a_len <= b || b + b_len <= a,
+             "{a:#x}+{a_len:#x} and {b:#x}+{b_len:#x}"
+@@ -1847,7 +1848,7 @@ mod tests {
+         blocks.close();
+         assert_eq!(blocks.workers(), 0);
+         assert_eq!(counted(SOURCED_CODE), 3);
+-        assert_eq!(counted(SPAN_CODE), 1, "the 64 MiB take");
++        assert_eq!(counted(SPAN_CODE), 1, "the take longer than the unit");
+         println!(
+             "the source's time for the takes: {} us, {} us of it the span's",
+             counted(SOURCED_US_CODE),
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index fd5e79feeb630fa1dd822bd7f333ae7c5adb69b4..632ccd3c6cb3e004e061062efa542415dbea8ed1 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1356,8 +1356,11 @@ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+ 	_link.kextFeatures = _caps.kextFeatures();
+ 	void *connContext = &_link;
+ 	_ids.setResourceIdSource(&rgfxKextResourceIds, connContext);
+-	// Private objects' addresses lie in blocks the host gives (RgfxObjectModel.hpp).
+-	_ids.setPrivateBlockSource(&rgfxKextPrivateTake, &rgfxKextPrivateGive, connContext);
++	// A client without PrivateTake uses its context's range directly. Do not send
++	// an unsupported call for every Private object (RgfxObjectModel.hpp).
++	if ((_caps.kextFeatures() & kRgfxKextFeaturePrivateBlocks) != 0 &&
++	    (_caps.features() & RGFX_FEATURE_PRIVATE_BLOCKS) != 0)
++		_ids.setPrivateBlockSource(&rgfxKextPrivateTake, &rgfxKextPrivateGive, connContext);
+ 	_region = new RgfxRegion(base, mapSize);
+ 	_region->setBlockSource(&rgfxKextAlloc, &rgfxKextRelease, connContext);
+ 	// The bytes the process only writes in write-combined parts of their blocks, where the kext
+diff --git a/guest/bundle/src/RgfxObjectModel.hpp b/guest/bundle/src/RgfxObjectModel.hpp
+index 9fd8c6c57d0b1d75246ed4c7dfc5e7b948378f98..c7c0c263421e01e42c9b84d523664555d39fa132 100644
+--- a/guest/bundle/src/RgfxObjectModel.hpp
++++ b/guest/bundle/src/RgfxObjectModel.hpp
+@@ -154,7 +154,7 @@ public:
+ 	uint64_t allocPrivateAddress(RgfxPrivateHolds holds, uint64_t size, uint64_t align,
+ 	                             uint64_t blockAlign = 0, bool *elsewhere = nullptr);
+ 
+-	/// The bytes of addresses the space asks a Private block for: 16 MiB,
++	/// The bytes of addresses the space asks a Private block for: 64 MiB,
+ 	/// metal2vulkan-runtime's unit (`MemoryClass::block_len`), which rt's block maker
+ 	/// makes ahead of need, so the host answers a take of it with no allocation of
+ 	/// the driver's in the take. A longer take is one pick's own block, which rt
+@@ -163,7 +163,7 @@ public:
+ 	/// blocks, as few as one block's. An object's span is freed only after its
+ 	/// destroy, which comes once every command buffer that names it has completed:
+ 	/// each keeps what it names until then.
+-	static constexpr uint64_t kPrivateBlockBytes = uint64_t{16} << 20;
++	static constexpr uint64_t kPrivateBlockBytes = uint64_t{64} << 20;
+ 
+ 	/// The Private blocks held, and the picks in them (for the tests).
+ 	size_t privateBlocksHeld() const;
+diff --git a/guest/bundle/tests/serializer_tests.cpp b/guest/bundle/tests/serializer_tests.cpp
+index 64bf6fe8520ca31c60e94b001e31e318f56387a8..9a8dae3692070863c78a7c154eff2c70093ee6c0 100644
+--- a/guest/bundle/tests/serializer_tests.cpp
++++ b/guest/bundle/tests/serializer_tests.cpp
+@@ -254,7 +254,7 @@ bool inPrivateBlock(FakePrivate &f, uint64_t address, uint64_t span)
+ }
+ 
+ // Private objects' addresses (RGFX_FEATURE_PRIVATE_BLOCKS): picked as the context's are, but in
+-// blocks the host gives the context, a block of 16 MiB taken where none held has room, a pick past
++// blocks the host gives the context, a block of 64 MiB taken where none held has room, a pick past
+ // that a block of its own given back at its free, and one left empty given back past the one the
+ // space keeps.
+ void test_private_address_picks()
+@@ -262,7 +262,7 @@ void test_private_address_picks()
+ 	const uint64_t page = RgfxIdSpace::kAddressPage, granule = RgfxIdSpace::kAddressGranule;
+ 	const uint64_t base = RGFX_CONTEXT_VA_BASE + 3 * RGFX_CONTEXT_VA_UNIT;
+ 	const uint64_t blockBytes = RgfxIdSpace::kPrivateBlockBytes;
+-	CHECK(blockBytes == uint64_t{16} << 20 && blockBytes % RGFX_PRIVATE_BLOCK_ALIGN == 0);
++	CHECK(blockBytes == uint64_t{64} << 20 && blockBytes % RGFX_PRIVATE_BLOCK_ALIGN == 0);
+ 
+ 	// No source: the context's range, as allocAddress picks.
+ 	{
+@@ -275,7 +275,7 @@ void test_private_address_picks()
+ 		ids.freeAddress(at);
+ 	}
+ 
+-	// The first pick takes a block of 16 MiB and lies at its start; the next, next fit after it;
++	// The first pick takes a block of 64 MiB and lies at its start; the next, next fit after it;
+ 	// a larger alignment is honoured inside the block.
+ 	FakePrivate f;
+ 	f.extra = 0x1'0000; // the host may answer more than asked: the space uses all of it
+@@ -301,7 +301,7 @@ void test_private_address_picks()
+ 
+ 	// A pick whose span and alignment are past a block's length takes a block of their length,
+ 	// rounded up to the host's 64 KiB, which is the pick's own and lies at its first aligned byte.
+-	const uint64_t big = uint64_t{32} << 20;
++	const uint64_t big = 2 * blockBytes;
+ 	const uint64_t d = ids.allocPrivateAddress(kBuffers, big, 0x20'0000);
+ 	CHECK(f.taken.size() == 2);
+ 	CHECK(f.taken[1].second - f.extra ==
+@@ -382,7 +382,7 @@ void test_private_address_picks()
+ 	}
+ 
+ 	// Picks from several threads at once never share a span, and each lies in a block taken. The
+-	// picks, 62.5 MiB of spans, go round several 16 MiB blocks, so a freed span is picked again:
++	// picks, 250 MiB of spans, go round several 64 MiB blocks, so a freed span is picked again:
+ 	// the live picks are the ones that never meet.
+ 	{
+ 		FakePrivate t;
+@@ -393,7 +393,7 @@ void test_private_address_picks()
+ 		std::vector<std::thread> threads;
+ 		for (int k = 0; k < 4; k++)
+ 			threads.emplace_back([&shared, &g = got[k], &live = kept[k]] {
+-				for (int i = 0; i < 500; i++) {
++				for (int i = 0; i < 2000; i++) {
+ 					uint64_t at = shared.allocPrivateAddress(kBuffers, 0x1000, 1);
+ 					g.push_back(at);
+ 					if (i % 3 == 0)
+@@ -411,7 +411,7 @@ void test_private_address_picks()
+ 			live.insert(live.end(), kept[k].begin(), kept[k].end());
+ 		}
+ 		std::sort(live.begin(), live.end());
+-		CHECK(live.size() == 4 * 333);
++		CHECK(live.size() == 4 * 1333);
+ 		for (size_t i = 1; i < live.size(); i++)
+ 			CHECK(live[i] - live[i - 1] >= RgfxIdSpace::addressSpan(0x1000));
+ 		CHECK(t.taken.size() > 1);
+@@ -622,7 +622,7 @@ void test_private_heaps_align_from_their_block()
+ 	CHECK(ids.privatePicksLive() == 5);
+ 	// A heap past a block's length lies at the first byte of a block of its own, which goes back
+ 	// at its free.
+-	RgfxCreated large = ser.createHeap(uint64_t{32} << 20, 0, 1);
++	RgfxCreated large = ser.createHeap(2 * RgfxIdSpace::kPrivateBlockBytes, 0, 1);
+ 	CHECK(f.taken.size() == 3 && f.taken[2].first % heapAlign != 0);
+ 	CHECK(large.posted && large.gpu_address == f.taken[2].first);
+ 	CHECK(expectMessage<RgfxHeapCreate>(ring, RGFX_CMD_HEAP_CREATE).gpu_address ==

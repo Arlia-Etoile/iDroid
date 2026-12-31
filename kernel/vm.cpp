@@ -38,7 +38,9 @@ struct ReclaimRing {
 ReclaimRing g_reclaim;
 Lock g_reclaim_lock;
 
-constexpr uint64_t kMaxPages = (kGuestHiMax - kGuestLo) / kPage;
+// Absolute page numbers keep both halves of a run crossing 4 GiB contiguous
+// and keep the read-only cache bits stable when exec changes the image floor.
+constexpr uint64_t kMaxPages = kGuestHiMax / kPage;
 uint64_t g_bits[kMaxPages / 64];  // 1 = used
 // Upper bound on used addresses outside the permanent commpage nesting
 // reservation. Updated under the allocator lock, inherited at fork. Lower
@@ -54,6 +56,12 @@ Range g_ro_ranges[kMaxRoRanges];
 int g_nro_ranges = 0;
 uint64_t g_ro_lo = 0, g_ro_hi = 0;
 std::atomic<bool> g_ro_dirty{false};
+
+constexpr int kMaxCacheData = 256;
+Range g_cache_data[kMaxCacheData];
+std::atomic<bool> g_cache_data_plain[kMaxCacheData];
+int g_ncache_data = 0;
+uint64_t g_cache_data_lo = UINT64_MAX, g_cache_data_hi = 0;
 
 bool overlaps_ro_cache(uint64_t addr, uint64_t len) {
   int n = g_nro_ranges;
@@ -71,8 +79,8 @@ bool overlaps_ro_cache(uint64_t addr, uint64_t len) {
 
 bool any_used(uint64_t lo_addr, uint64_t hi_addr) {
   if (hi_addr <= lo_addr) return false;
-  uint64_t p = (lo_addr - kGuestLo) / kPage;
-  uint64_t end = (hi_addr - kGuestLo) / kPage;
+  uint64_t p = lo_addr / kPage;
+  uint64_t end = hi_addr / kPage;
   uint64_t w = p >> 6, w_end = end >> 6;
   if (w == w_end) {
     uint64_t mask = ((1ull << (end - p)) - 1) << (p & 63);
@@ -117,6 +125,29 @@ uint64_t first_used_in_range(uint64_t p, uint64_t n) {
     uint64_t v = g_bits[w_end] & mask;
     if (v) return (w_end << 6) + static_cast<uint64_t>(__builtin_ctzll(v));
   }
+  return UINT64_MAX;
+}
+
+// Returns the last used page index in [p, p + n), or UINT64_MAX if all n pages are free.
+uint64_t last_used_in_range(uint64_t p, uint64_t n) {
+  if (!n) return UINT64_MAX;
+  uint64_t last = p + n - 1;
+  uint64_t w_lo = p >> 6, w_hi = last >> 6;
+  if (w_lo == w_hi) {
+    uint64_t mask = (n == 64 ? ~0ull : ((1ull << n) - 1)) << (p & 63);
+    uint64_t v = g_bits[w_hi] & mask;
+    return v ? (w_hi << 6) + (63u - static_cast<uint64_t>(__builtin_clzll(v))) : UINT64_MAX;
+  }
+  uint64_t hi_cnt = (last & 63) + 1;
+  uint64_t hi_mask = hi_cnt == 64 ? ~0ull : ((1ull << hi_cnt) - 1);
+  if (uint64_t v = g_bits[w_hi] & hi_mask)
+    return (w_hi << 6) + (63u - static_cast<uint64_t>(__builtin_clzll(v)));
+  for (uint64_t w = w_hi; w-- > w_lo + 1;) {
+    if (g_bits[w]) return (w << 6) + (63u - static_cast<uint64_t>(__builtin_clzll(g_bits[w])));
+  }
+  uint64_t lo_mask = ~0ull << (p & 63);
+  if (uint64_t v = g_bits[w_lo] & lo_mask)
+    return (w_lo << 6) + (63u - static_cast<uint64_t>(__builtin_clzll(v)));
   return UINT64_MAX;
 }
 
@@ -167,8 +198,8 @@ void set_range_bits(uint64_t p, uint64_t n, bool v) {
 
 void set_range(uint64_t p, uint64_t n, bool v) {
   if (v && n) {
-    const uint64_t end = kGuestLo + (p + n) * kPage;
-    if (end > g_clear_end && (end > kNestingEnd || kGuestLo + p * kPage < kNestingStart))
+    const uint64_t end = (p + n) * kPage;
+    if (end > g_clear_end && (end > kNestingEnd || p * kPage < kNestingStart))
       g_clear_end = end;
   }
   set_range_bits(p, n, v);
@@ -181,36 +212,73 @@ void clear_outside_nesting(uint64_t lo, uint64_t hi) {
   if (lo >= hi) return;
   if (lo < kNestingStart) {
     uint64_t end = hi < kNestingStart ? hi : kNestingStart;
-    set_range((lo - kGuestLo) / kPage, (end - lo) / kPage, false);
+    set_range(lo / kPage, (end - lo) / kPage, false);
   }
   if (hi > kNestingEnd) {
     uint64_t start = lo > kNestingEnd ? lo : kNestingEnd;
-    set_range((start - kGuestLo) / kPage, (hi - start) / kPage, false);
+    set_range(start / kPage, (hi - start) / kPage, false);
   }
+}
+
+bool reserve_exact(uint64_t lo, uint64_t hi) {
+  void* at = reinterpret_cast<void*>(lo);
+  void* r = mmap(at, hi - lo, PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (r == at) return true;
+  // A host that did not recognize MAP_FIXED_NOREPLACE may have taken a hint.
+  if (r != MAP_FAILED) {
+    munmap(r, hi - lo);
+    errno = EEXIST;
+  }
+  return false;
+}
+
+// Also reset untracked protection changes in the low range on a cache-preserving exec.
+void reset_low() {
+  if (guest_lo() == kGuestLo) return;
+  if (mmap(reinterpret_cast<void*>(guest_lo()), kGuestLo - guest_lo(), PROT_NONE,
+           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == MAP_FAILED)
+    fatal("cannot restore low guest reservation: %s", strerror(errno));
+  clear_outside_nesting(guest_lo(), kGuestLo);
+  g_guest_lo = kGuestLo;
 }
 
 }  // namespace
 
+void set_pagezero(uint64_t size) {
+  if (size && size < kGuestLo && size == round_down(size))
+    g_guest_lo = size < reserved_lo() ? reserved_lo() : size;
+}
+
 void reserve_all() {
-  if (identity::mac()) g_guest_hi = kGuestHiMac;
-  void* r = mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
-  if (r != reinterpret_cast<void*>(kGuestLo))
+  bool ok = false;
+  if (identity::mac()) {
+    for (uint64_t hi : {kGuestHiMac, kGuestHiMacFallback, kGuestHiMacLegacy}) {
+      g_guest_hi = hi;
+      if ((ok = reserve_exact(kGuestLo, hi))) break;
+    }
+    if (ok && reserve_exact(kMacLowBase, kGuestLo)) g_reserved_lo = kMacLowBase;
+  } else {
+    ok = reserve_exact(kGuestLo, g_guest_hi);
+  }
+  if (!ok)
     fatal("cannot reserve the guest range %#llx..%#llx: %s", (unsigned long long)kGuestLo,
           (unsigned long long)g_guest_hi, strerror(errno));
   // Keep the commpage nesting area out of the allocator.
-  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
+  set_range(kNestingStart / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   memobj::bump_maps_gen();
 }
 
 void reset() {
   memobj::reset_local();
+  reset_low();
+  g_ncache_data = 0;
   mmap(reinterpret_cast<void*>(kGuestLo), g_guest_hi - kGuestLo, PROT_NONE,
        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
   // (Not memset: untouched pages of the map stay shared with the parent.)
   clear_outside_nesting(kGuestLo, g_guest_hi);
   g_clear_end = kGuestLo;
-  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
+  set_range(kNestingStart / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   g_alloc_cur = 0;
   g_heap_cur = 0;
   new (&g_lock) Lock();
@@ -221,6 +289,8 @@ void reset() {
 
 void reset_keeping(const Range* kept, int nkept) {
   memobj::reset_local();
+  reset_low();
+  g_ncache_data = 0;
   uint64_t cur = kGuestLo;
   for (int i = 0; i < nkept; ++i) {
     if (kept[i].lo > cur) {
@@ -245,9 +315,9 @@ void reset_keeping(const Range* kept, int nkept) {
   new (&g_lock) Lock();
   g_reclaim = {};
   new (&g_reclaim_lock) Lock();
-  set_range((kNestingStart - kGuestLo) / kPage, (kNestingEnd - kNestingStart) / kPage, true);
+  set_range(kNestingStart / kPage, (kNestingEnd - kNestingStart) / kPage, true);
   for (int i = 0; i < nkept; ++i)
-    set_range((kept[i].lo - kGuestLo) / kPage, (kept[i].hi - kept[i].lo) / kPage, true);
+    set_range(kept[i].lo / kPage, (kept[i].hi - kept[i].lo) / kPage, true);
   memobj::bump_maps_gen();
 }
 
@@ -259,8 +329,42 @@ void set_ro_cache_ranges(const Range* ranges, int nranges) {
   g_ro_dirty.store(false, std::memory_order_relaxed);
 }
 
+void set_cache_data(const Range* ranges, int nranges) {
+  g_ncache_data = nranges < kMaxCacheData ? nranges : kMaxCacheData;
+  g_cache_data_lo = UINT64_MAX;
+  g_cache_data_hi = 0;
+  for (int i = 0; i < g_ncache_data; ++i) {
+    g_cache_data[i] = ranges[i];
+    g_cache_data_plain[i].store(true, std::memory_order_relaxed);
+    g_cache_data_lo = std::min(g_cache_data_lo, ranges[i].lo);
+    g_cache_data_hi = std::max(g_cache_data_hi, ranges[i].hi);
+  }
+}
+
+void note_cache_data_change(uint64_t addr, uint64_t len) {
+  if (!len || addr >= g_cache_data_hi || addr + len <= g_cache_data_lo) return;
+  for (int i = 0; i < g_ncache_data; ++i)
+    if (addr < g_cache_data[i].hi && addr + len > g_cache_data[i].lo)
+      g_cache_data_plain[i].store(false, std::memory_order_relaxed);
+}
+
+bool cache_data_plain(int index) {
+  return index < g_ncache_data && g_cache_data_plain[index].load(std::memory_order_relaxed);
+}
+
+bool cache_data_protect(uint64_t addr, uint64_t len, int prot) {
+  if (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE)) return false;
+  if (!len || addr < g_cache_data_lo || addr >= g_cache_data_hi) return false;
+  for (int i = 0; i < g_ncache_data; ++i)
+    if (addr >= g_cache_data[i].lo && addr < g_cache_data[i].hi)
+      return len <= g_cache_data[i].hi - addr && g_cache_data_plain[i].load(std::memory_order_relaxed);
+  return false;
+}
+
 void note_ro_cache_write(uint64_t addr, uint64_t len) {
-  if (overlaps_ro_cache(addr, len)) g_ro_dirty.store(true, std::memory_order_relaxed);
+  note_cache_data_change(addr, len);
+  if (overlaps_ro_cache(addr, len) && !g_ro_dirty.exchange(true, std::memory_order_relaxed))
+    ILOG(kLoad, "shared cache written on at %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
 }
 
 bool ro_cache_dirty() { return g_ro_dirty.load(std::memory_order_relaxed); }
@@ -268,7 +372,7 @@ void clear_ro_cache_dirty() { g_ro_dirty.store(false, std::memory_order_relaxed)
 
 void mark(uint64_t addr, uint64_t len, bool v) {
   Guard g;
-  uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
+  uint64_t p = addr / kPage, n = round_up(len) / kPage;
   set_range(p, n, v);
   if (!v) {
     if (g_alloc_cur == p + n) g_alloc_cur = p;
@@ -279,13 +383,13 @@ void mark(uint64_t addr, uint64_t len, bool v) {
 bool is_free(uint64_t addr, uint64_t len) {
   if (!range_in_guest(addr, len)) return false;
   Guard g;
-  uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
+  uint64_t p = addr / kPage, n = round_up(len) / kPage;
   return n == 0 || first_used_in_range(p, n) == UINT64_MAX;
 }
 
 bool page_free_unlocked(uint64_t addr) {
   if (!in_guest(addr)) return false;
-  uint64_t p = (addr - kGuestLo) / kPage;
+  uint64_t p = addr / kPage;
   return (__atomic_load_n(&g_bits[p >> 6], __ATOMIC_RELAXED) & (1ull << (p & 63))) == 0;
 }
 
@@ -298,7 +402,7 @@ bool claim_if_free(uint64_t addr, uint64_t len) {
   uint64_t rlen = round_up(len);
   if (!range_in_guest(addr, rlen)) return false;
   Guard g;
-  uint64_t p = (addr - kGuestLo) / kPage, n = rlen / kPage;
+  uint64_t p = addr / kPage, n = rlen / kPage;
   if (n == 0) return true;
   if (first_used_in_range(p, n) != UINT64_MAX) return false;
   set_range(p, n, true);
@@ -311,11 +415,11 @@ uint64_t mapped_bytes() {
   return (used > kNestingPages ? used - kNestingPages : 0) * kPage;
 }
 
-uint64_t find_free_run_locked(uint64_t from, uint64_t to, uint64_t n, uint64_t step) {
-  constexpr uint64_t kBasePage = kGuestLo / kPage;
+uint64_t find_free_run_locked(uint64_t from, uint64_t to, uint64_t n, uint64_t step,
+                              bool claim = true) {
   auto align_up = [step](uint64_t x) -> uint64_t {
     if (step == 1) return x;
-    uint64_t rem = (kBasePage + x) & (step - 1);
+    uint64_t rem = x & (step - 1);
     return rem ? x + (step - rem) : x;
   };
   uint64_t p = align_up(from);
@@ -336,8 +440,8 @@ uint64_t find_free_run_locked(uint64_t from, uint64_t to, uint64_t n, uint64_t s
     }
     uint64_t hit = first_used_in_range(p, n);
     if (hit == UINT64_MAX) {
-      set_range(p, n, true);
-      return kGuestLo + p * kPage;
+      if (claim) set_range(p, n, true);
+      return p * kPage;
     }
     uint64_t next_p = hit + 1;
     p = align_up(next_p);
@@ -345,10 +449,41 @@ uint64_t find_free_run_locked(uint64_t from, uint64_t to, uint64_t n, uint64_t s
   return UINT64_MAX;
 }
 
+uint64_t find_free_run_high_locked(uint64_t from, uint64_t to, uint64_t n, uint64_t step) {
+  if (to <= from || n == 0 || n > to - from) return UINT64_MAX;
+  auto align_down = [step](uint64_t x) -> uint64_t {
+    if (step == 1) return x;
+    uint64_t rem = x & (step - 1);
+    return rem ? x - rem : x;
+  };
+  uint64_t cand = to - n;
+  uint64_t p = align_down(cand);
+  while (p >= from) {
+    uint64_t hit = last_used_in_range(p, n);
+    if (hit == UINT64_MAX) {
+      set_range(p, n, true);
+      return p * kPage;
+    }
+    uint64_t top_used = hit;
+    uint64_t w = hit >> 6;
+    if (g_bits[w] == ~0ull) {
+      uint64_t from_w = from >> 6;
+      while (w > from_w && g_bits[w] == ~0ull) --w;
+      if (g_bits[w] == ~0ull) return UINT64_MAX;
+      top_used = (w + 1) << 6;
+    }
+    if (top_used < n) return UINT64_MAX;
+    uint64_t next_cand = top_used - n;
+    if (next_cand < from) return UINT64_MAX;
+    p = align_down(next_cand);
+  }
+  return UINT64_MAX;
+}
+
 uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
-  uint64_t top = (g_guest_hi - kGuestLo) / kPage;
+  uint64_t top = g_guest_hi / kPage;
   if (n == 0 || n > top) return 0;
   if (align < kPage) align = kPage;
   if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
@@ -364,8 +499,8 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   // request is a heap one is the caller's to say: a heap-tagged request may come with any
   // hint inside the heap range (map_anon keeps the caller's).
   const bool avoid_heap = !heap;
-  constexpr uint64_t kHeapLoPage = (kHeapRangeLo - kGuestLo) / kPage;
-  constexpr uint64_t kHeapHiPage = (kHeapRangeHi - kGuestLo) / kPage;
+  constexpr uint64_t kHeapLoPage = kHeapRangeLo / kPage;
+  constexpr uint64_t kHeapHiPage = kHeapRangeHi / kPage;
   auto search = [&](uint64_t from, uint64_t to) -> uint64_t {
     if (!avoid_heap) return search_any(from, to);
     uint64_t r = UINT64_MAX;
@@ -373,13 +508,15 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
     if (r == UINT64_MAX && to > kHeapHiPage) r = search_any(from > kHeapHiPage ? from : kHeapHiPage, to);
     return r;
   };
-  uint64_t h = hint < kGuestLo ? 0 : (round_down(hint) - kGuestLo) / kPage;
+  // Unconstrained allocation stays above 4 GiB even for small-guard images.
+  constexpr uint64_t bottom = kGuestLo / kPage;
+  uint64_t h = hint < kGuestLo ? bottom : hint / kPage;
   if (h > top) h = top;
   uint64_t* cur = hint == kAllocHint ? &g_alloc_cur : (hint == kHeapRangeLo ? &g_heap_cur : nullptr);
   // Keep default-range allocations in [kAllocHint, kDefaultRangeEnd) before spilling above,
   // and heap-range allocations in [kHeapRangeLo, kHeapRangeHi) before spilling.
-  uint64_t pref_hi = hint == kAllocHint ? (kDefaultRangeEnd - kGuestLo) / kPage
-                   : (hint == kHeapRangeLo ? (kHeapRangeHi - kGuestLo) / kPage : top);
+  uint64_t pref_hi = hint == kAllocHint ? kDefaultRangeEnd / kPage
+                   : (hint == kHeapRangeLo ? kHeapRangeHi / kPage : top);
   uint64_t r = UINT64_MAX;
   if (cur && *cur >= h && *cur < pref_hi) {
     r = search(*cur, pref_hi);
@@ -395,16 +532,16 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   // and keeps map_anon() from failing with KERN_NO_SPACE (or do_mmap() from invading
   // vm.malloc_ranges / memobj remote slots at 0x400000000..0x500000000) once [kAllocHint,
   // kDefaultRangeEnd) fragments in large apps.
-  if (r == UINT64_MAX && hint == kAllocHint && h) {
+  if (r == UINT64_MAX && hint == kAllocHint && h > bottom) {
     uint64_t lo_hi = h + n < pref_hi ? h + n : pref_hi;
-    r = search(0, lo_hi);
+    r = search(bottom, lo_hi);
   }
   if (r == UINT64_MAX && pref_hi < top) r = search(pref_hi, top);
-  if (r == UINT64_MAX && h) r = search(0, h + n < top ? h + n : top);
-  if (r == UINT64_MAX && avoid_heap) r = search_any(0, top);
+  if (r == UINT64_MAX && h > bottom) r = search(bottom, h + n < top ? h + n : top);
+  if (r == UINT64_MAX && avoid_heap) r = search_any(bottom, top);
   if (r == UINT64_MAX) return 0;
   if (cur) {
-    uint64_t end_p = (r - kGuestLo) / kPage + n;
+    uint64_t end_p = r / kPage + n;
     if (end_p >= h && end_p <= pref_hi) *cur = end_p;
   }
   return r;
@@ -437,10 +574,10 @@ namespace {
 // within [r2_lo, r2_hi), without transiently marking pages outside the allowed bounds.
 uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64_t r1_hi,
                             uint64_t r1_hint, uint64_t* r1_cur, uint64_t r2_lo, uint64_t r2_hi,
-                            uint64_t r2_hint) {
+                            uint64_t r2_hint, bool r1_high_to_low = false) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
-  uint64_t top = (g_guest_hi - kGuestLo) / kPage;
+  uint64_t top = g_guest_hi / kPage;
   if (n == 0 || n > top) return 0;
   if (align < kPage) align = kPage;
   if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
@@ -449,11 +586,13 @@ uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64
   auto search = [&](uint64_t from, uint64_t to) -> uint64_t {
     return find_free_run_locked(from, to, n, step);
   };
-  auto search_subrange = [&](uint64_t rlo, uint64_t rhi, uint64_t hint, uint64_t* cur) -> uint64_t {
-    uint64_t lo_p = rlo <= kGuestLo ? 0 : (round_up(rlo) - kGuestLo) / kPage;
-    uint64_t hi_p = rhi >= g_guest_hi ? top : (round_down(rhi) - kGuestLo) / kPage;
+  auto search_subrange = [&](uint64_t rlo, uint64_t rhi, uint64_t hint, uint64_t* cur,
+                             bool high_to_low) -> uint64_t {
+    uint64_t lo_p = rlo <= kGuestLo ? kGuestLo / kPage : round_up(rlo) / kPage;
+    uint64_t hi_p = rhi >= g_guest_hi ? top : rhi / kPage;
     if (hi_p <= lo_p || n > hi_p - lo_p) return UINT64_MAX;
-    uint64_t h = hint <= rlo ? lo_p : (round_down(hint) - kGuestLo) / kPage;
+    if (high_to_low) return find_free_run_high_locked(lo_p, hi_p, n, step);
+    uint64_t h = hint <= rlo ? lo_p : hint / kPage;
     if (h < lo_p || h > hi_p) h = lo_p;
     uint64_t r = UINT64_MAX;
     if (cur && *cur >= h && *cur < hi_p) {
@@ -470,13 +609,70 @@ uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64
       r = search(lo_p, wrap_hi);
     }
     if (r != UINT64_MAX && cur) {
-      uint64_t end_p = (r - kGuestLo) / kPage + n;
+      uint64_t end_p = r / kPage + n;
       if (end_p >= h && end_p <= hi_p) *cur = end_p;
     }
     return r;
   };
-  uint64_t r = search_subrange(r1_lo, r1_hi, r1_hint, r1_cur);
-  if (r == UINT64_MAX && r2_hi > r2_lo) r = search_subrange(r2_lo, r2_hi, r2_hint, nullptr);
+  uint64_t r = search_subrange(r1_lo, r1_hi, r1_hint, r1_cur, r1_high_to_low);
+  if (r == UINT64_MAX && r2_hi > r2_lo) r = search_subrange(r2_lo, r2_hi, r2_hint, nullptr, false);
+  return r == UINT64_MAX ? 0 : r;
+}
+
+// Places a macOS non-heap reservation hinted above g_guest_hi without splitting an available
+// contiguous 128 GiB V8 sandbox run. While a 128 GiB (4 GiB-aligned) run exists, fold hints
+// into [sb + 128 GiB, g_guest_hi) first, then pack into [kHeapRangeHi, sb) before touching
+// the sandbox run itself.
+uint64_t allocate_folded_mac(uint64_t len, uint64_t align, uint64_t raw_hint,
+                             bool can_fit_default) {
+  if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
+  uint64_t n = round_up(len) / kPage;
+  uint64_t top = g_guest_hi / kPage;
+  if (n == 0 || n > top) return 0;
+  if (align < kPage) align = kPage;
+  if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
+  uint64_t step = align / kPage;
+  Guard g;
+  auto search_subrange = [&](uint64_t rlo, uint64_t rhi, uint64_t hint) -> uint64_t {
+    uint64_t lo_p = rlo <= kGuestLo ? kGuestLo / kPage : round_up(rlo) / kPage;
+    uint64_t hi_p = rhi >= g_guest_hi ? top : rhi / kPage;
+    if (hi_p <= lo_p || n > hi_p - lo_p) return UINT64_MAX;
+    uint64_t h = hint <= rlo ? lo_p : hint / kPage;
+    if (h < lo_p || h > hi_p) h = lo_p;
+    uint64_t r = find_free_run_locked(h, hi_p, n, step);
+    if (r == UINT64_MAX && h > lo_p) {
+      uint64_t wrap_hi = h + n < hi_p ? h + n : hi_p;
+      r = find_free_run_locked(lo_p, wrap_hi, n, step);
+    }
+    return r;
+  };
+  auto fold = [&](uint64_t rlo, uint64_t rhi) -> uint64_t {
+    uint64_t pages = (rhi - rlo) / kPage;
+    uint64_t off_p = ((raw_hint / kPage) * 0x9e3779b97f4a7c15ull) % pages;
+    return rlo + off_p * kPage;
+  };
+  constexpr uint64_t kSandboxLen = 128ull << 30;
+  constexpr uint64_t kSandboxAlign = 4ull << 30;
+  uint64_t heap_hi_p = kHeapRangeHi / kPage;
+  uint64_t sb = find_free_run_locked(heap_hi_p, top, kSandboxLen / kPage, kSandboxAlign / kPage,
+                                     /*claim=*/false);
+  uint64_t r = UINT64_MAX;
+  if (sb != UINT64_MAX) {
+    const uint64_t sb_end = sb + kSandboxLen;
+    if (g_guest_hi > sb_end && g_guest_hi - sb_end >= len)
+      r = search_subrange(sb_end, g_guest_hi, fold(sb_end, g_guest_hi));
+    if (r == UINT64_MAX && sb > kHeapRangeHi && sb - kHeapRangeHi >= len) {
+      uint64_t lo_hint = (sb - kHeapRangeHi >= (64ull << 30)) ? fold(kHeapRangeHi, sb) : kHeapRangeHi;
+      r = search_subrange(kHeapRangeHi, sb, lo_hint);
+    }
+    if (r == UINT64_MAX && can_fit_default)
+      r = search_subrange(kGuestLo, kDefaultRangeEnd, kAllocHint);
+    if (r == UINT64_MAX) r = search_subrange(sb, sb_end, sb);
+  } else {
+    r = search_subrange(kHeapRangeHi, g_guest_hi, fold(kHeapRangeHi, g_guest_hi));
+    if (r == UINT64_MAX && can_fit_default)
+      r = search_subrange(kGuestLo, kDefaultRangeEnd, kAllocHint);
+  }
   return r == UINT64_MAX ? 0 : r;
 }
 
@@ -518,20 +714,45 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
       addr = allocate_in_ranges(len, align, kGuestLo, kDefaultRangeEnd, hint,
                                 hint == kAllocHint ? &g_alloc_cur : nullptr, 0, 0, 0);
     } else {
-      // On macOS (192 GiB VA), large non-heap reservations (e.g. PartitionAlloc / V8 cages)
-      // overflow [kGuestLo, kDefaultRangeEnd). Let non-heap allocations use [kHeapRangeHi,
-      // g_guest_hi) while keeping [kDefaultRangeEnd, kHeapRangeHi) reserved for remote slots
-      // and heap-tagged allocations.
-      const bool prefer_above_heap = (addr >= kHeapRangeHi && addr < g_guest_hi) ||
+      // On macOS (320 GiB VA, 256 GiB fallback), large non-heap reservations (e.g.
+      // PartitionAlloc / V8 / Oilpan cages) overflow [kGuestLo, kDefaultRangeEnd). Let
+      // non-heap allocations use [kHeapRangeHi, g_guest_hi) while keeping [kDefaultRangeEnd,
+      // kHeapRangeHi) reserved for remote slots and heap-tagged allocations. Place huge
+      // reservations low so V8's 128 GiB sandbox leaves headroom above it, and serve non-huge
+      // hints above g_guest_hi top-down from g_guest_hi so follow-up mappings (e.g. WebGPU
+      // transfer buffers) stay out of the sandbox's path.
+      constexpr uint64_t kHugeReservation = 4ull << 30;
+      const bool huge = len >= kHugeReservation || align >= kHugeReservation;
+      const bool high_hint = addr >= g_guest_hi && !huge;
+      const bool prefer_above_heap = (addr >= kHeapRangeHi) ||
                                      (len > kDefaultRangeEnd - kGuestLo) ||
                                      (align > kDefaultRangeEnd - kGuestLo);
       if (prefer_above_heap) {
-        uint64_t h1 = (addr >= kHeapRangeHi && addr < g_guest_hi) ? addr : kHeapRangeHi;
         const bool can_fit_default =
             len <= kDefaultRangeEnd - kGuestLo && align <= kDefaultRangeEnd - kGuestLo;
-        addr = allocate_in_ranges(len, align, kHeapRangeHi, g_guest_hi, h1, nullptr,
-                                  can_fit_default ? kGuestLo : 0,
-                                  can_fit_default ? kDefaultRangeEnd : 0, kAllocHint);
+        if (high_hint) {
+          if (g_guest_hi <= kGuestHiMacLegacy && can_fit_default) {
+            // On the 192 GiB legacy fallback, [64 GiB, 192 GiB) is the only 128 GiB run.
+            // Keep small out-of-range hints in the default range first, falling back low-to-high
+            // above kHeapRangeHi so they do not chip away at the top of the sandbox run.
+            addr = allocate_in_ranges(len, align, kGuestLo, kDefaultRangeEnd, kAllocHint,
+                                      &g_alloc_cur, kHeapRangeHi, g_guest_hi, kHeapRangeHi);
+          } else {
+            addr = allocate_in_ranges(len, align, kHeapRangeHi, g_guest_hi, g_guest_hi, nullptr,
+                                      can_fit_default ? kGuestLo : 0,
+                                      can_fit_default ? kDefaultRangeEnd : 0, kAllocHint,
+                                      /*r1_high_to_low=*/true);
+          }
+        } else if (addr >= g_guest_hi && len < (64ull << 30)) {
+          addr = allocate_folded_mac(len, align, addr, can_fit_default);
+        } else {
+          uint64_t h1 = (len < (64ull << 30) && addr >= kHeapRangeHi && addr < g_guest_hi)
+                            ? addr
+                            : kHeapRangeHi;
+          addr = allocate_in_ranges(len, align, kHeapRangeHi, g_guest_hi, h1, nullptr,
+                                    can_fit_default ? kGuestLo : 0,
+                                    can_fit_default ? kDefaultRangeEnd : 0, kAllocHint);
+        }
       } else {
         uint64_t h1 = (addr >= kGuestLo && addr < kDefaultRangeEnd) ? addr : kAllocHint;
         addr = allocate_in_ranges(len, align, kGuestLo, kDefaultRangeEnd, h1,
@@ -541,7 +762,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
     }
     if (!addr) return 3;  // KERN_NO_SPACE
     claimed = true;
-  } else if (addr < kGuestLo || (addr & (kPage - 1)) || (addr & mask)) {
+  } else if (addr < guest_lo() || (addr & (kPage - 1)) || (addr & mask)) {
     return 1;  // KERN_INVALID_ADDRESS
   } else if (!range_in_guest(addr, len)) {
     return 3;  // KERN_NO_SPACE (e.g. macOS libmalloc 40-bit fixed pointer-range probe)
@@ -618,6 +839,7 @@ int protect(uint64_t a, uint64_t size, int prot) {
   uint64_t addr = round_down(a), len = round_up(end) - addr;
   if (!len) return 0;
   if (!range_in_guest(addr, len)) return 1;
+  if (cache_data_protect(addr, len, prot)) return 0;
   const bool ro_hit = overlaps_ro_cache(addr, len);
   if (prot & PROT_WRITE) note_ro_cache_write(addr, len);
   const bool check_exec_ro = ro_hit && (prot & PROT_WRITE) && !(prot & PROT_EXEC) && len <= (4ull << 20);
@@ -882,7 +1104,7 @@ struct ReclaimGuard {
 bool all_used(uint64_t addr, uint64_t len) {
   if (!range_in_guest(addr, len) || !len) return false;
   Guard g;
-  uint64_t p = (addr - kGuestLo) / kPage, n = round_up(len) / kPage;
+  uint64_t p = addr / kPage, n = round_up(len) / kPage;
   for (uint64_t i = p; i < p + n; ++i) {
     if (!(g_bits[i >> 6] & (1ull << (i & 63)))) return false;
   }

@@ -48,31 +48,32 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
  crates/metal2vulkan/src/lower/emit.rs         |  18 +-
- .../src/lower/texture/extended_unorm.rs       | 313 ++++++++++--------
+ .../src/lower/texture/extended_unorm.rs       | 319 ++++++++++--------
  .../metal2vulkan/src/spirv/builder/module.rs  |   5 +-
  crates/metal2vulkan/src/spirv/ir/module.rs    |   6 +-
  .../src/tests/engine_bias_reach.rs            |   6 +-
- .../src/tests/engine_extended_range.rs        |  51 +++
+ .../metal2vulkan/src/tests/engine_bicubic.rs  |  18 +-
+ .../src/tests/engine_extended_range.rs        |  49 +++
  .../metal2vulkan/src/tests/engine_sampler.rs  |  47 ++-
  .../src/tests/engine_sampler_completion.rs    |   8 +-
  .../metal2vulkan/src/tests/engine_xr_srgb.rs  |   8 +-
- 10 files changed, 291 insertions(+), 173 deletions(-)
+ 11 files changed, 298 insertions(+), 188 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index c09df9184eb4d2bdfcee5d30f34663222e69b07c..2cbbc249e60ed9a0b60cdacaf3635444c303cac9 100644
+index 1308fa221206c02b9b0d51f80b9947111f25e768..75ece01ba7bcdc68aa46a7ce7b6ae3015ff9d77c 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2525;
-+pub const SEMANTICS_VERSION: u32 = 2526;
+-pub const SEMANTICS_VERSION: u32 = 2720;
++pub const SEMANTICS_VERSION: u32 = 2721;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/lower/emit.rs b/crates/metal2vulkan/src/lower/emit.rs
-index 4f2300b8209f92f58c3c2daeb3fbca229cad0735..91c70cb0960c6c77d2aac1db38dc9fb2295e7bdd 100644
+index 63de5093edd4005e185f4e2cf0b30e8e1dedb0d6..3b24444a991161c8443f04b0090c5c667cec9254 100644
 --- a/crates/metal2vulkan/src/lower/emit.rs
 +++ b/crates/metal2vulkan/src/lower/emit.rs
 @@ -34,7 +34,7 @@
@@ -87,15 +88,15 @@ index 4f2300b8209f92f58c3c2daeb3fbca229cad0735..91c70cb0960c6c77d2aac1db38dc9fb2
 @@ -55,7 +55,9 @@ use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
  use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
  use crate::spirv::dead::{remove_dead_keeping, Offer};
- use crate::spirv::error::{BResult, BuildError, Dangling};
+ use crate::spirv::error::{BResult, BuildError, ControlRule, Dangling};
 -use crate::spirv::ids::{BlockId as SBlockId, DemoteTy, GlobalId, TypeId, Value as SValue, VarId};
 +use crate::spirv::ids::{
 +    BlockId as SBlockId, DemoteTy, FuncId, GlobalId, TypeId, Value as SValue, VarId,
 +};
  use crate::spirv::ir::{
-     BinOp, ConstBits, Constant, ConvOp, ExecMode, ExecModel, MemAccess, PushMember, Type,
-     TypedModule, ValueOrigin,
-@@ -226,6 +228,8 @@ pub struct EmitCx<'a> {
+     BinOp, Constant, ConvOp, ExecMode, ExecModel, MemAccess, PushMember, Type, TypedModule,
+     ValueOrigin,
+@@ -218,6 +220,8 @@ pub struct EmitCx<'a> {
      /// The routines that filter a `BGR10_XR_sRGB` texture's decoded texels, by shape and by the
      /// types of their call's arguments (`sampler::xr_srgb`).
      pub(crate) xr_filters: crate::lower::sampler::xr_srgb::Filters,
@@ -104,15 +105,23 @@ index 4f2300b8209f92f58c3c2daeb3fbca229cad0735..91c70cb0960c6c77d2aac1db38dc9fb2
      /// The quad votes and lanes the open SPIR-V block's fragment quad operations made, which its
      /// later ones share (`simd::QuadSeen`).
      pub(crate) quad: Rc<RefCell<crate::lower::simd::QuadSeen>>,
-@@ -326,6 +330,7 @@ impl<'a> EmitCx<'a> {
+@@ -325,6 +329,7 @@ impl<'a> EmitCx<'a> {
              sampling: Default::default(),
+             xr_transfers: Default::default(),
+             xr_filters: Default::default(),
++            decodes: Default::default(),
+             quad: Default::default(),
+             extents: Default::default(),
+             lane_handle: None,
+@@ -338,6 +343,7 @@ impl<'a> EmitCx<'a> {
+         EmitCx {
              xr_transfers: self.xr_transfers.clone(),
              xr_filters: self.xr_filters.clone(),
 +            decodes: self.decodes.clone(),
-             quad: Default::default(),
+             ..EmitCx::new(self.entry, self.body, self.plan, self.decl)
          }
      }
-@@ -341,6 +346,7 @@ impl<'a> EmitCx<'a> {
+@@ -353,6 +359,7 @@ impl<'a> EmitCx<'a> {
          self.fence_words.extend(routine.fence_words);
          self.xr_transfers.extend(routine.xr_transfers);
          self.xr_filters.extend(routine.xr_filters);
@@ -120,7 +129,7 @@ index 4f2300b8209f92f58c3c2daeb3fbca229cad0735..91c70cb0960c6c77d2aac1db38dc9fb2
      }
  
      /// Record a plan/emission mismatch and abort the walk with a builder error.
-@@ -692,11 +698,8 @@ impl<'a> EmitCx<'a> {
+@@ -723,11 +730,8 @@ impl<'a> EmitCx<'a> {
          Ok((before, limit))
      }
  
@@ -134,16 +143,8 @@ index 4f2300b8209f92f58c3c2daeb3fbca229cad0735..91c70cb0960c6c77d2aac1db38dc9fb2
      pub(crate) fn extended_decode(
          &mut self,
          fb: &mut FunctionBuilder<'_>,
-@@ -1028,6 +1031,7 @@ impl<'a> Emitter<'a> {
-                 sampling: Default::default(),
-                 xr_transfers: Default::default(),
-                 xr_filters: Default::default(),
-+                decodes: Default::default(),
-                 quad: Default::default(),
-             },
-             vars: None,
 diff --git a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
-index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a539c99b8 100644
+index 430d38f8ad0058caf87bd8d46f4e517f8fccfd5e..7daffb663ed9d49454b6007958fd342bb19f1116 100644
 --- a/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
 +++ b/crates/metal2vulkan/src/lower/texture/extended_unorm.rs
 @@ -10,10 +10,10 @@
@@ -170,10 +171,10 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  use crate::spirv::error::BResult;
 -use crate::spirv::ids::{TypeId, Value as SValue};
 +use crate::spirv::ids::{FuncId, TypeId, Value as SValue};
- use crate::spirv::ir::{BinOp, ConstBits, Constant, ConvOp, GlslOp, Type as SType, UnOp};
+ use crate::spirv::ir::{BinOp, Constant, ConvOp, GlslOp, Type as SType, UnOp};
  
  use crate::metal::resource_word::TextureWord;
-@@ -128,12 +128,12 @@ const _: () = {
+@@ -136,12 +136,12 @@ const _: () = {
      );
  };
  
@@ -181,7 +182,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 -/// or a texel's nudge and floor, the clamp, the value's two products and decorated sum, and the
 -/// selection; a heap element's site adds its decode, with its handle's `RGB10A8_2P_XR10` test and
 -/// that format's bits ([`planes_bits`]; about 26 words), a slot's binding its decode once. The
--/// call a site lowered for `BGR10_XR_sRGB` adds is not counted, as a 4:2:2 texture's decode is not.
+-/// call a site lowered for the sRGB formats adds is not counted, as a 4:2:2 texture's decode is not.
 -pub(crate) const ARM_WORDS: u32 = 74;
 +/// The estimated words the decode adds at a site: the branch on the word's test, the call of the
 +/// routine in its arm ([`Routine`]) and the phi after it, with a slot's word in the arm or a heap
@@ -192,7 +193,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  
  /// The bound of a lane that is not alpha's: past every value of the code space (`[0, 1024)`, a
  /// filter's included), and finite, so no device's float controls change its clamp.
-@@ -156,7 +156,7 @@ const fn texel_nudge(ten: bool) -> f32 {
+@@ -164,7 +164,7 @@ const fn texel_nudge(ten: bool) -> f32 {
  }
  
  /// The lanes a site's value holds.
@@ -201,7 +202,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  pub(crate) enum Lanes {
      /// A texel's lanes, lane `c` channel `c` after the swizzle.
      Texel,
-@@ -166,7 +166,7 @@ pub(crate) enum Lanes {
+@@ -174,7 +174,7 @@ pub(crate) enum Lanes {
  
  /// Whether the value is one texel's (a read or a gather), whose code the decode takes, or a filter's
  /// (a sample).
@@ -210,7 +211,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  pub(crate) enum Source {
      Texel,
      Filtered,
-@@ -186,9 +186,25 @@ pub(crate) enum Word {
+@@ -194,9 +194,25 @@ pub(crate) enum Word {
      Heap(SValue),
  }
  
@@ -239,27 +240,31 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  #[derive(Clone, Debug)]
  struct Decode {
      /// Each lane the decode maps (`bool`s): a channel's code (module docs) of a texture whose
-@@ -208,48 +224,6 @@ struct Decode {
-     srgb: Option<SValue>,
+@@ -217,52 +233,6 @@ struct Decode {
+     srgb: Option<(SValue, SValue)>,
  }
  
 -impl Decode {
 -    fn parts(self) -> Vec<SValue> {
 -        let mut parts = vec![self.mapped, self.scale, self.low, self.high];
 -        parts.extend(self.nudge);
--        parts.extend(self.srgb);
+-        parts.extend(
+-            self.srgb
+-                .into_iter()
+-                .flat_map(|(srgb, alpha)| [srgb, alpha]),
+-        );
 -        parts
 -    }
 -
 -    /// The decode whose [`parts`](Self::parts) are `parts`, of `source`, at a site lowered for
--    /// `BGR10_XR_sRGB` where `srgb`.
+-    /// the sRGB formats where `srgb`.
 -    fn of(parts: &[SValue], source: Source, srgb: bool) -> Option<Decode> {
 -        let (&[mapped, scale, low, high], rest) = parts.split_first_chunk()?;
 -        let (nudge, srgb) = match (source, srgb, rest) {
 -            (Source::Filtered, false, []) => (None, None),
 -            (Source::Texel, false, &[nudge]) => (Some(nudge), None),
--            (Source::Filtered, true, &[srgb]) => (None, Some(srgb)),
--            (Source::Texel, true, &[nudge, srgb]) => (Some(nudge), Some(srgb)),
+-            (Source::Filtered, true, &[srgb, alpha]) => (None, Some((srgb, alpha))),
+-            (Source::Texel, true, &[nudge, srgb, alpha]) => (Some(nudge), Some((srgb, alpha))),
 -            _ => return None,
 -        };
 -        Some(Decode {
@@ -285,17 +290,17 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 -    }
 -}
 -
- fn u32_ty(fb: &mut FunctionBuilder<'_>) -> BResult<TypeId> {
-     fb.module().ty(SType::Int {
-         width: 32,
-@@ -337,13 +311,10 @@ fn width(fb: &mut FunctionBuilder<'_>, x: SValue) -> BResult<u8> {
+ /// `lanes` scalar constants of `elem`, as a vector of `lanes.len()` (a scalar for one).
+ fn lanes_of(fb: &mut FunctionBuilder<'_>, elem: TypeId, lanes: &[u64]) -> BResult<SValue> {
+     let mut parts = Vec::with_capacity(lanes.len());
+@@ -320,13 +290,10 @@ fn width(fb: &mut FunctionBuilder<'_>, x: SValue) -> BResult<u8> {
      })
  }
  
 -/// What a site's test reads of its texture's word: whether it names a format held as UNORM
 -/// codes, the word bits the decode reads (bits 0-12 of the word), and whether the format is
 -/// `RGB10A8_2P_XR10`, whose alpha the decode leaves (module docs); and, where the site is lowered
--/// for `BGR10_XR_sRGB`, whether it is that format.
+-/// for the sRGB formats, whether it is one.
 +/// The decode's word bits, two-plane mark and possible sRGB mark,
 +/// for a word whose test at the site already passed.
  #[derive(Clone, Copy)]
@@ -304,16 +309,16 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
      bits: SValue,
      planes: SValue,
      srgb: Option<SValue>,
-@@ -414,33 +385,55 @@ pub(crate) fn handle_marks(
-     }
- }
+@@ -418,34 +385,50 @@ const _: () = assert!(
+         && PixelFormat::BGRA10XRSRGB.as_raw() << ALPHA_ONE_SHIFT | HANDLE_SRGB == HANDLE_SRGB
+ );
  
 -/// A slot's word `w`'s test, at a slot `LoweringInputs::xr_srgb_slots` names where `srgb`.
 -fn slot_test(fb: &mut FunctionBuilder<'_>, w: SValue, srgb: bool) -> BResult<Tested> {
 +/// The format code of a slot's word `w`.
 +fn slot_format(fb: &mut FunctionBuilder<'_>, w: SValue) -> BResult<SValue> {
-     let u = u32_ty(fb)?;
-     let shift = scalar(fb, u, u64::from(TextureWord::PIXEL_FORMAT_SHIFT))?;
+     let u = fb.uint_ty(32)?;
+     let shift = fb.scalar_value(u, u64::from(TextureWord::PIXEL_FORMAT_SHIFT))?;
 -    let format = fb.binary(BinOp::ShiftRightLogical, w, shift)?;
 -    let Named {
 -        named,
@@ -326,25 +331,20 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +/// Whether a slot's word `w` names a format held as UNORM codes.
 +fn slot_named(fb: &mut FunctionBuilder<'_>, w: SValue, srgb: bool) -> BResult<SValue> {
 +    let format = slot_format(fb, w)?;
-+    let u = u32_ty(fb)?;
-+    let first = scalar(fb, u, u64::from(FIRST))?;
++    let u = fb.uint_ty(32)?;
++    let first = fb.scalar_value(u, u64::from(FIRST))?;
 +    let past = fb.binary(BinOp::ISub, format, first)?;
-+    let span = scalar(fb, u, u64::from(if srgb { SRGB } else { SPAN }))?;
++    let span = fb.scalar_value(u, u64::from(if srgb { SRGB } else { SPAN }))?;
 +    fb.binary(BinOp::ULessThanEqual, past, span)
 +}
 +
 +/// Decode a slot's word after the site's range test.
 +fn slot_test(fb: &mut FunctionBuilder<'_>, w: SValue, srgb: bool) -> BResult<Tested> {
-+    let u = u32_ty(fb)?;
++    let u = fb.uint_ty(32)?;
 +    let format = slot_format(fb, w)?;
-+    let first = scalar(fb, u, u64::from(FIRST))?;
++    let first = fb.scalar_value(u, u64::from(FIRST))?;
 +    let planes = fb.binary(BinOp::IEqual, format, first)?;
-+    let srgb = if srgb {
-+        let last = scalar(fb, u, u64::from(FIRST + SRGB))?;
-+        Some(fb.binary(BinOp::IEqual, format, last)?)
-+    } else {
-+        None
-+    };
++    let srgb = srgb.then(|| srgb_format(fb, format)).transpose()?;
      Ok(Tested {
 -        named,
          bits: w,
@@ -355,14 +355,15 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  
 -/// A heap handle `h`'s test: whether it carries [`HANDLE_EXTENDED`], the word bits it carries, and
 -/// whether its marks are `RGB10A8_2P_XR10`'s (`planes::alpha_reader`) and, in a function lowered
--/// under `LoweringInputs::xr_srgb_handles` (`srgb`), [`HANDLE_SRGB`] ([`handle_marks`]).
+-/// under `LoweringInputs::xr_srgb_handles` (`srgb`), [`HANDLE_SRGB`] ([`handle_marks`]), whose
+-/// word bits have `TextureWord::OUT_OF_BOUNDS_ALPHA_ONE` clear for `BGRA10_XR_sRGB`.
 -fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tested> {
 +/// Whether a heap handle `h` is of a texture whose word names a format held as UNORM codes: it
 +/// carries [`HANDLE_EXTENDED`] ([`handle_marks`]).
 +fn heap_named(fb: &mut FunctionBuilder<'_>, h: SValue) -> BResult<SValue> {
-     let u = u32_ty(fb)?;
-     let zero = scalar(fb, u, 0)?;
-     let bit = scalar(fb, u, u64::from(HANDLE_EXTENDED))?;
+     let u = fb.uint_ty(32)?;
+     let zero = fb.scalar_value(u, 0)?;
+     let bit = fb.scalar_value(u, u64::from(HANDLE_EXTENDED))?;
      let set = fb.binary(BinOp::BitwiseAnd, h, bit)?;
 -    let named = fb.binary(BinOp::INotEqual, set, zero)?;
 +    fb.binary(BinOp::INotEqual, set, zero)
@@ -370,14 +371,14 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +
 +/// Decode a handle after the site's extended mark test.
 +fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tested> {
-+    let u = u32_ty(fb)?;
++    let u = fb.uint_ty(32)?;
      let (mask, both) = super::planes::alpha_reader(srgb);
-     let mask = scalar(fb, u, u64::from(mask))?;
+     let mask = fb.scalar_value(u, u64::from(mask))?;
      let marks = fb.binary(BinOp::BitwiseAnd, h, mask)?;
-@@ -455,12 +448,7 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tes
+@@ -467,12 +450,7 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tes
+         }
+         false => (None, bits),
      };
-     let shift = scalar(fb, u, u64::from(super::HANDLE_WORD_SHIFT))?;
-     let bits = fb.binary(BinOp::ShiftRightLogical, h, shift)?;
 -    Ok(Tested {
 -        named,
 -        bits,
@@ -388,7 +389,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
  }
  
  /// The value of `x`, the device's `f32` value (a scalar or vector) of a `float` sampled image's
-@@ -469,17 +457,11 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tes
+@@ -481,17 +459,11 @@ fn heap_test(fb: &mut FunctionBuilder<'_>, h: SValue, srgb: bool) -> BResult<Tes
  /// device's robustness bounds), each code lane is 0 where it says the read is outside, Metal's
  /// out-of-bounds texel.
  ///
@@ -396,7 +397,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 -/// binding's decode maps the lane (`Decode::mapped`), so it adds no block, branch or phi. A
 -/// slot's decode is made once per binding in the function's first block
 -/// ([`EmitCx::extended_decode`]); a heap element's at the site, from its handle. Where `half`, the
--/// site's result is a `half`, which a `BGR10_XR_sRGB` texture's value is rounded to here
+-/// site's result is a `half`, which an sRGB texture's color value is rounded to here
 -/// ([`steps_as_half`]); the site's own narrowing rounds every other texture's.
 -/// A slot that is not [`coded`](super::slot::SlotPlan::coded) holds no texture of these formats,
 -/// and a handle names none in a function whose are not mapped (`AccessPlan::heap_uncoded`): `x`,
@@ -411,7 +412,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
      fb: &mut FunctionBuilder<'_>,
      word: Word,
      x: SValue,
-@@ -487,50 +469,110 @@ pub(crate) fn decoded(
+@@ -499,50 +471,110 @@ pub(crate) fn decoded(
      half: bool,
      in_range: Option<InRange<'_>>,
  ) -> BResult<SValue> {
@@ -424,7 +425,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
                  return Ok(x);
              }
              let srgb = slot.is_some_and(|s| s.xr_srgb);
--            let count = 4 + u8::from(source == Source::Texel) + u8::from(srgb);
+-            let count = 4 + u8::from(source == Source::Texel) + 2 * u8::from(srgb);
 -            let key = (index, lanes.key(source), n, count);
 -            let parts = cx.extended_decode(fb, key, |cx, fb| {
 +            let value = cx.extended_decode(fb, (index, NAMES_EXTENDED, 1, 1), |cx, fb| {
@@ -465,7 +466,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +        let mut args = vec![x, w];
 +        if let Some(f) = in_range {
 +            args.push(f(fb)?);
-         }
++        }
 +        let routine = match cx.decodes.get(&shape) {
 +            Some(&f) => f,
 +            None => {
@@ -477,7 +478,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +        match fb.call(routine, &args)? {
 +            Some(v) => Ok(ArmEnd::FallThrough(vec![v])),
 +            None => Err(cx.fail("an extended-range decode routine without its value")),
-+        }
+         }
 +    });
 +    let device: ArmFn<'_, EmitCx<'c>> = Box::new(move |_, _| Ok(ArmEnd::FallThrough(vec![x])));
 +    match fb.if_(cx, named, decode, Some(device))?.0[..] {
@@ -500,11 +501,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +    let ty = match r.width {
 +        1 => f,
 +        len => mb.ty(SType::Vector { elem: f, len })?,
-     };
--    let v = mapped(fb, &k, x)?;
--    let v = match k.srgb {
--        Some(srgb) => transfer(cx, fb, (n, half), srgb, v)?,
--        None => v,
++    };
 +    let b = mb.ty(SType::Bool)?;
 +    let mut fb = mb.kept_routine(ty)?;
 +    let x = fb.param(ty)?;
@@ -513,11 +510,10 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +        true => Some(fb.param(b)?),
 +        false => None,
      };
--    let v = match in_range {
--        Some(f) => {
--            let ok = f(fb)?;
--            let ok = spread_bool(fb, ok, n)?;
--            let zero = splat_f32(fb, n, 0.0)?;
+-    let v = mapped(fb, &k, x)?;
+-    let v = match k.srgb {
+-        Some((srgb, alpha)) => {
+-            let linear = transfer(cx, fb, (n, half), srgb, v)?;
 +    let marks = match r.heap {
 +        true => heap_test(&mut fb, w, r.srgb.is_some())?,
 +        false => slot_test(&mut fb, w, r.srgb.is_some())?,
@@ -525,9 +521,18 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +    let k = decode(&mut fb, marks, (r.lanes, r.source), r.width)?;
 +    let v = mapped(&mut fb, &k, x)?;
 +    let v = match (k.srgb, r.srgb) {
-+        (Some(srgb), Some(half)) => transfer(cx, &mut fb, (r.width, half), srgb, v)?,
++        (Some((srgb, alpha)), Some(half)) => {
++            let linear = transfer(cx, &mut fb, (r.width, half), srgb, v)?;
+             fb.select(alpha, v, linear)?
+         }
+-        None => v,
 +        _ => v,
-+    };
+     };
+-    let v = match in_range {
+-        Some(f) => {
+-            let ok = f(fb)?;
+-            let ok = spread_bool(fb, ok, n)?;
+-            let zero = splat_f32(fb, n, 0.0)?;
 +    let v = match ok {
 +        Some(ok) => {
 +            let ok = spread_bool(&mut fb, ok, r.width)?;
@@ -542,32 +547,48 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
 +    fb.finish()
  }
  
--/// The key of [`names_srgb`]'s one part among a binding's decodes, past every [`Lanes::key`].
-+/// The key of [`names_srgb`]'s one part among a binding's decodes.
- const NAMES_SRGB: u32 = u32::MAX;
- 
- /// Whether the texture at slot `index`, a slot lowered for the format, is of `BGR10_XR_sRGB` (a
-@@ -558,6 +600,9 @@ pub(crate) fn names_srgb(
+ /// The whole texels `texels` (each a `vec4` of `f32`), read of one texture whose word is `w`, each as
+@@ -554,6 +586,7 @@ pub(crate) fn texels_decoded(
+     (w, srgb): (SValue, bool),
+     texels: Vec<SValue>,
+ ) -> BResult<Vec<SValue>> {
++    let named = slot_named(fb, w, srgb)?;
+     let tested = slot_test(fb, w, srgb)?;
+     let k = decode(fb, tested, (Lanes::Texel, Source::Texel), 4)?;
+     let mut out = Vec::with_capacity(texels.len());
+@@ -566,7 +599,8 @@ pub(crate) fn texels_decoded(
+             }
+             None => v,
+         };
+-        out.push(fb.select(k.mapped, v, x)?);
++        let decoded = fb.select(k.mapped, v, x)?;
++        out.push(fb.select(named, decoded, x)?);
+     }
+     Ok(out)
+ }
+@@ -598,6 +632,9 @@ pub(crate) fn names_srgb(
  /// (`lower::sampler::xr_srgb::base_size`).
  pub(crate) const BASE_SIZE: u32 = NAMES_SRGB - 1;
  
 +/// The range test shared by a slot's sites.
 +const NAMES_EXTENDED: u32 = BASE_SIZE - 1;
 +
- /// Whether a texture of `BGR10_XR_sRGB` of word `w` holds a channel's code in each color lane and 1
- /// in alpha, as an unswizzled one does.
+ /// Whether a texture of `BGR10_XR_sRGB` or `BGRA10_XR_sRGB` of word `w` holds a 10-bit field's code
+ /// in each color lane and 1 in alpha, as an unswizzled `BGR10_XR_sRGB` one does.
  pub(crate) fn reads_channels(w: u32) -> bool {
-@@ -753,8 +798,7 @@ fn decode(
-     let u = u32_ty(fb)?;
-     let f = f32_ty(fb)?;
-     let zero = scalar(fb, u, 0)?;
+@@ -904,10 +941,7 @@ fn decode(
+     (lanes, source): (Lanes, Source),
+     n: u8,
+ ) -> BResult<Decode> {
+-    let u = fb.uint_ty(32)?;
+-    let zero = fb.scalar_value(u, 0)?;
 -    let bits = fb.select(tested.named, tested.bits, zero)?;
 -    let bits = planes_bits(fb, tested.planes, bits)?;
 +    let bits = planes_bits(fb, tested.planes, tested.bits)?;
-     // The field's maximum over the code's step, and a texel's nudge: 10-bit fields for
-     // `BGR10_XR`, which has no alpha, and `RGB10A8_2P_XR10`'s color plane.
-     let alpha_one = scalar(fb, u, u64::from(TextureWord::OUT_OF_BOUNDS_ALPHA_ONE))?;
-@@ -1346,14 +1390,11 @@ mod tests {
+     // The field's maximum over the code's step, and a texel's nudge: 10-bit fields for the
+     // `BGR10_XR` formats, which have no alpha, and `RGB10A8_2P_XR10`'s color plane.
+     let ten = ten_bits(fb, bits)?;
+@@ -1505,14 +1539,11 @@ mod tests {
              .collect()
      }
  
@@ -584,7 +605,7 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
              // `planes_bits`.
              "BitwiseAnd",
              "BitwiseOr",
-@@ -1381,21 +1422,15 @@ mod tests {
+@@ -1540,21 +1571,15 @@ mod tests {
                  .map(|s| (*s).to_owned())
                  .collect()
          };
@@ -610,28 +631,28 @@ index 35a150b732da18bbbd167afb7d27ce1e5bb21414..51badaa42bbcef8251b0050ebda06c3a
          assert_eq!(
              emitted(|fb, h| super::heap_test(fb, h, false)),
              heap,
-@@ -1403,14 +1438,14 @@ mod tests {
-         );
-         // Lowered for `BGR10_XR_sRGB`, each test adds one `IEqual`, and the decode nothing.
-         let mut srgb = slot;
--        srgb.insert(4, "IEqual".to_owned());
-+        srgb.insert(2, "IEqual".to_owned());
+@@ -1566,14 +1591,14 @@ mod tests {
+             ops.splice(at..at, test.iter().map(|s| (*s).to_owned()));
+             ops
+         };
+-        let srgb = added(slot, 4, &["BitwiseOr", "IEqual"]);
++        let srgb = added(slot, 2, &["BitwiseOr", "IEqual"]);
          assert_eq!(
              emitted(|fb, w| super::slot_test(fb, w, true)),
              srgb,
              "a slot's decode with the sRGB format"
          );
-         let mut srgb = heap;
--        srgb.insert(4, "IEqual".to_owned());
-+        srgb.insert(2, "IEqual".to_owned());
+         let marks = ["IEqual", "BitwiseAnd", "IEqual", "BitwiseAnd", "Select"];
+-        let srgb = added(heap, 5, &marks);
++        let srgb = added(heap, 3, &marks);
          assert_eq!(
              emitted(|fb, h| super::heap_test(fb, h, true)),
              srgb,
 diff --git a/crates/metal2vulkan/src/spirv/builder/module.rs b/crates/metal2vulkan/src/spirv/builder/module.rs
-index e52ee20b2f1d35318f5026961c00e91916c58645..cdb10e4225a6b7486e2484f5d45e4b25c983431b 100644
+index f2dfcaa1952d0af1249a4c3a8e7cf9d775e131e1..f934dead6a4ed798d0be84f8f47dc509e937fbee 100644
 --- a/crates/metal2vulkan/src/spirv/builder/module.rs
 +++ b/crates/metal2vulkan/src/spirv/builder/module.rs
-@@ -983,8 +983,9 @@ impl ModuleBuilder {
+@@ -1135,8 +1135,9 @@ impl ModuleBuilder {
      /// Start a kept routine returning `ret`: a function the lowering defines once and calls from
      /// every site that needs it, declared `DontInline` (`OpFunction`'s function control) on every
      /// serialization (`crate::spirv::serialize::serialize`), the standard SPIR-V statement that its
@@ -644,10 +665,10 @@ index e52ee20b2f1d35318f5026961c00e91916c58645..cdb10e4225a6b7486e2484f5d45e4b25
      /// sample that calls it, which made a fragment of a few hundred emulated samples take tens of
      /// seconds to create on an RTX 3090; one that inlines every function (Mesa's) ignores it. Its
 diff --git a/crates/metal2vulkan/src/spirv/ir/module.rs b/crates/metal2vulkan/src/spirv/ir/module.rs
-index 65a2acd7778fd5157fc711c1442b3710415b837c..b5634e2de014db6ddff8bbb9ca12759dd098bddf 100644
+index e44c02092f02098ab5b43d108b238e19734bdf8b..8198acc81cbe7b69562027a800820673cba44785 100644
 --- a/crates/metal2vulkan/src/spirv/ir/module.rs
 +++ b/crates/metal2vulkan/src/spirv/ir/module.rs
-@@ -1303,9 +1303,9 @@ pub struct Function {
+@@ -1374,9 +1374,9 @@ pub struct Function {
      /// `Function`-storage variables, declared at the top of the entry block.
      pub vars: Vec<VarId>,
      /// Whether the function is a kept routine (`ModuleBuilder::kept_routine`): one combined
@@ -661,10 +682,10 @@ index 65a2acd7778fd5157fc711c1442b3710415b837c..b5634e2de014db6ddff8bbb9ca12759d
  }
  
 diff --git a/crates/metal2vulkan/src/tests/engine_bias_reach.rs b/crates/metal2vulkan/src/tests/engine_bias_reach.rs
-index f5d9aff7602d0da7334bc5b03b1d46005db71919..e4887ed5c8d5bbeca22f1b674da94dc8e4b3caf8 100644
+index 0f3307a95b1dd8cda07976b22b0c6f1183f9f9a0..106de712573e1ef90c8ab3a2b90a8d7d972d1408 100644
 --- a/crates/metal2vulkan/src/tests/engine_bias_reach.rs
 +++ b/crates/metal2vulkan/src/tests/engine_bias_reach.rs
-@@ -397,8 +397,8 @@ fn hoisted_derivatives_take_the_whole_bias() {
+@@ -358,15 +358,15 @@ fn hoisted_derivatives_take_the_whole_bias() {
  
  /// Outside a fragment function the bias is the explicit level unclamped: no `FClamp` of a bias in
  /// `sample_bias_kernel` (two biases and two minimum-LOD clamps, formerly two `FClamp(bias, ±max)`).
@@ -674,21 +695,55 @@ index f5d9aff7602d0da7334bc5b03b1d46005db71919..e4887ed5c8d5bbeca22f1b674da94dc8
 +/// three samples call (`lower::texture::extended_unorm`).
  #[test]
  fn a_base_level_takes_the_whole_bias() {
-     let Some(bc) = assemble_file("sampling_completion.ll") else {
-@@ -407,7 +407,7 @@ fn a_base_level_takes_the_whole_bias() {
+     let bc = assemble_file("sampling_completion.ll");
      for stem in ["moltenvk-m3", "runtime-floor"] {
-         let a = ok(&bc, "sample_bias_kernel", &p(stem));
+         let a = compiled(&bc, "sample_bias_kernel", &profile(stem).expect("profile"));
          let s = shape(&a);
 -        assert_eq!(s.glsl_count(GLSL_FCLAMP), 3, "{stem}");
 +        assert_eq!(s.glsl_count(GLSL_FCLAMP), 1, "{stem}");
          assert_eq!(s.count(OP_IMAGE_SAMPLE_EXPLICIT_LOD), 3, "{stem}");
      }
  }
+diff --git a/crates/metal2vulkan/src/tests/engine_bicubic.rs b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+index fc8f4335470116af7da2fafa2df1dd19956173c3..9b8695113f31ae042c016b9db7831fbc13f5f717 100644
+--- a/crates/metal2vulkan/src/tests/engine_bicubic.rs
++++ b/crates/metal2vulkan/src/tests/engine_bicubic.rs
+@@ -1261,19 +1261,23 @@ fn a_bicubic_sample_is_one_call_of_the_planes_sum() {
+     let (_, m) = typed_module(&bc, "k", &p).expect("typed module");
+     let functions = m.functions();
+     let entry = functions.get(m.entry().func.index()).expect("entry");
+-    let calls: Vec<usize> = entry
++    let calls: Vec<_> = entry
+         .blocks
+         .iter()
+         .filter_map(|b| m.blocks().get(b.index()))
+         .flat_map(|b| b.insts.iter())
+         .filter_map(|node| match &node.inst {
+-            Inst::Call { func, .. } => functions.get(func.index()).map(|f| f.params.len()),
++            Inst::Call { func, .. } => Some(*func),
+             _ => None,
+         })
+         .collect();
+-    assert_eq!(
+-        calls,
+-        [22],
+-        "the sample calls the plane's sum once, and nothing else"
+-    );
++    // Each tap conditionally calls the same kept XR decode with the texel
++    // and the bound texture's format word, before the one call of the sum.
++    let (sum, taps) = calls.split_last().expect("plane sum");
++    assert_eq!(functions[sum.index()].params.len(), 22);
++    assert_eq!(taps.len(), 16);
++    assert!(taps.iter().all(|&id| id == taps[0]));
++    let decode = &functions[taps[0].index()];
++    assert!(decode.kept);
++    assert_eq!(decode.params.len(), 2);
+ }
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range.rs b/crates/metal2vulkan/src/tests/engine_extended_range.rs
-index d5e80b66a3f53ef96e97807b8b9383c8e61df177..f9d2c979b5253fbae21365891d6746a97050dc14 100644
+index 2f8de9384c1db5a36a33a1e8b63ed307e81ab0e6..bd81b98485ad16b8bc42c29126c0f3496832346f 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range.rs
-@@ -391,3 +391,54 @@ fn half_value(bits: u16) -> f32 {
+@@ -353,3 +353,52 @@ fn half_value(bits: u16) -> f32 {
      };
      (sign * magnitude) as f32
  }
@@ -714,9 +769,7 @@ index d5e80b66a3f53ef96e97807b8b9383c8e61df177..f9d2c979b5253fbae21365891d6746a9
 +    let mut cases = Vec::new();
 +    for (half, gather) in [(false, false), (true, false), (false, true), (true, true)] {
 +        let text = sample_kernel(Through::Constexpr(linear), half, (0, 0), gather);
-+        let Some(bc) = assemble("site", &text) else {
-+            return;
-+        };
++        let bc = assemble(&text);
 +        cases.push((format!("half {half}, gather {gather}"), bc));
 +    }
 +    for (stem, p) in committed_profiles().expect("profiles") {
@@ -744,10 +797,10 @@ index d5e80b66a3f53ef96e97807b8b9383c8e61df177..f9d2c979b5253fbae21365891d6746a9
 +    }
 +}
 diff --git a/crates/metal2vulkan/src/tests/engine_sampler.rs b/crates/metal2vulkan/src/tests/engine_sampler.rs
-index 7764fd8ae43e26ef895635c91093cd70d0077226..bd01c102f80dafbb8bfc2e57f930c8a0cf9d1875 100644
+index aee79114e1c174380edfce23b0868afebc6d541a..ae064a435649a027e5514e5e0ffdfc01454a5c07 100644
 --- a/crates/metal2vulkan/src/tests/engine_sampler.rs
 +++ b/crates/metal2vulkan/src/tests/engine_sampler.rs
-@@ -406,14 +406,15 @@ declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr a
+@@ -336,14 +336,15 @@ declare { <4 x float>, i8 } @air.sample_texture_2d.v4f32(ptr addrspace(1), ptr a
  !6 = !{i32 2, !"air.sampler", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_name", !"s"}
  "#;
  
@@ -769,8 +822,8 @@ index 7764fd8ae43e26ef895635c91093cd70d0077226..bd01c102f80dafbb8bfc2e57f930c8a0
 +/// profile without native null descriptors.
  #[test]
  fn a_runtime_samplers_implicit_sample_is_one_sample() {
-     let Some(bc) = assemble("slot_sample_fragment", SLOT_SAMPLE_FRAGMENT) else {
-@@ -424,10 +425,10 @@ fn a_runtime_samplers_implicit_sample_is_one_sample() {
+     let bc = assemble(SLOT_SAMPLE_FRAGMENT);
+@@ -352,10 +353,10 @@ fn a_runtime_samplers_implicit_sample_is_one_sample() {
          assert_eq!(count(&a, OP_IMAGE_SAMPLE_IMPLICIT_LOD), 1, "{stem}");
          assert_eq!(count(&a, OP_IMAGE_SAMPLE_EXPLICIT_LOD), 0, "{stem}");
          assert_eq!(count(&a, OP_IMAGE_GATHER), 0, "{stem}");
@@ -784,7 +837,7 @@ index 7764fd8ae43e26ef895635c91093cd70d0077226..bd01c102f80dafbb8bfc2e57f930c8a0
          assert_eq!(
              uncontracted_differences(&a.module.words),
              (1, 1),
-@@ -458,6 +459,13 @@ fn a_float_sample_site_calls_no_srgb_transfer() {
+@@ -384,6 +385,13 @@ fn a_float_sample_site_calls_no_srgb_transfer() {
  /// Of the module's `OpFunctionCall`s, those whose callee's body holds a GLSL.std.450 `Pow`, and the
  /// module's `Pow`s in all.
  pub(super) fn pow_calls(words: &[u32]) -> (usize, usize) {
@@ -795,10 +848,10 @@ index 7764fd8ae43e26ef895635c91093cd70d0077226..bd01c102f80dafbb8bfc2e57f930c8a0
 +/// Direct calls of the transfer, Pow instructions, and sites calling
 +/// a shared decode routine which itself calls the transfer.
 +pub(super) fn pow_sites(words: &[u32]) -> (usize, usize, usize) {
-     const OP_EXT_INST: u32 = 12;
-     const OP_FUNCTION: u32 = 54;
-     const OP_FUNCTION_END: u32 = 56;
-@@ -485,10 +493,23 @@ pub(super) fn pow_calls(words: &[u32]) -> (usize, usize) {
+     const OP_EXT_INST: u32 = crate::spv::Op::ExtInst as u32;
+     const OP_FUNCTION: u32 = crate::spv::Op::Function as u32;
+     const OP_FUNCTION_END: u32 = crate::spv::Op::FunctionEnd as u32;
+@@ -407,10 +415,23 @@ pub(super) fn pow_calls(words: &[u32]) -> (usize, usize) {
              _ => {}
          }
      }
@@ -826,10 +879,10 @@ index 7764fd8ae43e26ef895635c91093cd70d0077226..bd01c102f80dafbb8bfc2e57f930c8a0
  
  /// Of the module's `OpFSub`s of the `f32` 384 (a scalar or a splat), how many there are and how
 diff --git a/crates/metal2vulkan/src/tests/engine_sampler_completion.rs b/crates/metal2vulkan/src/tests/engine_sampler_completion.rs
-index 1bf18df838743af75460bdec09afaee836355301..25bfecf620d6e44b0ebd61eb1ca5d1289d624225 100644
+index 1038dd85bb667e21f03d6c46f2c40fc3436cd26f..39ca41c10bf19a34ebee245ad10dfcc69e5b3a97 100644
 --- a/crates/metal2vulkan/src/tests/engine_sampler_completion.rs
 +++ b/crates/metal2vulkan/src/tests/engine_sampler_completion.rs
-@@ -275,10 +275,10 @@ fn bias_and_clamp_outside_a_fragment_are_explicit_levels() {
+@@ -230,10 +230,10 @@ fn bias_and_clamp_outside_a_fragment_are_explicit_levels() {
      assert_eq!(uses(&a, "sampler.sample_base_level"), 3);
      assert_eq!(count(&a, OP_IMAGE_SAMPLE_EXPLICIT_LOD), 3);
      assert_eq!(count(&a, OP_IMAGE_SAMPLE_IMPLICIT_LOD), 0);
@@ -842,13 +895,13 @@ index 1bf18df838743af75460bdec09afaee836355301..25bfecf620d6e44b0ebd61eb1ca5d128
 +    // samples call (`lower::texture::extended_unorm`).
 +    assert_eq!(glsl(&a, GLSL_FCLAMP), 1);
      assert_eq!(glsl(&a, GLSL_FMAX), 2);
-     let v = ok(&bc, "vertex_bias", &m3());
+     let v = compiled(&bc, "vertex_bias", &moltenvk());
      assert_eq!(uses(&v, "sampler.sample_base_level"), 1);
 diff --git a/crates/metal2vulkan/src/tests/engine_xr_srgb.rs b/crates/metal2vulkan/src/tests/engine_xr_srgb.rs
-index f3062a4f17c6c0f003f8515f46a68507c20ce9dd..54b3da4516a9ddca0210b166928404fd6b7645a6 100644
+index 5336f7f1637c3927f70bbb31af198537bc1e25c6..9b89820af74df6feac4387f6d965c411b18569c9 100644
 --- a/crates/metal2vulkan/src/tests/engine_xr_srgb.rs
 +++ b/crates/metal2vulkan/src/tests/engine_xr_srgb.rs
-@@ -285,7 +285,13 @@ fn a_function_past_the_cap_keeps_the_devices_filter_at_every_sample() {
+@@ -278,7 +278,13 @@ fn a_function_past_the_cap_keeps_the_devices_filter_at_every_sample() {
                  a.precision.contains(&PrecisionNote::SrgbTexelDecode),
                  "{what}"
              );

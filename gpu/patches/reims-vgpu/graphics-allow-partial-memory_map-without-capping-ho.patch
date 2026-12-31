@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 08:59:27 +0800
+Subject: [PATCH] graphics: allow partial memory_map without capping host
+ memory
+
+Add memory_map_is_partial to GraphicsConfig and RvgGraphicsDeviceConfig so a non-VM host (such as iDroid's gpu-host) can pass an IOSurface RAM slab in memory_map for in-place surface pages without clamping metal2vulkan-runtime's host_memory_limit, IOSurface cache budget, Shared pool ceiling, and recommendedMaxWorkingSetSize to the slab's byte length.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/reims-vgpu-c/include/reims_vgpu.h  |  6 +++++
+ crates/reims-vgpu-c/src/graphics.rs       | 12 ++++++++++
+ crates/reims-vgpu-c/src/graphics/tests.rs |  1 +
+ crates/reims-vgpu-c/tests/c/harness.c     | 15 +++++++-----
+ crates/reims-vgpu/src/graphics.rs         |  9 ++++++-
+ crates/reims-vgpu/src/graphics/tests.rs   | 29 +++++++++++++++++++++++
+ 6 files changed, 65 insertions(+), 7 deletions(-)
+
+diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
+index e82beacd26b45e5320ed1b456bd83676aeaa0402..afa809a0867606f233f523a05d7d8fb85efd3c97 100644
+--- a/crates/reims-vgpu-c/include/reims_vgpu.h
++++ b/crates/reims-vgpu-c/include/reims_vgpu.h
+@@ -960,6 +960,12 @@ typedef struct {
+   // through each move in several processes, which takes an emulated guest much CPU time. At
+   // 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+   uint32_t guest_cpu_emulated;
++  // Whether `memory_map` maps only a slice of guest memory (such as an IOSurface RAM slab in a
++  // non-VM host) rather than the guest's full RAM: 0 or 1. At 1 the map is still used for
++  // in-place surface pages, while the host-memory limit, Shared pool ceiling, and working-set
++  // size follow the host GPU rather than the map's byte length. Refused
++  // (RVG_ERR_INVALID_ARGUMENT): any other value.
++  uint32_t memory_map_is_partial;
+ } RvgGraphicsDeviceConfig;
+ 
+ // `write(ctx, data, length)`: take the next `length` bytes of a snapshot, at `data`, which the
+diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
+index 0df7577ce333678184945178b19780d101de7eed..45abd316aa13730b0b63116509fcaef2eb0d625a 100644
+--- a/crates/reims-vgpu-c/src/graphics.rs
++++ b/crates/reims-vgpu-c/src/graphics.rs
+@@ -556,6 +556,12 @@ pub struct RvgGraphicsDeviceConfig {
+     /// through each move in several processes, which takes an emulated guest much CPU time. At
+     /// 0 it is sent each move as it comes. Refused (RVG_ERR_INVALID_ARGUMENT): any other value.
+     pub guest_cpu_emulated: u32,
++    /// Whether `memory_map` maps only a slice of guest memory (such as an IOSurface RAM slab in a
++    /// non-VM host) rather than the guest's full RAM: 0 or 1. At 1 the map is still used for
++    /// in-place surface pages, while the host-memory limit, Shared pool ceiling, and working-set
++    /// size follow the host GPU rather than the map's byte length. Refused
++    /// (RVG_ERR_INVALID_ARGUMENT): any other value.
++    pub memory_map_is_partial: u32,
+ }
+ 
+ // SAFETY: repr(C), a u32 first; pointers and u32s.
+@@ -681,6 +687,11 @@ unsafe fn create(
+         1 => true,
+         _ => return RVG_ERR_INVALID_ARGUMENT,
+     };
++    let memory_map_is_partial = match c.memory_map_is_partial {
++        0 => false,
++        1 => true,
++        _ => return RVG_ERR_INVALID_ARGUMENT,
++    };
+     let pool_host_memory = match c.pool_host_memory {
+         0 => false,
+         1 => true,
+@@ -757,6 +768,7 @@ unsafe fn create(
+         display_count: c.display_count,
+         display_windows: window_configs.collect(),
+         memory_map,
++        memory_map_is_partial,
+         guest_arch,
+         guest_cpu_emulated,
+         pool,
+diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
+index 04ee674e8994133e372e8ec6274aa4879a1bfc7f..9865f457856e106bea10462fdc10e27d35029fef 100644
+--- a/crates/reims-vgpu-c/src/graphics/tests.rs
++++ b/crates/reims-vgpu-c/src/graphics/tests.rs
+@@ -41,6 +41,7 @@ fn config(callbacks: &RvgGraphicsCallbacks) -> RvgGraphicsDeviceConfig {
+         connected_displays: 0,
+         loads_snapshot: 0,
+         guest_cpu_emulated: 0,
++        memory_map_is_partial: 0,
+     }
+ }
+ 
+diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
+index 56482f38e02cc13c281639c136568eac7d54534f..3a57ffdabbcde8d33803b6d6a2a0e98742c6c4de 100644
+--- a/crates/reims-vgpu-c/tests/c/harness.c
++++ b/crates/reims-vgpu-c/tests/c/harness.c
+@@ -137,7 +137,7 @@ static void check_graphics(void) {
+                                NULL,
+                                NULL};
+     RvgGraphicsDeviceConfig c = {
+-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+     RvgGraphicsDevice *d = NULL;
+     graphics_raised = 0;
+     graphics_moved = 0;
+@@ -272,7 +272,7 @@ static void check_displays(void) {
+     memset(&cb, 0, sizeof cb);
+     cb.struct_size = sizeof cb;
+     RvgGraphicsDeviceConfig c = {
+-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+     RvgGraphicsDevice *d = NULL;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+     CHECK(d != NULL);
+@@ -404,7 +404,7 @@ static void check_snapshot(void) {
+     memset(&cb, 0, sizeof cb);
+     cb.struct_size = sizeof cb;
+     RvgGraphicsDeviceConfig c = {
+-        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++        sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+     RvgGraphicsDevice *d = NULL;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+     CHECK(d != NULL);
+@@ -448,6 +448,9 @@ static void check_snapshot(void) {
+     c.loads_snapshot = 2;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+     c.loads_snapshot = 1;
++    c.memory_map_is_partial = 2;
++    CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
++    c.memory_map_is_partial = 0;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+     CHECK(d != NULL);
+     if (d && replays) {
+@@ -553,7 +556,7 @@ static void check_memory_files(void) {
+     memset(&cb, 0, sizeof cb);
+     cb.struct_size = sizeof cb;
+     RvgGraphicsDeviceConfig c = {
+-        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++        sizeof c, &cb, NULL, &map, &file, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+     RvgGraphicsDevice *d = NULL;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+     /* The library holds its own duplicate: the host may close its descriptor. */
+@@ -719,7 +722,7 @@ static int refused_create(void) {
+     memset(&cb, 0, sizeof cb);
+     cb.struct_size = sizeof cb;
+     RvgGraphicsDeviceConfig c = {
+-        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++        sizeof c, &cb, NULL, &map, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+     RvgGraphicsDevice *d = NULL;
+     CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_ERR_INVALID_ARGUMENT);
+     CHECK(d == NULL);
+@@ -748,7 +751,7 @@ static int many_opens(void) {
+         memset(&cb, 0, sizeof cb);
+         cb.struct_size = sizeof cb;
+         RvgGraphicsDeviceConfig c = {
+-            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
++            sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0};
+         RvgGraphicsDevice *d = NULL;
+         CHECK_STATUS(rvg_graphics_device_create(&c, &d), RVG_OK);
+         CHECK(d != NULL);
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 93edda73ac332614fa0a4f8be9ea8721f554ea04..d444ac6274b09c2652c90afaf43954f89c6f5c13 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -455,6 +455,11 @@ pub struct GraphicsConfig {
+     /// [`MemoryMap::push_with_file`] says: a host that discards guest RAM (a balloon,
+     /// hot-unplug) gives none.
+     pub memory_map: Option<MemoryMap>,
++    /// When true, [`Self::memory_map`] maps only a slice of guest memory (such as an IOSurface
++    /// RAM slab in a non-VM host) rather than the guest's full RAM: keep it for in-place surface
++    /// pages, but leave `guest_ram` unspecified (`None`) so the host-memory limit, Shared pool
++    /// ceiling, and working-set size follow the host GPU rather than the slice's byte length.
++    pub memory_map_is_partial: bool,
+     /// The guest's architecture, which the device's answer of `isFramebufferReadSupported` follows
+     /// (`device_info`'s `lane_flags`).
+     pub guest_arch: GuestArch,
+@@ -985,7 +990,9 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+             // the CPU's memory answers follows it (`device_info`'s `lane_working_set`), it bounds
+             // the pool's range, whose blocks are the host's RAM, and it bounds the host memory
+             // the GPU's device holds for the guest beside it (`ApiPlatform::limit_host_memory`).
+-            let guest_ram = (config.memory_map.as_ref())
++            let guest_ram = (!config.memory_map_is_partial)
++                .then_some(config.memory_map.as_ref())
++                .flatten()
+                 .map(|map| map.ranges().iter().map(|r| r.physical_length).sum::<u64>())
+                 .filter(|&bytes| bytes > 0);
+             // Before the device is made, which takes the limit as it is made.
+diff --git a/crates/reims-vgpu/src/graphics/tests.rs b/crates/reims-vgpu/src/graphics/tests.rs
+index feeac313b354e8bc8f930e01c0384db194402109..da79722eedcca97011a5d13b4c1095e15bc3433a 100644
+--- a/crates/reims-vgpu/src/graphics/tests.rs
++++ b/crates/reims-vgpu/src/graphics/tests.rs
+@@ -18254,6 +18254,35 @@ fn the_host_memory_limit_is_the_guest_s_ram_told_before_the_device() {
+     );
+ }
+ 
++/// A partial memory map (e.g. an IOSurface RAM slab in a non-VM host) keeps the map for in-place
++/// surface pages without capping the host memory limit to the slab's byte length.
++#[test]
++fn a_partial_memory_map_leaves_the_host_memory_unbounded() {
++    use reims_vgpu_vulkan::core::testkit::GuestRam;
++
++    let platform = Arc::new(FakePlatform::new());
++    let ram = GuestRam::with_range(0x10_0000, 0x10_0000).unwrap();
++    platform.fake_vm().adopt(&ram);
++    let mut map = crate::MemoryMap::new();
++    for r in ram.ranges() {
++        // SAFETY: the fake RAM stays mapped while the test, which holds it, runs.
++        unsafe {
++            map.push(
++                r.physical_address,
++                r.physical().physical_length,
++                r.host().as_ptr(),
++            );
++        }
++    }
++    let config = GraphicsConfig {
++        memory_map: Some(map),
++        memory_map_is_partial: true,
++        ..GraphicsConfig::default()
++    };
++    let _device = GraphicsDevice::with_platform(platform, config).unwrap();
++    assert_eq!(crate::platform::fake_host_memory_limits(), [(None, false)]);
++}
++
+ /// Without a memory map the device tells its platform no limit of the host memory its device
+ /// may hold for the guest, before it asks for that device
+ #[test]

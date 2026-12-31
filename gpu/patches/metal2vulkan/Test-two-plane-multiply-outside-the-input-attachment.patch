@@ -11,14 +11,14 @@ Upstream-Status: Pending
 Signed-off-by: Misaka-Zhao <129380099+Misaka-Zhao@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../tests/engine_extended_range/targets.rs    | 124 ++++++++++++++++++
- 1 file changed, 124 insertions(+)
+ .../tests/engine_extended_range/targets.rs    | 119 ++++++++++++++++++
+ 1 file changed, 119 insertions(+)
 
 diff --git a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-index 8c5c42804b2468bafa02c83f6c588a262d118a4a..caa14412669004d69318c86badb9f000572efc3d 100644
+index 008c6211bb030fa0c850c349477bd7aa2c251278..cf8a010b893a3953862c405a347c7ba71ab95230 100644
 --- a/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
 +++ b/crates/metal2vulkan/src/tests/engine_extended_range/targets.rs
-@@ -3047,3 +3047,127 @@ fn tile_image_source_in_reads_both_planes_without_subpass_descriptors() {
+@@ -3012,3 +3012,122 @@ fn tile_image_source_in_reads_both_planes_without_subpass_descriptors() {
      inputs.input_attachments.remove(&2);
      assert!(compile_with(&bc, "rt6_fill_rgba16float", p, &inputs).is_err());
  }
@@ -32,14 +32,7 @@ index 8c5c42804b2468bafa02c83f6c588a262d118a4a..caa14412669004d69318c86badb9f000
 +    use crate::metal::{BlendFactor as F, BlendOperation as O};
 +    use crate::pipeline::artifact::PrecisionNote;
 +    use vk::BlendFactor as V;
-+    let groups = match llvm_assemble(&engine_dir().join("color_groups.ll")) {
-+        Ok(b) => b,
-+        Err(AssembleError::Missing(why)) => {
-+            eprintln!("SKIPPED: {why}");
-+            return;
-+        }
-+        Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected color_groups.ll: {why}"),
-+    };
++    let groups = llvm_assemble(&engine_dir().join("color_groups.ll"));
 +    let mut desc = crate::pipeline::testing::description("lavapipe").expect("lavapipe");
 +    desc.extensions
 +        .insert(VkExtension::ExtAttachmentFeedbackLoopLayout);
@@ -71,7 +64,8 @@ index 8c5c42804b2468bafa02c83f6c588a262d118a4a..caa14412669004d69318c86badb9f000
 +    let mut inputs = fragment_inputs(&r, &mixed);
 +    inputs.input_attachments =
 +        crate::pipeline::color_writes::input_attachments(&r.color_attachments, false, &mixed);
-+    crate::pipeline::color_writes::add_plane_inputs(&mut inputs);
++    inputs.input_attachments.retain(|&slot, _| slot < 4);
++    crate::pipeline::color_writes::add_plane_inputs(&mut inputs, 4);
 +    assert!(
 +        !inputs.input_attachments.contains_key(&4),
 +        "slot 4 sits past IN_PLACE_COLORS: {:?}",
@@ -126,7 +120,8 @@ index 8c5c42804b2468bafa02c83f6c588a262d118a4a..caa14412669004d69318c86badb9f000
 +        false,
 +        &mixed,
 +    );
-+    crate::pipeline::color_writes::add_plane_inputs(&mut dst_inputs);
++    dst_inputs.input_attachments.retain(|&slot, _| slot < 4);
++    crate::pipeline::color_writes::add_plane_inputs(&mut dst_inputs, 4);
 +    let fetched = compile_with(&groups, "cg_five", &mixed, &dst_inputs)
 +        .expect("the feedback loop can read alpha outside the input slots");
 +    assert!(fetched

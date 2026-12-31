@@ -6,7 +6,6 @@ bundle-on-iOS-the-device-is-an-A15-s-to-the-system-s.patch
 bundle-textures-laid-out-and-made-over-bytes-in-the-.patch
 bundle-a-texture-over-a-surface-turned-for-a-landsca.patch
 The-window-s-draw-says-which-display-image-it-read-f.patch
-A-Mac-without-Xcode-s-Metal-toolchain-builds-from-th.patch
 Android-the-display-s-window-can-be-replaced-while-i.patch
 Declare-escaped-non-coherent-host-pointer-imports-to.patch
 Include-pipeline-replies-in-the-per-context-compile-.patch
@@ -46,7 +45,6 @@ bundle-fail-disabled-viewport-transforms-before-subm.patch
 test-distinguish-the-supported-viewport-transform-fr.patch
 bundle-store-y-inverted-colour-attachments-bottom-up.patch
 bundle-resolve-OpenGL-ES-s-multisampled-drawables-la.patch
-Android-give-the-Vulkan-platform-a-pipeline-answers-.patch
 test-model-single-sample-2D-render-attachments-in-th.patch
 Keep-both-XR10-surface-planes-for-reads-with-write-u.patch
 guest-support-opaque-pointees-and-note-argument-bind.patch
@@ -60,3 +58,16 @@ pool-support-guest-write-protection-watch-sync-for-S.patch
 Android-query-driver-AHB-usage-flags-and-allow-mutab.patch
 graphics-use-hardware-sRGB-views-for-linear-RGB-disp.patch
 cmdbuf-forward-used-color-attachment-mask-to-runtime.patch
+graphics-pass-matrix-only-display-colour-via-flat-ve.patch
+rt_platform-report-copy-refusal-reason-instead-of-pr.patch
+guest-negotiate-Private-blocks-and-match-the-runtime.patch
+c-refresh-the-generated-header-for-Android-and-Share.patch
+Keep-late-tiled-textures-coherent-over-copied-host-p.patch
+Use-linear-ten-bit-layers-for-the-mono-headset-displ.patch
+Limit-compiler-pressure-for-the-mono-compositor.patch
+graphics-allow-partial-memory_map-without-capping-ho.patch
+RtSwapchain-enable-mutable-sRGB-drawable-views-when-.patch
+pool-compact-Shared-headroom-on-low-RAM-Android.patch
+rt_platform-expose-probed-linear-render-target-plane.patch
+decode-pass-verified-two-plane-exclusive-spans-only-.patch
+Declare-escaped-non-coherent-Shared-pool-blocks-to-r.patch

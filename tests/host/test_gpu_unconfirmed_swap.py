@@ -26,6 +26,8 @@ def kernel_program(iokit):
     return (KERNEL_SETUP + function(GPU, 'gpulink::SwapResult swap_surface(') + KERNEL_END
             + function(iokit, 'bool front_lock(hostlink::Picture* out)')
             + function(iokit, 'void front_unlock()')
+            + function(iokit, 'void retire_front()')
+            + function(iokit, 'bool shared_front_lock(hostlink::Picture* out)')
             + function(iokit, 'bool present(uint32_t swap_id, uint32_t surface_id,')
             + KERNEL_TESTS)
 
@@ -48,14 +50,15 @@ bool frame_info_untold(){return false;}
 void frame_info_tell(uint32_t,uint64_t,uint64_t){}
 constexpr unsigned kSwapWaitMs=100;
 static int32_t answer_status=0;
-static uint64_t answer_value=0;
+static uint64_t answer_value=0,answer_out1=0;
 static unsigned waits=0,hides=0,view_posts=0,scans=0,scanouts=0;
 static bool wait_ok=true,hide_ok=true;
 static std::function<void()> recovery_probe;
 namespace hostlink {
 struct Picture { unsigned surface=0; };
 int g_refresh_hz=120;
-void changed(){++scans;}
+unsigned resends=0;  // the link's next picture goes to its clients though it is the last one
+void changed(bool shown_by_host=false){if(shown_by_host)++resends;else ++scans;}
 template<class A,class B> void set_scanout(A,B){++scanouts;}
 }
 namespace iosurface {
@@ -66,15 +69,16 @@ void unhold(unsigned id){assert(holds[id]>0);--holds[id];}
 void cpu_reads(unsigned){}
 }
 namespace gpu {
-int32_t display_call(uint32_t op,std::initializer_list<uint64_t> args,uint64_t* out){
+int32_t display_call(uint32_t op,std::initializer_list<uint64_t> args,uint64_t* out,uint64_t* out1=nullptr){
  assert(args.size()==10 && args.begin()[8]==17 && args.begin()[9]==123456);
- assert(op==gpulink::kSwap);*out=answer_value;return answer_status;
+ assert(op==gpulink::kSwap);*out=answer_value;if(out1)*out1=answer_out1;return answer_status;
 }
 bool event_wait(uint64_t,uint64_t,uint32_t){
  ++waits;if(recovery_probe)recovery_probe();return wait_ok;
 }
-bool present_surface(uint32_t surface,bool* copied=nullptr,uint64_t=0,uint64_t=0,uint32_t=0,uint64_t=0){
+bool present_surface(uint32_t surface,bool* copied=nullptr,uint64_t=0,uint64_t=0,uint32_t=0,uint64_t=0,bool* hidden=nullptr,bool=false){
  if(copied)*copied=false;
+ if(hidden)*hidden=false;
  if(surface){++view_posts;return false;}
  ++hides;if(recovery_probe)recovery_probe();return hide_ok;
 }
@@ -85,8 +89,13 @@ struct SwapEvent{uint64_t name,value;};
 struct Swap { uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
 struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; bool retired=false,missed_scan=false; }g_front;
 std::atomic<bool> g_front_on_host{false};
+std::atomic<uint32_t> shared_front{0};
+auto* g_shared_front=&shared_front;
+static bool retire_while_mapping=false;
+std::atomic<bool> g_host_layer_up{true},g_link_took_over{false};
 thread_local uint32_t t_front_read=0;
 bool prepare_picture(uint32_t,uint32_t surface,hostlink::Picture* picture){
+ if(retire_while_mapping)shared_front=0;
  ++iosurface::holds[surface];picture->surface=surface;return true;
 }
 void wait_failed(uint32_t,const SwapEvent&){}
@@ -99,9 +108,11 @@ int main(){
  for(unsigned old:{0u,7u,8u}) for(unsigned kind=0;kind<3;++kind)
  for(bool producer_ok:{false,true}) for(bool hidden:{false,true}){
   g_front.id=old;g_front.picture.surface=old;g_front.retired=g_front.missed_scan=false;
+  shared_front=old;
   iosurface::holds.clear();if(old)iosurface::holds[old]=1;
   auto pinned=iosurface::holds;if(old!=7)++pinned[7];
   waits=hides=view_posts=scans=scanouts=0;
+  g_host_layer_up=false;
   wait_ok=producer_ok;hide_ok=hidden;
   answer_status=kind==0 ? -2 : 0;
   answer_value=kind==0 ? static_cast<uint64_t>(Result::Released) : kind==1 ? 0 : 999;
@@ -111,7 +122,7 @@ int main(){
     hostlink::Picture picture{};
     const bool exposed=front_lock(&picture);
     if(exposed)front_unlock();
-    assert(!exposed && !picture.surface && t_front_read==0 &&
+    assert(!exposed && !picture.surface && t_front_read==0 && shared_front==0 &&
            "front must be retired before every recovery RPC");
     assert(iosurface::holds==pinned && "source holds must remain live through recovery RPCs");
     assert(scans==0 && scanouts==0 && view_posts==0);
@@ -128,14 +139,60 @@ int main(){
   ++cases;
  }
  for(uint64_t value=1;value<=static_cast<uint64_t>(Result::Released);++value){
-  answer_status=0;answer_value=value;waits=hides=0;
-  assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456)==static_cast<Result>(value));
-  assert(waits==0 && hides==0);
+  answer_status=0;answer_value=value;answer_out1=0;waits=hides=0;
+  bool hidden=true;
+  assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456,&hidden)==static_cast<Result>(value));
+  assert(!hidden && waits==0 && hides==0);
  }
- answer_status=kIOReturnUnsupported;answer_value=0;waits=hides=0;
- assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456)==Result::Separate);
+ // Combined kSwap Panel with kPresentHidden marks hidden while keeping hostlink::changed() for panel clients.
+ {
+  g_front.id=8;g_front.picture.surface=8;g_front.retired=g_front.missed_scan=false;
+  g_front_on_host.store(true);
+  iosurface::holds.clear();iosurface::holds[8]=1;
+  waits=hides=view_posts=scans=scanouts=0;
+  answer_status=0;answer_value=static_cast<uint64_t>(Result::Panel);answer_out1=gpulink::kPresentHidden;
+  Swap swap;
+  bool hidden=false;
+  assert(!present(17,7,&swap,true,123456,&hidden));
+  assert(hidden && !g_front_on_host.load() && scans==1 && view_posts==0);
+  // Plain Panel decline (no kPresentHidden) keeps hidden=false and notifies panel link.
+  answer_out1=0;
+  Swap fallback_swap;
+  hidden=true;
+  assert(!present(17,7,&fallback_swap,true,123456,&hidden));
+  assert(!hidden && !g_front_on_host.load() && scans==2 && view_posts==0);
+ }
+ answer_status=kIOReturnUnsupported;answer_value=0;answer_out1=0;waits=hides=0;
+ assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456,nullptr)==Result::Separate);
  assert(waits==0 && hides==0);
  assert(cases==36);
+ // A split panel maps its own copy of the front and drops that hold on
+ // unlock, including when the compositor retires it during the mapping.
+ retire_front();
+ hostlink::Picture picture{};
+ assert(!shared_front_lock(&picture));
+ present(17,9);
+ assert(shared_front==9 && iosurface::holds[9]==1);
+ assert(shared_front_lock(&picture) && picture.surface==9 && iosurface::holds[9]==2);
+ front_unlock();
+ assert(iosurface::holds[9]==1);
+ retire_while_mapping=true;
+ assert(!shared_front_lock(&picture) && !t_front_read && iosurface::holds[9]==1);
+ retire_while_mapping=false;
+ // A screenshot reader attaches after the GPU has already shown the frame.
+ // Its first read must work without the compositor sending a fallback frame.
+ for(auto result:{Result::Held,Result::Copied,Result::Released}){
+  Swap swap;
+  answer_status=0;answer_value=static_cast<uint64_t>(result);
+  const auto before=scans;
+  present(17,7,&swap,true,123456);
+  assert(g_front_on_host && scans==before && "direct display must not request an ordinary copy");
+  assert(shared_front_lock(&picture) && picture.surface==7 && "host-presented screenshot missing");
+  retire_front();
+  assert(iosurface::holds[7]==1 && "screenshot reader keeps its own mapping");
+  front_unlock();
+  assert(!shared_front_lock(&picture) && iosurface::holds[7]==0);
+ }
 }
 """
 HOST_SETUP = r"""
@@ -144,8 +201,10 @@ HOST_SETUP = r"""
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include "kernel/gpu_link.h"
+namespace gpulink=idroid::gpulink;
 constexpr int32_t kIOReturnUnsupported=-1,kIOReturnSuccess=0;
-constexpr unsigned kHiddenPresentWaitMs=100;
+constexpr unsigned kHiddenPresentWaitMs=100,kHiddenSteadyWaitMs=500;
 static unsigned posts=0,shows=0;
 struct FrameTrace{};
 struct PresentStage{
@@ -156,9 +215,16 @@ struct PresentStage{
 struct DisplayColorState{};
 struct Out{
  bool visible=true;
+ bool keep_hidden=false;
+ int64_t last_wait_ms=0;
  void hide(){visible=false;}
  bool showing(){return visible;}
- bool wait_until_showing(std::chrono::milliseconds){visible=true;return true;}
+ bool wait_until_showing(std::chrono::milliseconds d,bool* still_hidden=nullptr){
+  last_wait_ms=d.count();
+  if(keep_hidden){if(still_hidden)*still_hidden=true;return false;}
+  if(still_hidden)*still_hidden=false;
+  visible=true;return true;
+ }
  uint64_t display_period_ns(){return 8333333;}
  void note_presented(uint32_t swap,uint64_t target,const DisplayColorState& = {}){assert(swap==17 && target==123456);++shows;}
 };
@@ -188,6 +254,16 @@ int main(){
         "pre-hide requests must never re-show the old source");
  assert(h.present(8,&copied,1,8333333,h.hide_epoch_.load(),17,123456)==kIOReturnSuccess);
  assert(posts==after_hide+1 && shows==1);
+ // Explicit hidden state reports kPresentHidden; stays at 100 ms unless caller opts in with pace_hidden=true.
+ h.out.visible=false; h.out.keep_hidden=true;
+ assert(h.present(8,&copied,1,8333333,h.hide_epoch_.load(),17,123456)==kIOReturnUnsupported);
+ assert(copied==gpulink::kPresentHidden && h.out.last_wait_ms==kHiddenPresentWaitMs);
+ assert(h.present(8,&copied,1,8333333,h.hide_epoch_.load(),17,123456)==kIOReturnUnsupported);
+ assert(copied==gpulink::kPresentHidden && h.out.last_wait_ms==kHiddenPresentWaitMs);
+ assert(h.present(8,&copied,1,8333333,h.hide_epoch_.load(),17,123456,nullptr,0,nullptr,true)==kIOReturnUnsupported);
+ assert(copied==gpulink::kPresentHidden && h.out.last_wait_ms==kHiddenSteadyWaitMs);
+ h.out.keep_hidden=false;
+ assert(h.present(8,&copied,1,8333333,h.hide_epoch_.load(),17,123456,nullptr,0,nullptr,true)==kIOReturnSuccess);
 }
 """
 

@@ -18,14 +18,17 @@ Morton order. Give a swizzled descriptor a sampled view on the identity
 image, and direct every decode to that image or its linear subresource.
 
 The integer decoder follows the measured rules in the pinned translator’s
-bind/pvrtc_decode.rs and its pvrtc_cpu_order and pvrtc_rows cases. Use
-the bundle’s existing source compiler, not a shipped shader binary.
+bind/pvrtc_decode.rs and its pvrtc_cpu_order and pvrtc_rows cases. On
+Android, build the library from this source and embed it in the
+bundle. A standalone client has no MTLCompilerService. Keep source
+compilation as the fallback on hosts that offer it.
 
 On an Apple M5, make test-pvrtc matched native Metal’s 8-bit reads for
 all eight formats, including 2048x2048 RGBA 4bpp, with exact compressed
 readback. Also checked layout order and linear and sRGB swizzles. Both
 kernels translated on the patched runtime-floor profile and passed
-spirv-val for Vulkan 1.2 and 1.3. No Android device tested.
+spirv-val for Vulkan 1.2 and 1.3. The iDroid metalpvrtc guest test also
+passed on pudding with the embedded decoder.
 
 Upstream-Status: Pending
 Signed-off-by: Lancy <i@lancy.me>
@@ -35,20 +38,20 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  guest/bundle/src/RgfxCommandObjects.mm        | 133 +++++++++++
  guest/bundle/src/RgfxMetalDevice+Resources.mm |  10 +-
  guest/bundle/src/RgfxPvrtc.h                  |  33 +++
- guest/bundle/src/RgfxPvrtc.mm                 | 182 +++++++++++++++
+ guest/bundle/src/RgfxPvrtc.mm                 | 194 ++++++++++++++++
  guest/bundle/src/RgfxTexture.h                |   8 +
- guest/bundle/src/RgfxTexture.mm               | 108 ++++++++-
+ guest/bundle/src/RgfxTexture.mm               | 112 ++++++++-
  guest/bundle/tests/pvrtc_tests.mm             | 212 ++++++++++++++++++
- 8 files changed, 676 insertions(+), 16 deletions(-)
+ 8 files changed, 692 insertions(+), 16 deletions(-)
  create mode 100644 guest/bundle/src/RgfxPvrtc.h
  create mode 100644 guest/bundle/src/RgfxPvrtc.mm
  create mode 100644 guest/bundle/tests/pvrtc_tests.mm
 
 diff --git a/guest/bundle/Makefile b/guest/bundle/Makefile
-index 5cea21694b92bc24588a976dfc7b62dbbd5c52ef..3ae29ef2e739755f6855dad7b5300d6d6394f480 100644
+index 6b0640ff945db0472440b4d4a30bbf5ea524171d..88b301c90ec9d56474a2c5187bc619d669b7b750 100644
 --- a/guest/bundle/Makefile
 +++ b/guest/bundle/Makefile
-@@ -195,6 +195,12 @@ BUNDLEBIN     = $(BUILD)/reims-graphics.bundle
+@@ -112,6 +112,12 @@ BUNDLEBIN     = $(BUILD)/reims-graphics.bundle
  
  all: $(CORE_OBJ_ARCH)
  
@@ -62,10 +65,10 @@ index 5cea21694b92bc24588a976dfc7b62dbbd5c52ef..3ae29ef2e739755f6855dad7b5300d6d
  
  $(BUILD)/obj/$(ARCH)/core/%.o: src/%.cpp $(HEADERS) $(WIRE)/reims_graphics_wire.h Makefile
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154252da574 100644
+index 0d639aad606ad956f8184764a084114698d201bb..de5d20a2513c46e5309869dfcafecd38aa6221a4 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -67,6 +67,7 @@
+@@ -51,6 +51,7 @@
  #import "RgfxRenderPipelineState.h"
  #import "RgfxResidencySet.h"
  #import "RgfxRotatedSurface.h"
@@ -73,7 +76,7 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
  #import "RgfxUnsupported.h"
  #import "RgfxUploads.h"
  
-@@ -6877,6 +6878,85 @@ - (nullable id)endEncodingAndRetrieveProgramAddressTable
+@@ -7046,6 +7047,85 @@ - (nullable id)newKernelDebugInfo
  	__unsafe_unretained id field_08;
  };
  
@@ -156,10 +159,10 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +
 +} // namespace
 +
- @implementation RgfxBlitCommandEncoder {
- 	RgfxEncoder *_enc;
- 	__weak id<MTLDevice> _device;
-@@ -6996,6 +7076,12 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+ @implementation RgfxBlitCommandEncoder
+ 
+ - (void)endEncoding
+@@ -7079,6 +7159,12 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
        destinationLevel:(NSUInteger)destinationLevel
       destinationOrigin:(MTLOrigin)destinationOrigin
  {
@@ -170,9 +173,9 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		return;
 +	}
  	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
- 	_enc->blitCopyBufferToTexture(rgfxReads(_enc, sourceBuffer), rgfxWrites(_enc, destinationTexture), sourceOffset,
- 	                              sourceBytesPerRow, sourceBytesPerImage, sourceSize.width,
-@@ -7014,6 +7100,12 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
+ 	_enc->put(RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE,
+ 	          RgfxBlitOpCopyBufferToTexture{
+@@ -7104,6 +7190,12 @@ - (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer
       destinationOrigin:(MTLOrigin)destinationOrigin
                 options:(MTLBlitOption)options
  {
@@ -183,9 +186,9 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		return;
 +	}
  	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
- 	_enc->blitCopyBufferToTextureOptions(rgfxReads(_enc, sourceBuffer), rgfxWrites(_enc, destinationTexture),
- 	                                     sourceOffset, sourceBytesPerRow, sourceBytesPerImage,
-@@ -7032,6 +7124,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+ 	_enc->put(RGFX_OP_BLIT_COPY_BUFFER_TO_TEXTURE_OPTIONS,
+ 	          RgfxBlitOpCopyBufferToTextureOptions{
+@@ -7129,6 +7221,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
   destinationBytesPerRow:(NSUInteger)destinationBytesPerRow
  destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
  {
@@ -195,10 +198,10 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		          {destinationBuffer, destinationOffset, destinationBytesPerRow});
 +		return;
 +	}
- 	_enc->blitCopyTextureToBuffer(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationBuffer), sourceSlice,
- 	                              sourceLevel, sourceOrigin.x, sourceOrigin.y, sourceOrigin.z,
- 	                              sourceSize.width, sourceSize.height, sourceSize.depth,
-@@ -7049,6 +7147,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+ 	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER,
+ 	          RgfxBlitOpCopyTextureToBuffer{
+ 	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+@@ -7152,6 +7250,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
  destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
                  options:(MTLBlitOption)options
  {
@@ -208,10 +211,10 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		          {destinationBuffer, destinationOffset, destinationBytesPerRow}, options);
 +		return;
 +	}
- 	_enc->blitCopyTextureToBufferOptions(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationBuffer),
- 	                                     sourceSlice, sourceLevel, sourceOrigin.x, sourceOrigin.y,
- 	                                     sourceOrigin.z, sourceSize.width, sourceSize.height,
-@@ -7065,6 +7169,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+ 	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_TO_BUFFER_OPTIONS,
+ 	          RgfxBlitOpCopyTextureToBufferOptions{
+ 	              .source_texture_obj_id = rgfxReads(_enc, sourceTexture),
+@@ -7175,6 +7279,12 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
         destinationLevel:(NSUInteger)destinationLevel
        destinationOrigin:(MTLOrigin)destinationOrigin
  {
@@ -222,9 +225,9 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		return;
 +	}
  	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
- 	_enc->blitCopyTextureRegion(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationTexture), sourceSlice,
- 	                            sourceLevel, sourceOrigin.x, sourceOrigin.y, sourceOrigin.z,
-@@ -7081,6 +7191,25 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
+ 	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_REGION,
+ 	          RgfxBlitOpCopyTextureRegion{
+@@ -7198,6 +7308,25 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture
               sliceCount:(NSUInteger)sliceCount
               levelCount:(NSUInteger)levelCount
  {
@@ -248,9 +251,9 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		return;
 +	}
  	rgfxIOSurfaceNoteWrite(_enc, destinationTexture);
- 	_enc->blitCopyTextureSlices(rgfxReads(_enc, sourceTexture), rgfxWrites(_enc, destinationTexture), sourceSlice,
- 	                            sourceLevel, destinationSlice, destinationLevel, sliceCount,
-@@ -7110,6 +7239,10 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)
+ 	_enc->put(RGFX_OP_BLIT_COPY_TEXTURE_SLICES,
+ 	          RgfxBlitOpCopyTextureSlices{
+@@ -7231,6 +7360,10 @@ - (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)
  }
  - (void)generateMipmapsForTexture:(id<MTLTexture>)texture
  {
@@ -259,13 +262,13 @@ index 805421862ddd7815613644becf2cfe42502029bf..82570cd1481059ac66191a6d57707154
 +		return;
 +	}
  	rgfxIOSurfaceNoteWrite(_enc, texture);
- 	_enc->blitGenerateMipmaps(rgfxWrites(_enc, texture));
- }
+ 	_enc->put(RGFX_OP_BLIT_GENERATE_MIPMAPS,
+ 	          RgfxBlitOpGenerateMipmaps{.texture_obj_id = rgfxWrites(_enc, texture)});
 diff --git a/guest/bundle/src/RgfxMetalDevice+Resources.mm b/guest/bundle/src/RgfxMetalDevice+Resources.mm
-index 02bf7a5e1c49b4237ca58c36055cc5341621ec91..c067c9f0bb06b9d0869486fcb939fddd91a17954 100644
+index f435b8ca103079e4cc8da7f52a510b4d51ca5a34..57a243242a125ec94d9e414291389ffcc88e36b8 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Resources.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Resources.mm
-@@ -475,12 +475,10 @@ @implementation RgfxMetalDevice (Resources)
+@@ -488,12 +488,10 @@ @implementation RgfxMetalDevice (Resources)
  	id<MTLTexture> texture = [self newTextureWithDescriptor:own];
  	if (texture == nil)
  		return nil; // newTextureWithDescriptor: logged why
@@ -323,13 +326,17 @@ index 0000000000000000000000000000000000000000..5ca12d54a301f38919b27dd7365a732c
 +                   MTLSize size, MTLPixelFormat format, id<MTLTexture> decoded, NSUInteger levelOffset);
 diff --git a/guest/bundle/src/RgfxPvrtc.mm b/guest/bundle/src/RgfxPvrtc.mm
 new file mode 100644
-index 0000000000000000000000000000000000000000..48d69078f5ae70cbbc77d6a23ec374e1462d8c82
+index 0000000000000000000000000000000000000000..00bf74ed72cf14b00183fb71bdb6730dc287f39c
 --- /dev/null
 +++ b/guest/bundle/src/RgfxPvrtc.mm
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,194 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
 +#import "RgfxPvrtc.h"
 +#include "RgfxLog.hpp"
++
++#if defined(RGFX_EMBED_PVRTC)
++#include "RgfxPvrtc.inc"
++#endif
 +
 +#import <objc/runtime.h>
 +#include <mutex>
@@ -337,7 +344,7 @@ index 0000000000000000000000000000000000000000..48d69078f5ae70cbbc77d6a23ec374e1
 +// Metal's block order and integer interpolation: metal2vulkan's conformance cases
 +// pvrtc_cpu_order and pvrtc_rows and the measured rules in bind/pvrtc_decode.rs. Keep both
 +// operations on the GPU: the source may be Private or written earlier in this command buffer.
-+static NSString *const source = @R"(
++static NSString *const kRgfxPvrtcSource = @R"(
 +#include <metal_stdlib>
 +using namespace metal;
 +
@@ -433,7 +440,8 @@ index 0000000000000000000000000000000000000000..48d69078f5ae70cbbc77d6a23ec374e1
 +}
 +)";
 +
-+// Like the bundle's turned surfaces, use the device's own compiler, once per device.
++// Load the decoder once per device. The Android build compiles the source above into
++// an embedded library for standalone clients, which have no MTLCompilerService.
 +static NSArray<id<MTLComputePipelineState>> *pipelines(id<MTLDevice> device)
 +{
 +	static char key;
@@ -442,7 +450,14 @@ index 0000000000000000000000000000000000000000..48d69078f5ae70cbbc77d6a23ec374e1
 +	NSArray *states = objc_getAssociatedObject(device, &key);
 +	if (states == nil) {
 +		NSError *error = nil;
-+		id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
++		id<MTLLibrary> library = nil;
++#if defined(RGFX_EMBED_PVRTC)
++		dispatch_data_t data = dispatch_data_create(rgfxPvrtcShaders, sizeof(rgfxPvrtcShaders), nullptr,
++		                                            DISPATCH_DATA_DESTRUCTOR_DEFAULT);
++		library = [device newLibraryWithData:data error:&error];
++#endif
++		if (library == nil)
++			library = [device newLibraryWithSource:kRgfxPvrtcSource options:nil error:&error];
 +		NSMutableArray *made = [NSMutableArray array];
 +		for (NSString *name in @[@"pvrtc_copy", @"pvrtc_decode"]) {
 +			id<MTLFunction> fn = [library newFunctionWithName:name];
@@ -510,12 +525,12 @@ index 0000000000000000000000000000000000000000..48d69078f5ae70cbbc77d6a23ec374e1
 +	dispatch(enc, decoded.width, decoded.height);
 +}
 diff --git a/guest/bundle/src/RgfxTexture.h b/guest/bundle/src/RgfxTexture.h
-index 2be2b08244fc868b2ced3d7fb82af4ff1ea659e8..5e7b37069efcd35dbb628cf748f2f1667d4c836b 100644
+index 7e5c1f60af8a559419f9e7a4b0ca6bd4cc00cb71..6284a48191fe171332ee1929b7840624523ea46c 100644
 --- a/guest/bundle/src/RgfxTexture.h
 +++ b/guest/bundle/src/RgfxTexture.h
-@@ -251,6 +251,11 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
- /// factory calls it on the texture it made; until then the texture answers Metal's defaults.
- - (void)rgfxTakeDescriptor:(nullable MTLTextureDescriptor *)descriptor;
+@@ -256,6 +256,11 @@ const RgfxTextureShareLink *_Nullable rgfxOfferedTextureShare(uint64_t kextFeatu
+ - (void)rgfxTakeSurfaceFacts:(const RgfxSurfaceFacts &)facts;
+ #endif
  
 +/// The original PVRTC blocks, in rows, for copies into or out of the decoded image.
 +@property(nonatomic, strong, readonly, nullable) id<MTLBuffer> rgfxPvrtcBlocks;
@@ -525,7 +540,7 @@ index 2be2b08244fc868b2ced3d7fb82af4ff1ea659e8..5e7b37069efcd35dbb628cf748f2f166
  /// A turned framebuffer and its views name the physical plane on the host. Only as render
  /// attachments do they name this other texture of the client's shape (RgfxRotatedSurface.h).
  @property(nonatomic, strong, readonly, nullable) RgfxTexture *rgfxRotatedTarget;
-@@ -320,6 +325,9 @@ bool rgfxPackedImageShape(MTLPixelFormat format, NSUInteger width, NSUInteger he
+@@ -331,6 +336,9 @@ bool rgfxPackedImageShape(MTLPixelFormat format, NSUInteger width, NSUInteger he
  /// page-aligned. Nil for a format not sized here, or an empty texture.
  id _Nullable rgfxNewTextureLayout(MTLTextureDescriptor *descriptor);
  
@@ -536,7 +551,7 @@ index 2be2b08244fc868b2ced3d7fb82af4ff1ea659e8..5e7b37069efcd35dbb628cf748f2f166
  /// (rgfxAppleGPU) PVRTC, EAC, ETC2 and ASTC too.
  bool rgfxBlockCompressedFormat(uint64_t format, id<MTLDevice> _Nullable device);
 diff --git a/guest/bundle/src/RgfxTexture.mm b/guest/bundle/src/RgfxTexture.mm
-index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbded07d55fb 100644
+index b19652e6a312adcfa02a229b9fefa7b3c5d9bd0c..88ba61a9a05af96ac27ce81514a397406ce5b1e4 100644
 --- a/guest/bundle/src/RgfxTexture.mm
 +++ b/guest/bundle/src/RgfxTexture.mm
 @@ -3,6 +3,7 @@
@@ -547,7 +562,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  
  #import <IOSurface/IOSurfaceRef.h>
  
-@@ -66,6 +67,8 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
+@@ -68,6 +69,8 @@ RgfxTextureDescriptor rgfxTextureDescriptorFromMTL(MTLTextureDescriptor *d)
  
  RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
  {
@@ -556,7 +571,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  	switch (static_cast<uint64_t>(f)) {
  	case MTLPixelFormatA8Unorm:
  	case MTLPixelFormatR8Unorm:
-@@ -231,8 +234,7 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
+@@ -233,8 +236,7 @@ RgfxBlockShape rgfxBlockShapeOf(MTLPixelFormat f)
  bool rgfxIsBlockOrSubsampled(MTLPixelFormat f)
  {
  	const RgfxBlockShape b = rgfxBlockShapeOf(f);
@@ -566,7 +581,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  }
  
  // A CPU copy's shape: the region's rows of blocks, each row's bytes, and its images (depth).
-@@ -462,6 +464,34 @@ id rgfxNewTextureLayout(MTLTextureDescriptor *descriptor)
+@@ -464,6 +466,34 @@ id rgfxNewTextureLayout(MTLTextureDescriptor *descriptor)
  	return descriptor != nil ? [[RgfxTextureLayout alloc] initWithDescriptor:descriptor] : nil;
  }
  
@@ -601,7 +616,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  // The device's queue for the CPU's copies into and out of its textures (RgfxTexture.h). Under a
  // lock of the bundle's own, never the device object's: an app may hold @synchronized(device)
  // while it waits for a CPU copy another thread makes (AN APP'S LOCKS, tests/queue_tests.mm). A
-@@ -649,10 +679,12 @@ bool rgfxViewTakesSlices(MTLTextureType type, uint64_t count)
+@@ -654,10 +684,12 @@ bool rgfxViewTakesSlices(MTLTextureType type, uint64_t count)
  // is block-compressed and the other is not (measured on the M3 Max under macOS 27.0.1:
  // RGBA16Float in RGBA8Unorm, BC1 in RG32Uint and ASTC 4x4 in RGBA32Uint fail Metal's
  // assertion; RGBA8Unorm in R32Float, RG16Unorm in RGBA8Unorm and RGB10A2Unorm in R32Uint make
@@ -616,7 +631,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  	RgfxFormatBlock a = {}, b = {};
  	auto subsampled = [](MTLPixelFormat f) {
  		return f == MTLPixelFormatGBGR422 || f == MTLPixelFormatBGRG422;
-@@ -1493,6 +1525,7 @@ @implementation RgfxTexture {
+@@ -1512,6 +1544,7 @@ @implementation RgfxTexture {
  	RgfxTexture *_parent;
  	NSUInteger _parentLevel;
  	NSUInteger _parentSlice;
@@ -624,7 +639,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  	// The descriptor's members the wire's texture descriptor does not carry, answered as made
  	// (rgfxTakeDescriptor:): Metal's defaults until then.
  	BOOL _allowGPUOptimizedContents;
-@@ -1834,20 +1867,62 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
+@@ -1859,20 +1892,62 @@ + (instancetype)textureWithDescriptor:(MTLTextureDescriptor *)descriptor
  		return nil; // a texture must have a route and a shape
  	}
  	RgfxTextureDescriptor desc = rgfxTextureDescriptorFromMTL(descriptor);
@@ -658,7 +673,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
 +	RgfxCreated created = serializer->createTexture(wire, heap, heapOffset,
 +	                                                RgfxSerializer::kDefaultAddressAlign, bytes);
  	if (created.resource_id == 0) {
- 		return nil; // no resource id left: no texture, as Metal answers one it cannot make
+ 		return nil; // no resource id left, or the host had no memory: Metal's answer to both
  	}
  	if (serializer->refused(created))
  		return nil; // the device never got it
@@ -690,7 +705,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  	[t rgfxTakeDescriptor:descriptor];
  	return t;
  }
-@@ -2288,7 +2363,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+@@ -2321,7 +2396,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
  
  	RgfxTextureView msg = {};
  	msg.parent_obj_id = [self rgfxObjId];
@@ -699,7 +714,7 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  	msg.flags = flags;
  	if (subrange) {
  		msg.texture_type = static_cast<uint32_t>(type);
-@@ -2323,6 +2398,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
+@@ -2360,6 +2435,7 @@ - (MTLHazardTrackingMode)hazardTrackingMode
  		view->_rgfxSurfaceRoot = _rgfxSurfaceRoot;
  		view->_parentLevel = static_cast<NSUInteger>(base);
  		view->_parentSlice = subrange ? slices.location : 0;
@@ -707,11 +722,13 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
  		// The view's storage is its texture's, and so are its layout's choices.
  		view->_allowGPUOptimizedContents = _allowGPUOptimizedContents;
  		view->_compressionType = _compressionType;
-@@ -2750,7 +2826,17 @@ - (void)getBytes:(void *)pixelBytes
+@@ -2782,7 +2858,21 @@ - (void)getBytes:(void *)pixelBytes
+ 	            slice:0];
+ }
  
- - (id<MTLTexture>)parentTexture
- {
--	return _parent;
+-RGFX_ANSWERS(id<MTLTexture>, parentTexture, _parent)
++- (id<MTLTexture>)parentTexture
++{
 +	return _pvrtcRootView ? nil : _parent;
 +}
 +
@@ -723,10 +740,12 @@ index 005d2ff02bf09ea6cdd604ebe353817106a0d483..8aad81af290379ab4c26f692762ddbde
 +		return base;
 +	return [base newTextureViewWithPixelFormat:linear textureType:MTLTextureType2D
 +	                                    levels:NSMakeRange(level, 1) slices:NSMakeRange(slice, 1)];
- }
++}
++
+ RGFX_ANSWERS(IOSurfaceRef, iosurface, _parent != nil ? _parent.iosurface : nullptr)
  
- - (IOSurfaceRef)iosurface
-@@ -3099,9 +3185,11 @@ - (void)rgfxCopyRegion:(MTLRegion)region
+ // A texture over an IOSurface goes from the host at once: a present of the surface shows the newest
+@@ -3159,9 +3249,11 @@ - (void)rgfxCopyRegion:(MTLRegion)region
  	uint64_t width = std::max<uint64_t>(1, _desc.width >> level);
  	uint64_t height = std::max<uint64_t>(1, _desc.height >> level);
  	uint64_t depth = std::max<uint64_t>(1, _desc.depth >> level);

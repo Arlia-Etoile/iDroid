@@ -260,9 +260,94 @@ void password_sheet() {
   check(s.satisfied(), "and the newest is one of them");
 }
 
+void context_seeds() {
+  using namespace idroid::acm;
+  SharedContexts contexts;
+  constexpr int32_t owner = 71, peer = 72;
+  std::vector<uint8_t> req{'D','R','C','S',0x29,0,0,2};
+  req.resize(kPrefixSize);
+  req[8] = 1;
+  add(req, 13);
+  req.push_back(1);
+  add(req, 0);
+  const auto* p = reinterpret_cast<const char*>(req.data());
+  uint8_t buf[kSeedSize]{};
+  uint32_t cap = 4;
+  auto rng = [](uint8_t* b, size_t n) {
+    static uint8_t next = 1;
+    memset(b, next++, n);
+    return true;
+  };
+  auto read = [&] { return contexts.read(p, req.size(), buf, cap, rng, owner); };
+  check(read() == DataReply::kMissing, "unknown context has no seed");
+  check(contexts.create(req.data() + 8, owner) && !contexts.create(req.data() + 8, owner), "context must be new");
+  check(read() == DataReply::kOk && cap == 4 && buf[0] == kSeedSize, "seed size query");
+  req[28] = 0;
+  check(read() == DataReply::kNoSpace, "short seed output rejected");
+  cap = sizeof buf;
+  check(contexts.read(p, req.size(), buf, cap, [](uint8_t*, size_t) {return false;}, owner) ==
+            DataReply::kRandomError, "RNG failure cannot return a seed");
+  check(read() == DataReply::kOk && cap == sizeof buf && buf[0] == 1, "seed generated on demand");
+  check(read() == DataReply::kOk && buf[0] == 1, "seed stable within one context");
+  req[8] = 2;
+  check(contexts.create(req.data() + 8, owner) && read() == DataReply::kOk && buf[0] == 2, "separate contexts");
+  contexts.remove(p, kPrefixSize, owner);
+  check(read() == DataReply::kMissing, "deleted seed unavailable");
+  req[8] = 1;
+  check(read() == DataReply::kOk && buf[0] == 1, "deletion isolated");
+  check(contexts.read(p, req.size(), buf, cap, rng, peer) == DataReply::kMissing, "private before export");
+  check(!contexts.export_id(p, kPrefixSize, peer), "only the owner may export");
+  check(contexts.export_id(p, kPrefixSize, owner), "export context");
+  check(contexts.read(p, req.size(), buf, cap, rng, peer) == DataReply::kOk && buf[0] == 1,
+        "peer sees the same seed after export");
+  req[28] = 2;
+  check(read() == DataReply::kInvalid, "bad size flag rejected");
+  req[28] = 1;
+  check(contexts.read(p, req.size()-1, buf, cap, rng, owner) == DataReply::kInvalid, "short request rejected");
+  req[24] = 8;
+  check(read() == DataReply::kOther, "unrelated context data is not a seed");
+  req[24] = 5;
+  auto store = req;
+  store[4] = 0x28;
+  store.resize(kPrefixSize + 12);
+  store[28] = 0;
+  auto write = [&](int32_t pid) {
+    return contexts.set_empty(reinterpret_cast<const char*>(store.data()), store.size(), pid);
+  };
+  check(read() == DataReply::kMissing, "unset is distinct from empty");
+  check(write(peer) == DataReply::kMissing, "peer cannot overwrite data");
+  check(write(owner) == DataReply::kOk, "store empty secure buffer");
+  uint32_t length = 1;
+  const auto result = contexts.read(p, req.size(), buf, cap, rng, peer);
+  memcpy(&length, buf, 4);
+  check(result == DataReply::kOk && cap == 4 && !length, "peer can query empty length");
+  req[28] = 0;
+  check(read() == DataReply::kOk && !cap, "zero length read");
+  req[24] = 7;
+  check(read() == DataReply::kMissing, "types are separate");
+  store[24] = 13;
+  check(write(owner) == DataReply::kOther, "seed cannot be replaced");
+  store[24] = 7;
+  store[32] = 1;
+  check(write(owner) == DataReply::kOther, "parameters unsupported");
+  store[32] = 0;
+  store[28] = 1;
+  check(write(owner) == DataReply::kInvalid, "truncated value");
+  store.push_back(0);
+  check(write(owner) == DataReply::kOther, "non-empty value unsupported");
+  store[28] = 0;
+  check(write(owner) == DataReply::kInvalid, "trailing byte rejected");
+  store.pop_back();
+  contexts.release(peer);
+  check(write(owner) == DataReply::kOk, "owner survives peer exit");
+  contexts.release(owner);
+  check(write(owner) == DataReply::kMissing && read() == DataReply::kMissing, "owner exit clears data");
+}
+
 }  // namespace
 
 int main() {
+  context_seeds();
   const auto v16 = env_var(16), v20 = env_var(20), v69 = env_var(69);
   check(v16.size() == 12, "GetEnvironmentVariable request is 12 bytes");
   check(idroid::acm::absent_env_variable(v16.data(), v16.size()), "preboot variable 16 is absent");

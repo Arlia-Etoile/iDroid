@@ -68,6 +68,19 @@ enum GuestIrisinInstaller {
         return result
     }
 
+    /// Has the bootstrap's programs see a master.passwd that iDroid's app
+    /// changed while iOS runs. `current` is false while no package has brought
+    /// pwd_mkdb, or where the file changed again: the next start looks again.
+    static func refreshAccounts() throws -> [String: Any] {
+        installLock.lock()
+        defer { installLock.unlock() }
+        guard let installation = try completedBootstrap() else {
+            throw GuestAPIError.operationFailed("No bootstrap environment was found")
+        }
+        _ = try ensureAccountDatabases(root: installation.root, layout: installation.layout)
+        return try ["current": GuestBootstrapAccounts(root: installation.root).state() == .current]
+    }
+
     static func uninstall(expectedRoots: [String], reboot: Bool = true) throws -> [String: Any] {
         installLock.lock()
         defer { installLock.unlock() }
@@ -108,9 +121,12 @@ enum GuestIrisinInstaller {
                     if base["created"] as? [String] != [] || base["deferred"] as? [String] != [] {
                         NSLog("vphoned: RootHide bootstrap base: %@", String(describing: base))
                     }
+                } else if let resolved {
+                    // Before sshd is loaded below: a password changed while iOS was off.
+                    _ = try ensureAccountDatabases(root: resolved.root, layout: resolved.layout)
                 }
             } catch {
-                NSLog("vphoned: could not repair RootHide bootstrap: %@", String(describing: error))
+                NSLog("vphoned: could not repair the bootstrap: %@", String(describing: error))
             }
             if let resolved {
                 watchBootstrapPackages(layout: resolved.layout, root: resolved.root)

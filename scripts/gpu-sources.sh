@@ -170,7 +170,7 @@ series() {
     rm -rf "$out"
     mkdir -p "$out" "$raw"
     : > "$used"
-    plain -C "$dir" format-patch -q --zero-commit --no-signature --full-index -N \
+    plain -C "$dir" format-patch -q --zero-commit --no-signature --full-index --binary -N \
         -o "$raw" refs/idroid/base..HEAD || { rm -rf "$raw" "$used"; return 1; }
     for f in "$raw"/*.patch; do
         [ -e "$f" ] || continue

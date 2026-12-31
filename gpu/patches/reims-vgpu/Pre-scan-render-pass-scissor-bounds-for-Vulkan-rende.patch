@@ -25,79 +25,66 @@ Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/core/platform/descriptor.rs           |   3 +
- .../src/rt_platform/descriptor.rs             |   8 +
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 207 ++++++++++++++++++
- .../reims-vgpu/src/graphics/decode/render.rs  |  65 ++++++
- 4 files changed, 283 insertions(+)
+ .../src/core/platform/values.rs               |   3 +
+ .../src/rt_platform/descriptor.rs             |   1 +
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 207 +++++++++++++++++-
+ .../reims-vgpu/src/graphics/decode/render.rs  |  53 +++++
+ 4 files changed, 263 insertions(+), 1 deletion(-)
 
-diff --git a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-index c151b91d5ad388fc7f05e8c46d54eeb7ca2b0428..aa180b8b09063cd3d40449dfd237f3fea6fc9d73 100644
---- a/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-+++ b/crates/reims-vgpu-vulkan/src/core/platform/descriptor.rs
-@@ -67,4 +67,7 @@ pub trait RenderPassDescriptor<P: Platform>: Handle {
-     fn depth_attachment_state(&self) -> AttachmentState;
-     /// The stencil attachment's load and store actions as Metal reads them (zeros for nil).
-     fn stencil_attachment_state(&self) -> AttachmentState;
-+    /// Vulkan hint: every draw in this pass is clipped to `[x, y, width, height]`, so a Vulkan
-+    /// backend may narrow its render area when load/store semantics preserve pixels outside it.
-+    fn set_render_area_hint(&self, _hint: [u32; 4]) {}
- }
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/values.rs b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+index 1753f727c45e430d1360e1f836853b875d3e3e34..3ddb7a158cdb752408c1e3af9b97f37cc305c944 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/values.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/values.rs
+@@ -1049,6 +1049,8 @@ pub const COLOR_ATTACHMENTS: usize = 8;
+ /// no attachment, no buffer, no rate map, 0 and `MTLVisibilityResultTypeReset`.
+ #[allow(missing_docs)] // each field is the property it is named after
+ pub struct RenderPassDesc<'a, P: Platform> {
++    /// Bounds of all draw scissors as [x, y, width, height] for Vulkan's render area.
++    pub render_area_hint: Option<[u32; 4]>,
+     /// Each names a texture; an attachment of none is none.
+     pub colors: [Option<AttachmentDesc<'a, P, ClearColor>>; COLOR_ATTACHMENTS],
+     pub depth: Option<AttachmentDesc<'a, P, f64>>,
+@@ -1074,6 +1076,7 @@ pub struct RenderPassDesc<'a, P: Platform> {
+ impl<P: Platform> Default for RenderPassDesc<'_, P> {
+     fn default() -> Self {
+         RenderPassDesc {
++            render_area_hint: None,
+             colors: [const { None }; COLOR_ATTACHMENTS],
+             depth: None,
+             stencil: None,
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-index b201e479d361eb3ddfe50d97691607da06da15fc..8d88bbe6e9ad01b74915103f3bc96ec74550b8ce 100644
+index 7f4f790b2dc90e04208e9ee08408d168d0d39232..fe9b57fd2e55059e32b421b54a4f4c17958e473a 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
-@@ -367,6 +367,8 @@ struct Pass {
-     visibility_result_buffer: Option<RtObj<RtBuffer>>,
-     /// `MTLVisibilityResultType`, Metal's raw value.
-     visibility_result_type: u64,
-+    /// Optional Vulkan `renderArea` hint `[x, y, width, height]` derived from draw scissor bounds.
-+    render_area_hint: Option<[u32; 4]>,
- }
- 
- impl Default for Pass {
-@@ -394,6 +396,7 @@ impl Default for Pass {
-             default_raster_sample_count: 0,
-             visibility_result_buffer: None,
-             visibility_result_type: VISIBILITY_RESET,
-+            render_area_hint: None,
-         }
-     }
- }
-@@ -488,6 +491,7 @@ impl PassFields {
-             VISIBILITY_ACCUMULATE => rt::VisibilityResultType::Accumulate,
+@@ -295,6 +295,7 @@ impl RenderPassDesc<'_, RtPlatform> {
+             1 => rt::VisibilityResultType::Accumulate,
              raw => return Err(format!("the visibility result type {raw}")),
          };
-+        out.render_area_hint = pass.render_area_hint;
++        out.render_area_hint = self.render_area_hint;
          Ok(out)
      }
  
-@@ -744,6 +748,10 @@ impl RenderPassDescriptor<RtPlatform> for RtObj<PassFields> {
-     fn stencil_attachment_state(&self) -> AttachmentState {
-         self.lock().stencil.state()
-     }
-+
-+    fn set_render_area_hint(&self, hint: [u32; 4]) {
-+        self.lock().render_area_hint = Some(hint);
-+    }
- }
- 
- /// `MTLRasterizationRateMapDescriptor`, unbuilt ([`Unbuilt::RateMap`]): no layer exists to set
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a0debc0b4 100644
+index 90d01668afb0b708ed840cc1b0a5803da3b51644..96b20ba0f26e07621bf4868fefdeb1cba8986fc6 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -4884,6 +4884,9 @@ impl<P: Platform> GraphicsDecoder<P> {
+@@ -5096,13 +5096,14 @@ impl<P: Platform> GraphicsDecoder<P> {
+                 });
+                 // A pass that names an object whose create the host refused (an attachment, a
+                 // resolve texture, its visibility result buffer) is skipped whole ([`refused`]).
+-                let (pass, facts) = match built {
++                let (mut pass, facts) = match built {
+                     Err(raise) if refused::is_refused(&raise) => {
+                         *encoder = Some(OpenEncoder::Skipped(RGFX_OP_GROUP_RENDER));
+                         return Ok(());
                      }
                      built => built?,
                  };
-+                if let Some(hint) = render_scissor_bounds(rest) {
-+                    pass.set_render_area_hint(hint);
-+                }
++                pass.render_area_hint = render_scissor_bounds(rest);
                  // A pass the platform makes no encoder of is skipped whole ([`unmade`]).
-                 *encoder = Some(match cb.render_encoder(ON, &pass)? {
+                 *encoder = Some(match cb.render_encoder(&pass) {
                      Some(enc) => {
-@@ -5294,6 +5297,59 @@ fn unknown_op(tag: u16) -> Raise {
+@@ -5516,6 +5517,59 @@ fn unknown_op(tag: u16) -> Raise {
      op_fault(format_args!("unknown op {tag:#06x}"))
  }
  
@@ -157,24 +144,24 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
  /// The op at the start of `ops`: its tag, its body and its whole length, or `None` where its
  /// header is cut short, or its length is under the body's offset, no multiple of 8, or past the
  /// stream's end, a malformed op.
-@@ -17852,4 +17908,155 @@ mod tests {
-             assert!(taken.work && taken.predicates, "{tag:#x}");
-         }
+@@ -19129,4 +19183,155 @@ pub(super) mod tests {
+         drop(walker);
+         crate::graphics::tests::host_exit(0);
      }
 +
 +    #[test]
 +    fn render_scissor_bounds_computes_union_and_bails_when_unbounded() {
 +        use reims_vgpu_graphics::ops::render::{
 +            RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE, RGFX_OP_RENDER_DRAW_PRIMITIVES,
-+            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE,
++            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER, RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,
 +            RGFX_OP_RENDER_SET_COLOR_STORE_ACTION, RGFX_OP_RENDER_SET_SCISSOR_RECT,
-+            RGFX_OP_RENDER_SET_SCISSOR_RECTS, RgfxOpDrawPrimitives, RgfxOpSetScissorRect,
-+            RgfxOpSetScissorRects, RgfxScissorRectElem,
++            RGFX_OP_RENDER_SET_SCISSOR_RECTS, RgfxOpDrawPrimitives, RgfxOpScissorRect,
++            RgfxOpSetScissorRects,
 +        };
 +        let scissor = |x, y, width, height| {
 +            op(
 +                RGFX_OP_RENDER_SET_SCISSOR_RECT,
-+                RgfxOpSetScissorRect {
++                RgfxOpScissorRect {
 +                    x,
 +                    y,
 +                    width,
@@ -215,7 +202,7 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
 +        let mut one_rect = Vec::new();
 +        one_rect.extend_from_slice(RgfxOpSetScissorRects { count: 1 }.as_bytes());
 +        one_rect.extend_from_slice(
-+            RgfxScissorRectElem {
++            RgfxOpScissorRect {
 +                x: 10,
 +                y: 20,
 +                width: 30,
@@ -234,7 +221,7 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
 +        let mut two_rects = Vec::new();
 +        two_rects.extend_from_slice(RgfxOpSetScissorRects { count: 2 }.as_bytes());
 +        two_rects.extend_from_slice(
-+            RgfxScissorRectElem {
++            RgfxOpScissorRect {
 +                x: 10,
 +                y: 20,
 +                width: 30,
@@ -243,7 +230,7 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
 +            .as_bytes(),
 +        );
 +        two_rects.extend_from_slice(
-+            RgfxScissorRectElem {
++            RgfxOpScissorRect {
 +                x: 50,
 +                y: 10,
 +                width: 20,
@@ -300,7 +287,7 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
 +            RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE,
 +            RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER,
 +            RGFX_OP_RENDER_SET_COLOR_STORE_ACTION,
-+            RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE,
++            RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION,
 +        ] {
 +            let ops = [
 +                scissor(10, 10, 20, 20),
@@ -314,11 +301,11 @@ index ad879389f7ecf6219fba5e41df60725cc16dac01..cbb8a99a0475fcc472b858a5ac6abd2a
 +    }
  }
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index 9247ee9dd87acaa077fc318e68b0f0f2e4e20e91..5f46fb254c676fbd6a1df3190ec5a033e8b316c2 100644
+index e077f7c2c0899748ca17f41cf6a57a5f852e2c5d..650af9ed8cd2bf43aba698ceec2a5eb62d391557 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
-@@ -145,6 +145,71 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
-     }
+@@ -272,6 +272,59 @@ tailed! {
+     RgfxOpUseResourcesStages: [RgfxResourceBinding; count],
  }
  
 +/// Classification of one render op for pre-pass scissor bounding-box scanning.
@@ -348,36 +335,24 @@ index 9247ee9dd87acaa077fc318e68b0f0f2e4e20e91..5f46fb254c676fbd6a1df3190ec5a033
 +    };
 +    match tag {
 +        RGFX_OP_RENDER_SET_SCISSOR_RECT => {
-+            let Ok((m, _)) = RgfxOpSetScissorRect::read_from_prefix(payload) else {
++            let Ok(m) = body::<RgfxOpScissorRect>(tag, payload) else {
 +                return ScissorOp::Unbounded;
 +            };
 +            ScissorOp::Set(rect_bounds(m.x, m.y, m.width, m.height))
 +        }
 +        RGFX_OP_RENDER_SET_SCISSOR_RECTS => {
-+            let Ok((m, _)) = RgfxOpSetScissorRects::read_from_prefix(payload) else {
++            let Ok((_, rects)) = body_and_tail::<RgfxOpSetScissorRects>(tag, payload) else {
 +                return ScissorOp::Unbounded;
 +            };
-+            // Only a single scissor rect is guaranteed accepted on every device (devices without
-+            // multiViewport refuse count > 1 and keep the previous scissor).
-+            if m.count != 1 {
-+                return ScissorOp::Unbounded;
-+            }
-+            let Some(tail) = payload.get(size_of::<RgfxOpSetScissorRects>()..) else {
-+                return ScissorOp::Unbounded;
-+            };
-+            let Ok((e, _)) = RgfxScissorRectElem::read_from_prefix(tail) else {
++            // A device without multiViewport can keep the previous scissor.
++            let (Some(e), 1) = (rects.iter().next(), rects.len()) else {
 +                return ScissorOp::Unbounded;
 +            };
 +            ScissorOp::Set(rect_bounds(e.x, e.y, e.width, e.height))
 +        }
 +        RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE
-+        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION
-+        | RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX
 +        | RGFX_OP_RENDER_EXECUTE_COMMANDS_IN_BUFFER
 +        | RGFX_OP_RENDER_EXECUTE_COMMANDS_INDIRECT
-+        | RGFX_OP_RENDER_SET_COLOR_RESOLVE_TEXTURE
-+        | RGFX_OP_RENDER_SET_DEPTH_RESOLVE_TEXTURE
-+        | RGFX_OP_RENDER_SET_STENCIL_RESOLVE_TEXTURE
 +        | RGFX_OP_RENDER_SET_COLOR_STORE_ACTION
 +        | RGFX_OP_RENDER_SET_DEPTH_STORE_ACTION
 +        | RGFX_OP_RENDER_SET_STENCIL_STORE_ACTION => ScissorOp::Unbounded,

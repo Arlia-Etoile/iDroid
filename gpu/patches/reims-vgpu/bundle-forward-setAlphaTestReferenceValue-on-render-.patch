@@ -3,35 +3,285 @@ From: khang <pk.duykhang@gmail.com>
 Date: Thu, 17 Dec 2026 20:11:21 +0700
 Subject: [PATCH] bundle: forward setAlphaTestReferenceValue: on render encoder
 
-cameracaptured sends -[RgfxRenderCommandEncoder setAlphaTestReferenceValue:] on iOS, which raised NSInvalidArgumentException because the ObjC selector was not exposed even though RgfxEncoder::renderSetAlphaTestReferenceValue, the RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE wire op, decoder dispatch, and metal2vulkan-runtime alpha-test reference tracking already exist.
-
-Expose setAlphaTestReferenceValue: on RgfxRenderCommandEncoder forwarding the float to renderSetAlphaTestReferenceValue, mark setAlphaTestReferenceValue: implemented in protocol_members.txt, and cover respondsToSelector: plus wire serialization in test_command_graph().
+The iOS camera sends the alpha test reference to the render encoder.
+Keep the original wire tag (0x102b) and f32 representation for this
+selector, which the macOS-only bundle and decoder no longer carry.
+Track it over split passes and deliver it to the runtime. Exercise
+serialization in the command graph test and decoding in the host.
 
 Upstream-Status: Pending
 Signed-off-by: khang <pk.duykhang@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxCommandObjects.mm  | 11 +++++++++--
- guest/bundle/tests/protocol_members.txt |  2 +-
- guest/bundle/tests/shell_tests.mm       | 14 ++++++++++++++
- 3 files changed, 24 insertions(+), 3 deletions(-)
+ crates/reims-vgpu-graphics/cbindgen.toml        |  1 +
+ .../include/reims_graphics_wire.h               | 11 +++++++++++
+ .../include/reims_graphics_wire_sizes.h         |  1 +
+ crates/reims-vgpu-graphics/src/ops/render.rs    | 14 ++++++++++++++
+ crates/reims-vgpu-graphics/tests/header.rs      |  2 +-
+ .../src/core/platform/render.rs                 |  3 +++
+ .../src/core/testkit/impls/render.rs            |  3 +++
+ .../reims-vgpu-vulkan/src/rt_platform/render.rs |  3 +++
+ crates/reims-vgpu/src/graphics/decode/fuzz.rs   | 14 +++++++-------
+ crates/reims-vgpu/src/graphics/decode/render.rs | 17 ++++++++++++++++-
+ guest/bundle/src/RgfxCommandObjects.mm          | 13 ++++++++++---
+ guest/bundle/src/RgfxEncoder.cpp                |  7 +++++++
+ guest/bundle/src/RgfxEncoder.hpp                |  1 +
+ guest/bundle/src/RgfxPassState.cpp              |  3 +++
+ guest/bundle/tests/protocol_members.txt         |  2 +-
+ guest/bundle/tests/protocol_tests.mm            |  2 ++
+ guest/bundle/tests/shell_tests.mm               | 14 ++++++++++++++
+ 17 files changed, 98 insertions(+), 13 deletions(-)
 
+diff --git a/crates/reims-vgpu-graphics/cbindgen.toml b/crates/reims-vgpu-graphics/cbindgen.toml
+index 23ea1a3bc6063623dc003e322a75557fb41be563..0d1587da94b258798b827fcc16cd72ac23db4790 100644
+--- a/crates/reims-vgpu-graphics/cbindgen.toml
++++ b/crates/reims-vgpu-graphics/cbindgen.toml
+@@ -182,6 +182,7 @@ include = [
+     "RgfxOpMemoryBarrierWithScope",
+     "RgfxOpPiecesBefore",
+     "RgfxOpQueueBarrier",
++    "RgfxOpSetAlphaTestReferenceValue",
+     "RgfxOpSetBlendColorRed",
+     "RgfxOpSetColorStoreAction",
+     "RgfxOpSetCullMode",
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index a47f0183cc49ec25c928f58c28369ef3553fc927..824a0bd3c16f0f7f95139937316932112faa6c33 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -679,6 +679,9 @@
+ // `setThreadgroupMemoryLength:offset:atIndex:`.
+ #define RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH 4138
+ 
++// Op `SET_ALPHA_TEST_REFERENCE_VALUE` ([`RgfxOpSetAlphaTestReferenceValue`]): `setAlphaTestReferenceValue:` (SPI).
++#define RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE 4139
++
+ // Op `SET_LINE_WIDTH` ([`RgfxOpSetLineWidth`]): `setLineWidth:` (SPI).
+ #define RGFX_OP_RENDER_SET_LINE_WIDTH 4140
+ 
+@@ -6650,6 +6653,14 @@ typedef struct {
+   uint64_t before_stages;
+ } RgfxOpQueueBarrier;
+ 
++// `setAlphaTestReferenceValue:` (SPI). The value travels as its `f32` bits.
++typedef struct {
++  // `referenceValue` as `f32` bits.
++  uint32_t reference_value_bits;
++  // Pads to a multiple of 8; 0.
++  uint32_t reserved_04;
++} RgfxOpSetAlphaTestReferenceValue;
++
+ // `setBlendColorRed:green:blue:alpha:`. Each channel travels as its `f32` bits.
+ typedef struct {
+   // `red` as `f32` bits.
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+index a6ea0c7135ca25067599e75481684a4e78a0fb7a..c4cc0bc72ec74a7241797cca7dfa5394290e3df8 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire_sizes.h
+@@ -168,6 +168,7 @@ RGFX_WIRE_SIZE(RgfxOpMemoryBarrierWithScope, 24)
+ RGFX_WIRE_SIZE(RgfxOpPiecesBefore, 8)
+ RGFX_WIRE_SIZE(RgfxOpQueueBarrier, 16)
+ RGFX_WIRE_SIZE(RgfxOpScissorRect, 32)
++RGFX_WIRE_SIZE(RgfxOpSetAlphaTestReferenceValue, 8)
+ RGFX_WIRE_SIZE(RgfxOpSetBlendColorRed, 16)
+ RGFX_WIRE_SIZE(RgfxOpSetBuffer, 24)
+ RGFX_WIRE_SIZE(RgfxOpSetBufferOffset, 16)
+diff --git a/crates/reims-vgpu-graphics/src/ops/render.rs b/crates/reims-vgpu-graphics/src/ops/render.rs
+index e0fd6b3f5312ea15bccd88446a4eeba39b6ed775..5cce8aef2d540971ac048636883a04191d22192b 100644
+--- a/crates/reims-vgpu-graphics/src/ops/render.rs
++++ b/crates/reims-vgpu-graphics/src/ops/render.rs
+@@ -135,6 +135,8 @@ pub const RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE: u16 = 0x1029
+ /// Op `SET_THREADGROUP_MEMORY_LENGTH` ([`RgfxOpSetThreadgroupMemoryLength`]):
+ /// `setThreadgroupMemoryLength:offset:atIndex:`.
+ pub const RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH: u16 = 0x102a;
++/// Op `SET_ALPHA_TEST_REFERENCE_VALUE` ([`RgfxOpSetAlphaTestReferenceValue`]): `setAlphaTestReferenceValue:` (SPI).
++pub const RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE: u16 = 0x102b;
+ /// Op `SET_LINE_WIDTH` ([`RgfxOpSetLineWidth`]): `setLineWidth:` (SPI).
+ pub const RGFX_OP_RENDER_SET_LINE_WIDTH: u16 = 0x102c;
+ /// Op `SET_TESSELLATION_FACTOR_SCALE` ([`RgfxOpSetTessellationFactorScale`]):
+@@ -801,6 +803,18 @@ pub struct RgfxOpSetThreadgroupMemoryLength {
+     pub index: u64,
+ }
+ 
++/// `setAlphaTestReferenceValue:` (SPI). The value travels as its `f32` bits.
++#[repr(C)]
++#[derive(
++    Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
++)]
++pub struct RgfxOpSetAlphaTestReferenceValue {
++    /// `referenceValue` as `f32` bits.
++    pub reference_value_bits: u32,
++    /// Pads to a multiple of 8; 0.
++    pub reserved_04: u32,
++}
++
+ /// `setLineWidth:` (SPI). The width travels as its `f32` bits.
+ #[repr(C)]
+ #[derive(
+diff --git a/crates/reims-vgpu-graphics/tests/header.rs b/crates/reims-vgpu-graphics/tests/header.rs
+index 4668b641b217ce41b1ba2476b3e42132eb443eff..98a382030bdc516882814a7c6f8e2bd0566473f6 100644
+--- a/crates/reims-vgpu-graphics/tests/header.rs
++++ b/crates/reims-vgpu-graphics/tests/header.rs
+@@ -516,6 +516,7 @@ RGFX_OP_RENDER_SET_FRAGMENT_BUFFER_OFFSET 0x1027
+ RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET 0x1028
+ RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE 0x1029
+ RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH 0x102a
++RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE 0x102b
+ RGFX_OP_RENDER_SET_LINE_WIDTH 0x102c
+ RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE 0x102e
+ RGFX_OP_RENDER_SET_BLEND_COLOR_RED 0x102f
+@@ -648,7 +649,6 @@ RGFX_CMD_COMMAND_BUFFER_PART 0x302
+ RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION 0x1013
+ RGFX_OP_RENDER_DISPATCH_THREADS_PER_TILE_IN_REGION_INDEX 0x1014
+ RGFX_OP_RENDER_SET_VERTEX_AMPLIFICATION_MODE 0x1025
+-RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE 0x102b
+ RGFX_OP_RENDER_SET_POINT_SIZE 0x102d
+ RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED 0x1031
+ RGFX_OP_RENDER_SET_DEPTH_CLEARED 0x1034
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/render.rs b/crates/reims-vgpu-vulkan/src/core/platform/render.rs
+index eee582209633af48fe7facb1a23000a183cc6fa3..96509e6b9396febaf4d5dc6e999b5b044230034d 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/render.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/render.rs
+@@ -263,6 +263,8 @@ pub enum RenderCmd<'a, P: Platform> {
+     },
+     /// `setFrontFacingWinding:`
+     SetFrontFacingWinding { front_facing_winding: u64 },
++    /// `setAlphaTestReferenceValue:` (SPI)
++    SetAlphaTestReferenceValue { reference_value: f32 },
+     /// `setLineWidth:` (SPI)
+     SetLineWidth { line_width: f32 },
+     /// `setObjectThreadgroupMemoryLength:atIndex:`
+@@ -445,6 +447,7 @@ impl<P: Platform> RenderCmd<'_, P> {
+             Self::SetTextures { stage, .. } => by_stage!(stage, "Textures:withRange:"),
+             Self::SetFragmentTexture { .. } => "setFragmentTexture:atIndex:",
+             Self::SetFrontFacingWinding { .. } => "setFrontFacingWinding:",
++            Self::SetAlphaTestReferenceValue { .. } => "setAlphaTestReferenceValue:",
+             Self::SetLineWidth { .. } => "setLineWidth:",
+             Self::SetObjectThreadgroupMemoryLength { .. } => {
+                 "setObjectThreadgroupMemoryLength:atIndex:"
+diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/impls/render.rs b/crates/reims-vgpu-vulkan/src/core/testkit/impls/render.rs
+index b1652b6855ca06de36a60b700a381667e39d6a2a..44ccfb0621f4063e39b1ad41a41560f0642da3b0 100644
+--- a/crates/reims-vgpu-vulkan/src/core/testkit/impls/render.rs
++++ b/crates/reims-vgpu-vulkan/src/core/testkit/impls/render.rs
+@@ -261,6 +261,9 @@ impl RenderEncoder<FakePlatform> for Fk<kind::RenderEncoder> {
+             sel,
+             vec![Arg::U64(front_facing_winding)],
+         )
++    }
++            RenderCmd::SetAlphaTestReferenceValue { reference_value } => {
++        self.render_act(sel, vec![Arg::F32(reference_value)])
+     }
+             RenderCmd::SetLineWidth { line_width } => {
+         self.render_act(sel, vec![Arg::F32(line_width)])
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+index d12a74e300334d4887836b9c1c5c9bd0fc316403..22caaf3537a899fb2009c5b1fdb35f74d2dbf7c2 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render.rs
+@@ -674,6 +674,9 @@ impl RtRenderEncoder {
+             RenderCmd::SetVisibilityResultMode { mode, offset } => {
+                 e.set_visibility_result_mode(visibility_mode(mode)?, offset)?;
+             }
++            RenderCmd::SetAlphaTestReferenceValue { reference_value } => {
++                e.set_alpha_test_reference_value(reference_value);
++            }
+             RenderCmd::SetLineWidth { line_width } => e.set_line_width(line_width),
+             RenderCmd::SetTessellationFactorScale { scale } => {
+                 e.set_tessellation_factor_scale(scale);
+diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+index a7549299186d4ee474a5897fba2998a92b74e95b..55947b664c90798b66cc153d4649edc349de4704 100644
+--- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
++++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
+@@ -2311,13 +2311,13 @@ fn seeded_render(rng: &mut Rng, tag: u16) -> Vec<u8> {
+                 index: rng.below(4),
+             })
+         }
+-        // One float, as both ops' bodies are.
+-        RGFX_OP_RENDER_SET_LINE_WIDTH | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => {
+-            body_of(&RgfxOpSetLineWidth {
+-                line_width_bits: float(rng, 8),
+-                reserved_04: 0,
+-            })
+-        }
++        // Each setter takes one float.
++        RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE
++        | RGFX_OP_RENDER_SET_LINE_WIDTH
++        | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE => body_of(&RgfxOpSetLineWidth {
++            line_width_bits: float(rng, 8),
++            reserved_04: 0,
++        }),
+         RGFX_OP_RENDER_SET_BLEND_COLOR_RED => body_of(&RgfxOpSetBlendColorRed {
+             red_bits: float(rng, 1),
+             green_bits: float(rng, 1),
+diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
+index 69224d2f444f74b3d4ab5eba50eb3b4431f8184a..2a51835e7adfd6476935575ccc79637a8e07ade1 100644
+--- a/crates/reims-vgpu/src/graphics/decode/render.rs
++++ b/crates/reims-vgpu/src/graphics/decode/render.rs
+@@ -542,6 +542,7 @@ pub(super) fn names(tag: u16, payload: &[u8], found: &mut impl FnMut(u64) -> boo
+         | RGFX_OP_RENDER_SET_TILE_BUFFER_OFFSET
+         | RGFX_OP_RENDER_SET_VERTEX_BUFFER_OFFSET_ATTRIBUTE_STRIDE
+         | RGFX_OP_RENDER_SET_THREADGROUP_MEMORY_LENGTH
++        | RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE
+         | RGFX_OP_RENDER_SET_LINE_WIDTH
+         | RGFX_OP_RENDER_SET_TESSELLATION_FACTOR_SCALE
+         | RGFX_OP_RENDER_SET_BLEND_COLOR_RED
+@@ -1019,6 +1020,12 @@ pub(crate) fn decode_op<P: Platform>(
+         }
+ 
+         // ---- Float setters (arguments as `f32` bits) ----
++        RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE => {
++            let m: RgfxOpSetAlphaTestReferenceValue = body(tag, payload)?;
++            send!(RenderCmd::SetAlphaTestReferenceValue {
++                reference_value: f32::from_bits(m.reference_value_bits),
++            });
++        }
+         RGFX_OP_RENDER_SET_LINE_WIDTH => {
+             let m: RgfxOpSetLineWidth = body(tag, payload)?;
+             send!(RenderCmd::SetLineWidth {
+@@ -1778,6 +1785,14 @@ mod tests {
+                 }),
+                 "setThreadgroupMemoryLength:offset:atIndex:",
+             ),
++            (
++                RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE,
++                body_of(&RgfxOpSetAlphaTestReferenceValue {
++                    reference_value_bits: 0.25f32.to_bits(),
++                    reserved_04: 0,
++                }),
++                "setAlphaTestReferenceValue:",
++            ),
+             (
+                 RGFX_OP_RENDER_SET_LINE_WIDTH,
+                 body_of(&RgfxOpSetLineWidth {
+@@ -2277,7 +2292,7 @@ mod tests {
+         let got = p.call_log().sels_since(mark);
+         assert_eq!(got, expected);
+         // The whole remaining set was exercised.
+-        assert_eq!(expected.len(), 73);
++        assert_eq!(expected.len(), 74);
+     }
+ 
+     /// The store actions' options, which only older bundles send, are taken and call nothing.
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 366fdec37e33f5c1419cdaf7139499897cab5e53..9cee90c4725cdfa4625c0adb6ce6dace9649d4ea 100644
+index 3c94acbe4cb5f4833518fc5e9f8e2f1825de7f90..8a10743df64ec3f93e284e72b7b9a0eee9de5583 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -37,8 +37,8 @@
-  * conditionals and loops (encodeStartIf/While/Else/DoWhile), its compressed-texture flush and
-  * computeDispatchThreadsIndirect, and the blit fill-texture, fill-buffer-pattern4 and
-  * invalidate-compressed ops each have an RgfxEncoder op, which the host decodes. These classes
-- * send line width, provoking vertex, primitive restart and the enabled viewport transform.
-- * For the rest, the depth/stencil "cleared" hints do nothing, as Metal's base encoders do; tile
-+ * send line width, provoking vertex, primitive restart, the enabled viewport transform and the
-+ * alpha-test reference value. For the rest, the depth/stencil "cleared" hints do nothing, as Metal's base encoders do; tile
-  * dispatches over a region, vertex-amplification modes and GPU-side control flow are refused and
-  * logged (RgfxUnsupported.h); the blit fills and the invalidations raise an unrecognized
-  * selector, as Metal's x86 encoders do; and the others are absent, as from the x86 Macs'
-@@ -4814,6 +4814,13 @@ - (void)setViewportTransformEnabled:(BOOL)enabled
+@@ -21,13 +21,13 @@
+  * stages, at each call: the host carries it out on the encoder at its place, and the queue keeps
+  * no fences for it. Every host offers RGFX_FEATURE_QUEUE_BARRIER, and the kext takes it.
+  *
+- * Of the render SPI with no public selector these classes send three: line width, provoking vertex
+- * and primitive restart. The depth/stencil "cleared" hints do nothing, as Metal's base encoders
++ * Of the render SPI with no public selector these classes send line width, provoking vertex,
++ * the alpha test reference and primitive restart. The depth/stencil "cleared" hints do nothing, as Metal's base encoders
+  * do; tile dispatches over a region, vertex-amplification modes and GPU-side control flow are
+  * refused and logged (RgfxUnsupported.h); the blit fills and the invalidations raise an
+  * unrecognized selector, as Metal's x86 encoders do; and the others are absent, as from the x86
+  * Macs' encoders (tests/protocol_members.txt). The wire has an op for each, which the host
+- * decodes and no RgfxEncoder method writes. Of the three sent, rt builds a line width of 1 and an
++ * decodes and no RgfxEncoder method writes. Of those sent, rt builds a line width of 1 and an
+  * enabled primitive restart (crates/reims-vgpu-vulkan's rt_platform render.rs). The public
+  * members of features the device does not support
+  * (function tables, acceleration structures, mesh and object stages, counters, tensors,
+@@ -5440,6 +5440,13 @@ - (void)setViewportTransformEnabled:(BOOL)enabled
  		RGFX_UNSUPPORTED("disabling the viewport transform");
  }
  
@@ -45,12 +295,63 @@ index 366fdec37e33f5c1419cdaf7139499897cab5e53..9cee90c4725cdfa4625c0adb6ce6dace
  - (void)setViewport:(MTLViewport)viewport
  {
  	_enc->renderSetViewport(viewport.originX, viewport.originY, viewport.width, viewport.height,
+diff --git a/guest/bundle/src/RgfxEncoder.cpp b/guest/bundle/src/RgfxEncoder.cpp
+index 8dd628a6bd5d85175e5dc9186cc956345ea41490..85a3def1118ddbcc3bea2cf50b83e01b402197ce 100644
+--- a/guest/bundle/src/RgfxEncoder.cpp
++++ b/guest/bundle/src/RgfxEncoder.cpp
+@@ -780,6 +780,13 @@ void RgfxEncoder::renderSetViewport(double origin_x, double origin_y, double wid
+ 	appendOp(RGFX_OP_RENDER_SET_VIEWPORT, &b, sizeof(b));
+ }
+ 
++void RgfxEncoder::renderSetAlphaTestReferenceValue(float reference_value)
++{
++	RgfxOpSetAlphaTestReferenceValue b = {};
++	b.reference_value_bits = f32bits(reference_value);
++	appendOp(RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE, &b, sizeof(b));
++}
++
+ void RgfxEncoder::renderSetLineWidth(float line_width)
+ {
+ 	RgfxOpSetLineWidth b = {};
+diff --git a/guest/bundle/src/RgfxEncoder.hpp b/guest/bundle/src/RgfxEncoder.hpp
+index 755cd45cb015e76bd66cb88e8eb2d14a62ea7457..3c18ae951fd93c738a8946c6f37105bf82172087 100644
+--- a/guest/bundle/src/RgfxEncoder.hpp
++++ b/guest/bundle/src/RgfxEncoder.hpp
+@@ -290,6 +290,7 @@ public:
+ 
+ 	void renderSetViewport(double origin_x, double origin_y, double width, double height,
+ 	                       double znear, double zfar);
++	void renderSetAlphaTestReferenceValue(float reference_value);
+ 	void renderSetLineWidth(float line_width);
+ 	void renderSetTessellationFactorScale(float scale);
+ 	void renderSetBlendColor(float red, float green, float blue, float alpha);
+diff --git a/guest/bundle/src/RgfxPassState.cpp b/guest/bundle/src/RgfxPassState.cpp
+index ffb20ba3142cf9999c0cc0557346e39809a789f7..84195051ca6b552317f94a4d5436147c302df89d 100644
+--- a/guest/bundle/src/RgfxPassState.cpp
++++ b/guest/bundle/src/RgfxPassState.cpp
+@@ -60,6 +60,7 @@ private:
+ 		kBlend,
+ 		kStencilReference,
+ 		kRestart,
++		kAlphaTestReference,
+ 		kLineWidth,
+ 		kVisibility,
+ 		kKernel,
+@@ -197,6 +198,8 @@ bool RgfxPassState::take(const uint8_t *at)
+ 		return one(kStencilReference, at);
+ 	case RGFX_OP_RENDER_SET_PRIMITIVE_RESTART_ENABLED:
+ 		return one(kRestart, at);
++	case RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE:
++		return one(kAlphaTestReference, at);
+ 	case RGFX_OP_RENDER_SET_LINE_WIDTH:
+ 		return one(kLineWidth, at);
+ 	case RGFX_OP_RENDER_SET_VISIBILITY_RESULT_MODE:
 diff --git a/guest/bundle/tests/protocol_members.txt b/guest/bundle/tests/protocol_members.txt
-index 30a888348e287fc38f40a47bc0fe0b7457caa29f..66ed913ba7e2397a8cc6d582fbb12b44e81315be 100644
+index 7a22bfe90b5883de1e2086393ebf687ad085c341..dfe984fb8c3ca7e2c333c2ff660d0d74f536186e 100644
 --- a/guest/bundle/tests/protocol_members.txt
 +++ b/guest/bundle/tests/protocol_members.txt
-@@ -1782,7 +1782,7 @@ endEncodingAndRetrieveProgramAddressTable implemented
- insertSplit metal raises an unrecognized selector, as Metal's base encoder does: it sends itself doesNotRecognizeSelector: (unmeasured, %enc-base)
+@@ -1755,7 +1755,7 @@ dispatchThreadsPerTile:withCondition: absent %spi-neither
+ enableNullBufferBinds: absent %spi-neither
  isMemorylessRender metal NO, as Metal's IOAccel render encoder, MTLIOAccelRenderCommandEncoder, answers (unmeasured: macOS 27.0.1's Metal on the M3 Max)
  resetTileCondition absent %spi-neither
 -setAlphaTestReferenceValue: absent %spi-neither
@@ -58,11 +359,31 @@ index 30a888348e287fc38f40a47bc0fe0b7457caa29f..66ed913ba7e2397a8cc6d582fbb12b44
  setClipPlane:p2:p3:p4:atIndex: absent %spi-neither
  setColorResolveTexture:slice:depthPlane:level:atIndex: absent %spi-neither
  setColorResolveTexture:slice:depthPlane:level:yInvert:atIndex: absent %spi-neither
+diff --git a/guest/bundle/tests/protocol_tests.mm b/guest/bundle/tests/protocol_tests.mm
+index d21573bb3328172e21f932e7aab7ccda8c637431..699e835c34ed552168cdd02dad9709fabd97900c 100644
+--- a/guest/bundle/tests/protocol_tests.mm
++++ b/guest/bundle/tests/protocol_tests.mm
+@@ -448,6 +448,7 @@ void test_each_op_s_words()
+ 	[r setVertexAmplificationCount:1 viewMappings:mappings];
+ 	[r setTessellationFactorBuffer:b offset:27 instanceStride:28];
+ 	[r setTessellationFactorScale:4.5f];
++	((void (*)(id, SEL, float))objc_msgSend)(r, NSSelectorFromString(@"setAlphaTestReferenceValue:"), 0.25f);
+ 	((void (*)(id, SEL, float))objc_msgSend)(r, @selector(setLineWidth:), 3.5f);
+ 	((void (*)(id, SEL, BOOL, NSUInteger))objc_msgSend)(
+ 	    r, @selector(setPrimitiveRestartEnabled:index:), YES, 29);
+@@ -569,6 +570,7 @@ void test_each_op_s_words()
+ 	    SENT(RENDER_SET_VERTEX_AMPLIFICATION_COUNT, 1, two(25u, 26u)),
+ 	    SENT(RENDER_SET_TESSELLATION_FACTOR_BUFFER, kB, 27, 28),
+ 	    SENT(RENDER_SET_TESSELLATION_FACTOR_SCALE, two(4.5f, 0.0f)),
++	    SENT(RENDER_SET_ALPHA_TEST_REFERENCE_VALUE, two(0.25f, 0.0f)),
+ 	    SENT(RENDER_SET_LINE_WIDTH, two(3.5f, 0.0f)),
+ 	    SENT(RENDER_SET_PRIMITIVE_RESTART_ENABLED, 29, 1),
+ 	    SENT(RENDER_SET_PROVOKING_VERTEX_MODE, 1),
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index f78ea5701b8d05647dd97ee98228e05b3d27cd30..de56843c98f4a3159e53a74511e2aea21acc05f2 100644
+index e2fbffbd4346674b573986b57a937a0df0e4469c..96d0312bb4934ac9f269c5df444237b6f42ac3b5 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -13031,6 +13031,11 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -13262,6 +13262,11 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
  	setTransform(renc, transform, NO);
  	CHECK(RgfxUnsupportedWasLogged([renc class], transform));
  	setTransform(renc, transform, YES);
@@ -74,18 +395,18 @@ index f78ea5701b8d05647dd97ee98228e05b3d27cd30..de56843c98f4a3159e53a74511e2aea2
  	[renc setViewport:(MTLViewport){ 0.0, 0.0, 1920.0, 1080.0, 0.0, 1.0 }];
  	{
  		id<MTLBuffer> bufs[2] = { handle(10), handle(11) };
-@@ -13101,6 +13106,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+@@ -13331,6 +13336,7 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+ 		RGFX_OP_ENCODER_BEGIN_RENDER,
  		RGFX_OP_RENDER_SET_RENDER_PIPELINE_STATE,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFER,
- 		RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED,
 +		RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE,
  		RGFX_OP_RENDER_SET_VIEWPORT,
  		RGFX_OP_RENDER_SET_VERTEX_BUFFERS,
  		RGFX_OP_RENDER_SET_FRAGMENT_TEXTURE,
-@@ -13149,6 +13155,14 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
- 			std::memcpy(&op, body, sizeof(op));
- 			CHECK(op.enabled == 1);
- 		}
+@@ -13370,6 +13376,14 @@ RgfxRingWriter submitWriter(submit.base(), submit.dataSize, /*ring_id*/ 1, TestR
+ 		CHECK(walk.next(&tag, &len, &body, &body_len));
+ 		CHECK(i < want_n);
+ 		CHECK(tag == want[i]);
 +		if (tag == RGFX_OP_RENDER_SET_ALPHA_TEST_REFERENCE_VALUE) {
 +			RgfxOpSetAlphaTestReferenceValue op = {};
 +			CHECK(body_len >= sizeof(op));

@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Mon, 28 Dec 2026 21:24:06 +0800
+Subject: [PATCH] Emit multi-unit joined PSB loads as flat NonWritable Block
+ structs
+
+Multi-unit joined loads (lower::access::joined::load) previously built an
+inner non-Block StructLayout with non_writable: false and passed it to
+PsbMem::words_place -> FunctionBuilder::device_place_read_only, which wrapped
+that inner struct inside a one-member outer Block struct whose sole member
+carried NonWritable.
+
+Qualcomm Adreno's Vulkan SPIR-V compiler (e.g. Adreno 840 E031.50.19.13) does
+not propagate NonWritable from an outer Block member down through nested struct
+OpAccessChain instructions. As a result, every multi-unit joined read-only
+PhysicalStorageBuffer load (39% of fragment PSB loads and 74% of vertex PSB
+loads across iOS SpringBoard/Core Animation shaders) was compiled as a writable
+global memory read instead of being hoisted into the shader preamble / constant
+cache, causing a 4.5x-11x slowdown in isolated benchmarks and +15-31% total GPU
+work on real iOS workloads.
+
+Emit multi-unit joined groups directly as a single Block-decorated struct
+(FunctionBuilder::device_block + PsbMem::words_block) whose members each carry
+NonWritable directly whenever PsbMem::read_only holds. This matches standard
+GLSL buffer_reference readonly blocks, eliminates the redundant outer wrapper
+struct and extra OpAccessChain, and passes spirv-val and CPU interpreter tests.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ .../metal2vulkan/src/lower/access/joined.rs   |  13 +-
+ crates/metal2vulkan/src/lower/access/psb.rs   |  80 +++++++---
+ .../src/spirv/builder/ops/memory.rs           |  16 ++
+ .../src/spirv/builder/ops/tests.rs            |  39 +++++
+ .../metal2vulkan/src/tests/engine_identity.rs | 137 ++++++++++++++++++
+ 5 files changed, 256 insertions(+), 29 deletions(-)
+
+diff --git a/crates/metal2vulkan/src/lower/access/joined.rs b/crates/metal2vulkan/src/lower/access/joined.rs
+index 614f41e5c3961647a93fff79415e021ec435a61f..5a2a5159e0a5dd83b47bce306c26b95c3f3e2877 100644
+--- a/crates/metal2vulkan/src/lower/access/joined.rs
++++ b/crates/metal2vulkan/src/lower/access/joined.rs
+@@ -50,7 +50,7 @@ use crate::memory::leaf::{self, u32_op, Leaf, Path};
+ use crate::spirv::builder::FunctionBuilder;
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::{TypeId, Value as SValue};
+-use crate::spirv::ir::{BinOp, LayoutRule, StructLayout, Type as SType};
++use crate::spirv::ir::{BinOp, Type as SType};
+ 
+ use super::dynamic::{wide_base, wide_memory, DynStrategy, WideAccess};
+ use super::emit::{prepare, Mem};
+@@ -455,16 +455,7 @@ fn load(
+             offsets.push(4 * (UNIT * k as u32 + at));
+         }
+     }
+-    let block = fb.module().ty(SType::Struct {
+-        members: tys.into(),
+-        layout: Some(StructLayout {
+-            rule: LayoutRule::Std430,
+-            block: false,
+-            non_writable: false,
+-            offsets: offsets.into(),
+-        }),
+-    })?;
+-    let (place, held) = mem.words_place(fb, off, block, alignment(0))?;
++    let (place, held) = mem.words_block(fb, off, tys, offsets, alignment(0))?;
+     let mut member = 0;
+     for k in 0..g.units.len() {
+         let mut read: Vec<(SValue, u32)> = Vec::new();
+diff --git a/crates/metal2vulkan/src/lower/access/psb.rs b/crates/metal2vulkan/src/lower/access/psb.rs
+index c88aa158f9f41a6cc273c12424389dec3c8151c9..224995627e11c1bca580adfeda5d586d8ac4a1a3 100644
+--- a/crates/metal2vulkan/src/lower/access/psb.rs
++++ b/crates/metal2vulkan/src/lower/access/psb.rs
+@@ -45,7 +45,7 @@ use crate::memory::leaf::{u32_op, Units, WordMem, WordOps};
+ use crate::spirv::builder::FunctionBuilder;
+ use crate::spirv::error::BResult;
+ use crate::spirv::ids::{TypeId, Value};
+-use crate::spirv::ir::{BinOp, ConvOp, GlslOp, MemAccess, Type};
++use crate::spirv::ir::{BinOp, ConvOp, GlslOp, LayoutRule, MemAccess, StructLayout, Type};
+ 
+ /// A `u64` as its two `u32` words, low word first.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -383,24 +383,13 @@ impl PsbMem {
+         }
+     }
+ 
+-    /// The `PhysicalStorageBuffer` place of a `pointee` (at most 16 bytes) at byte `at` past the
+-    /// word holding byte `off` of the memory, to load from where `load`, and the `Aligned` operand
+-    /// of an access through it: `align` up to the alignment the address is held to where the
+-    /// memory's base is its Metal address and `off` is proven a multiple of `align` (at least 4),
+-    /// else 4.
+-    ///
+-    /// A memory based at the word below one access ([`Reach::Rounded`], [`Reach::Below`]) holds
+-    /// that access's byte offset in the word, below 4: its first word is the base. A slot's own
+-    /// address ([`Reach::Direct`]) is held to its argument's alignment, or to 4 where the dispatch
+-    /// binds it at a multiple of 4 below that (`LoweringInputs::word_bound_buffers`), so a proven
+-    /// multiple of 4, 8 or 16 lies at the address plus that offset, aligned as both are; any other
+-    /// offset is rounded down to a multiple of 4, as the word path reads it.
+-    fn whole_place(
++    /// The device address at byte `at` past the word holding byte `off` of the memory, and the
++    /// `Aligned` operand of an access through it (see [`whole_place`](Self::whole_place)).
++    fn whole_addr(
+         &self,
+         fb: &mut FunctionBuilder<'_>,
+         (off, at): (Value, u32),
+-        pointee: TypeId,
+-        (load, align): (bool, u32),
++        align: u32,
+     ) -> BResult<(Value, u32)> {
+         match self.reach {
+             Reach::Rounded | Reach::Below => {
+@@ -411,7 +400,7 @@ impl PsbMem {
+                         fb.binary(BinOp::IAdd, self.base, d)?
+                     }
+                 };
+-                Ok((self.place(fb, addr, pointee, load)?, 4))
++                Ok((addr, 4))
+             }
+             Reach::Direct(held, base) => {
+                 let (off, align) = match align {
+@@ -426,11 +415,34 @@ impl PsbMem {
+                 let bias = fb.u32_value(bias)?;
+                 let biased = u32_op(fb, BinOp::IAdd, x, bias)?;
+                 let addr = add_slot_offset(fb, base, biased)?;
+-                Ok((self.place(fb, addr, pointee, load)?, align))
++                Ok((addr, align))
+             }
+         }
+     }
+ 
++    /// The `PhysicalStorageBuffer` place of a `pointee` (at most 16 bytes) at byte `at` past the
++    /// word holding byte `off` of the memory, to load from where `load`, and the `Aligned` operand
++    /// of an access through it: `align` up to the alignment the address is held to where the
++    /// memory's base is its Metal address and `off` is proven a multiple of `align` (at least 4),
++    /// else 4.
++    ///
++    /// A memory based at the word below one access ([`Reach::Rounded`], [`Reach::Below`]) holds
++    /// that access's byte offset in the word, below 4: its first word is the base. A slot's own
++    /// address ([`Reach::Direct`]) is held to its argument's alignment, or to 4 where the dispatch
++    /// binds it at a multiple of 4 below that (`LoweringInputs::word_bound_buffers`), so a proven
++    /// multiple of 4, 8 or 16 lies at the address plus that offset, aligned as both are; any other
++    /// offset is rounded down to a multiple of 4, as the word path reads it.
++    fn whole_place(
++        &self,
++        fb: &mut FunctionBuilder<'_>,
++        (off, at): (Value, u32),
++        pointee: TypeId,
++        (load, align): (bool, u32),
++    ) -> BResult<(Value, u32)> {
++        let (addr, align) = self.whole_addr(fb, (off, at), align)?;
++        Ok((self.place(fb, addr, pointee, load)?, align))
++    }
++
+     /// The place to load a `pointee` from at byte `off` of the memory, proven a multiple of `align`
+     /// (4, 8 or 16), and the alignment its address is held to, at most `align`: a joined load's
+     /// (`access::joined`).
+@@ -444,6 +456,38 @@ impl PsbMem {
+         self.whole_place(fb, (off, 0), pointee, (true, align))
+     }
+ 
++    /// A `PhysicalStorageBuffer` pointer to a `Block` struct of `members` at `offsets` at byte
++    /// `off` of the memory, proven a multiple of `align` (4, 8 or 16), and the alignment its
++    /// address is held to, at most `align`: a multi-unit joined load's (`access::joined`). Each
++    /// member of the `Block` carries `NonWritable` when `self.read_only` holds, directly on the
++    /// `Block` struct rather than through an outer wrapper struct.
++    pub fn words_block(
++        &self,
++        fb: &mut FunctionBuilder<'_>,
++        off: Value,
++        members: Vec<TypeId>,
++        offsets: Vec<u32>,
++        align: u32,
++    ) -> BResult<(Value, u32)> {
++        // A joined load through a loaded pointer may be guarded too. Redirect the
++        // entire block to its zero range just as for a single unit.
++        let (addr, align) = self.whole_addr(fb, (off, 0), align)?;
++        let addr = match self.outside {
++            Some((inb, zero)) => fb.select(inb, addr, zero)?,
++            None => addr,
++        };
++        let block = fb.module().ty(Type::Struct {
++            members: members.into(),
++            layout: Some(StructLayout {
++                rule: LayoutRule::Std430,
++                block: true,
++                non_writable: self.read_only,
++                offsets: offsets.into(),
++            }),
++        })?;
++        Ok((fb.device_block(addr, block)?, align))
++    }
++
+     /// Load through `p`, a place of this memory at a multiple of `align`, with its operands.
+     pub fn load_place(&self, fb: &mut FunctionBuilder<'_>, p: Value, align: u32) -> BResult<Value> {
+         let access = self.ops.access(fb, unit_access(align), false)?;
+diff --git a/crates/metal2vulkan/src/spirv/builder/ops/memory.rs b/crates/metal2vulkan/src/spirv/builder/ops/memory.rs
+index 8cc0e9a9979d601782f95befd38f63c270db78c8..8b83cc26d14ab156a28dad954be456931c571ff5 100644
+--- a/crates/metal2vulkan/src/spirv/builder/ops/memory.rs
++++ b/crates/metal2vulkan/src/spirv/builder/ops/memory.rs
+@@ -135,6 +135,22 @@ impl FunctionBuilder<'_> {
+         self.place_at(addr, pointee, true)
+     }
+ 
++    /// A `PhysicalStorageBuffer` pointer to an already laid-out `Block` struct `block` at device
++    /// address `addr` (a 64-bit integer scalar). Each member is reached through an access chain
++    /// from the returned pointer, so a multi-member read-only block carries `NonWritable` directly
++    /// on its own `Block` members rather than on an outer one-member wrapper struct (Qualcomm
++    /// Adreno's compiler does not propagate `NonWritable` across nested struct access chains).
++    pub fn device_block(&mut self, addr: Value, block: TypeId) -> BResult<Value> {
++        if !self.mb().types().facts(block)?.block {
++            return Err(err(crate::spv::Op::ConvertUToPtr, OperandRule::Category(0)));
++        }
++        let ptr = self.module().ty(Type::Pointer {
++            class: StorageClass::PhysicalStorageBuffer,
++            pointee: block,
++        })?;
++        self.convert(ConvOp::ConvertUToPtr, addr, ptr)
++    }
++
+     fn place_at(&mut self, addr: Value, pointee: TypeId, non_writable: bool) -> BResult<Value> {
+         let rule = self.mb().types().facts(pointee)?.max_rule();
+         let layout = StructLayout {
+diff --git a/crates/metal2vulkan/src/spirv/builder/ops/tests.rs b/crates/metal2vulkan/src/spirv/builder/ops/tests.rs
+index a7c341bcf702da14f3441893efb1007c73981a17..223abaf36e88102e180abba23c99d33cd5bd891a 100644
+--- a/crates/metal2vulkan/src/spirv/builder/ops/tests.rs
++++ b/crates/metal2vulkan/src/spirv/builder/ops/tests.rs
+@@ -830,6 +830,45 @@ fn device_places_are_block_members_at_offset_zero() {
+             one,
+         )
+         .expect("float exchange on a place");
++        // `device_block` converts directly to a `Block`-decorated struct pointer without an outer
++        // wrapper, and refuses a non-Block type.
++        let ro_block = mty(
++            f,
++            Type::Struct {
++                members: [t.uvec4, t.uvec4].into(),
++                layout: Some(StructLayout {
++                    rule: LayoutRule::Std430,
++                    block: true,
++                    non_writable: true,
++                    offsets: [0, 16].into(),
++                }),
++            },
++        );
++        let ptr = f.device_block(a64, ro_block).expect("device_block");
++        let want_ptr = mty(
++            f,
++            Type::Pointer {
++                class: StorageClass::PhysicalStorageBuffer,
++                pointee: ro_block,
++            },
++        );
++        assert_eq!(ty(f, ptr), want_ptr);
++        assert_eq!(
++            def_of(f, ptr),
++            Inst::Convert {
++                op: ConvOp::ConvertUToPtr,
++                a: a64,
++                contract: Contraction::Allowed,
++            }
++        );
++        assert_eq!(
++            f.device_block(a64, s),
++            op_err(Op::ConvertUToPtr, OperandRule::Category(0))
++        );
++        assert_eq!(
++            f.device_block(a32, ro_block),
++            op_err(Op::ConvertUToPtr, OperandRule::Width(0))
++        );
+     });
+ }
+ 
+diff --git a/crates/metal2vulkan/src/tests/engine_identity.rs b/crates/metal2vulkan/src/tests/engine_identity.rs
+index 95c2c3f2d71ad86bf2b0d4d1f388c2fd10412015..30431e4f18377173b9e285eeea0bc63d70d9cfb5 100644
+--- a/crates/metal2vulkan/src/tests/engine_identity.rs
++++ b/crates/metal2vulkan/src/tests/engine_identity.rs
+@@ -415,6 +415,143 @@ fn neighbouring_loads_of_a_block_are_read_from_one_pointer() {
+     }
+ }
+ 
++/// Multi-unit joined loads emit a single `Block` struct whose members are each directly decorated
++/// `NonWritable`, rather than wrapping an undecorated inner struct inside a one-member `Block`
++/// (Qualcomm Adreno's compiler does not propagate `NonWritable` across nested struct access
++/// chains, turning multi-unit constant-buffer loads into slow writable global loads).
++#[test]
++fn joined_multi_unit_loads_decorate_each_block_member_non_writable() {
++    use super::engine_pointer_memory::assemble;
++    const DECORATE: u32 = 71;
++    const MEMBER_DECORATE: u32 = 72;
++    const TYPE_POINTER: u32 = 32;
++    const CONSTANT: u32 = 43;
++    const CONVERT_U_TO_PTR: u32 = 120;
++    const ACCESS_CHAIN: u32 = 65;
++    const LOAD: u32 = 61;
++    const BLOCK: u32 = 2;
++    const NON_WRITABLE: u32 = 24;
++    const PHYSICAL_STORAGE_BUFFER: u32 = 5349;
++
++    // 3 contiguous 16-byte units (48 bytes) from a constant slot: one multi-unit joined group.
++    let name = "joined_multi_unit_non_writable";
++    let body = "\
++  %p0 = getelementptr inbounds i8, ptr addrspace(2) %b0, i64 0
++  %p1 = getelementptr inbounds i8, ptr addrspace(2) %b0, i64 16
++  %p2 = getelementptr inbounds i8, ptr addrspace(2) %b0, i64 32
++  %v0 = load <4 x i32>, ptr addrspace(2) %p0, align 16
++  %v1 = load <4 x i32>, ptr addrspace(2) %p1, align 16
++  %v2 = load <4 x i32>, ptr addrspace(2) %p2, align 16
++  %s0 = add <4 x i32> %v0, %v1
++  %s1 = add <4 x i32> %s0, %v2
++  %e0 = extractelement <4 x i32> %s1, i32 0
++  %e1 = extractelement <4 x i32> %s1, i32 1
++  %e2 = extractelement <4 x i32> %s1, i32 2
++  %e3 = extractelement <4 x i32> %s1, i32 3
++  %a0 = add i32 %e0, %e1
++  %a1 = add i32 %a0, %e2
++  %sum = add i32 %a1, %e3
++  store i32 %sum, ptr addrspace(1) %b1, align 4
++";
++    let ir = format!(
++        "define void @{name}(ptr addrspace(2) %b0, ptr addrspace(1) %b1) {{\nentry:\n{body}  ret void\n}}\n!air.kernel = !{{!0}}\n!0 = !{{ptr @{name}, !1, !2}}\n!1 = !{{}}\n!2 = !{{!3, !4}}\n!3 = !{{i32 0, !\"air.buffer\", !\"air.location_index\", i32 0, i32 1, !\"air.read\", !\"air.address_space\", i32 2, !\"air.arg_type_size\", i32 16, !\"air.arg_type_align_size\", i32 16, !\"air.arg_type_name\", !\"int4\", !\"air.arg_name\", !\"c\"}}\n!4 = !{{i32 1, !\"air.buffer\", !\"air.location_index\", i32 1, i32 1, !\"air.read_write\", !\"air.address_space\", i32 1, !\"air.arg_type_size\", i32 4, !\"air.arg_type_align_size\", i32 4, !\"air.arg_type_name\", !\"int\", !\"air.arg_name\", !\"out\"}}\n"
++    );
++    let bc = assemble(&ir);
++    let words_in: Vec<u32> = (1u32..=12).collect();
++    let bytes_in: Vec<u8> = words_in.iter().flat_map(|w| w.to_le_bytes()).collect();
++    let want: u32 = words_in.iter().copied().sum();
++    let at = [(0x2_0000_0000u64, 0u64), (0x3_0000_2000u64, 0u64)];
++    let bytes = [bytes_in, vec![0u8; 4]];
++
++    for stem in PROFILES {
++        let p = profile(stem).unwrap_or_else(|e| panic!("{e}"));
++        let (a, plan, module) =
++            compile_kept(&bc, name, &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
++        let words = &a.module.words;
++        let insts = || {
++            let mut idx = 5;
++            std::iter::from_fn(move || {
++                let w = *words.get(idx)?;
++                let len = ((w >> 16) as usize).max(1);
++                let ins = &words[idx..(idx + len).min(words.len())];
++                idx += len;
++                Some((w & 0xFFFF, ins))
++            })
++        };
++        let blocks: BTreeSet<u32> = insts()
++            .filter(|(op, i)| *op == DECORATE && i.get(2) == Some(&BLOCK))
++            .map(|(_, i)| i[1])
++            .collect();
++        let nw_members: BTreeSet<(u32, u32)> = insts()
++            .filter(|(op, i)| *op == MEMBER_DECORATE && i.get(3) == Some(&NON_WRITABLE))
++            .map(|(_, i)| (i[1], i[2]))
++            .collect();
++        let psb_pointee: BTreeMap<u32, u32> = insts()
++            .filter(|(op, i)| *op == TYPE_POINTER && i.get(2) == Some(&PHYSICAL_STORAGE_BUFFER))
++            .map(|(_, i)| (i[1], i[3]))
++            .collect();
++        let const_u32: BTreeMap<u32, u32> = insts()
++            .filter(|(op, i)| *op == CONSTANT && i.len() == 4)
++            .map(|(_, i)| (i[2], i[3]))
++            .collect();
++
++        // Map each ConvertUToPtr result to its pointed-to Block struct id, and each single-level
++        // AccessChain from it to `(struct_id, member_index)`.
++        let mut bases: BTreeMap<u32, u32> = BTreeMap::new();
++        let mut leaf_member: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
++        let mut checked_loads = 0usize;
++        for (op, i) in insts() {
++            match op {
++                CONVERT_U_TO_PTR => {
++                    if let Some(&pointee) = psb_pointee.get(&i[1]) {
++                        bases.insert(i[2], pointee);
++                    }
++                }
++                ACCESS_CHAIN => {
++                    if let Some(&struct_id) = bases.get(&i[3]) {
++                        assert_eq!(
++                            i.len(),
++                            5,
++                            "{stem}: joined load access chain must index directly into Block"
++                        );
++                        let member = const_u32[&i[4]];
++                        leaf_member.insert(i[2], (struct_id, member));
++                    } else if leaf_member.contains_key(&i[3]) {
++                        panic!("{stem}: unexpected nested struct access chain on joined PSB load");
++                    }
++                }
++                LOAD => {
++                    if let Some(&(struct_id, member)) = leaf_member.get(&i[3]) {
++                        assert!(
++                            blocks.contains(&struct_id),
++                            "{stem}: joined load target struct %{struct_id} must be a Block"
++                        );
++                        assert!(
++                            nw_members.contains(&(struct_id, member)),
++                            "{stem}: Block %{struct_id} member {member} must carry NonWritable directly"
++                        );
++                        checked_loads += 1;
++                    }
++                }
++                _ => {}
++            }
++        }
++        assert_eq!(
++            checked_loads, 3,
++            "{stem}: expected 3 direct NonWritable Block member loads"
++        );
++        // One ConvertUToPtr for the 3-unit joined read-only Block + one for the output store.
++        let pointers = super::engine_handles::count(&a, crate::spv::Op::ConvertUToPtr as u16);
++        assert_eq!(
++            pointers, 2,
++            "{stem}: expected one shared pointer for the joined block"
++        );
++
++        let got = run_slots(stem, &p, (&a, &plan, &module), &at, &bytes);
++        assert_eq!(got[1], want.to_le_bytes(), "{stem}: summed output");
++    }
++}
++
+ /// A load through a pointer the kernel selects between two at the same offset joins the load beside
+ /// it: the memory plan proves the offset, whatever holds the pointer.
+ #[test]

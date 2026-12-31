@@ -23,30 +23,30 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 68 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index ce2abbbf3ea8d176809715af4087c62ff1a59292..ba8e3a7770a6d83eb1718fbf5fa41f711931e2c8 100644
+index 78d1bda588767713ca765c4634593a0ab7936a82..abc608b814b54d352562dc83bf5d7c52f18f1612 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
-@@ -487,6 +487,7 @@ pub fn write_counts() {
-     {
+@@ -676,6 +676,7 @@ pub fn write_counts() {
+     if !crate::os::threads_ended() {
          crate::rt_platform::device::fold_metrics();
          crate::rt_platform::diag::write();
 +        crate::rt_platform::device::write_pass_line();
      }
-     write_counts_line();
+     write_counts_lines(|_, written, lines| written != lines);
  }
-@@ -504,6 +505,7 @@ pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(6
- /// [`COUNTS_REWRITE`].
- pub fn write_changed_counts() {
+@@ -710,6 +711,7 @@ fn counts_due(looks: &mut u32, changed: bool, new: bool) -> bool {
+ /// `reims-vgpu`'s thread of the counts asks it every [`COUNTS_REWRITE`].
+ pub fn write_changed_counts(looks: &mut u32) {
      crate::rt_platform::device::fold_metrics();
 +    crate::rt_platform::device::write_pass_line();
-     write_counts_line();
- }
- 
+     write_counts_lines(|counts, written, lines| {
+         let new = |(code, _): &(String, u64)| !written.contains(&format!(" {code} "));
+         counts_due(looks, written != lines, counts.iter().flatten().any(new))
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index be46e70ccb3741abb8eea75f2f8b2454e18f1060..8a7b321ccf946438ec75b3276992d7798e16c45d 100644
+index a1ad3a6f8f26d52203c70018932c2df2fce686cd..16b999abcfc2786bb163482b9e7058e161ea8613 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2517,6 +2517,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+@@ -826,6 +826,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
  }
  

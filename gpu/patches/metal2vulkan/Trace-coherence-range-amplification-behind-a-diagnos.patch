@@ -26,7 +26,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  3 files changed, 150 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/Cargo.toml b/crates/metal2vulkan-runtime/Cargo.toml
-index 95e7e64967b38547417f2d96b09555f0a9ebb62d..5f823ce3779e9274b792e68f5930bd4c9761166a 100644
+index 85628985f6c6a01648e22df9507fddc6d0b6a2fa..a2de8488790f925dcbe3d72404128b2c39f3bcd9 100644
 --- a/crates/metal2vulkan-runtime/Cargo.toml
 +++ b/crates/metal2vulkan-runtime/Cargo.toml
 @@ -18,6 +18,10 @@ autoexamples = false
@@ -41,10 +41,10 @@ index 95e7e64967b38547417f2d96b09555f0a9ebb62d..5f823ce3779e9274b792e68f5930bd4c
  # The Vulkan API. Nothing is linked at build time: the instance opens the loader with `dlopen`.
  ash = { workspace = true, features = ["std", "loaded"] }
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index 9e7094d213c6cf52eeed5befbff40ca50c1ce6a8..16b52370e1f727f37a2eb0a1537a0234c335d476 100644
+index effb8bc2308cab73d12e8f9b5808b0c6a0642dbf..aa8f538c98dccff43a94f6ed9588f988b526f602 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -1051,6 +1051,17 @@ the host time inside the calls, read at each call and its return. These are the
+@@ -1096,6 +1096,17 @@ the host time inside the calls, read at each call and its return. These are the
  measures; Metal has no counterpart. On a device whose Shared type is host-coherent all eleven stay
  0, and no clock is read for them.
  
@@ -63,10 +63,10 @@ index 9e7094d213c6cf52eeed5befbff40ca50c1ce6a8..16b52370e1f727f37a2eb0a1537a0234
  through an address needs a binding or a declaration covering its buffer or block. Otherwise
  the runtime has no range to flush or invalidate. The consumer manages its own host accesses.
 diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
-index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7a39ab6f1 100644
+index c3cdce6537e198e0d458cd4d779a2f11cc818925..d2bf2ebc3d06286a424b9894e48aeb902fb7b33b 100644
 --- a/crates/metal2vulkan-runtime/src/coherence.rs
 +++ b/crates/metal2vulkan-runtime/src/coherence.rs
-@@ -79,11 +79,41 @@ const ON_STACK: usize = 8;
+@@ -48,11 +48,41 @@ const ON_STACK: usize = 8;
  
  /// A range of mapped memory: its allocation, and its first and end bytes there, each a multiple
  /// of the device's `nonCoherentAtomSize` or the allocation's end.
@@ -109,7 +109,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
  }
  
  impl Range {
-@@ -103,6 +133,12 @@ impl Range {
+@@ -72,6 +102,12 @@ impl Range {
              memory,
              start: offset - offset % atom,
              end: (offset + len).next_multiple_of(atom).min(limit),
@@ -122,7 +122,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
          })
      }
  
-@@ -150,6 +186,8 @@ pub(crate) fn merge(ranges: &mut Vec<Range>) {
+@@ -119,6 +155,8 @@ pub(crate) fn merge(ranges: &mut Vec<Range>) {
          let meets = last.memory == next.memory && next.start <= last.end;
          if meets {
              last.end = last.end.max(next.end);
@@ -131,7 +131,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
          }
          meets
      });
-@@ -171,6 +209,8 @@ impl Writes {
+@@ -140,6 +178,8 @@ impl Writes {
              return;
          };
          if self.ranges.last() == Some(&range) {
@@ -140,7 +140,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
              return;
          }
          let len = self.ranges.len();
-@@ -370,7 +410,17 @@ impl Coherence {
+@@ -373,7 +413,17 @@ impl Coherence {
      /// counted and each call timed: the GPU's writes there are visible to the host's reads after
      /// it, and the host's own writes made before it are kept. Nothing for none.
      pub(crate) fn settle(&self, core: &Core, point: Point, ranges: &[Range]) {
@@ -158,7 +158,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
              return;
          }
          // SAFETY: as in `flush`.
-@@ -390,6 +440,15 @@ impl Coherence {
+@@ -393,6 +443,15 @@ impl Coherence {
          let counters = &core.counters;
          counters.coherence(Call::Flush(point), bytes, flush_nanos, flushed);
          counters.coherence(Call::Invalidate, bytes, invalidate_nanos, invalidated);
@@ -174,7 +174,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
      }
  }
  
-@@ -417,7 +476,7 @@ pub(crate) enum Call {
+@@ -420,7 +479,7 @@ pub(crate) enum Call {
  
  /// Where a flush, or a settle's flush and invalidate, is made: each counts its bytes in its own
  /// field of [`Metrics`](crate::Metrics).
@@ -183,7 +183,7 @@ index 84dcae7abec4523d88bade9515e6f8242e4ae81c..0e4a8d0a1f03a85c2ff9e4590ace6eb7
  pub(crate) enum Point {
      /// Before a submission, over the Shared memory its command buffers reach and its Managed
      /// copy-ins read (`shared_reach_flushed_bytes`).
-@@ -437,3 +496,77 @@ pub(crate) enum Point {
+@@ -440,3 +499,77 @@ pub(crate) enum Point {
  fn bytes(ranges: &[Range]) -> u64 {
      ranges.iter().map(|range| range.bytes()).sum()
  }

@@ -12,10 +12,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 78 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 27852ea6fbae2bed9c393a9cec2d51f564c0f103..1841295d3fe4df81beac4116a6278dc0c2b1e1a6 100644
+index 360ae1972043421e168838bb3b6ea98a30878aa0..8e82c19b1546ac71966191bf8411d6a7a55fb6ea 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -2409,23 +2409,22 @@ fn still_in(
+@@ -2772,23 +2772,22 @@ fn still_in(
      }
  }
  
@@ -50,7 +50,7 @@ index 27852ea6fbae2bed9c393a9cec2d51f564c0f103..1841295d3fe4df81beac4116a6278dc0
      let x0 = (rect.offset.x.max(0) as u32).min(reach[0]);
      let y0 = (rect.offset.y.max(0) as u32).min(reach[1]);
      let x1 = x0.saturating_add(rect.extent.width).min(reach[0]);
-@@ -2594,3 +2593,54 @@ pub(crate) fn clear_color(
+@@ -2965,3 +2964,54 @@ pub(crate) fn clear_color(
          _ => None,
      }
  }
@@ -106,10 +106,10 @@ index 27852ea6fbae2bed9c393a9cec2d51f564c0f103..1841295d3fe4df81beac4116a6278dc0
 +    }
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/layouts.rs b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-index 4f33685b68fe54d5d15c27b77086459b3a58cb4f..c979a52422b55ad7a53ca1d53c1e02218a9e4a89 100644
+index 778e10a087dd1b74a425ecabb72876395bf83318..b7a1267b23d34a1ba020333cfef48b7f962a386c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layouts.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layouts.rs
-@@ -2945,7 +2945,7 @@ mod on_device {
+@@ -3021,7 +3021,7 @@ mod on_device {
                  r.extent.height as i32,
              ]
          };
@@ -118,7 +118,7 @@ index 4f33685b68fe54d5d15c27b77086459b3a58cb4f..c979a52422b55ad7a53ca1d53c1e0221
          assert_eq!(
              flat(crate::pass::align_render_area(
                  rect(36, 40, 20, 24),
-@@ -2955,9 +2955,9 @@ mod on_device {
+@@ -3031,9 +3031,9 @@ mod on_device {
                  },
                  [128, 128],
              )),
@@ -130,7 +130,7 @@ index 4f33685b68fe54d5d15c27b77086459b3a58cb4f..c979a52422b55ad7a53ca1d53c1e0221
          assert_eq!(
              flat(crate::pass::align_render_area(
                  rect(1155, 1050, 94, 25),
-@@ -2967,7 +2967,19 @@ mod on_device {
+@@ -3043,7 +3043,19 @@ mod on_device {
                  },
                  [2340, 1080],
              )),

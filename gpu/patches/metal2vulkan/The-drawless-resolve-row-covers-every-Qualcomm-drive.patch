@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: tqmane <nomu78@iwink.jp>
+Date: Sat, 26 Dec 2026 16:29:40 +0900
+Subject: [PATCH] The drawless resolve row covers every Qualcomm driver
+
+The row started at 0x8034a003 (Adreno 840). On an Adreno 830 (Qualcomm 512.800.x, OPD2415), VectorKit's drawless Load + MultisampleResolve pass in Apple Maps and MKMapSnapshotter likewise leaves the resolve target all black.
+
+Cover every Qualcomm proprietary driver version, matching InputAttachmentReads, RasterOrderWrites, and CaptureReplay.
+
+RUNTIME_VERSION 2743.
+
+Upstream-Status: Pending
+Signed-off-by: tqmane <nomu78@iwink.jp>
+---
+ crates/metal2vulkan-runtime/README.md          | 10 ++++++----
+ crates/metal2vulkan-runtime/src/driver_bugs.rs | 10 +++++++---
+ crates/metal2vulkan-runtime/src/floor.rs       |  6 +++---
+ .../src/tests/driver_bugs.rs                   | 18 +++++++-----------
+ crates/metal2vulkan/src/cache/mod.rs           |  2 +-
+ 5 files changed, 24 insertions(+), 22 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
+index 1fe51baeec7ac9b8e1787486dfe6d3324b00a6ef..1cbef8e714f3d537fe0fd9c5883108d9a409b79e 100644
+--- a/crates/metal2vulkan-runtime/README.md
++++ b/crates/metal2vulkan-runtime/README.md
+@@ -10859,11 +10859,13 @@ cache is answered compile-required on both.
+   ran so on lavapipe, the RX 550, the RX 7900 XTX, the Iris Xe and the RTX 2080, and through a
+   plane's stand-in, which only NVIDIA's driver makes a pass take, on the RTX 2080. A late change of
+   whether to resolve still gets `RenderPassKind::LateStore`.
+-- On Qualcomm's proprietary driver from `0x8034a003`
++- On Qualcomm's proprietary driver
+   (`floor::DriverBug::DrawlessResolve`), a pass that loads every attachment, draws nothing
+-  and resolves its colour can leave the resolve texture unchanged. On an Adreno 840 at that
+-  version both dynamic rendering and a render pass object dropped the resolve. Earlier
+-  versions are unmeasured. The encoder uses `vkCmdResolveImage` over the pass's Vulkan render
++  and resolves its colour can leave the resolve texture unchanged. On an Adreno 840 at
++  `0x8034a003` both dynamic rendering and a render pass object dropped the resolve, and on an
++  Adreno 830 (`512.800.x`, OPD2415) VectorKit's drawless `Load + MultisampleResolve` pass left
++  Apple Maps and `MKMapSnapshotter` all black. Earlier versions are unmeasured, and the row covers
++  every version of the driver. The encoder uses `vkCmdResolveImage` over the pass's Vulkan render
+   area, levels and layers when the rendering has yet to begin and only colour resolves are
+   owed. Its usual barriers take the images to transfer layouts and back, keeping the general
+   layout where it is already in use. A resolve image's copy into the buffer follows as usual.
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index 80ece0e3eb77f394e63491104518da014d1ee4a8..40fbe60d8ed983da7c5cdb0f28dce023d2a2ac0b 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -347,12 +347,16 @@ const ROWS: &[Row] = rows! {
+     // Qualcomm's driver: a rendering that loads the samples and ends
+     // without a draw leaves the resolve target unchanged. On an Adreno 840
+     // at 0x8034a003 all 4,096 texels kept the old magenta. A separate image
+-    // resolve wrote green to every texel. Earlier versions are unmeasured
+-    // and no fixed version is known, so the range stays open.
++    // resolve wrote green to every texel. On an Adreno 830 (Qualcomm 512.800.x,
++    // OPD2415), VectorKit's drawless Load + MultisampleResolve pass in Apple
++    // Maps and MKMapSnapshotter likewise left the resolve target all black.
++    // Earlier versions are unmeasured and no fixed version is known, so the
++    // range covers the whole driver as with InputAttachmentReads and
++    // RasterOrderWrites.
+     DriverBug {
+         bug: DriverBug::DrawlessResolve,
+         driver: vk::DriverId::QUALCOMM_PROPRIETARY,
+-        versions: 0x8034_a003..,
++        versions: 0..,
+         repro: "crates/metal2vulkan-devtools/examples/drawless_resolve_repro.rs",
+     },
+     // lavapipe: `subpassLoad` of an input attachment reads layer 0 for the fragments of every
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+index 413091dcb227739f127bbf056c17924491c7fdda..6ab4ed987590f070b5313ac88295f761559c4bbb 100644
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -1681,9 +1681,9 @@ pub enum DriverBug {
+     /// attachment read can miss an earlier colour write even across a by-region barrier. A pass
+     /// that reads such an input references it again in a second subpass that records no draws.
+     InputAttachmentReads,
+-    /// Qualcomm's driver (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`) from 0x8034a003
+-    /// can leave the resolve image unchanged when a pass loads its samples and
+-    /// draws nothing. The encoder resolves such colours by `vkCmdResolveImage`
++    /// Qualcomm's driver (`VK_DRIVER_ID_QUALCOMM_PROPRIETARY`), every version:
++    /// a rendering that loads its samples and draws nothing can leave the resolve
++    /// image unchanged. The encoder resolves such colours by `vkCmdResolveImage`
+     /// where both images support the transfer in the attachment format.
+     DrawlessResolve,
+     /// lavapipe (`VK_DRIVER_ID_MESA_LLVMPIPE`), every version: an input attachment of a layered
+diff --git a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+index 271eeb72759241bf06f168589e95f70ba67b401d..ca09d86a09ad9ccb34e3dd92bad8c641f391fdbe 100644
+--- a/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/tests/driver_bugs.rs
+@@ -102,8 +102,8 @@ const NVIDIA_580: u32 = nvidia(580, 0, 0);
+ /// multisample stencil and format copy rows and the plane resolve row on Intel's for Windows from
+ /// [`INTEL_101_2140`] on, and the wrong pages row in [`INTEL_LEGACY`] alone; the raster-order
+ /// writes and capture-replay rows on Qualcomm's and the indirect patch instances row on KosmicKrisp, each at every
+-/// version, and the input attachment reads row on Qualcomm's at every version and the
+-/// drawless resolve row from [`QUALCOMM_512_842_3`]; the layered input reads row on lavapipe at
++/// version, and the input attachment reads and drawless resolve rows on Qualcomm's
++/// at every version; the layered input reads row on lavapipe at
+ /// every version; and the shader tile-image colour read row on ARM's proprietary driver at every
+ /// version.
+ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverBug] {
+@@ -154,15 +154,10 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
+         vk::DriverId::AMD_OPEN_SOURCE => &[DriverBug::PipelineLibraries],
+         vk::DriverId::AMD_PROPRIETARY => &[DriverBug::PipelineLibraries, DriverBug::CaptureReplay],
+         vk::DriverId::MESA_RADV => &[DriverBug::LinearPlanePitch],
+-        vk::DriverId::QUALCOMM_PROPRIETARY if version >= QUALCOMM_512_842_3 => &[
+-            DriverBug::RasterOrderWrites,
+-            DriverBug::InputAttachmentReads,
+-            DriverBug::DrawlessResolve,
+-            DriverBug::CaptureReplay,
+-        ],
+         vk::DriverId::QUALCOMM_PROPRIETARY => &[
+             DriverBug::RasterOrderWrites,
+             DriverBug::InputAttachmentReads,
++            DriverBug::DrawlessResolve,
+             DriverBug::CaptureReplay,
+         ],
+         MESA_KOSMICKRISP => &[DriverBug::IndirectPatchInstances],
+@@ -207,8 +202,8 @@ fn rows_of(driver: vk::DriverId, version: u32, info: &[u8]) -> &'static [DriverB
+ /// another page's bytes, from 101.2111 on and not at 101.3000 or past it, 101.3222, 101.6987 and
+ /// 101.7076 of the newer chips among them. The raster-order writes row applies to Qualcomm's driver
+ /// at 512.842.3, where a read missed a draw's writes, and at every version below and past it, and
+-/// not to Turnip's ID, which drives the same GPUs. The drawless resolve row starts at 512.842.3 and
+-/// stays open. The indirect patch instances row applies to KosmicKrisp at Mesa 26.3.1, where a
++/// not to Turnip's ID, which drives the same GPUs. The drawless resolve row likewise covers
++/// every version. The indirect patch instances row applies to KosmicKrisp at Mesa 26.3.1, where a
+ /// later instance's patches ran on an earlier one's control points, and at every version below and
+ /// past it, and not to MoltenVK's ID, which drives the same GPUs. The layered input reads row
+ /// applies to lavapipe at every version and to no other driver ID.
+@@ -411,6 +406,7 @@ fn mali_optimal_color_afbc_bug_range() {
+         vec![
+             DriverBug::RasterOrderWrites,
+             DriverBug::InputAttachmentReads,
++            DriverBug::DrawlessResolve,
+             DriverBug::CaptureReplay,
+         ]
+     );
+@@ -532,7 +528,7 @@ fn applying_reads_vulkan12_driver_info_exact() {
+ /// linear plane pitch row where it names RADV, the capture-replay row and no capture and replay
+ /// where it names NVIDIA's or AMD's proprietary driver or Intel's for Windows, the opaque surface
+ /// compression row on NVIDIA's from 580.178.04 to below 615.71.09, the raster-order writes row where it names Qualcomm's, the input attachment reads row there,
+-/// the drawless resolve row there from 512.842.3, the indirect
++/// the drawless resolve row there at every version, the indirect
+ /// patch instances row where it names KosmicKrisp, the layered input reads row where it names
+ /// lavapipe, the shader tile-image colour read row and no tile-image colour reads where it names
+ /// ARM's proprietary driver, plus the workarounds for affected r49p1 builds, and both
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 27c8a3cfb40da0413d16d86decfe5a2a1f429591..aa410a14b02d92d0e37052d02e58c45f07245548 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2742;
++pub const RUNTIME_VERSION: u32 = 2743;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

@@ -12,22 +12,22 @@ Count both loops in i32 and widen the coordinates for the source test and
 the address arithmetic, which are unchanged. A tile extent past 2^31,
 which no threadgroup memory holds, counts as 2^31.
 
-SEMANTICS_VERSION 2531.
+Bump SEMANTICS_VERSION.
 
 Upstream-Status: Pending
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
 Signed-off-by: nitestarzz <22902272+nitestarzz@users.noreply.github.com>
 ---
- .../metal2vulkan-air/src/canon/async_copy.rs  | 65 ++++++++-----
+ .../metal2vulkan-air/src/canon/async_copy.rs  | 65 +++++++++------
  crates/metal2vulkan/src/cache/mod.rs          |  2 +-
- .../src/tests/engine_async_copy.rs            | 91 +++++++++++++++++++
- 3 files changed, 133 insertions(+), 25 deletions(-)
+ .../src/tests/engine_async_copy.rs            | 80 +++++++++++++++++++
+ 3 files changed, 122 insertions(+), 25 deletions(-)
 
 diff --git a/crates/metal2vulkan-air/src/canon/async_copy.rs b/crates/metal2vulkan-air/src/canon/async_copy.rs
-index 2475eeae798c68c2a3e52c3c569ddf18f9cbdc50..17f780970629b6ff4e58a81fdf2e15e93d050897 100644
+index 65c267226670ef7ef27cfb6070b9c0b74e6acc47..7f4c224b7e46cbc7e6bbdd119886063af51bdcef 100644
 --- a/crates/metal2vulkan-air/src/canon/async_copy.rs
 +++ b/crates/metal2vulkan-air/src/canon/async_copy.rs
-@@ -327,6 +327,10 @@ fn simdgroup_barrier(out: &mut Out<'_>, m: &mut Meter) -> Result<(), Error> {
+@@ -215,6 +215,10 @@ fn simdgroup_barrier(out: &mut Out<'_>, m: &mut Meter) -> Result<(), Error> {
      Ok(())
  }
  
@@ -38,7 +38,7 @@ index 2475eeae798c68c2a3e52c3c569ddf18f9cbdc50..17f780970629b6ff4e58a81fdf2e15e9
  /// The copy of `size`-byte elements over the call's operands `a` ([`COPY_ARGS`]), each access
  /// aligned to `align` bytes.
  fn copy_body(
-@@ -358,31 +362,44 @@ fn copy_body(
+@@ -246,31 +250,44 @@ fn copy_body(
          m,
      )?;
      let lanes = out.intrinsic("air.simd_sum.u.i32", i32t, &[i32t], &[one], m)?;
@@ -108,31 +108,23 @@ index 2475eeae798c68c2a3e52c3c569ddf18f9cbdc50..17f780970629b6ff4e58a81fdf2e15e9
      })?;
      Ok(())
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index ec6ccffc9c4f518384ea786ce940f8dbb93b7900..b6d4a6ea81ac222f4d0e4bc7b668cbdb583e16cb 100644
+index a0587c29a6f31b9037616d2a880df1f24a907b36..1f75db36025ef64a9000fa6c50fd136f67021baa 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -60,7 +60,7 @@ mod tests;
+@@ -58,7 +58,7 @@ mod tests;
  /// unchanged version, and its bless records the version. Independent of the crate's version and of
  /// [`ARTIFACT_FORMAT_VERSION`]. The commit that bumps it says what changed; this comment keeps no
  /// history.
--pub const SEMANTICS_VERSION: u32 = 2530;
-+pub const SEMANTICS_VERSION: u32 = 2531;
+-pub const SEMANTICS_VERSION: u32 = 2725;
++pub const SEMANTICS_VERSION: u32 = 2726;
  
  /// The byte-layout version of encoded artifacts (`CompiledFunction::to_bytes` and the
  /// [`PipelineArtifact`] encodings). Every encoded artifact carries it, and a decode under another
 diff --git a/crates/metal2vulkan/src/tests/engine_async_copy.rs b/crates/metal2vulkan/src/tests/engine_async_copy.rs
-index 08930e5ef4ab1427f885c2b3b6361cb031884f1e..dccf9e600157cb06557cc0b942bfefd8702b8e0c 100644
+index 98a1efd116655558a4fed534e877ffae1dc058e9..6d141e69b7af6249c85bfa37e8059bef0bb818f0 100644
 --- a/crates/metal2vulkan/src/tests/engine_async_copy.rs
 +++ b/crates/metal2vulkan/src/tests/engine_async_copy.rs
-@@ -25,6 +25,7 @@ use crate::pipeline::lower_inputs::LoweringInputs;
- use crate::pipeline::sym::{PushField, ResourceKind, ResourceSlot, Stage};
- use crate::pipeline::testing::{
-     engine_dir, link_and_validate, llvm_assemble, meter, profile, typed_module_with, AssembleError,
-+    Scratch,
- };
- use crate::spirv::interp::{run, Buffer, Config, Order, Resources, SubgroupSize};
- use crate::spirv::ir::{AtomicOp, Inst, TypedModule};
-@@ -339,3 +340,93 @@ fn copies_are_metals(fixture: &Fixture, (stem, widths): (&str, &[SubgroupSize]))
+@@ -309,3 +309,83 @@ fn copies_are_metals(fixture: &Fixture, (stem, widths): (&str, &[SubgroupSize]))
          }
      }
  }
@@ -210,17 +202,7 @@ index 08930e5ef4ab1427f885c2b3b6361cb031884f1e..dccf9e600157cb06557cc0b942bfefd8
 +/// A copy's row and column loops count in 32 bits.
 +#[test]
 +fn a_copys_loops_count_in_32_bits() {
-+    let scratch = Scratch::new("m2v-one-copy");
-+    let path = scratch.path().join("kernel.ll");
-+    std::fs::write(&path, ONE_COPY).expect("write");
-+    let bc = match llvm_assemble(&path) {
-+        Ok(b) => b,
-+        Err(AssembleError::Missing(why)) => {
-+            eprintln!("SKIPPED: {why}");
-+            return;
-+        }
-+        Err(AssembleError::Rejected(why)) => panic!("one_copy: {why}"),
-+    };
++    let bc = metal2vulkan_devtools::llvm_assemble_text(ONE_COPY);
 +    let p = profile(MOLTENVK.0).expect("profile");
 +    let a = crate::pipeline::testing::compile(&bc, "one_copy", &p).expect("compile");
 +    let (_, words) = link_and_validate(&a, &p).expect("link");

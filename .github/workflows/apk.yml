@@ -46,12 +46,8 @@ concurrency:
 permissions:
   contents: read
 
-# The metallibs committed in reims-vgpu's working copy, not ones a Mac's Xcode compiles: the path
-# a Linux host always takes, and the Mac's build script then watches nothing of Xcode's, whose
-# paths and times differ from runner to runner (gpu/README.md).
 env:
-  RVG_COMMITTED_METALLIBS: 1
-  NDK_VERSION: 29.0.14206865
+  NDK_VERSION: 30.0.16248370
   XCODE_VERSION: "27.2"
 
 jobs:
@@ -232,7 +228,7 @@ jobs:
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/mesa/**', 'gpu/patches/panvk/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
+          key: driver-${{ env.NDK_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/libadrenotools/**', 'gpu/patches/mesa/**', 'gpu/patches/panvk/**', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/host/vulkan_adapt*', 'gpu/env.sh') }}
 
       - name: GPU sources
         if: steps.gpu-dist.outputs.cache-hit != 'true'
@@ -372,11 +368,11 @@ jobs:
             java -cp "build/hid-tests:$CP" "dev.idroid.panel.${test}Test"
           done
 
-      - name: GPU driver selection, guest failure diagnostics and Send to iOS
+      - name: GPU driver selection, guest failure diagnostics, locales and Send to iOS
         run: |
           CP="build/apk/classes:$ANDROID_HOME/platforms/android-37.0/android.jar"
           mkdir -p build/panel-tests
-          for test in GpuDriver ExitArchive SendActivity; do
+          for test in GpuDriver ExitArchive Locales SendActivity; do
             javac --release 8 -Xlint:-options -cp "$CP" -d build/panel-tests "tests/android/${test}Test.java"
             java -cp "build/panel-tests:$CP" "dev.idroid.panel.${test}Test"
           done
@@ -399,6 +395,13 @@ jobs:
         with:
           name: ${{ env.NAME }}
           path: out/
+          if-no-files-found: error
+      # ikernel with its debug information, which the APK's has not: gives the lines of the host
+      # frames in a log from this build (llvm-addr2line).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ikernel-${{ env.NAME }}
+          path: build/android/ikernel
           if-no-files-found: error
 
   # Both publishing jobs say build's result themselves: the implicit success() looks at every job

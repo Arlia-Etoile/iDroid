@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 17:55:05 +0800
+Subject: [PATCH] Use linear ten-bit layers for the mono headset display
+
+Pair mipmapped view, attachment, and allocation formats. The flat output accepts the loss in transfer-function fidelity to retain compositor alpha on Vulkan.
+
+Upstream-Status: Inappropriate [iDroid single-display visionOS color approximation]
+Signed-off-by: Yukishiro <96473528+XOyukishiroOX@users.noreply.github.com>
+---
+ crates/reims-vgpu-vulkan/src/gpu.rs           | 30 +++++++++++++++++++
+ .../src/rt_platform/descriptor.rs             |  1 +
+ .../src/rt_platform/render_pipeline.rs        |  4 ++-
+ 3 files changed, 34 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/gpu.rs b/crates/reims-vgpu-vulkan/src/gpu.rs
+index 44850772967bd936e152fa51bad16c0731693ef8..1e7b071d48d3368fc3903551277ccda9569e46c8 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu.rs
+@@ -21,6 +21,36 @@ pub(crate) fn runtime_pixel_format(raw: u64) -> Option<PixelFormat> {
+     u32::try_from(raw)
+         .ok()
+         .and_then(|raw| PixelFormat::try_from(raw).ok())
++        .map(display_format)
++}
++
++/// A mono headset guest requests a flat output from the host before
++/// this process opens its graphics device. All clients share that display.
++pub fn mono_display() -> bool {
++    static MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *MONO.get_or_init(|| {
++        cfg!(target_os = "android")
++            && std::env::var_os("IDROID_VISION_MONO").is_some_and(|v| v == "1")
++    })
++}
++
++/// On the mono display host, keep the layout and alpha of the compositor's
++/// mipmapped layers. The runtime cannot make the sRGB images, so use their
++/// bit-compatible linear twins for both creation and views. This approximates
++/// the transfer function. The Metal wire descriptor stays unchanged.
++pub(crate) fn display_format(format: PixelFormat) -> PixelFormat {
++    use PixelFormat::*;
++    if !matches!(format, BGRA10XRSRGB | BGR10A2UnormSRGB) {
++        return format;
++    }
++    if mono_display() {
++        return if format == BGRA10XRSRGB {
++            BGRA10XR
++        } else {
++            BGR10A2Unorm
++        };
++    }
++    format
+ }
+ 
+ /// metal2vulkan's swizzle of core's: `None` where a channel is a value it has no enumerator of.
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+index 9a172d9e4de5b20cdef6169cc4594d666d3dff7b..cdf5882394443f7699294832a69452a7153ea844 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/descriptor.rs
+@@ -86,6 +86,7 @@ pub fn rt_texture_descriptor(d: &TextureDesc) -> Result<rt::TextureDescriptor, S
+     let pixel_format = word("pixel format", d.pixel_format)?;
+     let pixel_format = rt::PixelFormat::try_from(pixel_format)
+         .map_err(|_| format!("pixel format {pixel_format}"))?;
++    let pixel_format = crate::gpu::display_format(pixel_format);
+     let (width, height) = (word("width", d.width)?, word("height", d.height)?);
+     let mut out = rt::TextureDescriptor::new(texture_type, pixel_format, width, height);
+     out.depth = word("depth", d.depth)?;
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+index 46c7594707081b6b978e307348097a61e35f0488..2cc58f085b8810810f966f3992346d7043f779ce 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/render_pipeline.rs
+@@ -532,7 +532,9 @@ fn set_size(what: &str, size: MtlSize) -> Result<Option<[u32; 3]>, String> {
+ fn format(what: &str, raw: u64) -> Result<Option<PixelFormat>, String> {
+     match raw {
+         0 => Ok(None),
+-        raw => value::<PixelFormat>(what, raw).map(Some),
++        raw => value::<PixelFormat>(what, raw)
++            .map(crate::gpu::display_format)
++            .map(Some),
+     }
+ }
+ 

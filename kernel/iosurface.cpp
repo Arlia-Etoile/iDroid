@@ -42,6 +42,9 @@ constexpr int32_t kIOReturnBadArgument = static_cast<int32_t>(0xe00002c2);
 constexpr int32_t kIOReturnNoMemory = static_cast<int32_t>(0xe00002bd);
 constexpr int32_t kIOReturnNotFound = static_cast<int32_t>(0xe00002f0);
 constexpr int32_t kIOReturnUnsupported = static_cast<int32_t>(0xe00002c7);
+constexpr int32_t kIOReturnNoResources = static_cast<int32_t>(0xe00002be);
+constexpr int32_t kIOReturnExclusiveAccess = static_cast<int32_t>(0xe00002c5);
+constexpr int32_t kIOReturnNotReady = static_cast<int32_t>(0xe00002d8);
 
 constexpr int kMaxSurfaces = 4096;
 constexpr uint64_t kStatePage = vm::kPage;  // the shared state before the pixels
@@ -53,8 +56,12 @@ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
                    kStAttachSeed = 0x20, kStAttachSize = 0x28, kStDisplayable = 0x2d,
                    kStBulk = 0x34,  // the bulk attachments: kBulkAttachments bytes
                    kStMatrix = kStBulk + 58;  // of them, the Y'CbCr matrix (1 byte)
-// ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
-// asked to work on the surface in place, so its CPU locks go to the GPU's host.
+// ikernel's own words at the state page's end, which no client reads: kStOnGpu is nonzero once
+// the GPU was asked to work on the surface in place (so its CPU locks go to the GPU's host), and
+// kStCpuWritten is nonzero once any CPU write lock or kernel CPU write has targeted the surface
+// (ordered seq_cst against kStOnGpu so a pre-existing writer never races with deferred zero-hole
+// GPU registration).
+constexpr uint64_t kStCpuWritten = kStatePage - 16;
 constexpr uint64_t kStOnGpu = kStatePage - 8;
 
 // Allocated only if a submitted registration loses its reply. Several
@@ -75,6 +82,10 @@ struct Surface {
   uint64_t ram_at, ram_len;
   Registration* unconfirmed = nullptr;
   uint64_t poller = 0;  // host pid:tid, zero while unclaimed
+  bool texture_token = false;  // gpu-host may have a texture named by this surface
+  uint64_t event = 0;  // the host's name for a shared Metal event, reserved during export
+  bool named = false;  // the host accepted the export
+  bool crowded = false;  // it had a holder more than cells: a cell may not say all a process has
 };
 
 constexpr size_t kKvLockStripes = 64;
@@ -106,8 +117,12 @@ struct Table {
   // Whose references `refs` counts, for a process that ends with some: guest pid << 32 | how many
   // (guest pids are not used again), 0 for a free cell. A process's cells change under the lock,
   // by it alone while it lives, and never say more than it has. The references of ports, of
-  // a request to the GPU's host and of keep() are in `refs` only.
+  // a request to the GPU's host and of keep() are in `refs` only. A cell of a crowded surface may
+  // stay with none, for the uses it has.
   std::atomic<uint64_t> holders[kMaxSurfaces][kHolders];
+  // How many of the surface's uses (kStUseCount) each of those processes added, never more than it
+  // did: they go with its last reference. Under the lock.
+  std::atomic<uint64_t> uses[kMaxSurfaces][kHolders];
   uint32_t slots_used;  // one past the highest slot that ever had a surface
   bool uncounted;       // a surface had a holder more than cells, which the log says once
 };
@@ -321,7 +336,8 @@ struct KvEntry {
 // Handles both single-key OSArray [value, key] (IOSurfaceSetValue) and bulk OSDictionary
 // {key: value, ...} (IOSurfaceSetValues) in OSSerializeBinary format, resolving any
 // internal object references so each stored value blob is self-contained.
-bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& updates) {
+bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& updates,
+                         bool creation = false) {
   updates.clear();
   if (len < 12) return false;
   uint32_t magic = 0;
@@ -332,7 +348,7 @@ bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& u
   OssVal root;
   bool root_end = false;
   if (!oss_decode_one(buf, len, off, 0, state, root, &root_end)) return false;
-  if (root.type == 2 && root.items.size() == 2) {  // [value, key]
+  if (!creation && root.type == 2 && root.items.size() == 2) {  // [value, key]
     std::string key;
     if (!oss_as_key(root.items[1], key)) return false;
     updates.push_back({std::move(key), oss_serialize_standalone(root.items[0])});
@@ -348,8 +364,11 @@ bool oss_parse_set_value(const uint8_t* buf, size_t len, std::vector<KvEntry>& u
     for (size_t i = 0; i + 1 < dict->items.size(); i += 2) {
       std::string key;
       if (!oss_as_key(dict->items[i], key)) return false;
+      if (creation && key != "kMetalRegistryID") continue;
       updates.push_back({std::move(key), oss_serialize_standalone(dict->items[i + 1])});
     }
+    if (creation && !updates.empty())
+      updates.push_back({"CreationProperties", oss_serialize_standalone(*dict)});
     return !updates.empty();
   }
   return false;
@@ -538,28 +557,63 @@ bool local(uint32_t id, Local* out) {
   return false;
 }
 
+// A use count is two of 32 bits in one word, one a category (the framework has two).
+constexpr uint32_t uses_of(uint64_t uses, uint32_t category) {
+  return static_cast<uint32_t>(uses >> (32 * category));
+}
+
+// `by` uses of a category more or fewer, from 0 to the most it can count; how many there were.
+uint32_t change_uses(std::atomic<uint64_t>& uses, uint32_t category, bool more, uint32_t by = 1) {
+  uint64_t was = uses.load(std::memory_order_acquire), now;
+  do {
+    const uint32_t had = uses_of(was, category);
+    const uint64_t change = uint64_t{std::min(by, more ? UINT32_MAX - had : had)} << (32 * category);
+    now = more ? was + change : was - change;
+  } while (!uses.compare_exchange_weak(was, now, std::memory_order_acq_rel, std::memory_order_acquire));
+  return uses_of(was, category);
+}
+
+// The cell of this process's uses of s, under g->lock; null where it is not counted. `last`: only
+// if it has one reference left, and no other that was not counted.
+std::atomic<uint64_t>* uses_here(const Surface& s, bool last = false) {
+  const uint64_t me = static_cast<uint64_t>(proc::self_pid());
+  const size_t slot = &s - g->s;
+  for (int i = 0; i < kHolders; ++i) {
+    const uint64_t v = g->holders[slot][i].load(std::memory_order_relaxed);
+    if (v >> 32 == me) return last && (static_cast<uint32_t>(v) != 1 || s.crowded) ? nullptr : &g->uses[slot][i];
+  }
+  return nullptr;
+}
+
 // Counts one of s.refs as this process's (change 1), or no longer (-1), under g->lock. A process
 // killed on the way may leave a reference behind, but no count of one it does not have: so this
 // comes after adding to refs and before taking from it, and the fences hold the compiler to that.
-void count_holder(const Surface& s, int change) {
+void count_holder(Surface& s, int change) {
   std::atomic_signal_fence(std::memory_order_seq_cst);
   const uint64_t me = static_cast<uint64_t>(proc::self_pid());
   std::atomic<uint64_t>* cell = nullptr;
+  std::atomic<uint64_t>* uses = nullptr;
   uint32_t held = 0;
-  for (auto& h : g->holders[&s - g->s]) {
+  bool known = false;
+  for (int i = 0; i < kHolders && !known; ++i) {
+    auto& h = g->holders[&s - g->s][i];
+    auto& u = g->uses[&s - g->s][i];
     const uint64_t v = h.load(std::memory_order_relaxed);
-    if (v >> 32 == me) {
-      cell = &h;
-      held = static_cast<uint32_t>(v);
-      break;
-    }
-    if (!v && !cell) cell = &h;
+    known = v >> 32 == me;
+    if (known) held = static_cast<uint32_t>(v);
+    if (known || (!cell && (!v || (!static_cast<uint32_t>(v) && !u.load(std::memory_order_relaxed))))) cell = &h, uses = &u;
   }
   if (cell && (held || change > 0)) {
+    if (!known) uses->store(0, std::memory_order_relaxed);
     held += change;
-    cell->store(held ? me << 32 | held : 0, std::memory_order_relaxed);
+    std::atomic_signal_fence(std::memory_order_seq_cst);  // a new cell has no uses
+    // Of a crowded surface the process may have a reference that is not counted, and its uses with it:
+    // the cell stays until they are given back, by it or at its end.
+    const bool stays = held || (s.crowded && uses->load(std::memory_order_relaxed));
+    cell->store(stays ? me << 32 | held : 0, std::memory_order_relaxed);
   }
   std::atomic_signal_fence(std::memory_order_seq_cst);
+  if (!cell && change > 0) s.crowded = true;
   if (!cell && change > 0 && !g->uncounted) {
     g->uncounted = true;
     logf("ikernel: IOSurface %u has more than %d processes: pid %d leaves it behind if it is killed", s.id,
@@ -571,6 +625,17 @@ uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 
 // IOSurface's own alignment of the rows and plane offsets it works out.
 constexpr uint64_t kRowAlign = 64;
+
+uint64_t rt_tail_bytes(uint64_t width, uint64_t height, const gpu::SurfacePlaneLayout& pl) {
+  if (!pl.rt_tile_bytes || !width || !height) return 0;
+  const uint64_t tx = (width + 127) / 128;
+  const uint64_t ty = (height + 63) / 64;
+  uint64_t tiles, bytes, total;
+  if (__builtin_mul_overflow(tx, ty, &tiles)) return 0;
+  if (__builtin_mul_overflow(tiles, uint64_t{pl.rt_tile_bytes}, &bytes)) return 0;
+  if (__builtin_add_overflow(bytes, uint64_t{pl.rt_header_bytes}, &total)) return 0;
+  return total;
+}
 
 // IOSurface reports dimensions in pixels, even when one element stores a tile. A stride left out
 // is the row's bytes rounded up to `row_align`. `bytes_known`: the element's bytes are the
@@ -626,6 +691,7 @@ uint16_t plane_format_bpe(uint32_t format, uint32_t plane) {
 // Validates and derives one plane's stride, base/offset, and backing size, accounting for
 // extended border pixels around the visible width x height region.
 bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64_t row_align,
+                  const gpu::SurfacePlaneLayout& host_pl, bool use_host_pl,
                   uint64_t at, bool first, uint64_t& plane_end, uint64_t& plane_backed) {
   if (!pl.element_width) pl.element_width = 1;
   if (!pl.element_height) pl.element_height = 1;
@@ -675,6 +741,8 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
   if (pl.ext_left && left_bytes >= stride) return false;
   if (__builtin_add_overflow(top_bytes, left_bytes, &top_lead)) return false;
 
+  const uint64_t plane_align = std::max<uint64_t>(row_align, host_pl.alignment);
+  const uint64_t size_align = std::max<uint64_t>(row_align, host_pl.size_alignment);
   const bool offset_given = pl.has_offset || pl.offset != 0;
   if (pl.has_base) {
     if (!offset_given) {
@@ -686,8 +754,8 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
     if (pl.offset < top_lead) return false;
     pl.base = pl.offset - top_lead;
   } else {
-    if (!first && at > UINT64_MAX - (row_align - 1)) return false;
-    pl.base = first ? 0 : align(at, row_align);
+    if (!first && at > UINT64_MAX - (plane_align - 1)) return false;
+    pl.base = first ? 0 : align(at, plane_align);
     if (__builtin_add_overflow(pl.base, top_lead, &pl.offset)) return false;
   }
   const uint64_t lead = pl.offset - pl.base;
@@ -699,7 +767,15 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
   if (!pl.size) {
     const uint64_t extra_lead = lead - top_lead;
     if (extra_lead > UINT64_MAX - total_extent) return false;
-    pl.size = total_extent + extra_lead;
+    if (use_host_pl) {
+      const uint64_t tail = rt_tail_bytes(total_w, total_h, host_pl);
+      uint64_t raw_size;
+      if (__builtin_add_overflow(total_extent + extra_lead, tail, &raw_size)) return false;
+      if (raw_size > UINT64_MAX - (size_align - 1)) return false;
+      pl.size = align(raw_size, size_align);
+    } else {
+      pl.size = total_extent + extra_lead;
+    }
   } else {
     const uint64_t min_total_extent = total_rows ? (total_rows - 1) * stride + total_row_bytes : 0;
     if (pl.size < min_total_extent) return false;
@@ -929,18 +1005,45 @@ void retire_surfaces(int fd, bool polling, uint32_t released_gpu = 0) {
   }
 }
 
+void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at);
+
+// Takes a process's uses of a surface back from its count, as the process lets go of it or is
+// gone; the caller has a reference. Nothing else would: the surface would be in use for good,
+// and the pool it is of would not give it out again.
+void return_uses(uint32_t id, bool in_ram, uint64_t ram_at, uint64_t uses) {
+  void* state = map_state_page(id, in_ram, ram_at);
+  if (!state) return;
+  auto& all = *reinterpret_cast<std::atomic<uint64_t>*>(static_cast<uint8_t*>(state) + kStUseCount);
+  for (uint32_t category = 0; category < 2; ++category)
+    change_uses(all, category, false, uses_of(uses, category));
+  munmap(state, kStatePage);
+}
+
 // Lets go of one reference; `counted`: one that count_holder counted.
 void drop_global(uint32_t id, bool counted = false) {
-  bool gone = false, in_ram = false;
+  shm::QuiesceGuard quiesce;
+  bool gone = false, in_ram = false, texture = false;
+  uint64_t uses = 0, ram_at = 0, event = 0;
   uint32_t released_gpu = 0;
   {
     shm::Hold h(g->lock);
     Surface* s = find(id);
-    if (s && counted) count_holder(*s, -1);
-    if (s && s->refs > 1) --s->refs;
-    else if (s) {
+    // A process's last reference takes its uses along. They go first, while the reference is still
+    // counted: another thread may have taken one more by then.
+    if (auto* mine = s && counted && s->refs > 1 ? uses_here(*s, true) : nullptr)
+      uses = mine->exchange(0, std::memory_order_relaxed), in_ram = s->in_ram, ram_at = s->ram_at;
+    if (s && counted && !uses) count_holder(*s, -1);
+    if (uses) {
+    } else if (s && s->refs > 1) {
+      --s->refs;
+    } else if (s) {
       gone = true;
+      event = std::exchange(s->event, 0);
+      s->named = false;
+      if (s->crowded)  // cells that stayed for their uses, which go with the surface
+        for (auto& h : g->holders[s - g->s]) h.store(0, std::memory_order_relaxed);
       in_ram = s->in_ram;
+      texture = s->texture_token;
       if (in_ram) {
         // Publish before trying to open the backing fd. The last port can
         // be dropped by a process without any local mapping or spare fd.
@@ -951,7 +1054,15 @@ void drop_global(uint32_t id, bool counted = false) {
       } else s->used = false;
     }
   }
+  if (uses) {
+    return_uses(id, in_ram, ram_at, uses);
+    return drop_global(id, true);
+  }
   if (!gone) return;
+  // The Metal handle owns a small token, usually with no in-place RAM
+  // block. Its last port may be released by a different process.
+  if (texture) gpu::surface_gone(id);
+  if (event) gpu::event_port_gone(event);
   {
     char aux[path::kMax + 64];
     kv_file_of(id, aux, sizeof aux);
@@ -1218,8 +1329,8 @@ bool planes_overlap(const Props& p, const uint64_t (&backed_end)[4]) {
   return false;
 }
 
-// layout() with the strides and plane offsets it derives aligned to `row_align`.
-bool layout_at(Props& p, uint64_t row_align) {
+// layout() with the strides and plane offsets it derives aligned to `row_align` and `host_pl`.
+bool layout_at(Props& p, uint64_t row_align, const gpu::SurfacePlaneLayout& host_pl, bool use_host_pl) {
   compress_normalize(p);
   if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
   if (!p.element_width) p.element_width = 1;
@@ -1240,7 +1351,7 @@ bool layout_at(Props& p, uint64_t row_align) {
     uint64_t backed_end[4]{};
     for (uint32_t i = 0; i < p.plane_count; ++i) {
       uint64_t plane_end, plane_backed;
-      if (!layout_plane(p.planes[i], p.pixel_format, i, row_align, next_at, i == 0, plane_end, plane_backed))
+      if (!layout_plane(p.planes[i], p.pixel_format, i, row_align, host_pl, use_host_pl, next_at, i == 0, plane_end, plane_backed))
         return false;
       backed_end[i] = plane_backed;
       min_alloc = std::max(min_alloc, plane_end);
@@ -1289,14 +1400,19 @@ bool layout_at(Props& p, uint64_t row_align) {
 bool layout(Props& p) {
   const Props asked = p;
   const uint64_t host = gpu::surface_row_alignment();
-  if (host > kRowAlign) {
+  const gpu::SurfacePlaneLayout host_pl = gpu::surface_plane_layout();
+  const gpu::SurfacePlaneLayout plain{kRowAlign, kRowAlign, 0, 0};
+  const bool need_host = host > kRowAlign || host_pl.alignment > kRowAlign ||
+                         host_pl.size_alignment > kRowAlign || host_pl.rt_tile_bytes != 0 ||
+                         host_pl.rt_header_bytes != 0;
+  if (need_host) {
     Props wide = p;
-    if (layout_at(wide, host)) {
+    if (layout_at(wide, host, host_pl, true)) {
       p = wide;
       return true;
     }
   }
-  if (layout_at(p, kRowAlign)) return true;
+  if (layout_at(p, kRowAlign, plain, false)) return true;
   // A video surface whose creator's plane geometry does not lay out: IOSurface's own two
   // planes for the format back it instead, and the reply tells the creator the layout it got.
   // The creator's size still has to hold them (layout_at checks it), so a short one is
@@ -1313,12 +1429,54 @@ bool layout(Props& p) {
   derived.bytes_per_element = 0;
   derived.offset = 0;
   for (Plane& pl : derived.planes) pl = {};
-  if (!layout_at(derived, kRowAlign)) return false;
+  if (!layout_at(derived, kRowAlign, plain, false)) return false;
   p = derived;
   return true;
 }
 
 void port_gone(uint32_t id) { drop_global(id); }
+
+uint64_t event_name(uint32_t id) {
+  shm::Hold h(g->lock);
+  const Surface* s = find(id);
+  return s && s->named ? s->event : 0;
+}
+
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out) {
+  // The token must belong to this process. Keep it alive across the host call, with
+  // neither the local mapping lock nor the shared table lock held while we wait.
+  SurfacePin pin(id, Access::Read);
+  if (!pin.local_pinned) return kIOReturnNotFound;
+  if (!exporting) {
+    const uint64_t name = event_name(id);
+    return name ? gpu::event_method(name, gpu::kEventImport, in, out) : kIOReturnNotReady;
+  }
+
+  // Reserve the token before posting to the host. A concurrent export must not replace
+  // the first name, and imports and display swaps must not see it until the host agrees.
+  const uint64_t name = gpu::event_port_open();
+  if (!name) return kIOReturnNoResources;
+  Surface* token;
+  {
+    shm::Hold h(g->lock);
+    token = find(id);  // pinned until this call returns
+    if (token && !token->event) token->event = name;
+    else token = nullptr;
+  }
+  if (!token) {
+    gpu::event_port_gone(name);
+    return kIOReturnExclusiveAccess;
+  }
+  const int32_t result = gpu::event_method(name, gpu::kEventExport, in, out);
+  const bool named = !result && out[0] == 0;  // RGFX_STATUS_OK
+  {
+    shm::Hold h(g->lock);
+    if (named) token->named = true;
+    else token->event = 0;
+  }
+  if (!named) gpu::event_port_gone(name);
+  return result;
+}
 
 void process_gone(int32_t pid) {
   if (!g) return;
@@ -1328,6 +1486,22 @@ void process_gone(int32_t pid) {
       // Looked for without the lock, and again under it: a free cell can be another process's.
       if (static_cast<int32_t>(cell.load(std::memory_order_relaxed) >> 32) != pid) continue;
       uint32_t id;
+      uint64_t uses = 0, ram_at = 0;
+      bool in_ram = false;
+      {  // its uses first, as in drop_global, and its last holder's too: one may look it up meanwhile
+        shm::Hold h(g->lock);
+        Surface& s = g->s[i];
+        const uint64_t v = cell.load(std::memory_order_relaxed);
+        if (static_cast<int32_t>(v >> 32) != pid) continue;
+        if (!static_cast<uint32_t>(v)) {  // it stayed for its uses: a reference keeps the surface meanwhile
+          ++s.refs;
+          std::atomic_signal_fence(std::memory_order_seq_cst);
+          cell.store(v | 1, std::memory_order_relaxed);
+        }
+        uses = g->uses[i][&cell - g->holders[i]].exchange(0, std::memory_order_relaxed);
+        id = s.id, in_ram = s.in_ram, ram_at = s.ram_at;
+      }
+      if (uses) return_uses(id, in_ram, ram_at, uses);
       {
         shm::Hold h(g->lock);
         const uint64_t v = cell.load(std::memory_order_relaxed);
@@ -1508,7 +1682,35 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       uint64_t rid = 0x100001000ull + id;
       memcpy(reinterpret_cast<void*>(l.addr + kStRegistryId), &rid, 8);
       *reinterpret_cast<uint8_t*>(l.addr + kStDisplayable) = 1;
+      // QuartzCore's HDRProcessorRun and other callers pass IOSurfaceCopyAllValues directly to
+      // CFDictionaryGetValue without a NULL check; real XNU always returns a non-NULL dictionary
+      // (at minimum an empty 8-byte OSSerializeBinary dict), whereas IOSurfaceClientCopyAllValues
+      // returns NULL whenever kStAttachSize is 0.
       word(l, kStSeed)->store(1);
+      word(l, kStAttachSeed)->store(1);
+      word(l, kStAttachSize)->store(8);
+      // reims-vgpu's rgfxNewShareToken stores the device registry ID in
+      // the creation dictionary. MTLSharedTextureHandle reads both forms.
+      // Do not create an attachment file for ordinary pixel surfaces.
+      if (struct_in.find("kMetalRegistryID") != std::string::npos) {
+        std::vector<KvEntry> entries;
+        if (oss_parse_set_value(reinterpret_cast<const uint8_t*>(struct_in.data()), struct_in.size(),
+                                entries, true)) {
+          SurfacePin pin(id);
+          bool saved = false;
+          if (pin.state_addr) {
+            shm::Hold kh(kv_lock_for(id));
+            std::vector<uint8_t> blob;
+            oss_build_dict(entries, blob);
+            saved = kv_save(id, entries);
+            if (saved) pin.bump_attach_state(static_cast<uint32_t>(blob.size()));
+          }
+          if (!saved) {
+            if (detach(id)) drop_global(id, true);
+            return kIOReturnNoMemory;
+          }
+        }
+      }
       reply(p, id, l, struct_out);
       ILOG(kMissing, "IOSurface create id %u %llux%llu fmt %#x planes %u size %#llx at %#llx", id,
            (unsigned long long)p.width, (unsigned long long)p.height, p.pixel_format, p.plane_count,
@@ -1523,8 +1725,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // The alignment masks of plane offsets and row strides, as layout() works them out: 64 bytes,
       // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
       // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
-      const uint32_t mask = gpu::surface_row_alignment() - 1;
-      uint32_t align_masks[2] = {mask, mask};
+      const uint32_t row_align = gpu::surface_row_alignment();
+      const gpu::SurfacePlaneLayout host_pl = gpu::surface_plane_layout();
+      const uint32_t off_mask = static_cast<uint32_t>(std::max(row_align, host_pl.alignment) - 1);
+      const uint32_t row_mask = row_align - 1;
+      uint32_t align_masks[2] = {off_mask, row_mask};
       memcpy(struct_out.data(), align_masks, sizeof align_masks);
       uint64_t v[3] = {16384ull * 16, 16384, 16384};
       memcpy(struct_out.data() + 8, v, sizeof v);
@@ -1651,7 +1856,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
                                        [&](const KvEntry& e) { return e.key == key; }),
                         entries.end());
         }
-        uint32_t dict_size = 0;
+        uint32_t dict_size = 8;  // 8B empty OSSerializeBinary dict so CopyAllValues never returns NULL
         if (!entries.empty()) {
           std::vector<uint8_t> dict_blob;
           oss_build_dict(entries, dict_blob);
@@ -1701,16 +1906,30 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
 uint64_t trap(uint32_t index, const uint64_t* p) {
   uint32_t id = static_cast<uint32_t>(p[0]);
   switch (index) {
-    case 0: case 1: {  // increment / decrement the global use count (id, category)
-      SurfacePin pin(id, Access::Read);
-      if (!pin.state_addr) return static_cast<uint32_t>(kIOReturnNotFound);
-      auto* n = reinterpret_cast<std::atomic<uint64_t>*>(pin.state_addr + kStUseCount);
+    case 0: case 1: {  // one use more / fewer (id, category), which IOSurfaceIsInUse reads
+      const uint32_t category = static_cast<uint32_t>(p[1]);
+      // Held to the end: another thread's last release would unmap the surface, and the next one
+      // could get its address.
+      std::lock_guard<std::mutex> hold(g_local_lock);
+      const auto l = std::find_if(g_local.begin(), g_local.end(),
+                                  [&](const Local& l) { return l.id == id && l.refs > 0; });
+      if (l == g_local.end()) return static_cast<uint32_t>(kIOReturnNotFound);
+      if (category > 1) return 0;
+      auto& all = *reinterpret_cast<std::atomic<uint64_t>*>(l->addr + kStUseCount);
+      shm::Hold h(g->lock);
+      Surface* s = find(id);
+      std::atomic<uint64_t>* mine = s ? uses_here(*s) : nullptr;
+      // It let go of the surface: only a request to the GPU's host, or a release under way, has it mapped.
+      if (!mine && !(s && s->crowded)) return static_cast<uint32_t>(kIOReturnNotFound);
+      // Killed between the two, it leaves a use behind, and takes no other's.
       if (index == 0) {
-        n->fetch_add(1);
-      } else {
-        uint64_t cur = n->load(std::memory_order_acquire);
-        while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
-                                                     std::memory_order_acquire)) {}
+        change_uses(all, category, true);
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        if (mine) change_uses(*mine, category, true);
+      } else if ((mine && change_uses(*mine, category, false)) || s->crowded) {
+        // (Of a crowded surface it may have added this use while it had no cell, or another.)
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        change_uses(all, category, false);
       }
       return 0;
     }
@@ -1725,7 +1944,12 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
         if (!addr) return static_cast<uint32_t>(kIOReturnNotFound);
         // A surface the GPU works on in place: its pixels hold what the GPU drew once the lock
         // is given, and what a CPU writes under it the GPU reads at its next use.
-        if (index == 2 && word(addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
+        // Record kStCpuWritten seq_cst before reading kStOnGpu so pages_for_gpu either observes
+        // it (disabling deferred registration) or this lock observes kStOnGpu (notifying host).
+        if (index == 2) {
+          if (!read_only) word(addr, kStCpuWritten)->store(1, std::memory_order_seq_cst);
+          if (word(addr, kStOnGpu)->load(std::memory_order_seq_cst)) gpu::surface_lock(id, read_only);
+        }
         seed = (index == 3 && !read_only) ? word(addr, kStSeed)->fetch_add(1) + 1 : word(addr, kStSeed)->load();
       }
       if (p[2] && !trap::copy_out(p[2], &seed, 4)) {
@@ -1811,7 +2035,22 @@ bool keep(uint32_t id) {
 
 void let_go(uint32_t id) { drop_global(id); }
 
-bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {
+bool retain_texture_token(uint32_t id, bool exporting) {
+  Local l;
+  if (!local(id, &l)) return false;
+  shm::Hold h(g->lock);
+  Surface* s = find(id);
+  if (!s) return false;
+  ++s->refs;
+  count_holder(*s, 1);
+  if (exporting) s->texture_token = true;
+  return true;
+}
+
+void release_texture_token(uint32_t id) { drop_global(id, true); }
+
+bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length,
+                   bool* may_defer) {
   // Keep both the local state page and the global slot until the GPU host
   // has seen the request. A poll before the block is made would see a false
   // absence and could recycle the pixels while the request is in flight.
@@ -1827,7 +2066,8 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
       s->on_gpu = true;
     }
     ++l.refs, ++l.requests;
-    word(l, kStOnGpu)->store(1);
+    word(l, kStOnGpu)->store(1, std::memory_order_seq_cst);
+    if (may_defer) *may_defer = word(l, kStCpuWritten)->load(std::memory_order_seq_cst) == 0;
     *at = l.ram_at + kStatePage;
     *pages_length = l.len - kStatePage;
     return true;
@@ -1859,7 +2099,8 @@ void cpu_reads(uint32_t id) {
 void cpu_writes(uint32_t id) {
   SurfacePin pin(id, Access::Read);
   if (!pin.state_addr) return;
-  if (word(pin.state_addr, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, false);
+  word(pin.state_addr, kStCpuWritten)->store(1, std::memory_order_seq_cst);
+  if (word(pin.state_addr, kStOnGpu)->load(std::memory_order_seq_cst)) gpu::surface_lock(id, false);
   word(pin.state_addr, kStSeed)->fetch_add(1);
 }
 

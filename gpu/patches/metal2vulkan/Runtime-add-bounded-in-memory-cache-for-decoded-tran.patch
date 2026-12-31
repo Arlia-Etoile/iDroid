@@ -30,28 +30,29 @@ Measured on Adreno 840 (warm cache, 120 Hz + 3x):
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/cache.rs      | 185 +++++++++++++++++-
- crates/metal2vulkan-runtime/src/pipeline.rs   |  22 ++-
+ crates/metal2vulkan-runtime/src/cache.rs      | 178 +++++++++++++++++-
+ crates/metal2vulkan-runtime/src/pipeline.rs   |  23 ++-
  crates/metal2vulkan-runtime/src/render.rs     |  25 ++-
+ crates/metal2vulkan-runtime/src/tests/mod.rs  |   1 +
  .../src/tests/translate.rs                    |   2 +-
- 4 files changed, 216 insertions(+), 18 deletions(-)
+ 5 files changed, 212 insertions(+), 17 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/cache.rs b/crates/metal2vulkan-runtime/src/cache.rs
-index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731ac581cfca 100644
+index e08f85fc8ba19e50f899f5a45b370a4328c3b0ed..2e63d676f4fa58567543a3fa63dd7042e90da854 100644
 --- a/crates/metal2vulkan-runtime/src/cache.rs
 +++ b/crates/metal2vulkan-runtime/src/cache.rs
-@@ -186,7 +186,9 @@ use crate::times::host_time;
+@@ -91,8 +91,10 @@ use crate::times::host_time;
  use ash::vk;
  use metal2vulkan::cache::{Hash256, ARTIFACT_FORMAT_VERSION, SEMANTICS_VERSION};
  use metal2vulkan::error::PartialThreadgroupsCause;
--use std::collections::{BTreeMap, HashSet, VecDeque};
 +use metal2vulkan::library::CompiledFunction;
-+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-+use std::hash::Hash;
+ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
  use std::fs::{self, File};
++use std::hash::Hash;
  use std::io::{self, ErrorKind, Read, Write};
  use std::path::{Path, PathBuf};
-@@ -1404,10 +1406,80 @@ pub(crate) fn read_topologies(bytes: &[u8], digest: &Hash256) -> Option<u8> {
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed, Ordering::SeqCst};
+@@ -1587,10 +1589,80 @@ pub(crate) fn read_topologies(bytes: &[u8], digest: &Hash256) -> Option<u8> {
      .then_some(mask)
  }
  
@@ -122,7 +123,7 @@ index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731a
 +}
 +
  /// A device's caches: the lowerings in the store, and the `VkPipelineCache` every `VkPipeline`
- /// is made through, with its blob.
+ /// is made through, in parts.
  pub(crate) struct Caches {
      store: Option<Arc<Store>>,
 +    /// In-memory front-end for decoded `CompiledFunction`s keyed by `FunctionCompileKey` digest.
@@ -131,25 +132,26 @@ index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731a
 +    hot_records: Mutex<HotCache<(Hash256, bool), Lowerings>>,
      /// The cache directory, where there is one.
      dir: Option<PathBuf>,
-     /// The device's blob in it, named once the reaper has read the device's header.
-@@ -1616,6 +1688,7 @@ pub(crate) fn keep_record(
+     /// The pipeline cache header the device's driver writes ([`usable_header`]), set before the
+@@ -1998,6 +2070,8 @@ pub(crate) fn keep_record(
      (content, extended): (&Hash256, bool),
      lowerings: &Lowerings,
  ) {
-+    core.caches.remember_record((*content, extended), *lowerings);
++    core.caches
++        .remember_record((*content, extended), *lowerings);
      keep(
          core,
          Caches::record_file(content, extended),
-@@ -1887,6 +1960,8 @@ impl Caches {
+@@ -2256,6 +2330,8 @@ impl Caches {
          Caches {
              store: dir
                  .map(|dir| Store::open(dir.to_owned(), cap, counters.clone(), Versions::BUILT)),
 +            hot_translations: Mutex::new(HotCache::new(HOT_TRANSLATIONS_CAP)),
 +            hot_records: Mutex::new(HotCache::new(HOT_RECORDS_CAP)),
              dir: dir.map(Path::to_owned),
-             blob: OnceLock::new(),
              header: OnceLock::new(),
-@@ -2083,9 +2158,39 @@ impl Caches {
+             pipelines: Mutex::new(Pipelines {
+@@ -2507,9 +2583,39 @@ impl Caches {
      /// `extended` ([`record_file`](Self::record_file)) names,
      /// where the store holds one that reads as its record ([`read_record`]); bytes that do not are
      /// removed, a miss.
@@ -191,7 +193,7 @@ index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731a
      }
  
      /// The file, under a generation, holding observed secondary topologies for a render content
-@@ -2831,3 +2936,77 @@ fn look_in_checks_active_creations_before_timestamps_and_prioritizes_wakeups() {
+@@ -3560,3 +3666,71 @@ fn look_in_checks_active_creations_before_timestamps_and_prioritizes_wakeups() {
          Some(Duration::from_nanos(QUIET_NANOS))
      );
  }
@@ -226,14 +228,9 @@ index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731a
 +
 +#[test]
 +fn hot_record_memory_hit_is_distinguished_from_store_hit() {
-+    let dir = std::env::temp_dir().join(format!(
-+        "m2v-hot-record-hit-{}-{}",
-+        std::process::id(),
-+        host_time()
-+    ));
-+    let _ = fs::remove_dir_all(&dir);
++    let scratch = crate::tests::Scratch::new("hot-record-hit");
 +    let counters = Counters::new();
-+    let caches = Caches::new(Some(&dir), DEFAULT_CAP, &counters);
++    let caches = Caches::new(Some(&scratch.0), DEFAULT_CAP, &counters);
 +    let content = [0x5au8; 32];
 +    let lowerings = Lowerings {
 +        vertex: Some([0x11u8; 32]),
@@ -266,14 +263,13 @@ index 22affc366910320c6230c0b2e22038835947e1ad..54be89f06dd76a8ed7f866a86354731a
 +        .expect("second lookup hits memory");
 +    assert!(!second_hit.from_store());
 +
-+    caches.join_removal();
-+    let _ = fs::remove_dir_all(&dir);
++    drop(caches);
 +}
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index 6714112110fda6beb4639ccf56f4b573e3890133..9107712770782e6f5c62d1c5d44c3c7017baeb90 100644
+index 592116c9dd99f101917a4b785769b5d7af44aee1..007b8873d1a7ac555930021b449bc154922f16ef 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1803,11 +1803,11 @@ fn kept(
+@@ -1926,11 +1926,11 @@ fn kept(
      inputs: &LoweringInputs,
  ) -> Option<CompiledFunction> {
      let key = core.translator.function_compile_key(function, inputs);
@@ -287,8 +283,8 @@ index 6714112110fda6beb4639ccf56f4b573e3890133..9107712770782e6f5c62d1c5d44c3c70
 +    Some(kept.into_inner())
  }
  
- /// What a state's make first finds of a kernel's variant.
-@@ -1932,12 +1932,17 @@ fn made(
+ /// What a state's make finds of its kernel's partial-threadgroups variant.
+@@ -2016,12 +2016,17 @@ fn made(
  
  /// The lowering of `FunctionCompileKey` digest `key` a device kept in the cache directory, where
  /// its bytes decode for that key; not counted.
@@ -311,19 +307,20 @@ index 6714112110fda6beb4639ccf56f4b573e3890133..9107712770782e6f5c62d1c5d44c3c70
  }
  
  /// The kernel `function` lowered under `inputs`: the lowering a device kept in the cache directory
-@@ -1973,6 +1978,7 @@ fn lower_anew(
+@@ -2044,6 +2049,8 @@ pub(crate) fn lower(
      });
      core.note_entries();
      let lowered = lowered?;
-+    core.caches.remember_translation(*key.digest(), lowered.clone());
++    core.caches
++        .remember_translation(*key.digest(), lowered.clone());
      cache::keep_translation(core, key.digest(), lowered.to_bytes());
      Ok(lowered)
  }
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 22a10890da37d3ad486eab984e3c58b1ef607e0f..310dfff12d194ee20dc9c0580a989c56ee83794a 100644
+index 1d2c5db0778956287b56c9283653a0bd637ad850..34f606db246e85f6f2f5afa8c370e3059f9152e3 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -2958,33 +2958,46 @@ fn recorded(
+@@ -3465,33 +3465,46 @@ fn recorded(
      Option<RenderPipelineDescriptor>,
      Lowerings,
  )> {
@@ -376,11 +373,23 @@ index 22a10890da37d3ad486eab984e3c58b1ef607e0f..310dfff12d194ee20dc9c0580a989c56
      Some((lowered, bare, lowerings))
  }
  
+diff --git a/crates/metal2vulkan-runtime/src/tests/mod.rs b/crates/metal2vulkan-runtime/src/tests/mod.rs
+index f4fae7c5d214dc2aa4375ac049ca6f183d132de2..23bdd42b719e0e99188b269ff498193d99ea96ce 100644
+--- a/crates/metal2vulkan-runtime/src/tests/mod.rs
++++ b/crates/metal2vulkan-runtime/src/tests/mod.rs
+@@ -342,6 +342,7 @@ mod small_levels;
+ mod spill;
+ mod srgb_twin;
+ mod stage;
++pub(crate) use stage::Scratch;
+ mod staging;
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+ pub(crate) mod stands;
 diff --git a/crates/metal2vulkan-runtime/src/tests/translate.rs b/crates/metal2vulkan-runtime/src/tests/translate.rs
-index 440a7fcb7940b73f06a3460ad3f2ecbf18b78041..73499c514026c374d5f32bd25a8fa6be3a7c6cf5 100644
+index bc0683473837d80069e55440aa02819c13028ef7..2458843f7e0b5733f062298f3ecdb167a4e9c64c 100644
 --- a/crates/metal2vulkan-runtime/src/tests/translate.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/translate.rs
-@@ -3297,7 +3297,7 @@ attributes #1 = { convergent nounwind willreturn }
+@@ -3375,7 +3375,7 @@ attributes #1 = { convergent nounwind willreturn }
                          .compile_function(function, &inputs, &budget)
                          .unwrap_or_else(|error| panic!("{name}: {variant:?}: {error}"));
                      assert!(

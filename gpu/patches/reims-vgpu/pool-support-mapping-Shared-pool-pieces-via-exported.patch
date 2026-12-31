@@ -25,27 +25,25 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h      |  15 ++
- crates/reims-vgpu-c/src/ffi/tests.rs          |   1 +
  crates/reims-vgpu-c/src/graphics.rs           |  46 +++++-
  crates/reims-vgpu-c/src/graphics/tests.rs     |   1 +
  crates/reims-vgpu-c/tests/c/harness.c         |   1 +
- crates/reims-vgpu-c/tests/counts_rewrite.rs   |   1 +
- crates/reims-vgpu/src/graphics.rs             |  34 +++-
+ crates/reims-vgpu/src/graphics.rs             |  38 ++++-
  crates/reims-vgpu/src/graphics/decode/fuzz.rs |   1 +
- .../reims-vgpu/src/graphics/decode/managed.rs |   2 +
+ .../reims-vgpu/src/graphics/decode/managed.rs |   1 +
  crates/reims-vgpu/src/lib.rs                  |   4 +-
  crates/reims-vgpu/src/pool.rs                 | 104 ++++++++++--
  crates/reims-vgpu/src/pool/host_blocks.rs     |   6 +
  crates/reims-vgpu/src/pool/rt_blocks.rs       |  13 ++
  crates/reims-vgpu/src/pool/takes.rs           |   7 +
- crates/reims-vgpu/src/pool/tests.rs           | 149 ++++++++++++++++++
- 15 files changed, 370 insertions(+), 15 deletions(-)
+ crates/reims-vgpu/src/pool/tests.rs           | 152 ++++++++++++++++++
+ 13 files changed, 372 insertions(+), 17 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index 41042130d22b2c14a740d6e884c66cbd0c62f884..b6d7cb254e0b1e278dda164bcd8502b6de1051ec 100644
+index 26d65b09564d05793d91152a578b66b3e10fea2d..e1d274464fbf5a5679d16d3b40ee1d303974cdee 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -524,6 +524,17 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
+@@ -468,6 +468,17 @@ typedef void (*RvgGraphicsPoolAddFn)(void *ctx,
                                       void *host_address,
                                       uint64_t length);
  
@@ -63,10 +61,10 @@ index 41042130d22b2c14a740d6e884c66cbd0c62f884..b6d7cb254e0b1e278dda164bcd8502b6
  // `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
  // `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
  // `physical_address` once it is out of the guest's address space and no thread of the host's
-@@ -623,6 +634,10 @@ typedef struct {
-   // log. A host built before it, whose `struct_size` ends before it, gives none: every refresh
-   // draws the scanout again while the window shows it.
+@@ -571,6 +582,10 @@ typedef struct {
    RvgGraphicsScanoutWrittenFn scanout_written;
+   // Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+   RvgGraphicsGuestSetsClockFn guest_sets_clock;
 +  // `DMA_BUF`-aware variant of `pool_add` for hosts that forward Shared pool blocks across
 +  // processes via `SCM_RIGHTS`. A host built before it, whose `struct_size` ends before it, gives
 +  // none.
@@ -74,32 +72,21 @@ index 41042130d22b2c14a740d6e884c66cbd0c62f884..b6d7cb254e0b1e278dda164bcd8502b6
  } RvgGraphicsCallbacks;
  
  // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
-diff --git a/crates/reims-vgpu-c/src/ffi/tests.rs b/crates/reims-vgpu-c/src/ffi/tests.rs
-index faf18d4e8a0af25ac522a3eb47475d7144823b43..f276cf03a92413dac4d9cacb46789432e3af4a73 100644
---- a/crates/reims-vgpu-c/src/ffi/tests.rs
-+++ b/crates/reims-vgpu-c/src/ffi/tests.rs
-@@ -114,6 +114,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
-             pool_add: None,
-             pool_remove: None,
-             scanout_written: None,
-+            pool_add_fd: None,
-         };
-         let config = crate::graphics::RvgGraphicsDeviceConfig {
-             struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsDeviceConfig>(),
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 97e4b08b955d9e1653570d5ffafbc73447a81d97..ed2c4bbdd41388dd1a0828409fe8162321f876ca 100644
+index 97ebe2097f8109495d77966993cd6be81c74fe99..7b535da751c6b97e76b9d24fa67d8d2deca8051e 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -12,7 +12,7 @@ use std::sync::Arc;
+@@ -12,7 +12,8 @@ use std::sync::Arc;
  
  use reims_vgpu::{
      DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch,
--    PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
-+    PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
+-    GuestSetsClockFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
++    GuestSetsClockFn, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused,
++    ScanoutWrittenFn,
  };
  #[cfg(not(windows))]
- use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
-@@ -260,6 +260,24 @@ pub type RvgGraphicsPoolAddFn = Option<
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
+@@ -248,6 +249,24 @@ pub type RvgGraphicsPoolAddFn = Option<
      ),
  >;
  
@@ -124,38 +111,37 @@ index 97e4b08b955d9e1653570d5ffafbc73447a81d97..ed2c4bbdd41388dd1a0828409fe81623
  /// `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
  /// `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
  /// `physical_address` once it is out of the guest's address space and no thread of the host's
-@@ -370,6 +388,9 @@ pub struct RvgGraphicsCallbacks {
-     /// log. A host built before it, whose `struct_size` ends before it, gives none: every refresh
-     /// draws the scanout again while the window shows it.
+@@ -363,6 +382,9 @@ pub struct RvgGraphicsCallbacks {
      pub scanout_written: RvgGraphicsScanoutWrittenFn,
+     /// Whether the guest sets its wall clock itself after a stop and after the host's sleep.
+     pub guest_sets_clock: RvgGraphicsGuestSetsClockFn,
 +    /// Maps a piece of the guest's Shared pool using an exported dma-buf descriptor instead of a
 +    /// host pointer. A host built before it, whose `struct_size` ends before it, gives none.
 +    pub pool_add_fd: RvgGraphicsPoolAddFdFn,
  }
  
  // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
-@@ -770,6 +791,7 @@ unsafe fn create(
+@@ -708,6 +730,7 @@ unsafe fn create(
+             cursor_move: cursor_move(t, callbacks.cursor_move),
              route_doorbell,
-             route_doorbell_page,
-             pool_add: pool_add(&table, callbacks.pool_add),
-+            pool_add_fd: pool_add_fd(&table, callbacks.pool_add_fd),
-             pool_remove: pool_remove(&table, callbacks.pool_remove),
-             scanout_written: scanout_written(&table, callbacks.scanout_written),
-         },
-@@ -813,6 +835,28 @@ fn pool_add(table: &Arc<Table>, f: RvgGraphicsPoolAddFn) -> Option<PoolAddFn> {
+             pool_add: pool_add(t, callbacks.pool_add),
++            pool_add_fd: pool_add_fd(t, callbacks.pool_add_fd),
+             pool_remove: pool_remove(t, callbacks.pool_remove),
+             scanout_written: scanout_written(t, callbacks.scanout_written),
+             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
+@@ -753,6 +776,27 @@ fn pool_add(t: Ctx, f: RvgGraphicsPoolAddFn) -> Option<PoolAddFn> {
      Some(add)
  }
  
 +/// The host's pool_add_fd, called with the table's ctx.
-+fn pool_add_fd(table: &Arc<Table>, f: RvgGraphicsPoolAddFdFn) -> Option<PoolAddFdFn> {
++fn pool_add_fd(t: Ctx, f: RvgGraphicsPoolAddFdFn) -> Option<PoolAddFdFn> {
 +    let f = f?;
-+    let t = table.clone();
 +    let add: PoolAddFdFn = Arc::new(
 +        move |physical_address, host, length, dmabuf_fd, fd_offset| {
 +            // SAFETY: the host's function over its ctx.
 +            ffi::host_call("pool_add_fd", || unsafe {
 +                f(
-+                    t.ctx(),
++                    t.get(),
 +                    physical_address,
 +                    host.cast(),
 +                    length,
@@ -169,58 +155,46 @@ index 97e4b08b955d9e1653570d5ffafbc73447a81d97..ed2c4bbdd41388dd1a0828409fe81623
 +}
 +
  /// The host's pool_remove, called with the table's ctx.
- fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRemoveFn> {
+ fn pool_remove(t: Ctx, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRemoveFn> {
      let f = f?;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index a41e20cd039ccf1107a0feb3da6e4133276fae5c..51b5e06a71408466c0d4596e96859f15997b0380 100644
+index 1c3949c88b23d86b65fe9541d60a2fe84bcfbee9..a9a56db0954b1202945931c9934d6809e3678f53 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -28,6 +28,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
-         pool_add: None,
+@@ -17,6 +17,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
          pool_remove: None,
          scanout_written: None,
+         guest_sets_clock: None,
 +        pool_add_fd: None,
      }
  }
  
 diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
-index 732e63803f0468f9cb60cf880f662204fc6840c1..10b5b59a1e17d387b6ce9794b5e14f0d62cf3e85 100644
+index 8325711f95e62aa3a3cf5a1f66dc6e424e0439d4..bcf3d120027a3fc336e479d6ec5a0635f7360aec 100644
 --- a/crates/reims-vgpu-c/tests/c/harness.c
 +++ b/crates/reims-vgpu-c/tests/c/harness.c
-@@ -138,6 +138,7 @@ static void check_graphics(void) {
+@@ -130,6 +130,7 @@ static void check_graphics(void) {
                                 NULL,
                                 NULL,
                                 NULL,
 +                               NULL,
                                 NULL};
      RvgGraphicsDeviceConfig c = {
-         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
-diff --git a/crates/reims-vgpu-c/tests/counts_rewrite.rs b/crates/reims-vgpu-c/tests/counts_rewrite.rs
-index 5d02c782a6e9a21fc00304f1750985eeee838261..4026b85aba4af6deac2d083d11059dc09f112dc1 100644
---- a/crates/reims-vgpu-c/tests/counts_rewrite.rs
-+++ b/crates/reims-vgpu-c/tests/counts_rewrite.rs
-@@ -41,6 +41,7 @@ fn the_c_api_s_create_starts_the_counts_rewrite_and_the_release_ends_it() {
-         pool_add: None,
-         pool_remove: None,
-         scanout_written: None,
-+        pool_add_fd: None,
-     };
-     let config = RvgGraphicsDeviceConfig {
-         struct_size: size_of::<RvgGraphicsDeviceConfig>() as u32,
+         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 1c7cb0fca3ceab08165f150191574e92b53d608e..eca426f61d6d63918e0b0c186075dd43b389d4cd 100644
+index f46c31e517144e46d6523926cdc070deeb43c837..58748ec534e19107abcf7c99803e618e28f0b587 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -195,7 +195,7 @@ use crate::graphics::slow_answers::{
- use crate::memory::{GuestMemoryLease, MemoryMap};
- use crate::platform::{ApiPlatform, api_state};
+@@ -194,7 +194,7 @@ use crate::memory::{GuestMemoryLease, MemoryMap};
+ use crate::platform::ApiPlatform;
+ use crate::polled::polled;
  use crate::pool::{
--    Give, HostBlocks, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
-+    Give, HostBlocks, Pool, PoolAddFdFn, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
+-    BlockHolds, Give, Pool, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
++    BlockHolds, Give, Pool, PoolAddFdFn, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
      PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
  };
  use crate::refused::Refused;
-@@ -398,6 +398,9 @@ pub struct GraphicsCallbacks {
+@@ -408,6 +408,9 @@ pub struct GraphicsCallbacks {
      /// Maps a piece of the guest's Shared pool into the guest ([`PoolAddFn`]); needed with
      /// [`GraphicsConfig::pool`], on the pool's thread.
      pub pool_add: Option<PoolAddFn>,
@@ -230,7 +204,7 @@ index 1c7cb0fca3ceab08165f150191574e92b53d608e..eca426f61d6d63918e0b0c186075dd43
      /// Unmaps a piece of the pool ([`PoolRemoveFn`]); needed with [`GraphicsConfig::pool`].
      pub pool_remove: Option<PoolRemoveFn>,
      /// Answers whether the guest wrote a display's scanout since its last ask
-@@ -612,16 +615,21 @@ fn pool_host(config: &GraphicsConfig) -> Result<Option<(PoolConfig, PoolHost)>,
+@@ -624,16 +627,21 @@ fn pool_host(config: &GraphicsConfig) -> Result<Option<(PoolConfig, PoolHost)>,
      let Some(range) = config.pool else {
          return Ok(None);
      };
@@ -255,7 +229,7 @@ index 1c7cb0fca3ceab08165f150191574e92b53d608e..eca426f61d6d63918e0b0c186075dd43
          remove: Arc::clone(remove),
      };
      Ok(Some((range, host)))
-@@ -1067,8 +1075,26 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -999,8 +1007,26 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
              // The guest's Shared pool, its blocks the source's. Its range is what the GPU's
              // memory heaps hold, at most the guest's RAM, of the addresses the host can give.
              let shared_pool = match pool_host {
@@ -282,11 +256,22 @@ index 1c7cb0fca3ceab08165f150191574e92b53d608e..eca426f61d6d63918e0b0c186075dd43
                          let clock = Arc::clone(&platform);
                          let now = Box::new(move || clock.clock().now_mono());
                          let (source, form) = pool_source(
+@@ -6704,8 +6730,8 @@ impl<P: ApiPlatform> GraphicsControl<P> {
+             }
+             let id = take_id();
+             let job = decoder.prepare_library_bytes(id, 0, bytes, Some(*key));
+-            let made =
+-                refusing(|| Ok(make_library::<P>(&self.device, &job))).map_err(|r| r.to_string())?;
++            let made = refusing(|| Ok(make_library::<P>(&self.device, &job)))
++                .map_err(|r| r.to_string())?;
+             let status = {
+                 let _carried = self.reset_gate.read();
+                 decoder.finish_library(made)
 diff --git a/crates/reims-vgpu/src/graphics/decode/fuzz.rs b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
-index e38c042f107c924656af84a96c1a273a203c9161..b4bbfa65a6eecd71725d689fdb76aeed57c1855d 100644
+index 55947b664c90798b66cc153d4649edc349de4704..49b9d368c20ed544c3146a5c6a83cb9f74573492 100644
 --- a/crates/reims-vgpu/src/graphics/decode/fuzz.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/fuzz.rs
-@@ -780,6 +780,7 @@ impl FuzzPool {
+@@ -788,6 +788,7 @@ impl FuzzPool {
              add: Arc::new(move |at, _, _| {
                  let _ = added.send(at);
              }),
@@ -295,10 +280,10 @@ index e38c042f107c924656af84a96c1a273a203c9161..b4bbfa65a6eecd71725d689fdb76aeed
          };
          let range = PoolConfig {
 diff --git a/crates/reims-vgpu/src/graphics/decode/managed.rs b/crates/reims-vgpu/src/graphics/decode/managed.rs
-index f0cb1f9938a64c1958d9b8fcba43c9402caf7fc3..dc1101cee1300b30e19d34192c06e5b943f229d6 100644
+index 9b443c0346e26b90c3793e8cabf0a0d154194ad6..da2293f0ec9cb081b0bfa6501cf598a86f8664a7 100644
 --- a/crates/reims-vgpu/src/graphics/decode/managed.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/managed.rs
-@@ -2949,6 +2949,7 @@ mod tests {
+@@ -2648,6 +2648,7 @@ mod tests {
              add: Arc::new(move |at, _, _| {
                  let _ = added.send(at);
              }),
@@ -306,20 +291,12 @@ index f0cb1f9938a64c1958d9b8fcba43c9402caf7fc3..dc1101cee1300b30e19d34192c06e5b9
              remove: Arc::new(|_, _| {}),
          };
          let clock = Arc::clone(&platform);
-@@ -3356,6 +3357,7 @@ mod tests {
-             add: Arc::new(move |at, _, _| {
-                 let _ = added.send(at);
-             }),
-+            add_fd: None,
-             remove: Arc::new(|_, _| {}),
-         };
-         let clock = Arc::clone(&r.p);
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index 4d4d7545de8fe743859ced557caa24425236ad28..b66e0e9b36d115525aec66c54a235405056df978 100644
+index ffad9116d5e443f1ac7935d32cb6a92b28d8f95d..163ad9ceff099dd9c89bed8cabe7fb526f4aac48 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -55,7 +55,9 @@ pub use graphics::{
- };
+@@ -60,7 +60,9 @@ pub use graphics::{VideoLanding, video_landing_check};
+ pub use helper::helper_main;
  pub use memory::{HostFile, MemoryFile, MemoryMap};
  pub use platform::ApiPlatform;
 -pub use pool::{BLOCK_LEN, PIECE_ALIGN, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY};
@@ -327,13 +304,13 @@ index 4d4d7545de8fe743859ced557caa24425236ad28..b66e0e9b36d115525aec66c54a235405
 +    BLOCK_LEN, PIECE_ALIGN, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RELEASE_DELAY,
 +};
  pub use refused::Refused;
- pub use reims_vgpu_graphics::RawDoorbell;
+ pub use reims_vgpu_graphics::{DoorbellAt, RawDoorbell};
  pub use reims_vgpu_vulkan::RtPlatform;
 diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
-index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb31093ae0465f 100644
+index 4a786c7cf9d6f495153b775ea9a2ebb932a3dc84..7a0231520db6eb3c112624680b9390fbca943dcf 100644
 --- a/crates/reims-vgpu/src/pool.rs
 +++ b/crates/reims-vgpu/src/pool.rs
-@@ -478,6 +478,24 @@ pub trait BlockSource: Send + Sync {
+@@ -527,6 +527,24 @@ pub trait BlockSource: Send + Sync {
          Err(BlockError::Replay)
      }
  
@@ -358,7 +335,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
      /// Gives `to` the bytes of a block of either class from its first to its last, a piece at a time, each
      /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy
      /// of each. Refused where a copy is, or as `to` refuses.
-@@ -570,6 +588,11 @@ impl PoolConfig {
+@@ -619,6 +637,11 @@ impl PoolConfig {
  /// while it calls the device.
  pub type PoolAddFn = Arc<dyn Fn(u64, *mut u8, u64) + Send + Sync>;
  
@@ -370,7 +347,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
  /// `(physical_address, length)`: unmap the piece at `physical_address`, then say so once no
  /// thread of the host's touches it ([`Pool::removed`]). Called on the pool's thread before it
  /// gives the piece's block back, with no lock of the device's held; it must not wait for a lock
-@@ -584,6 +607,8 @@ pub(crate) type PoolNow = Box<dyn Fn() -> MonoTime + Send + Sync>;
+@@ -633,6 +656,8 @@ pub(crate) type PoolNow = Box<dyn Fn() -> MonoTime + Send + Sync>;
  pub struct PoolHost {
      /// Maps a piece.
      pub add: PoolAddFn,
@@ -379,7 +356,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
      /// Unmaps a piece.
      pub remove: PoolRemoveFn,
  }
-@@ -783,6 +808,10 @@ struct State {
+@@ -830,6 +855,10 @@ struct State {
      /// For the tests: the bytes the take workers zeroed, then the zeroer.
      #[cfg(test)]
      zeroed_by: [u64; 2],
@@ -390,7 +367,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
      /// The ledgers given out and not dropped ([`PoolLedger`]).
      keepers: usize,
      /// The source, handed over by the device's release while a ledger lived: the last ledger's
-@@ -927,21 +956,24 @@ impl State {
+@@ -976,21 +1005,24 @@ impl State {
          Some((at, p.block.len))
      }
  
@@ -421,7 +398,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
              .map(|(&at, _)| at)
              .collect();
          (going.into_iter())
-@@ -977,6 +1009,8 @@ impl State {
+@@ -1026,6 +1058,8 @@ impl State {
                      "a thread of the device's holds it"
                  } else if p.kept() {
                      "an import of its bytes, not yet freed, keeps it"
@@ -430,7 +407,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
                  } else {
                      "the host has not removed it"
                  }
-@@ -1236,6 +1270,15 @@ impl Pool {
+@@ -1309,6 +1343,15 @@ impl Pool {
      pub fn removed(&self, physical_address: u64) -> Result<(), Error> {
          let mut st = self.shared.state.lock();
          let p = (st.pieces.get_mut(&physical_address)).ok_or(Error::InvalidArgument)?;
@@ -446,7 +423,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
          p.mapped = Mapped::Removed;
          drop(st);
          self.shared.wake();
-@@ -1517,7 +1560,22 @@ impl Pool {
+@@ -1590,7 +1633,22 @@ impl Pool {
          }
          for (gpa, blk) in &restored_pieces {
              if let Some(ptr) = blk.contents {
@@ -470,7 +447,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
              }
          }
          self.shared.wake();
-@@ -1817,7 +1875,22 @@ impl Shared {
+@@ -1908,7 +1966,22 @@ impl Shared {
          block: BlockInfo,
          take: Option<OwnTake>,
      ) {
@@ -494,7 +471,7 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
          if let Some(take) = take
              && st.waits.contains_key(&take.wait)
          {
-@@ -1840,7 +1913,20 @@ impl Shared {
+@@ -1931,7 +2004,20 @@ impl Shared {
              // The take waiting on it, where it still does, looks where the piece went.
              self.wake();
              if let Ok((at, contents)) = placed {
@@ -517,10 +494,10 @@ index 6f221c5b9660ed371fa0f29c8b83b2a41f2be5a3..5a3de13e14a66bfe7412454231bb3109
          });
      }
 diff --git a/crates/reims-vgpu/src/pool/host_blocks.rs b/crates/reims-vgpu/src/pool/host_blocks.rs
-index 978cf5b6f25367ebfe937f10d010b2c3088df46f..0fe25aa86819ff38efda126c92981df6eb43f556 100644
+index 2b39cb0a78ce7ec80758da988106629a849f17e2..31007668834d4e308fe71e4cb0fe1fc398eef3f4 100644
 --- a/crates/reims-vgpu/src/pool/host_blocks.rs
 +++ b/crates/reims-vgpu/src/pool/host_blocks.rs
-@@ -106,6 +106,12 @@ impl HostBlocks {
+@@ -116,6 +116,12 @@ impl HostBlocks {
          let b = self.blocks.lock();
          (b.out.len(), b.ready.len())
      }
@@ -534,11 +511,11 @@ index 978cf5b6f25367ebfe937f10d010b2c3088df46f..0fe25aa86819ff38efda126c92981df6
  
  impl BlockSource for HostBlocks {
 diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
-index 7e49275045f48941b20712ff099902d5364e968d..24a4fa0270bc76db6b9b2b4140ccfa70db736dc0 100644
+index 391ffcafb671aea83277fae266d6f1d7fcabbcb6..c4b604e390912446b1725a2023d04b8b3dcf3efb 100644
 --- a/crates/reims-vgpu/src/pool/rt_blocks.rs
 +++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
-@@ -227,6 +227,19 @@ impl BlockSource for RtBlocks {
-         )
+@@ -261,6 +261,19 @@ impl BlockSource for RtBlocks {
+         })
      }
  
 +    fn exports_shared_dmabuf(&self) -> bool {
@@ -558,10 +535,10 @@ index 7e49275045f48941b20712ff099902d5364e968d..24a4fa0270bc76db6b9b2b4140ccfa70
      /// [`BlockError::Replay`] for an identity that is not [`Self::replay_identity`]'s, and for rt's
      /// refusal, counted under rt's refusals, that error or, where memory ran out,
 diff --git a/crates/reims-vgpu/src/pool/takes.rs b/crates/reims-vgpu/src/pool/takes.rs
-index c5c1d10605d70117e70b9a4a6274a89453085716..8245e7e76cc2316bc0e4b4a54fc6781a065bf18f 100644
+index 8991704fda19bd19793361b593bac0edc7a07402..bfb2f55ae34537631d6087c02242351a16c27adf 100644
 --- a/crates/reims-vgpu/src/pool/takes.rs
 +++ b/crates/reims-vgpu/src/pool/takes.rs
-@@ -1347,8 +1347,15 @@ impl Shared {
+@@ -1296,8 +1296,15 @@ impl Shared {
          let carve = st.carves.get(&at).filter(|c| c.serial == serial);
          let zero = carve.map_or_else(|| std::iter::once(0..len).collect(), |c| c.zero.clone());
          let wrote = host.is_some() && total(&zero) > 0;
@@ -578,10 +555,10 @@ index c5c1d10605d70117e70b9a4a6274a89453085716..8245e7e76cc2316bc0e4b4a54fc6781a
                  return;
              };
 diff --git a/crates/reims-vgpu/src/pool/tests.rs b/crates/reims-vgpu/src/pool/tests.rs
-index fcac4b11423df4623103ff0d524e72b71e26a074..8cdb860eb4c3b204a9aa68c614a472dbedc28817 100644
+index 071d4fa4ebb0ea767ba19177aa5f554050707e49..908e5c1977626cdce9501061f45960186bad4b35 100644
 --- a/crates/reims-vgpu/src/pool/tests.rs
 +++ b/crates/reims-vgpu/src/pool/tests.rs
-@@ -34,6 +34,7 @@ impl Host {
+@@ -35,6 +35,7 @@ impl Host {
          let remove = Arc::clone(self);
          PoolHost {
              add: Arc::new(move |at, _host, len| add.record(Call::Add(at, len))),
@@ -589,9 +566,9 @@ index fcac4b11423df4623103ff0d524e72b71e26a074..8cdb860eb4c3b204a9aa68c614a472db
              remove: Arc::new(move |at, len| remove.record(Call::Remove(at, len))),
          }
      }
-@@ -2724,3 +2725,151 @@ fn a_quiesce_returns_while_a_take_s_worker_waits_for_its_next() {
-     assert_eq!(quiesced, Ok(()));
-     assert!(workers > 0, "the take's worker still runs");
+@@ -2994,3 +2995,154 @@ fn a_held_piece_longer_than_a_unit_is_used_again() {
+     assert_eq!(answer(&rx), Some((PAST - BASE, long)));
+     assert_eq!(host.calls().len(), KEPT_CALLS + 1);
  }
 +
 +#[test]
@@ -620,7 +597,10 @@ index fcac4b11423df4623103ff0d524e72b71e26a074..8cdb860eb4c3b204a9aa68c614a472db
 +            .get(&first_at)
 +            .is_some_and(|p| p.mapped == Mapped::Removed)
 +    {
-+        assert!(Instant::now() < deadline, "rejected piece was never reclaimed");
++        assert!(
++            Instant::now() < deadline,
++            "rejected piece was never reclaimed"
++        );
 +        std::thread::sleep(Duration::from_millis(5));
 +    }
 +    // Accept every subsequent Add (the retried take's piece and any headroom).

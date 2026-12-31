@@ -17,44 +17,44 @@ Signed-off-by: suiyuan <69583108+FollowVocal@users.noreply.github.com>
 Co-authored-by: suiyuan <69583108+FollowVocal@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/README.md         |  51 +++++-
- crates/metal2vulkan-runtime/src/device.rs     |   8 +
- crates/metal2vulkan-runtime/src/floor.rs      |  71 +++++---
- .../src/render_encoder.rs                     |  44 +++--
- .../src/tests/copy_over.rs                    |  17 ++
- .../metal2vulkan-runtime/src/tests/device.rs  |  18 +-
- crates/metal2vulkan-runtime/src/tests/draw.rs | 129 +++++++++++++-
- .../metal2vulkan-runtime/src/tests/floor.rs   | 158 +++++++++++++-----
- .../src/tests/indirect.rs                     |  16 +-
+ crates/metal2vulkan-runtime/README.md         |  51 ++++++-
+ crates/metal2vulkan-runtime/src/device.rs     |   8 ++
+ crates/metal2vulkan-runtime/src/floor.rs      |  40 +++---
+ .../src/render_encoder.rs                     |  44 +++---
+ .../src/tests/copy_over.rs                    |  17 +++
+ .../metal2vulkan-runtime/src/tests/device.rs  |  18 +--
+ crates/metal2vulkan-runtime/src/tests/draw.rs | 132 +++++++++++++++++-
+ .../metal2vulkan-runtime/src/tests/floor.rs   | 120 ++++++++++++----
+ .../src/tests/indirect.rs                     |  16 ++-
  .../metal2vulkan-runtime/src/tests/layered.rs |   4 +
- .../metal2vulkan-runtime/src/tests/narrow.rs  |  18 ++
- .../src/tests/nil_slots.rs                    |   8 +-
- .../src/tests/opengl_mode.rs                  |  46 ++++-
- .../metal2vulkan-runtime/src/tests/patch.rs   |  17 ++
+ .../metal2vulkan-runtime/src/tests/narrow.rs  |  18 +++
+ .../src/tests/nil_slots.rs                    |   6 +-
+ .../src/tests/opengl_mode.rs                  |  46 +++++-
+ .../metal2vulkan-runtime/src/tests/patch.rs   |  17 +++
  .../metal2vulkan-runtime/src/tests/resolve.rs |  20 +++
- .../src/tests/srgb_twin.rs                    |  27 ++-
- .../src/tests/viewports.rs                    |  50 +++++-
+ .../src/tests/srgb_twin.rs                    |  27 +++-
+ .../src/tests/viewports.rs                    |  50 ++++++-
  .../profiles/runtime-floor.json               |  10 +-
  .../src/candidate/platform/enables/tests.rs   |   5 +-
- .../src/coverage/tests.rs                     |  53 +++---
+ .../src/coverage/tests.rs                     |  50 ++++---
  .../src/device/tests/description.rs           |   6 +-
  .../metal2vulkan/src/device/tests/profile.rs  |   3 +-
- .../src/pipeline/compile/tests.rs             |  43 ++++-
- crates/metal2vulkan/src/pipeline/facts.rs     |   3 +-
- .../metal2vulkan/src/pipeline/lower_inputs.rs |   4 +-
- .../src/tests/engine_depth_range_fold.rs      |  54 +++++-
- .../src/tests/engine_identity_spill.rs        |  62 ++++++-
+ .../src/pipeline/compile/tests.rs             |  43 +++++-
+ .../metal2vulkan/src/pipeline/lower_inputs.rs |   3 +-
+ .../src/tests/engine_bound_or_argument.rs     |   6 +
+ .../src/tests/engine_depth_range_fold.rs      |  43 +++++-
+ .../src/tests/engine_identity_spill.rs        |  62 +++++++-
  .../src/tests/engine_simd_partly_live.rs      |   2 +
- .../metal2vulkan/src/tests/engine_stage_io.rs |  67 +++++---
- .../src/tests/engine_stage_io_tail.rs         |  18 +-
+ .../metal2vulkan/src/tests/engine_stage_io.rs |  67 +++++----
+ .../src/tests/engine_stage_io_tail.rs         |  18 ++-
  .../regen_device_profiles.py                  |   9 +-
- 31 files changed, 850 insertions(+), 191 deletions(-)
+ 31 files changed, 782 insertions(+), 179 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index b75370b2e40d6b412f11884cd5c9831859f92a37..f0dd64f8158abbc34e6433740529cdfdf0ef888b 100644
+index d8e70a75365589ef090573e63150272b4ad8a45c..bf1972bbb620c56ebcbc4b60af028328f31950d3 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -10140,7 +10140,6 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -11932,7 +11932,6 @@ Presenting runs on the runtime's own device.
  | `subgroupSizeControl` | `VkPhysicalDeviceVulkan13Features` | a kernel's SIMD groups at Metal's width of 32, where the device lists compute in `requiredSubgroupSizeStages` |
  | `computeFullSubgroups` | `VkPhysicalDeviceVulkan13Features` | a kernel's subgroups required full, so each SIMD group is one subgroup |
  | `robustImageAccess` | `VkPhysicalDeviceVulkan13Features` | an image write or atomic out of range dropped and a read out of range zero, with no guard in the shader |
@@ -62,7 +62,7 @@ index b75370b2e40d6b412f11884cd5c9831859f92a37..f0dd64f8158abbc34e6433740529cdfd
  | `independentBlend` | `VkPhysicalDeviceFeatures` | each color attachment of a render pipeline blended by its own state, as Metal's are |
  | `fragmentStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a fragment function's writes and atomics on device memory |
  | `logicOp` | `VkPhysicalDeviceFeatures` | a render pipeline's logic operation (private render state), the device's own; without it the state is refused (Known gaps of render encoders) |
-@@ -10150,15 +10149,11 @@ Presenting runs on the runtime's own device; nothing is exported or imported.
+@@ -11942,15 +11941,11 @@ Presenting runs on the runtime's own device.
  | `depthBiasClamp` | `VkPhysicalDeviceFeatures` | a depth bias's clamp (`set_depth_bias`), the device's own; Vulkan 1.4 and Roadmap 2022 require it |
  | `drawIndirectFirstInstance` | `VkPhysicalDeviceFeatures` | an indirect draw's base instance, which the GPU reads from Metal's arguments; Vulkan 1.4 requires it |
  | `depthClamp` | `VkPhysicalDeviceFeatures` | the depth clip mode `Clamp` (`set_depth_clip_mode`), a pipeline's depth clamp, the device's own; Vulkan 1.4 and Roadmap 2022 require it |
@@ -75,10 +75,10 @@ index b75370b2e40d6b412f11884cd5c9831859f92a37..f0dd64f8158abbc34e6433740529cdfd
  | `largePoints` | `VkPhysicalDeviceFeatures` | a draw of points at the `[[point_size]]` its vertex function writes, up to the device's `pointSizeRange`; without it a device draws only points of size 1.0; Vulkan 1.4 and Roadmap 2022 require it |
  | `sampleRateShading` | `VkPhysicalDeviceFeatures` | a fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, run once per covered sample as Metal runs it; Vulkan 1.4 requires it |
 -| `vertexPipelineStoresAndAtomics` | `VkPhysicalDeviceFeatures` | a vertex or post-tessellation vertex function's writes and atomics on device memory |
- | `occlusionQueryPrecise` | `VkPhysicalDeviceFeatures` | a `Boolean` or `Counting` visibility result (`set_visibility_result_mode`), a precise occlusion query's count; Roadmap 2022 requires it, and every venue's device profile reports it |
+ | `occlusionQueryPrecise` | `VkPhysicalDeviceFeatures` | a `Counting` visibility result (`set_visibility_result_mode`), a precise occlusion query's count; Roadmap 2022 requires it, and every venue's device profile reports it |
  | `multiview` | `VkPhysicalDeviceVulkan11Features` | Vulkan 1.1 requires it; the translator's multiview forms |
  | `shaderDrawParameters` | `VkPhysicalDeviceVulkan11Features` | a vertex function's `[[base_vertex]]` and `[[base_instance]]` as the draw's own `BaseVertex` and `BaseInstance`, and a post-tessellation vertex function's `[[base_instance]]` as the synthesized vertex stage's `BaseInstance`, which the control stage hands on, so no draw pushes its bases; Vulkan 1.1 requires it where the device lists `VK_KHR_shader_draw_parameters`, Roadmap 2024 of every device |
-@@ -10255,6 +10250,51 @@ state; elsewhere it refuses the state at creation, an `Error::Translation` namin
+@@ -12052,6 +12047,51 @@ state; elsewhere it refuses the state at creation, an `Error::Translation` namin
  |---|---|---|
  | `alphaToOne` | `VkPhysicalDeviceFeatures` | a render pipeline's `alphaToOneEnabled`, each sample's alpha 1 after the coverage is taken |
  
@@ -130,22 +130,22 @@ index b75370b2e40d6b412f11884cd5c9831859f92a37..f0dd64f8158abbc34e6433740529cdfd
  ### Quad control
  
  A fragment function whose group operations read, combine or count other lanes has one form: its
-@@ -10446,6 +10486,7 @@ The others, but unified image layouts, are one feature each:
- | `shaderSubgroupUniformControlFlow` | `VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR` | SIMD groups' reconvergence where maximal reconvergence is not offered |
+@@ -12251,6 +12291,7 @@ The others, but unified image layouts, are one feature each:
  | `maintenance8` | `VkPhysicalDeviceMaintenance8FeaturesKHR` | a sample at a texel offset the shader computes, with the offset as the sample's own `Offset` operand; where it is false, the sample branches over the offset's values, each branch with its value as `ConstOffset`, which costs compile time (Known gaps of pipeline states) |
- | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment's second output for colour attachment 0, either Metal's `[[color(0), index(1)]]` for `Source1` factors or an output the translator adds for `ARGB8Unorm`, `BGR10_XR` or `BGRA10_XR`. Without it, a blend requiring that added output on either linear XR format runs in the fragment function (Known gaps of textures). Other states that require a second output are refused (Known gaps of render pipeline states) |
+ | `dualSrcBlend` | `VkPhysicalDeviceFeatures` | a fragment's second output for colour attachment 0, either Metal's `[[color(0), index(1)]]` for `Source1` factors or an output the translator adds for `ARGB8Unorm`, an RGBX format, `BGR10_XR` or `BGRA10_XR`. Without it, a blend requiring that added output on either linear XR format runs in the fragment function (Known gaps of textures). Other states that require a second output are refused (Known gaps of render pipeline states) |
+ | `wideLines` | `VkPhysicalDeviceFeatures` | lines at the encoder's line width (`set_line_width`), at most the widest of `lineWidthRange`, as dynamic state of the pipelines that draw lines; without it every line draws 1 pixel wide (Render encoders) |
 +| `robustImageAccess2` | `VkPhysicalDeviceRobustness2FeaturesEXT` | an image read or fetch out of range, past the view's levels included, answering Metal's texel (zero, alpha 1 for a format without alpha), with no check in the shader; where it is false, the translator emits an in-shader bounds check |
  
- `sparseBinding` (`VkPhysicalDeviceFeatures`) chooses no form: device creation enables it only
- where the device offers imports over several dma-bufs (`Device::import_dma_bufs`, Imported
+ On a device without `shaderFloat16` the translator rounds a `half` by the device's
+ `OpQuantizeToF16`. NVIDIA's driver below 581.29 is one of the driver-bug row
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index ca84d0af0f20a00f33cf40498edb459aa81fd6cd..8a7a69ee348628ef8e2d7c6c5248536526514984 100644
+index 0b207fb0e4ce6f7196a356e57b29e88bdaee0b30..3365af3090ecb6c6292449a067b5b760f8524db7 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -320,6 +320,12 @@ pub(crate) struct Core {
-     /// (`floor::Capabilities::driver_bugs`): such a read misses what a pipeline without the order's
-     /// flag wrote ([`misses_unflagged`](Self::misses_unflagged)).
-     pub(crate) raster_order_writes: bool,
+@@ -327,6 +327,12 @@ pub(crate) struct Core {
+     /// attachment feedback loop (`floor::Capabilities::feedback_loop`): each draw sets the loop's
+     /// enable through it where it changes (`crate::command::Building::loop_needed`).
+     pub(crate) loop_enable: Option<ash::ext::attachment_feedback_loop_dynamic_state::Device>,
 +    /// `core.shader_clip_distance` enabled on this device: required for the render encoder's
 +    /// depth-range folding twin (`render_encoder.rs`).
 +    pub(crate) shader_clip_distance: bool,
@@ -155,20 +155,20 @@ index ca84d0af0f20a00f33cf40498edb459aa81fd6cd..8a7a69ee348628ef8e2d7c6c52485365
      /// Without the loop, every pass renders through a render pass object (`crate::render_pass`):
      /// the render pass objects the device keeps.
      pub(crate) render_passes: crate::render_pass::RenderPasses,
-@@ -1400,6 +1406,8 @@ impl Device {
-             separate_input_stores,
-             drawless_resolve,
-             raster_order_writes: (capabilities.driver_bugs).contains(&DriverBug::RasterOrderWrites),
+@@ -1108,6 +1114,8 @@ impl Device {
+             ticks,
+             calibrated,
+             loop_enable,
 +            shader_clip_distance: capabilities.features.core.shader_clip_distance == vk::TRUE,
 +            multi_viewport: capabilities.features.core.multi_viewport == vk::TRUE,
              render_passes,
              capture_replay: match capabilities.buffer_device_address_capture_replay {
                  true => Ok(()),
 diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
-index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b08611b66d680 100644
+index f8471aaa24515c7c06744be94373f16a53ad328d..b5980c3cf174436c4830d74a08a32a344b163eee 100644
 --- a/crates/metal2vulkan-runtime/src/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/floor.rs
-@@ -614,8 +614,9 @@ pub struct Features {
+@@ -643,8 +643,9 @@ pub struct Features {
      /// `VK_KHR_fragment_shader_barycentric`: read where the device lists it, and enabled where it
      /// reports `fragmentShaderBarycentric` ([`BARYCENTRIC_EXTENSIONS`]).
      pub barycentric: vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>,
@@ -180,7 +180,7 @@ index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b0861
      pub robustness2: vk::PhysicalDeviceRobustness2FeaturesEXT<'static>,
      /// `VkPhysicalDevicePortabilitySubsetFeaturesKHR`, of `VK_KHR_portability_subset`: read and
      /// enabled only where the device lists it, and then only the portability features the floor asks
-@@ -867,9 +868,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -1036,9 +1037,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // An image access out of range: a write or an atomic is dropped and a read answers zero, as
      // Metal's, with no guard in the shader. Vulkan 1.3's.
      feature!(vulkan13.robust_image_access => RobustImageAccess),
@@ -190,7 +190,7 @@ index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b0861
      // A render pipeline's color attachments blend each by its own state, as Metal's do, and a
      // fragment function writes and atomically updates device memory, as Metal's may. Vulkan 1.4
      // requires both of every graphics device.
-@@ -902,25 +900,17 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -1072,25 +1070,17 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // The depth clip mode `Clamp` (`setDepthClipMode:`), a pipeline's depth clamp, the device's
      // own. Vulkan 1.4 and Roadmap 2022 require it of every device.
      feature!(core.depth_clamp => DepthClamp),
@@ -219,7 +219,7 @@ index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b0861
      feature!(vulkan12.shader_output_viewport_index => ShaderOutputViewportIndex),
      // A point drawn at the size its vertex function writes, up to the device's `pointSizeRange`:
      // without it a device draws only points of size 1.0. Vulkan 1.4 and Roadmap 2022 require it
-@@ -929,9 +919,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
+@@ -1099,9 +1089,6 @@ pub(crate) const REQUIRED: &[Feature] = &[
      // A fragment function that reads its `[[sample_id]]`, or an interpolant at a sample, runs once
      // per covered sample, as Metal runs it. Vulkan 1.4 and Roadmap 2022 require it of every device.
      feature!(core.sample_rate_shading => SampleRateShading),
@@ -227,12 +227,12 @@ index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b0861
 -    // as Metal's may. A device without it is below the floor.
 -    feature!(core.vertex_pipeline_stores_and_atomics => VertexPipelineStoresAndAtomics),
      // A `Counting` visibility result is the count of samples that passed: a precise occlusion
-     // query's, which `Boolean` takes too. Roadmap 2022 requires it of every device, and every
+     // query's. Roadmap 2022 requires it of every device, and every
      // venue's driver reports it.
-@@ -1020,6 +1007,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
-     // function's own over an ordered read, and every other state that needs a second output is
-     // refused (`Feature::DualSourceBlending`).
-     feature!(core.dual_src_blend => DualSrcBlend),
+@@ -1197,6 +1184,10 @@ pub(crate) const OPTIONAL: &[Feature] = &[
+     // pipelines that draw lines; without it every line is 1 pixel wide. The translator does not
+     // name it.
+     feature!(core.wide_lines),
 +    // An image read out of range answers Metal's texel exactly, alpha 1 for a format without
 +    // alpha, a fetch past the view's levels included, so a read takes no check in the shader where
 +    // reported; elsewhere the translator emits an in-shader bounds check.
@@ -240,111 +240,66 @@ index 737eafa12eab52c73a92cac9195e4c23a96a9d85..af38cb8cb5d0baaca5319da9ec3b0861
  ];
  
  /// The features of the attachment feedback loop ([`ATTACHMENT_READ_EXTENSIONS`]): its layout, its
-@@ -1058,6 +1049,34 @@ pub(crate) const FILL_MODES: &[Feature] = &[feature!(core.fill_mode_non_solid =>
- /// without it (`Feature::AlphaToOne`). No answer chooses a second form.
- pub(crate) const ALPHA_TO_ONE: &[Feature] = &[feature!(core.alpha_to_one => AlphaToOne)];
- 
-+/// The feature device creation enables where the device reports it, for a vertex or
-+/// post-tessellation vertex function's `[[clip_distance]]` and the render encoder's depth-range
-+/// folding twin; the translator refuses clip distances on a device without it and the encoder
-+/// refuses out-of-range viewport depths (`DrawKind::Viewport`). No answer chooses a second form.
-+pub(crate) const CLIP_DISTANCES: &[Feature] =
-+    &[feature!(core.shader_clip_distance => ShaderClipDistance)];
-+
-+/// The optional Vulkan tessellation point-size feature device creation enables where the device
-+/// reports it. Because the tessellator emits triangles, the translator drops any `[[point_size]]`
-+/// output from a post-tessellation vertex function and still compiles it without this feature. No
-+/// answer chooses a second form.
-+pub(crate) const TESS_POINT_SIZES: &[Feature] = &[feature!(
-+    core.shader_tessellation_and_geometry_point_size => ShaderTessellationAndGeometryPointSize
-+)];
-+
-+/// The feature device creation enables where the device reports it, for setting more than one
-+/// viewport or scissor rectangle (`setViewports:count:`, `setScissorRects:count:`), which the
-+/// render encoder refuses on a device without it (`DrawKind::Viewports`). No answer chooses a
-+/// second form.
-+pub(crate) const MULTI_VIEWPORTS: &[Feature] = &[feature!(core.multi_viewport => MultiViewport)];
-+
-+/// The feature device creation enables where the device reports it, for a vertex or
-+/// post-tessellation vertex function's writes and atomics on device memory, which the translator
-+/// refuses on a device without it (`Feature::StageStoresAndAtomics`). No answer chooses a second
-+/// form.
-+pub(crate) const VERTEX_STORES: &[Feature] =
-+    &[feature!(core.vertex_pipeline_stores_and_atomics => VertexPipelineStoresAndAtomics)];
-+
- /// The feature of `VK_KHR_shader_quad_control` (one of [`OPTIONAL_EXTENSIONS`]), which device
- /// creation enables where the device lists the extension and reports it: a fragment function whose
- /// group operations read, combine or count other lanes runs its quads whole
-@@ -1214,6 +1233,10 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
-     MIN_LOD_CLAMPS,
-     FILL_MODES,
-     ALPHA_TO_ONE,
-+    CLIP_DISTANCES,
-+    TESS_POINT_SIZES,
-+    MULTI_VIEWPORTS,
-+    VERTEX_STORES,
-     QUAD_CONTROL,
-     PIXEL_INTERLOCK,
-     BARYCENTRICS,
-@@ -1547,6 +1570,9 @@ pub struct Capabilities {
-     /// the attachment, and every other render pipeline state that needs a second output is refused,
-     /// the translator's `DualSourceBlending`.
-     pub dual_source_blend: bool,
+@@ -1228,6 +1219,11 @@ pub(crate) const REPORTED: &[Feature] = &[
+     // A render pipeline's `alphaToOneEnabled`, the device's own `alphaToOneEnable`: each sample's
+     // alpha 1 after the coverage is taken (`Feature::AlphaToOne`).
+     feature!(core.alpha_to_one => AlphaToOne),
++    // Only shaders and draws which use these features require them.
++    feature!(core.shader_clip_distance => ShaderClipDistance),
++    feature!(core.shader_tessellation_and_geometry_point_size => ShaderTessellationAndGeometryPointSize),
++    feature!(core.multi_viewport => MultiViewport),
++    feature!(core.vertex_pipeline_stores_and_atomics => VertexPipelineStoresAndAtomics),
+     // `VK_KHR_shader_quad_control`: a fragment function whose group operations read, combine or
+     // count other lanes runs its quads whole (`RequireFullQuadsKHR`), helpers included, as Metal
+     // runs them (`SubgroupOperations`).
+@@ -1858,6 +1854,9 @@ pub struct Capabilities {
+     /// at most the widest of the device's `lineWidthRange`. Where it is false, every line draws 1
+     /// pixel wide.
+     pub wide_lines: bool,
 +    /// `robustImageAccess2` (`VK_EXT_robustness2`): an out-of-bounds image read returns Metal's
 +    /// texel with no in-shader check; where it is false, the translator emits the bounds check.
 +    pub robust_image_access2: bool,
      /// Always true: the floor's descriptor limits hold the sampled-texture array's second
      /// elements, so a draw may read, through a texture, an attachment its own pass renders on
      /// every device, as Metal reads a render target. It reads through the attachment feedback loop
-@@ -1661,6 +1687,7 @@ impl std::fmt::Debug for Capabilities {
-             subgroup_uniform_control_flow,
+@@ -2019,6 +2018,7 @@ impl std::fmt::Debug for Capabilities {
              texel_offset_operand,
              dual_source_blend,
+             wide_lines,
 +            robust_image_access2,
              attachment_reads,
              feedback_loop,
              buffer_device_address_capture_replay,
-@@ -1689,6 +1716,7 @@ impl std::fmt::Debug for Capabilities {
-             )
+@@ -2053,6 +2053,7 @@ impl std::fmt::Debug for Capabilities {
              .field("texel_offset_operand", texel_offset_operand)
              .field("dual_source_blend", dual_source_blend)
+             .field("wide_lines", wide_lines)
 +            .field("robust_image_access2", robust_image_access2)
              .field("attachment_reads", attachment_reads)
              .field("feedback_loop", feedback_loop)
              .field(
-@@ -2107,6 +2135,10 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
-         .chain(MIN_LOD_CLAMPS)
-         .chain(FILL_MODES)
-         .chain(ALPHA_TO_ONE)
-+        .chain(CLIP_DISTANCES)
-+        .chain(TESS_POINT_SIZES)
-+        .chain(MULTI_VIEWPORTS)
-+        .chain(VERTEX_STORES)
-         .chain(QUAD_CONTROL)
-         .chain(PIXEL_INTERLOCK)
-     {
-@@ -2221,6 +2253,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
-             == vk::TRUE,
-         texel_offset_operand: features.maintenance8.maintenance8 == vk::TRUE,
-         dual_source_blend: features.core.dual_src_blend == vk::TRUE,
+@@ -2347,6 +2348,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
+                 .min(IN_PLACE_COLORS),
+         },
+         indirect_commands: indirect_commands(device, &features),
 +        robust_image_access2: features.robustness2.robust_image_access2 == vk::TRUE,
-         attachment_reads,
-         feedback_loop,
-         buffer_device_address_capture_replay: capture_replay,
+         driver_bugs: device.driver_bugs.clone(),
+         features,
+         extensions: (DEVICE_EXTENSIONS.iter())
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 11dd5f53c1feb9d60b6d1c8ea01280abf6b5efde..35a0444b816cfe29efc908dd99c475b302dc0927 100644
+index a3744c14750454ed19f3a3810ed6700fff620f02..0b11a450dcb819b6e7f9013b48aa511a881a3f66 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -2507,7 +2507,7 @@ impl RenderCommandEncoder {
-         let differ = selects && ((depth && !self.depths.uniform()) || (maps && !one_map()));
-         // A mesh state's twin would fold the viewport in its mesh function, which nothing builds.
-         let mesh = compiled.mesh.is_some();
--        match (depth && self.raster.clamp) || differ || mesh {
-+        match (depth && (self.raster.clamp || !self.core.shader_clip_distance)) || differ || mesh {
+@@ -2902,7 +2902,7 @@ impl RenderCommandEncoder {
+             let [low, high] = depth_fold(&self.viewports[0], true).1;
+             low == high
+         };
+-        match lost || differ || mesh {
++        match lost || depth && !self.core.shader_clip_distance || differ || mesh {
              true => (Some(DrawKind::Viewport), none),
              false => (None, fold),
          }
-@@ -3968,19 +3968,30 @@ impl RenderCommandEncoder {
+@@ -4665,19 +4665,30 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -385,7 +340,7 @@ index 11dd5f53c1feb9d60b6d1c8ea01280abf6b5efde..35a0444b816cfe29efc908dd99c475b3
              return Err(Error::Unsupported(Gap::Draw {
                  kind: DrawKind::Viewports,
              }));
-@@ -4004,13 +4015,14 @@ impl RenderCommandEncoder {
+@@ -4697,13 +4708,14 @@ impl RenderCommandEncoder {
          Ok(())
      }
  
@@ -406,13 +361,13 @@ index 11dd5f53c1feb9d60b6d1c8ea01280abf6b5efde..35a0444b816cfe29efc908dd99c475b3
                  kind: DrawKind::Viewports,
              }));
 diff --git a/crates/metal2vulkan-runtime/src/tests/copy_over.rs b/crates/metal2vulkan-runtime/src/tests/copy_over.rs
-index fd86c91bbb637071cedad0e2c9a0ef3b51da2208..1d642fac29854a0eb3441c0c25d549bd9ce7be40 100644
+index ef8b5165b59e6194461a7778f9eedcfaba961fab..f30414312c62f01963a4a810ccaafdc55112f960 100644
 --- a/crates/metal2vulkan-runtime/src/tests/copy_over.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/copy_over.rs
-@@ -1725,6 +1725,23 @@ declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float
+@@ -2748,6 +2748,23 @@ declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
          d.rasterization_enabled = false;
-         each_device(Label::OverStored, |name, _, device| {
+         each_device(|name, _, device| {
 +            if !device
 +                .core()
 +                .translator
@@ -434,10 +389,10 @@ index fd86c91bbb637071cedad0e2c9a0ef3b51da2208..1d642fac29854a0eb3441c0c25d549bd
              let state = draw::state(name, &device, &d);
              let (cpu, buffer, texture) = copied(name, &device, TextureUsage::SHADER_READ);
 diff --git a/crates/metal2vulkan-runtime/src/tests/device.rs b/crates/metal2vulkan-runtime/src/tests/device.rs
-index 4a4fc0901b6d97ba138398b19f8d1fad3eeead42..f113cebb8f9a5630b9fe70bd3d613afd576a666c 100644
+index 6f3d4d5fe3fec0c6ecc7d4b468fd6e013f4c208e..d6128a144668fcedd3d4f2d38d159081718a5221 100644
 --- a/crates/metal2vulkan-runtime/src/tests/device.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/device.rs
-@@ -793,18 +793,20 @@ fn every_device_of_the_cfgs_kind_gives_the_translator_only_what_it_enables() {
+@@ -784,18 +784,20 @@ fn every_device_of_the_cfgs_kind_gives_the_translator_only_what_it_enables() {
              .unwrap_or_else(|error| panic!("{name}: {error}"));
          let profile = device.core().translator.profile();
          let enabled = &profile.enabled().features;
@@ -467,10 +422,10 @@ index 4a4fc0901b6d97ba138398b19f8d1fad3eeead42..f113cebb8f9a5630b9fe70bd3d613afd
      }
  }
 diff --git a/crates/metal2vulkan-runtime/src/tests/draw.rs b/crates/metal2vulkan-runtime/src/tests/draw.rs
-index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e6e5bea1a 100644
+index d988f968486032707048e973124b5a90ce0e2eb1..06d5e4280ec09e31e8b47c158ce387e15338deee 100644
 --- a/crates/metal2vulkan-runtime/src/tests/draw.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/draw.rs
-@@ -307,6 +307,65 @@ pub(crate) mod on_device {
+@@ -311,6 +311,68 @@ pub(crate) mod on_device {
              .unwrap_or_else(|error| panic!("{name}: {error}"))
      }
  
@@ -507,7 +462,10 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
 +                error: metal2vulkan::error::Error::Unsupported(u),
 +                ..
 +            }) if !stores && storing(&u) => {
-+                println!("{name}: no vertexPipelineStoresAndAtomics; the storing state is refused");
++                crate::tests::skips::skipped(
++                    name,
++                    "no vertexPipelineStoresAndAtomics, the storing state is refused",
++                );
 +                None
 +            }
 +            Err(error) => panic!("{name}: {error}"),
@@ -536,7 +494,7 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
      /// Shared buffers in one block, 256 bytes apart.
      pub(crate) struct Buffers {
          block: Block,
-@@ -663,8 +722,17 @@ pub(crate) mod on_device {
+@@ -744,8 +806,17 @@ pub(crate) mod on_device {
                  draw(encoder.draw_primitives(PrimitiveType::Triangle, 6, 3, 1, 0));
              }
              // Through several, the function selecting none: viewport 0, past the range.
@@ -556,7 +514,7 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
              // The whole of clip space in blue, through the left half's viewport.
              draw(encoder.set_viewport(at(0.0, 0.0, side / 2.0, side)));
              draw(encoder.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
-@@ -920,6 +988,24 @@ pub(crate) mod on_device {
+@@ -994,6 +1065,24 @@ pub(crate) mod on_device {
              draw(encoder.set_depth_stencil_state(Some(&always)));
              draw(encoder.set_viewport(range(-1.0, 1.0)));
              let zs = [0.0, 0.25, 0.5, 0.75, 1.0, -0.5, 1.5, -0.01];
@@ -581,10 +539,10 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
              // The first draw makes the twin and its pipeline: the stall the README records.
              let began = std::time::Instant::now();
              draw(column(&mut encoder, 0, (tint(zs[0]), None)));
-@@ -3005,6 +3091,23 @@ pub(crate) mod on_device {
+@@ -2991,6 +3080,23 @@ pub(crate) mod on_device {
          // Three vertices from 2, two instances from 1: slots 10 to 12 and 18 to 20.
          let (start, count, instances, base) = (2u32, 3u32, 2u32, 1u32);
-         each_device(Label::DrawVertexStores, |name, _, device| {
+         each_device(|name, _, device| {
 +            if !device
 +                .core()
 +                .translator
@@ -605,10 +563,10 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
              let state = state(name, &device, &d);
              let mut buffers = Buffers::new(&device);
              let color = target(
-@@ -3061,6 +3164,23 @@ pub(crate) mod on_device {
+@@ -3045,6 +3151,23 @@ pub(crate) mod on_device {
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
          d.rasterization_enabled = false;
-         each_device(Label::DrawAmplificationCount, |name, _, device| {
+         each_device(|name, _, device| {
 +            if !device
 +                .core()
 +                .translator
@@ -629,7 +587,7 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
              let state = state(name, &device, &d);
              let mut buffers = Buffers::new(&device);
              let color = target(
-@@ -4938,10 +5058,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
+@@ -4815,10 +4938,7 @@ define internal void @_GLOBAL__sub_I_() section "air.static_init" {
                              after.attachment_in_place_reads - before.attachment_in_place_reads,
                              in_pass
                          ),
@@ -642,32 +600,10 @@ index 345113e519a5bcfed77dc84acba07268cae22b1e..7c9f8eb62c20a032ed79e9c5939e643e
                           rendering, one before the first in-place read"
                      );
 diff --git a/crates/metal2vulkan-runtime/src/tests/floor.rs b/crates/metal2vulkan-runtime/src/tests/floor.rs
-index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e6380eadee61 100644
+index 09d7db2c203cdd620ee0e7a93ac0ffef55457a45..7e782a348e040100a6119fa767fa721d8f27723e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/floor.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/floor.rs
-@@ -8,13 +8,14 @@ use crate::floor::{
-     choose, decide, flag_names, limits, vulkan_name, BelowFloor, DriverBug, Features,
-     IndirectCommandForm, IndirectCommandLimits, MemoryTypes, Missing, Queried, ALPHA_TO_ONE,
-     ATTACHMENT_READS, ATTACHMENT_READ_EXTENSIONS, BARYCENTRICS, BARYCENTRIC_EXTENSIONS,
--    BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, DEVICE_EXTENSIONS,
--    EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS, INDIRECT_DRAWS,
--    INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS, OPTIONAL,
--    OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS, PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK,
--    PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY, QUAD_CONTROL, REQUIRED, RING_MEMORY,
--    SHARED_MEMORY, STEP_RATES, TILE_IMAGE_EXTENSIONS, TIMESTAMP_BITS, TIME_DOMAINS,
--    UNIFIED_LAYOUTS, UNIFIED_LAYOUT_EXTENSIONS, VERSION,
-+    BORDER_SWIZZLE, BORDER_SWIZZLE_EXTENSIONS, CALIBRATED_TIMESTAMP_EXTENSIONS, CLIP_DISTANCES,
-+    DEVICE_EXTENSIONS, EXTENDED_DYNAMIC_STATE, FAULT_REPORTS, FILL_MODES, INDIRECT_COMMANDS,
-+    INDIRECT_DRAWS, INSTANCE_EXTENSIONS, LINEAR_ATTACHMENTS, MEMORY_FLAG_NAMES, MIN_LOD_CLAMPS,
-+    MULTI_VIEWPORTS, OPTIONAL, OPTIONAL_EXTENSIONS, OPTIONAL_INSTANCE_EXTENSIONS,
-+    PIPELINE_ROBUSTNESS, PIXEL_INTERLOCK, PORTABILITY, PORTABILITY_STATED, PRIVATE_MEMORY,
-+    QUAD_CONTROL, REQUIRED, RING_MEMORY, SHARED_MEMORY, STEP_RATES, TESS_POINT_SIZES,
-+    TILE_IMAGE_EXTENSIONS, TIMESTAMP_BITS, TIME_DOMAINS, UNIFIED_LAYOUTS,
-+    UNIFIED_LAYOUT_EXTENSIONS, VERSION, VERTEX_STORES,
- };
- use ash::vk;
- use std::collections::BTreeSet;
-@@ -90,11 +91,8 @@ pub(super) fn at_the_floor() -> Queried {
+@@ -131,11 +131,8 @@ pub(super) fn at_the_floor() -> Queried {
      features.core.depth_bias_clamp = vk::TRUE;
      features.core.draw_indirect_first_instance = vk::TRUE;
      features.core.depth_clamp = vk::TRUE;
@@ -679,7 +615,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
      features.vulkan12.shader_output_viewport_index = vk::TRUE;
      features.core.shader_int16 = vk::TRUE;
      features.vulkan12.shader_int8 = vk::TRUE;
-@@ -107,12 +105,10 @@ pub(super) fn at_the_floor() -> Queried {
+@@ -148,12 +145,10 @@ pub(super) fn at_the_floor() -> Queried {
      features.vulkan13.subgroup_size_control = vk::TRUE;
      features.vulkan13.compute_full_subgroups = vk::TRUE;
      features.vulkan13.robust_image_access = vk::TRUE;
@@ -692,7 +628,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
      features.core.occlusion_query_precise = vk::TRUE;
      features.vulkan11.multiview = vk::TRUE;
      features.vulkan11.shader_draw_parameters = vk::TRUE;
-@@ -441,7 +437,7 @@ fn the_translator_sees_only_what_device_creation_enables() {
+@@ -487,7 +482,7 @@ fn the_translator_sees_only_what_device_creation_enables() {
      let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
      assert_eq!(
          capabilities.features.robustness2.robust_image_access2,
@@ -701,7 +637,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
      );
      assert_eq!(
          capabilities.features.robustness2.robust_buffer_access2,
-@@ -449,13 +445,13 @@ fn the_translator_sees_only_what_device_creation_enables() {
+@@ -495,13 +490,13 @@ fn the_translator_sees_only_what_device_creation_enables() {
      );
      let enables = shader_enables(&capabilities);
      assert!(enables.features.contains(&VkFeature::RobustImageAccess));
@@ -717,26 +653,15 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
          .features
          .contains(&VkFeature::VertexPipelineStoresAndAtomics));
      assert!(enables.features.contains(&VkFeature::Multiview));
-@@ -498,6 +494,7 @@ fn a_device_at_the_floor_is_above_it() {
-     assert!(!capabilities.subgroup_uniform_control_flow);
-     assert!(!capabilities.texel_offset_operand);
-     assert!(!capabilities.dual_source_blend);
+@@ -549,6 +544,7 @@ fn a_device_at_the_floor_is_above_it() {
+     assert!(!capabilities.primitive_restart_index);
+     assert!(!capabilities.primitive_restart_in_lists);
+     assert!(!capabilities.depth_clip_control);
 +    assert!(!capabilities.robust_image_access2);
      assert_eq!(capabilities.extensions, DEVICE_EXTENSIONS);
      assert_eq!(capabilities.queue_family, 0);
      assert_eq!(
-@@ -520,6 +517,10 @@ fn a_device_at_the_floor_is_above_it() {
-         .chain(MIN_LOD_CLAMPS)
-         .chain(FILL_MODES)
-         .chain(ALPHA_TO_ONE)
-+        .chain(CLIP_DISTANCES)
-+        .chain(TESS_POINT_SIZES)
-+        .chain(MULTI_VIEWPORTS)
-+        .chain(VERTEX_STORES)
-         .chain(QUAD_CONTROL)
-         .chain(PIXEL_INTERLOCK)
-         .chain(BARYCENTRICS)
-@@ -534,7 +535,6 @@ fn a_device_at_the_floor_is_above_it() {
+@@ -579,7 +575,6 @@ fn a_device_at_the_floor_is_above_it() {
      assert_eq!(enabled.core.independent_blend, vk::TRUE);
      assert_eq!(enabled.core.fragment_stores_and_atomics, vk::TRUE);
      assert_eq!(enabled.core.tessellation_shader, vk::TRUE);
@@ -744,7 +669,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
      assert_eq!(enabled.core.occlusion_query_precise, vk::TRUE);
      assert_eq!(enabled.vulkan11.multiview, vk::TRUE);
      assert_eq!(enabled.vulkan11.shader_draw_parameters, vk::TRUE);
-@@ -558,7 +558,7 @@ fn each_missing_feature_is_named() {
+@@ -603,7 +598,7 @@ fn each_missing_feature_is_named() {
      const CORE: &str = "VkPhysicalDeviceFeatures";
      const ROBUSTNESS2: &str = "VkPhysicalDeviceRobustness2FeaturesEXT";
      type Clear = fn(&mut Features);
@@ -753,7 +678,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
          (
              |f| f.vulkan12.buffer_device_address = vk::FALSE,
              feature(V12, "bufferDeviceAddress"),
-@@ -723,10 +723,6 @@ fn each_missing_feature_is_named() {
+@@ -768,10 +763,6 @@ fn each_missing_feature_is_named() {
              |f| f.core.sample_rate_shading = vk::FALSE,
              feature(CORE, "sampleRateShading"),
          ),
@@ -764,7 +689,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
          (
              |f| f.core.occlusion_query_precise = vk::FALSE,
              feature(CORE, "occlusionQueryPrecise"),
-@@ -775,10 +771,6 @@ fn each_missing_feature_is_named() {
+@@ -820,10 +811,6 @@ fn each_missing_feature_is_named() {
              |f| f.robustness2.null_descriptor = vk::FALSE,
              feature(ROBUSTNESS2, "nullDescriptor"),
          ),
@@ -775,7 +700,7 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
          (
              |f| f.core.sampler_anisotropy = vk::FALSE,
              feature(CORE, "samplerAnisotropy"),
-@@ -816,22 +808,10 @@ fn each_missing_feature_is_named() {
+@@ -861,22 +848,10 @@ fn each_missing_feature_is_named() {
              |f| f.core.depth_clamp = vk::FALSE,
              feature(CORE, "depthClamp"),
          ),
@@ -798,19 +723,19 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
          (
              |f| f.vulkan12.shader_output_viewport_index = vk::FALSE,
              feature(V12, "shaderOutputViewportIndex"),
-@@ -2241,7 +2221,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
+@@ -2029,7 +2004,7 @@ fn a_set_layout_the_device_does_not_support_is_named() {
  #[test]
  fn the_optional_features_decide_the_capabilities() {
      type Set = fn(&mut Features);
--    let cases: [(Set, &str); 9] = [
-+    let cases: [(Set, &str); 10] = [
+-    let cases: [(Set, &str); 10] = [
++    let cases: [(Set, &str); 11] = [
          (|f| f.vulkan12.shader_float16 = vk::TRUE, "float16"),
          (
              |f| f.core.shader_storage_image_read_without_format = vk::TRUE,
-@@ -2272,6 +2252,10 @@ fn the_optional_features_decide_the_capabilities() {
-             "texel_offset_operand",
+@@ -2061,6 +2036,10 @@ fn the_optional_features_decide_the_capabilities() {
          ),
          (|f| f.core.dual_src_blend = vk::TRUE, "dual_source_blend"),
+         (|f| f.core.wide_lines = vk::TRUE, "wide_lines"),
 +        (
 +            |f| f.robustness2.robust_image_access2 = vk::TRUE,
 +            "robust_image_access2",
@@ -818,82 +743,63 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
      ];
      assert_eq!(
          cases.len(),
-@@ -2298,6 +2282,7 @@ fn the_optional_features_decide_the_capabilities() {
-             ),
+@@ -2088,6 +2067,7 @@ fn the_optional_features_decide_the_capabilities() {
              ("texel_offset_operand", capabilities.texel_offset_operand),
              ("dual_source_blend", capabilities.dual_source_blend),
+             ("wide_lines", capabilities.wide_lines),
 +            ("robust_image_access2", capabilities.robust_image_access2),
          ];
          for (name, value) in answers {
              assert_eq!(
-@@ -2475,6 +2460,22 @@ fn the_readme_states_the_floor() {
-             ["Alpha-to-one feature", "Structure", "Used for"],
-             ALPHA_TO_ONE,
-         ),
-+        (
-+            ["Clip-distance feature", "Structure", "Used for"],
-+            CLIP_DISTANCES,
-+        ),
-+        (
-+            ["Tessellation-point-size feature", "Structure", "Used for"],
-+            TESS_POINT_SIZES,
-+        ),
-+        (
-+            ["Multi-viewport feature", "Structure", "Used for"],
-+            MULTI_VIEWPORTS,
-+        ),
-+        (
-+            ["Vertex-store feature", "Structure", "Used for"],
-+            VERTEX_STORES,
-+        ),
-         (
-             ["Quad-control feature", "Structure", "Used for"],
-             QUAD_CONTROL,
-@@ -3219,3 +3220,84 @@ fn fetch_elements_follows_available_descriptor_headroom() {
+@@ -2265,6 +2245,10 @@ fn the_readme_states_the_floor() {
+         "Min-LOD feature",
+         "Fill-mode feature",
+         "Alpha-to-one feature",
++        "Clip-distance feature",
++        "Tessellation-point-size feature",
++        "Multi-viewport feature",
++        "Vertex-store feature",
+         "Quad-control feature",
+         "Pixel-interlock feature",
+         "Linear-attachment feature",
+@@ -2879,3 +2863,77 @@ fn fetch_elements_follows_available_descriptor_headroom() {
          0
      );
  }
 +
-+/// Each of the optional stage and viewport features (`CLIP_DISTANCES`, `TESS_POINT_SIZES`,
-+/// `MULTI_VIEWPORTS`, `VERTEX_STORES`) is omitted at the floor and enabled (and forwarded to the
-+/// translator) when the device reports it.
++/// Each optional stage and viewport feature is omitted at the floor and forwarded to the
++/// translator when the device reports it.
 +#[test]
 +fn the_optional_stage_and_viewport_features_are_enabled_where_reported() {
 +    use crate::floor::shader_enables;
 +    use metal2vulkan::device::VkFeature;
 +
 +    type Set = fn(&mut Features);
-+    let cases: [(Set, &[crate::floor::Feature], VkFeature); 4] = [
++    let cases: [(Set, VkFeature); 4] = [
 +        (
 +            |f| f.core.shader_clip_distance = vk::TRUE,
-+            CLIP_DISTANCES,
 +            VkFeature::ShaderClipDistance,
 +        ),
 +        (
 +            |f| f.core.shader_tessellation_and_geometry_point_size = vk::TRUE,
-+            TESS_POINT_SIZES,
 +            VkFeature::ShaderTessellationAndGeometryPointSize,
 +        ),
 +        (
 +            |f| f.core.multi_viewport = vk::TRUE,
-+            MULTI_VIEWPORTS,
 +            VkFeature::MultiViewport,
 +        ),
 +        (
 +            |f| f.core.vertex_pipeline_stores_and_atomics = vk::TRUE,
-+            VERTEX_STORES,
 +            VkFeature::VertexPipelineStoresAndAtomics,
 +        ),
 +    ];
-+    for (set, table, vk_feature) in cases {
++    for (set, vk_feature) in cases {
 +        let bare = decide(&at_the_floor()).unwrap_or_else(|below| panic!("{below}"));
-+        assert!(!holds(&bare.features, &table[0]));
 +        assert!(!shader_enables(&bare).features.contains(&vk_feature));
 +
 +        let mut device = at_the_floor();
 +        set(&mut device.features);
 +        let capabilities = decide(&device).unwrap_or_else(|below| panic!("{below}"));
-+        assert!(holds(&capabilities.features, &table[0]));
 +        assert!(shader_enables(&capabilities).features.contains(&vk_feature));
 +    }
 +}
@@ -935,21 +841,21 @@ index ea10b883d6c75e8b1bd27eeeec6c8482eec17262..190784e476062a92b7ffcc07deb3e638
 +    assert_eq!(capabilities.features.robustness2.null_descriptor, vk::TRUE);
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/indirect.rs b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-index 9f0209775dae88985d6297b6f724fd469ae45f2c..9707b849bd7c4bc408ff134ca3caabbca5d5d825 100644
+index e251c52ce6cf7dc04ae92fc6cc6bc531c435245a..f98bd705a29c2e154268d4799b17f63680d887a1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/indirect.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/indirect.rs
-@@ -337,7 +337,9 @@ pub(crate) mod on_device {
-         pass_events, push_window_128, stocked, within, Options, Without,
+@@ -432,7 +432,9 @@ pub(crate) mod on_device {
+         pass_events, push_window_128, ran, stocked, within, Options, Without,
      };
      use crate::tests::compute::on_device::{step, WORDS};
--    use crate::tests::draw::on_device::{library, pass, read, run, state, target, Buffers};
+-    use crate::tests::draw::on_device::{library, pass, read, stage, state, target, Buffers};
 +    use crate::tests::draw::on_device::{
-+        library, pass, read, run, state, storing_state, target, Buffers,
++        library, pass, read, stage, state, storing_state, target, Buffers,
 +    };
-     use crate::tests::labels::Label;
+     use crate::tests::skips::skipped;
      use crate::{
-         Buffer, ColorAttachmentDescriptor, ComputePipelineDescriptor, ComputePipelineState,
-@@ -3512,7 +3514,9 @@ pub(crate) mod on_device {
+         Buffer, ColorAttachmentDescriptor, CompareFunction, ComputePipelineDescriptor,
+@@ -4770,7 +4772,9 @@ pub(crate) mod on_device {
                  want[2 * v as usize..2 * v as usize + 2].copy_from_slice(&[0xb0 + v, v]);
              }
              for layout in [Some(8), None] {
@@ -960,8 +866,8 @@ index 9f0209775dae88985d6297b6f724fd469ae45f2c..9707b849bd7c4bc408ff134ca3caabbc
                  assert!(state.support_indirect_command_buffers(), "{name}");
                  let mut buffers = Buffers::new(&device);
                  let attributes = buffers.of(&device, &words(&data));
-@@ -3711,7 +3715,9 @@ pub(crate) mod on_device {
-             let mut d = RenderPipelineDescriptor::new(function(&tail, "tail_bind"));
+@@ -4961,7 +4965,9 @@ pub(crate) mod on_device {
+             let mut d = RenderPipelineDescriptor::new(stage(&tail, "tail_bind"));
              d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Uint));
              d.rasterization_enabled = false;
 -            let producer = state(name, &device, &d);
@@ -971,8 +877,8 @@ index 9f0209775dae88985d6297b6f724fd469ae45f2c..9707b849bd7c4bc408ff134ca3caabbc
              let unseen = target(
                  &device,
                  PixelFormat::RGBA32Uint,
-@@ -3813,7 +3819,9 @@ pub(crate) mod on_device {
-             let mut d = RenderPipelineDescriptor::new(function(&tail, "tail_bind"));
+@@ -5059,7 +5065,9 @@ pub(crate) mod on_device {
+             let mut d = RenderPipelineDescriptor::new(stage(&tail, "tail_bind"));
              d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Uint));
              d.rasterization_enabled = false;
 -            let producer = state(name, &device, &d);
@@ -983,10 +889,10 @@ index 9f0209775dae88985d6297b6f724fd469ae45f2c..9707b849bd7c4bc408ff134ca3caabbc
                  &device,
                  PixelFormat::RGBA32Uint,
 diff --git a/crates/metal2vulkan-runtime/src/tests/layered.rs b/crates/metal2vulkan-runtime/src/tests/layered.rs
-index 7fd88eaccb13f9639012a76aba9d0d3f16b4698c..80000f32a5fd8718a13c2c3f04da1f09c25b0251 100644
+index c6b544d6b547fa75c8eed4423bb939b0a9090659..08baed98180f9c9cf9c2b1374faa8247b911abc1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/layered.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/layered.rs
-@@ -326,6 +326,10 @@ mod on_device {
+@@ -324,6 +324,10 @@ pub(crate) mod on_device {
          ok(encoder.set_render_pipeline_state(state));
          ok(encoder.set_vertex_buffer(Some(&positions), 0, 0));
          ok(encoder.set_vertex_buffer(Some(&indices), 0, 1));
@@ -998,13 +904,13 @@ index 7fd88eaccb13f9639012a76aba9d0d3f16b4698c..80000f32a5fd8718a13c2c3f04da1f09
          let vertices = 3 * PER_PRIMITIVE.len() as u32;
          ok(encoder.draw_primitives(PrimitiveType::Triangle, 0, vertices, 1, 0));
 diff --git a/crates/metal2vulkan-runtime/src/tests/narrow.rs b/crates/metal2vulkan-runtime/src/tests/narrow.rs
-index 822553143ba1bfbd2a990ddc8a8acf1f1a49e77d..49d9e048efbf89121022c430c350887a527ea749 100644
+index 8d3b1c066d9d93a5dea9eafdbb8d6a9008414c1e..44bd16cfdc5ca59444172c7f7ba35e508c889fea 100644
 --- a/crates/metal2vulkan-runtime/src/tests/narrow.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/narrow.rs
-@@ -342,6 +342,24 @@ entry:
+@@ -315,6 +315,24 @@ entry:
              .flat_map(|v| (0..3).flat_map(move |k| attribute(v, k).to_le_bytes()))
              .collect();
-         each_device(Label::NarrowAttributes, |name, _, device| {
+         each_device(|name, _, device| {
 +            if !device
 +                .core()
 +                .translator
@@ -1027,21 +933,19 @@ index 822553143ba1bfbd2a990ddc8a8acf1f1a49e77d..49d9e048efbf89121022c430c350887a
                  .compile_render_pipeline(&d, &Budget::standard())
                  .unwrap_or_else(|error| panic!("{name}: {error}"));
 diff --git a/crates/metal2vulkan-runtime/src/tests/nil_slots.rs b/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
-index b343704556efbfd06f9384e35396c84534fcd0a0..be1ae191172a95e2bb4d73a323244095ad48d4f8 100644
+index 6fe2aa5b678bcb9b6101b60e9c024cd20db8cb69..2afb6649cb898b360fe42005e6c6b618baa00ef6 100644
 --- a/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/nil_slots.rs
-@@ -23,7 +23,9 @@
- #[cfg(any(m2v_gpu, m2v_cpu_icd))]
- mod on_device {
+@@ -23,7 +23,7 @@ mod on_device {
+     use crate::tests::command::on_device::ran;
      use crate::tests::command::on_device::{each_device, within};
--    use crate::tests::draw::on_device::{floats, library, pass, run, state, target, Buffers};
-+    use crate::tests::draw::on_device::{
-+        floats, library, pass, run, state, storing_state, target, Buffers,
-+    };
-     use crate::tests::labels::Label;
+     use crate::tests::draw::on_device::{
+-        floats, library, pass, put, stage, state, target, Buffers,
++        floats, library, pass, put, stage, state, storing_state, target, Buffers,
+     };
      use crate::{
-         Buffer, ColorAttachmentDescriptor, Device, FunctionDescriptor, HostBytes, IndexClass,
-@@ -228,7 +230,9 @@ mod on_device {
+         Buffer, ColorAttachmentDescriptor, Device, IndexClass, Library, PixelFormat, PrimitiveType,
+@@ -215,7 +215,9 @@ mod on_device {
                  PixelFormat::RGBA8Unorm,
                  TextureUsage::RENDER_TARGET,
              );
@@ -1053,10 +957,10 @@ index b343704556efbfd06f9384e35396c84534fcd0a0..be1ae191172a95e2bb4d73a323244095
              // A draw reads the gone texture while it lives, then it goes and its index is free.
              let out = buffers.of(&device, &[0; 8 * RECORD]);
 diff --git a/crates/metal2vulkan-runtime/src/tests/opengl_mode.rs b/crates/metal2vulkan-runtime/src/tests/opengl_mode.rs
-index c78c1b1be78e37816453677e0077845b756f4168..f99993e37aa71b82b88c23889643aec9b7e599a6 100644
+index 7087f70d1e4d339e4683f75a59f8814dd7d74b5d..f851d0d86ceb2015687758e08356f1f13028c63d 100644
 --- a/crates/metal2vulkan-runtime/src/tests/opengl_mode.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/opengl_mode.rs
-@@ -166,8 +166,17 @@ mod on_device {
+@@ -157,8 +157,17 @@ mod on_device {
      }
  
      /// Asserts that `device` refuses a rasterizing state of the `void` vertex function without
@@ -1075,7 +979,7 @@ index c78c1b1be78e37816453677e0077845b756f4168..f99993e37aa71b82b88c23889643aec9
          for fragment in [None, Some("inputless_fragment")] {
              let functions = ("void_store_vertex", fragment);
              let refused = device.new_render_pipeline_state(
-@@ -181,7 +190,12 @@ mod on_device {
+@@ -172,7 +181,12 @@ mod on_device {
                              DescriptorError::RasterizedVoidVertex,
                          ),
                      ..
@@ -1089,10 +993,10 @@ index c78c1b1be78e37816453677e0077845b756f4168..f99993e37aa71b82b88c23889643aec9
                  Err(other) => panic!("{name}: {fragment:?}: another error: {other:?}"),
                  Ok(_) => panic!("{name}: {fragment:?}: made"),
              }
-@@ -211,6 +225,34 @@ mod on_device {
-             return;
-         };
-         each_device(Label::OpenglModeVoid, |name, _, device| {
+@@ -305,6 +319,34 @@ mod on_device {
+     fn opengl_mode_runs_a_rasterizing_void_vertex_function_and_draws_nothing() {
+         let library = examples();
+         each_device(|name, _, device| {
 +            let vertex_stores = device
 +                .core()
 +                .translator
@@ -1125,13 +1029,13 @@ index c78c1b1be78e37816453677e0077845b756f4168..f99993e37aa71b82b88c23889643aec9
              let mut buffers = Buffers::new(&device);
              for fragment in [None, Some("inputless_fragment")] {
 diff --git a/crates/metal2vulkan-runtime/src/tests/patch.rs b/crates/metal2vulkan-runtime/src/tests/patch.rs
-index 433cf36a20705b29960024b716ed89b0e9d4c3cd..56a443eb17d0591ab0be26be89b280f4c74245fe 100644
+index 388cc8c13222f9efe3a3c16415b41cb5ac4c0acb..2db0afd4b009af6a8db2aa1248f6e5d541b41d3f 100644
 --- a/crates/metal2vulkan-runtime/src/tests/patch.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/patch.rs
-@@ -712,6 +712,23 @@ BUFFER_META"#;
-         };
+@@ -758,6 +758,23 @@ BUFFER_META"#;
+         let d = slot_patches(TessellationFactorStepFunction::PerPatch);
          let (count, instances, base) = (2u32, 2u32, 3u32);
-         each_device(Label::DrawPatchesBaseInstance, |name, _, device| {
+         each_device(|name, _, device| {
 +            if !device
 +                .core()
 +                .translator
@@ -1153,10 +1057,10 @@ index 433cf36a20705b29960024b716ed89b0e9d4c3cd..56a443eb17d0591ab0be26be89b280f4
              let mut buffers = Buffers::new(&device);
              let factors = buffers.of(
 diff --git a/crates/metal2vulkan-runtime/src/tests/resolve.rs b/crates/metal2vulkan-runtime/src/tests/resolve.rs
-index 8ae389e429e09fbe02326b9d51699c334a13010e..e426f73ebde59dd5b9ac7f908d4032758c60054a 100644
+index 19d9d1d290bcc080d684ab7cb4aeaee3c823467e..165172587301317eb5afffa4db4472e4544f6939 100644
 --- a/crates/metal2vulkan-runtime/src/tests/resolve.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/resolve.rs
-@@ -1867,6 +1867,26 @@ pub(crate) mod on_device {
+@@ -2376,6 +2376,26 @@ pub(crate) mod on_device {
          storing.rasterization_enabled = false;
          // `deferred`: the first rendering's draws record into a secondary command buffer.
          let check = |name: &str, device: Device, deferred: bool| {
@@ -1184,19 +1088,19 @@ index 8ae389e429e09fbe02326b9d51699c334a13010e..e426f73ebde59dd5b9ac7f908d403275
              let storing = state(name, &device, &storing);
              let mut td = TextureDescriptor::new(
 diff --git a/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs b/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
-index 44f98f691cfcf4fa96e525f2bf4bb829b0411f09..10fbcdd743fff5d8356a3169cad2c1e6b8e421a7 100644
+index 88223766f1944cb884c07ab69f13bd5e562c5ad1..081811b2e52e8b1da3ed40532cae1b1f998d246e 100644
 --- a/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/srgb_twin.rs
-@@ -46,7 +46,7 @@
+@@ -44,7 +44,7 @@
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
  pub(crate) mod on_device {
-     use crate::tests::command::on_device::{each_device, finished};
--    use crate::tests::draw::on_device::Buffers;
-+    use crate::tests::draw::on_device::{storing, vertex_stores, Buffers};
-     use crate::tests::labels::Label;
+     use crate::tests::command::on_device::{each_device, ran};
+-    use crate::tests::draw::on_device::{fixture, texels_of, Buffers};
++    use crate::tests::draw::on_device::{fixture, storing, texels_of, vertex_stores, Buffers};
+     use crate::tests::skips::skipped;
      use crate::texture::TextureObject;
      use crate::{
-@@ -390,6 +390,16 @@ pub(crate) mod on_device {
+@@ -362,6 +362,16 @@ pub(crate) mod on_device {
          library: &Library,
          (vertex, fragment): (&str, Option<&str>),
      ) -> RenderPipelineState {
@@ -1213,7 +1117,7 @@ index 44f98f691cfcf4fa96e525f2bf4bb829b0411f09..10fbcdd743fff5d8356a3169cad2c1e6
          let function = |entry| {
              StageSource::Function(FunctionDescriptor::new(
                  library.function(entry).expect("the function"),
-@@ -399,8 +409,7 @@ pub(crate) mod on_device {
+@@ -371,8 +381,7 @@ pub(crate) mod on_device {
          d.fragment = fragment.map(function);
          d.rasterization_enabled = fragment.is_some();
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
@@ -1223,7 +1127,7 @@ index 44f98f691cfcf4fa96e525f2bf4bb829b0411f09..10fbcdd743fff5d8356a3169cad2c1e6
      }
  
      /// One draw of `state` into a [`WIDTH`] by 1 `RGBA8Unorm` attachment, with `texture` at slot
-@@ -478,7 +487,17 @@ pub(crate) mod on_device {
+@@ -446,7 +455,17 @@ pub(crate) mod on_device {
              for functions in DRAWN {
                  let (vertex, fragment) = functions;
                  let writer = fragment.unwrap_or(vertex);
@@ -1243,10 +1147,10 @@ index 44f98f691cfcf4fa96e525f2bf4bb829b0411f09..10fbcdd743fff5d8356a3169cad2c1e6
                  let values = buffers.of(&device, &bytes);
                  let made = at_encode();
 diff --git a/crates/metal2vulkan-runtime/src/tests/viewports.rs b/crates/metal2vulkan-runtime/src/tests/viewports.rs
-index e7b8775b5b7cb02b338e4631d5307c2de2eead5f..68dd1e6f6144f8870d033e8e1040db1bdc33d457 100644
+index fe1ccb41ec6d974af9e6afdd1e794f59c543d062..3b2af8071814f8efb87ab655861d487fe09389ef 100644
 --- a/crates/metal2vulkan-runtime/src/tests/viewports.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/viewports.rs
-@@ -81,9 +81,6 @@ mod on_device {
+@@ -69,9 +69,6 @@ mod on_device {
                  "17 viewports",
              );
              refused(encoder.set_scissor_rects(&[]), "no scissor rectangle");
@@ -1256,7 +1160,7 @@ index e7b8775b5b7cb02b338e4631d5307c2de2eead5f..68dd1e6f6144f8870d033e8e1040db1b
              let whole = ScissorRect {
                  x: 0,
                  y: 0,
-@@ -94,6 +91,22 @@ mod on_device {
+@@ -82,6 +79,22 @@ mod on_device {
                  height: u64::from(half),
                  ..whole
              };
@@ -1279,7 +1183,7 @@ index e7b8775b5b7cb02b338e4631d5307c2de2eead5f..68dd1e6f6144f8870d033e8e1040db1b
              draw(encoder.set_scissor_rects(&[whole, top]));
              draw(encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0));
              encoder.end_encoding();
-@@ -173,6 +186,25 @@ mod on_device {
+@@ -159,6 +172,25 @@ mod on_device {
              };
              draw(encoder.set_render_pipeline_state(&state));
              draw(encoder.set_vertex_bytes(&floats(&[0.5, 0.0]), 0));
@@ -1305,7 +1209,7 @@ index e7b8775b5b7cb02b338e4631d5307c2de2eead5f..68dd1e6f6144f8870d033e8e1040db1b
              draw(encoder.set_viewports(&[columns(0, half), past(columns(half, half))]));
              match encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0) {
                  Err(Error::Unsupported(Gap::Draw {
-@@ -183,6 +215,18 @@ mod on_device {
+@@ -169,6 +201,18 @@ mod on_device {
                  }
              }
              draw(encoder.set_viewports(&[past(columns(0, half)), past(columns(half, half))]));
@@ -1321,7 +1225,7 @@ index e7b8775b5b7cb02b338e4631d5307c2de2eead5f..68dd1e6f6144f8870d033e8e1040db1b
 +                encoder.end_encoding();
 +                return;
 +            }
-             crate::pipeline::EXPIRED.set(true);
+             crate::pipeline::HOST.set(crate::pipeline::Host::Late(0));
              match encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 3, 0) {
                  Err(Error::Translation { error, .. }) if crate::pipeline::passes(&error) => {}
 diff --git a/crates/metal2vulkan-validation/profiles/runtime-floor.json b/crates/metal2vulkan-validation/profiles/runtime-floor.json
@@ -1370,7 +1274,7 @@ index 5e0a32b8972fda14011c5880819efee10d9528a7..4627b1bc4598036af4638627af3ca1bb
          "VkPhysicalDeviceLineRasterizationFeaturesEXT": {
            "bresenhamLines": true
 diff --git a/crates/metal2vulkan-validation/src/candidate/platform/enables/tests.rs b/crates/metal2vulkan-validation/src/candidate/platform/enables/tests.rs
-index baa579cd800cb8f2727432c657e3cfa23b7b360d..3a0b22b459101271d9495ded853827e6200393da 100644
+index f63d9b5e440109e9c78cc0964b0ff05e294f992a..ad6697f11a5d29fc8e63f957b51cc22594f19bc3 100644
 --- a/crates/metal2vulkan-validation/src/candidate/platform/enables/tests.rs
 +++ b/crates/metal2vulkan-validation/src/candidate/platform/enables/tests.rs
 @@ -476,9 +476,10 @@ fn the_context_enables_the_robustness_the_description_states_or_names_it_unmet()
@@ -1387,27 +1291,24 @@ index baa579cd800cb8f2727432c657e3cfa23b7b360d..3a0b22b459101271d9495ded853827e6
      let unmet = enabled_on("lavapipe", Some(F::RobustImageAccess));
      assert_eq!(unmet.unmet_robustness, [F::RobustImageAccess].into());
 diff --git a/crates/metal2vulkan-validation/src/coverage/tests.rs b/crates/metal2vulkan-validation/src/coverage/tests.rs
-index a1041be7a4681f4cafb7d7a84d6e7970e5e20b76..67481cf3d966353987de07d171776e7b1acf2ea4 100644
+index d6bf99b409b000513c2387a21d488baa7bdaa139..6b4f2ff161be926f374d8146236041d47c8ba626 100644
 --- a/crates/metal2vulkan-validation/src/coverage/tests.rs
 +++ b/crates/metal2vulkan-validation/src/coverage/tests.rs
-@@ -418,10 +418,12 @@ fn an_image_encoding_names_what_its_device_is_left() {
-     let ll = scratch.path().join("image.ll");
-     std::fs::write(&ll, switched_read_kernel(false)).unwrap();
-     let bitcode = llvm_assemble(&ll).unwrap_or_else(|error| panic!("{error:?}"));
+@@ -327,10 +327,9 @@ fn an_image_encoding_names_what_its_device_is_left() {
+     use metal2vulkan_devtools::llvm_assemble_text;
+     let table = committed_profiles().unwrap();
+     let bitcode = llvm_assemble_text(&switched_read_kernel(false));
 -    // `robustImageAccess` alone: `runtime-floor` without `robustImageAccess2` (below the
 -    // runtime's floor), and its robustness-off leg.
 -    let mut alone = crate::engine::load_description("runtime-floor").unwrap();
 -    assert!(alone.features.remove(&VkFeature::RobustImageAccess2));
-+    // `robustImageAccess` alone is the runtime floor itself (without optional
-+    // `robustImageAccess2`); adding `robustImageAccess2` gives fully robust image access, and
-+    // stripping image robustness gives shader-checked access.
 +    let floor_desc = crate::engine::load_description("runtime-floor").unwrap();
 +    let mut with_r2 = floor_desc.clone();
 +    assert!(with_r2.features.insert(VkFeature::RobustImageAccess2));
      let derive = |description: DeviceDescription| {
          metal2vulkan::device::Device::from_queries(description)
              .unwrap()
-@@ -433,18 +435,18 @@ fn an_image_encoding_names_what_its_device_is_left() {
+@@ -342,18 +341,18 @@ fn an_image_encoding_names_what_its_device_is_left() {
          .find(|entry| entry.tier.stem == "runtime-floor" && entry.tier.leg == Leg::Stated)
          .unwrap()
          .profile;
@@ -1432,7 +1333,7 @@ index a1041be7a4681f4cafb7d7a84d6e7970e5e20b76..67481cf3d966353987de07d171776e7b
              ImageEncoding::RobustWrites,
              "texture.read_clamped.switch",
          ),
-@@ -674,16 +676,25 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
+@@ -570,16 +569,25 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
              ],
          ),
      ];
@@ -1468,7 +1369,7 @@ index a1041be7a4681f4cafb7d7a84d6e7970e5e20b76..67481cf3d966353987de07d171776e7b
      // The form each target is exercised as: the declared one, but a buffer as its compiled slot
      // reaches it, at its device address, where an atomic one stays a buffer atomic.
      let form = |declared: ContainmentForm| match declared {
-@@ -705,7 +716,7 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
+@@ -601,7 +609,7 @@ fn the_out_of_bounds_fixtures_contain_each_target_as_declared() {
              assert!(!entry.profile.binds_kernel_buffers(), "{label}");
              let compiled = compile_module(&bitcode, fixture, &inputs, &entry.profile)
                  .unwrap_or_else(|error| panic!("{fixture} on {label}: {error:?}"));
@@ -1478,10 +1379,10 @@ index a1041be7a4681f4cafb7d7a84d6e7970e5e20b76..67481cf3d966353987de07d171776e7b
              for (contained, declared) in compiled.out_of_bounds.iter().zip(&targets) {
                  let got = (contained.form, contained.mechanism.label());
 diff --git a/crates/metal2vulkan/src/device/tests/description.rs b/crates/metal2vulkan/src/device/tests/description.rs
-index 78e2c979725a47d4699d69cc76b6f2a421c259aa..66269b0fc9ce6d3771c1da30e1560e38f7885454 100644
+index 99612fea3f162b014f36a2dec595bb1de80adc2f..46f296fe02994f6250d56513e94b8e3aac15c55d 100644
 --- a/crates/metal2vulkan/src/device/tests/description.rs
 +++ b/crates/metal2vulkan/src/device/tests/description.rs
-@@ -110,7 +110,6 @@ fn runtime_floor_is_vulkan_1_3_core_and_the_runtime_s_floor() {
+@@ -97,7 +97,6 @@ fn runtime_floor_is_vulkan_1_3_core_and_the_runtime_s_floor() {
          VkFeature::ShaderInt16,
          VkFeature::ShaderInt64,
          VkFeature::BufferDeviceAddress,
@@ -1489,7 +1390,7 @@ index 78e2c979725a47d4699d69cc76b6f2a421c259aa..66269b0fc9ce6d3771c1da30e1560e38
          VkFeature::FragmentStoresAndAtomics,
          VkFeature::SubgroupSizeControl,
          VkFeature::StorageBuffer8BitAccess,
-@@ -122,6 +121,11 @@ fn runtime_floor_is_vulkan_1_3_core_and_the_runtime_s_floor() {
+@@ -109,6 +108,11 @@ fn runtime_floor_is_vulkan_1_3_core_and_the_runtime_s_floor() {
      for f in [
          VkFeature::ShaderStorageImageReadWithoutFormat,
          VkFeature::ShaderFloat64,
@@ -1502,10 +1403,10 @@ index 78e2c979725a47d4699d69cc76b6f2a421c259aa..66269b0fc9ce6d3771c1da30e1560e38
          assert!(!d.has(f), "{f:?}");
      }
 diff --git a/crates/metal2vulkan/src/device/tests/profile.rs b/crates/metal2vulkan/src/device/tests/profile.rs
-index aa6f843b660ada372007f60ca9554ae2167ee0bf..c2bb15eff64aaa9a94be80851dc0a9d8ecec9fd3 100644
+index 2a21b0237dd3925d79b549d13b7ae97cf3818423..55ff56309599e4e0534ffced2b3edf82ec6ad2f5 100644
 --- a/crates/metal2vulkan/src/device/tests/profile.rs
 +++ b/crates/metal2vulkan/src/device/tests/profile.rs
-@@ -144,8 +144,9 @@ fn runtime_floor_derives_the_floor_profile() {
+@@ -71,8 +71,9 @@ fn runtime_floor_derives_the_floor_profile() {
      let dev = device("runtime-floor");
      let f = dev.profile().fields();
      assert!(f.descriptors.uniform_buffer_standard_layout);
@@ -1517,10 +1418,10 @@ index aa6f843b660ada372007f60ca9554ae2167ee0bf..c2bb15eff64aaa9a94be80851dc0a9d8
      // require is refused (a typed Format capability).
      assert!(!f.vertex_formats.formats.is_empty());
 diff --git a/crates/metal2vulkan/src/pipeline/compile/tests.rs b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-index b50c5020a5e4114da04430e5e606b2d530bccbf6..951bc26b3683b5b16dcaf4de6b405b4e7f12f080 100644
+index 97082f61baa7c32f0ba38a9028a76151e5417224..1fcd98b4ba165dc0c966de0033878c93513641ee 100644
 --- a/crates/metal2vulkan/src/pipeline/compile/tests.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/tests.rs
-@@ -3346,7 +3346,13 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
+@@ -3320,7 +3320,13 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
          .function("icb_render_stride_template")
          .expect("vertex");
      for stem in ["moltenvk-m3", "runtime-floor"] {
@@ -1534,7 +1435,7 @@ index b50c5020a5e4114da04430e5e606b2d530bccbf6..951bc26b3683b5b16dcaf4de6b405b4e
          for (stride, pulled) in [
              (Some(8), VertexStride::Static(8)),
              (None, VertexStride::PerBind),
-@@ -3365,9 +3371,20 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
+@@ -3339,9 +3345,20 @@ fn a_pipeline_for_indirect_command_buffers_pulls_its_stage_in() {
                  VertexAttributeDescriptor::new(metal::VertexFormat::UInt, 0, 1),
              );
              d.vertex_descriptor = Some(v);
@@ -1558,7 +1459,7 @@ index b50c5020a5e4114da04430e5e606b2d530bccbf6..951bc26b3683b5b16dcaf4de6b405b4e
              let input = &p.vertex_input;
              assert!(input.bindings.is_empty(), "{stem}, stride {stride:?}");
              assert!(input.attributes.is_empty(), "{stem}, stride {stride:?}");
-@@ -3396,8 +3413,14 @@ fn a_vertex_function_lowered_to_pull_its_stage_in_links_so() {
+@@ -3368,8 +3385,14 @@ fn a_vertex_function_lowered_to_pull_its_stage_in_links_so() {
          .function("icb_render_stride_template")
          .expect("vertex");
      let budget = Budget::standard();
@@ -1573,7 +1474,7 @@ index b50c5020a5e4114da04430e5e606b2d530bccbf6..951bc26b3683b5b16dcaf4de6b405b4e
          for (stride, pulled) in [
              (Some(8), VertexStride::Static(8)),
              (None, VertexStride::PerBind),
-@@ -3418,9 +3441,17 @@ fn a_vertex_function_lowered_to_pull_its_stage_in_links_so() {
+@@ -3390,9 +3413,17 @@ fn a_vertex_function_lowered_to_pull_its_stage_in_links_so() {
                  let what = format!("{stem}, stride {stride:?}, pulled {pull}");
                  let mut variant = crate::cache::VariantKey::new();
                  variant.pulled_attributes = pull;
@@ -1594,54 +1495,50 @@ index b50c5020a5e4114da04430e5e606b2d530bccbf6..951bc26b3683b5b16dcaf4de6b405b4e
                  let inputs = keys.vertex_inputs.expect("vertex inputs");
                  let lowered = dev
                      .compile_function(&function, &inputs, &budget)
-diff --git a/crates/metal2vulkan/src/pipeline/facts.rs b/crates/metal2vulkan/src/pipeline/facts.rs
-index d856ef315771f5c149e54b10d9af1f0d30a7bf36..e751d539ba8dee824859d11225ffa718e815b148 100644
---- a/crates/metal2vulkan/src/pipeline/facts.rs
-+++ b/crates/metal2vulkan/src/pipeline/facts.rs
-@@ -227,7 +227,8 @@ pub enum RuntimeFact {
-     /// The vertex function was compiled under `VariantKey::depth_range_fold`
-     /// (`LoweringInputs::depth_range_fold`) and stores its position: it folds the draw's viewport
-     /// depth range, read from `PushField::DepthRangeFold`, into the position's z, and stores clip
--    /// space's z bounds (`0 <= z <= w`, of the z it was given) as its last two clip distances. The
-+    /// space's z bounds (`0 <= z <= w`, of the z it was given) as its last two clip distances,
-+    /// which need the device's `shaderClipDistance` as the function's own do. The
-     /// consumer draws it with the viewport's depths `[0, 1]` and depth clamping enabled, so a
-     /// range past `[0, 1]` maps clip space as Metal maps it: `[[position]].z` reads
-     /// `znear + z * (zfar - znear)`, and the depth stored and tested is that clamped to `[0, 1]`.
 diff --git a/crates/metal2vulkan/src/pipeline/lower_inputs.rs b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-index 15b9a69cbebd769ed268eaccdff6be2e8bbc8603..27f754ce9cb24640d91e55061b0db6f65bcab191 100644
+index dd9c2cd6bfdb3ea2a3fe46b850ae82652aca0a73..697d66824dca29a75dbd429a0470c101d084cb57 100644
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -596,7 +596,9 @@ pub struct LoweringInputs {
-     /// stored and tested is that clamped to `[0, 1]`, as Metal's (an Apple M3 Max). It states
-     /// `RuntimeFact::DepthRangeFold`. The two clip distances count against `maxClipDistances`
-     /// and `maxCombinedClipAndCullDistances` with the function's own (`Unsupported` with
--    /// `Feature::ClipDistance` past them). It reads one range: a consumer runs a function that
-+    /// `Feature::ClipDistance` past them), and need the device's `shaderClipDistance` as the
-+    /// function's own do (`Unsupported` with `Feature::ClipDistance` without it). It reads one
-+    /// range: a consumer runs a function that
-     /// writes `[[viewport_array_index]]` under it only where every viewport set has that range.
-     /// A function that stores no position compiles as without it; so does any other stage.
-     #[cfg_attr(feature = "serde", serde(default))]
+@@ -557,7 +557,8 @@ pub struct LoweringInputs {
+     /// fragment function reads Metal's `[[position]].z`, and the depth stored and tested is that
+     /// clamped to `[0, 1]`, as Metal's (an Apple M3 Max). The two clip distances count against
+     /// `maxClipDistances` and `maxCombinedClipAndCullDistances` with the function's own
+-    /// (`Unsupported` with `Feature::ClipDistance` past them). It reads one range: a consumer runs
++    /// (`Unsupported` with `Feature::ClipDistance` past them or without shaderClipDistance).
++    /// It reads one range: a consumer runs
+     /// a function that writes `[[viewport_array_index]]` under it only where every viewport set has
+     /// that range. A function that stores no position compiles as without it; so does any other
+     /// stage.
+diff --git a/crates/metal2vulkan/src/tests/engine_bound_or_argument.rs b/crates/metal2vulkan/src/tests/engine_bound_or_argument.rs
+index 468b1e748ad6e6f4abe1112da35d0771ce08a697..a4fd9dbc95a13621fca1e5116d5c1437f8975aac 100644
+--- a/crates/metal2vulkan/src/tests/engine_bound_or_argument.rs
++++ b/crates/metal2vulkan/src/tests/engine_bound_or_argument.rs
+@@ -77,6 +77,12 @@ fn a_bound_handle_or_an_argument_buffers_is_one_heap_handle() {
+                 "{what}"
+             );
+             for name in once {
++                let name = match *name {
++                    "texture.read.heap" if !p.fields().images.robust_image_access2 => {
++                        "texture.read_clamped.heap"
++                    }
++                    name => name,
++                };
+                 let n: u32 = (a.strategies.entries.iter())
+                     .filter(|(k, _)| k.starts_with(name))
+                     .map(|(_, u)| u.uses)
 diff --git a/crates/metal2vulkan/src/tests/engine_depth_range_fold.rs b/crates/metal2vulkan/src/tests/engine_depth_range_fold.rs
-index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7bd805c8ed 100644
+index 888746a0fd51c937576443ab8b1ec8343053f613..0481983008027fba430d15ed711a1bb850e6ef7a 100644
 --- a/crates/metal2vulkan/src/tests/engine_depth_range_fold.rs
 +++ b/crates/metal2vulkan/src/tests/engine_depth_range_fold.rs
-@@ -3,14 +3,18 @@
+@@ -3,13 +3,16 @@
  //! `rfb_span` store a position and no clip distance) and `engine/fan_clip_distances`
  //! (`fan_clip_triangle` stores six clip distances of its own):
  //!
--//! - On every profile, under the input, each states `RuntimeFact::DepthRangeFold`, places
--//!   `PushField::DepthRangeFold` (8 bytes), records `PrecisionNote::DeviceArithmetic`, declares
--//!   two clip distances after its own (`ClipDistance` of 2, and of 8 for six of its own), and
--//!   passes L3 (`spirv-val` and requirements within the profile). Without it the same functions
--//!   state none of it and declare only their own.
-+//! - On every profile that reports `shaderClipDistance`, under the input, each states
-+//!   `RuntimeFact::DepthRangeFold`, places `PushField::DepthRangeFold` (8 bytes), records
-+//!   `PrecisionNote::DeviceArithmetic`, declares two clip distances after its own
-+//!   (`ClipDistance` of 2, and of 8 for six of its own), and passes L3 (`spirv-val` and
-+//!   requirements within the profile). Without it the same functions state none of it and
-+//!   declare only their own.
+-//! - On every profile, under the input, each places `PushField::DepthRangeFold` (16 bytes), records
++//! - On profiles with shaderClipDistance, under the input, each places `PushField::DepthRangeFold` (16 bytes), records
+ //!   `PrecisionNote::DeviceArithmetic`, declares two clip distances after its own (`ClipDistance`
+ //!   of 2, and of 8 for six of its own), and passes L3 (`spirv-val` and requirements within the
+ //!   profile). Without it the same functions state none of it and declare only their own.
  //! - A device whose `maxClipDistances` or `maxCombinedClipAndCullDistances` is below the
  //!   function's own clip distances plus two refuses the variant (`Unsupported` naming
  //!   `Feature::ClipDistance` and the limit), and compiles the function without it.
@@ -1651,7 +1548,7 @@ index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7b
  //! - A fragment function compiles as without the input.
  //! - Under the identity domains (`Device::from_queries`, the runtime's), a render pipeline whose
  //!   vertex function is folded (`VariantKey::depth_range_fold`) is made: its push field is one
-@@ -24,7 +28,7 @@ use std::path::Path;
+@@ -20,7 +23,7 @@
  
  use crate::budget::Budget;
  use crate::cache::VariantKey;
@@ -1660,7 +1557,7 @@ index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7b
  use crate::device::{Device, DeviceDescription, DeviceProfile};
  use crate::error::{Capability, Error, Feature, Unsupported};
  use crate::library::FunctionArtifact;
-@@ -207,6 +211,44 @@ fn a_fold_past_the_clip_distance_limits_is_refused() {
+@@ -170,6 +173,42 @@ fn a_fold_past_the_clip_distance_limits_is_refused() {
      }
  }
  
@@ -1670,9 +1567,7 @@ index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7b
 +/// the feature, and one that reports it folds the same function.
 +#[test]
 +fn a_fold_without_clip_distance_is_refused() {
-+    let Some(viewports) = fixture("rfb_viewports") else {
-+        return;
-+    };
++    let viewports = engine_fixture("rfb_viewports");
 +    let floor = crate::pipeline::testing::profile("runtime-floor").expect("runtime-floor");
 +    assert!(!floor
 +        .enabled()
@@ -1680,7 +1575,7 @@ index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7b
 +        .contains(&VkFeature::ShaderClipDistance));
 +    let plain = compile_with(&viewports, "rfb_full", &floor, &inputs(false))
 +        .unwrap_or_else(|e| panic!("the floor without the fold: {e}"));
-+    assert!(!plain.facts.contains(&RuntimeFact::DepthRangeFold));
++    assert_eq!(placed(&plain, PushField::DepthRangeFold), None);
 +    let refusal = compile_with(&viewports, "rfb_full", &floor, &inputs(true))
 +        .map(|_| ())
 +        .map_err(unlocated);
@@ -1699,17 +1594,17 @@ index 6fd844d85a796b4f063de0fbc515cff05ce6c775..ee2f41ca5416ff06a7922fb47d3ace7b
 +        .contains(&VkFeature::ShaderClipDistance));
 +    let folded = compile_with(&viewports, "rfb_full", &reported, &inputs(true))
 +        .unwrap_or_else(|e| panic!("the fold where reported: {e}"));
-+    assert!(folded.facts.contains(&RuntimeFact::DepthRangeFold));
++    assert_eq!(placed(&folded, PushField::DepthRangeFold), Some(16));
 +}
 +
  /// Under the identity domains, on the runtime's devices' profiles, a render pipeline of a folded
  /// vertex function into a depth attachment is made, and states the fold.
  #[test]
 diff --git a/crates/metal2vulkan/src/tests/engine_identity_spill.rs b/crates/metal2vulkan/src/tests/engine_identity_spill.rs
-index 5329244dfe6d94893277578d5bf12798a042d38f..d067792d25f4ba5209e34011e59fa2d0ed1a85f8 100644
+index 5ff07c65b86948a6193e7575eb013f060305e50e..168dc89b9e5e6daa88fd337078e62830d546f39f 100644
 --- a/crates/metal2vulkan/src/tests/engine_identity_spill.rs
 +++ b/crates/metal2vulkan/src/tests/engine_identity_spill.rs
-@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
+@@ -25,7 +25,8 @@ use std::collections::BTreeMap;
  
  use super::engine_word_phases::{bounds_word, identity_profiles, slot_word};
  use crate::budget::Budget;
@@ -1719,7 +1614,7 @@ index 5329244dfe6d94893277578d5bf12798a042d38f..d067792d25f4ba5209e34011e59fa2d0
  use crate::library::Library;
  use crate::metal::PixelFormat;
  use crate::pipeline::descriptor::{
-@@ -204,6 +205,31 @@ fn assert_spills(what: &str, p: &PushPlacement, start: u32, addresses: bool) {
+@@ -195,11 +196,52 @@ fn assert_spills(what: &str, p: &PushPlacement, start: u32, addresses: bool) {
      );
  }
  
@@ -1751,10 +1646,8 @@ index 5329244dfe6d94893277578d5bf12798a042d38f..d067792d25f4ba5209e34011e59fa2d0
  #[test]
  fn a_vertex_function_past_its_share_spills_the_checks_fields_into_its_block() {
      for (stem, p) in identity_profiles() {
-@@ -211,6 +237,22 @@ fn a_vertex_function_past_its_share_spills_the_checks_fields_into_its_block() {
-         let Some(bc) = assemble(inputs(window)) else {
-             return;
-         };
+         let window = p.push_window();
+         let bc = assemble(inputs(window));
 +        let p = if p
 +            .enabled()
 +            .features
@@ -1774,7 +1667,7 @@ index 5329244dfe6d94893277578d5bf12798a042d38f..d067792d25f4ba5209e34011e59fa2d0
          let (a, plan, _) = compile_kept(&bc, "vmany", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
          assert_spills(&stem, &plan.push, 0, true);
          let end = plan.push.push_range.map_or(0, |(o, s)| o + s);
-@@ -357,6 +399,23 @@ fn a_render_pair_past_the_floor_spills_both_functions() {
+@@ -344,6 +386,23 @@ fn a_render_pair_past_the_floor_spills_both_functions() {
          d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA8Unorm));
          let desc = description(&stem).unwrap_or_else(|e| panic!("{e}"));
          let device = Device::from_queries(desc).unwrap_or_else(|e| panic!("{e}"));
@@ -1798,32 +1691,32 @@ index 5329244dfe6d94893277578d5bf12798a042d38f..d067792d25f4ba5209e34011e59fa2d0
          let p = (device.compile_render_pipeline(&d, &Budget::standard()))
              .unwrap_or_else(|e| panic!("{stem}: {e:?}"));
          let [vertex, fragment] = &p.interface.push[..] else {
-@@ -396,6 +455,7 @@ fn draw(stem: &str, length: impl Fn(u32) -> usize) -> Vec<u32> {
+@@ -383,6 +442,7 @@ fn draw(stem: &str, length: impl Fn(u32) -> usize) -> Vec<u32> {
          .into_iter()
          .find(|(name, _)| name == stem)
          .unwrap_or_else(|| panic!("{stem}"));
 +    let p = identity_profile_with_vertex_stores(&stem, p);
      let n = inputs(p.push_window());
-     let Some(bc) = assemble(n) else {
-         return Vec::new();
+     let bc = assemble(n);
+     let (_, plan, module) = compile_kept(&bc, "vmany", &p).unwrap_or_else(|e| panic!("{e}"));
 diff --git a/crates/metal2vulkan/src/tests/engine_simd_partly_live.rs b/crates/metal2vulkan/src/tests/engine_simd_partly_live.rs
-index 85a6495b731925d3825fbcc7a42d9c79bde86a58..c353db3d82cc6b6736ccf8f36d7d1bdac92ea719 100644
+index 4cd6f79f088dc676198d858e82be6f672bbced2f..6c0fe40ab92295d1550123f4ee9e4279dfafbb38 100644
 --- a/crates/metal2vulkan/src/tests/engine_simd_partly_live.rs
 +++ b/crates/metal2vulkan/src/tests/engine_simd_partly_live.rs
-@@ -265,6 +265,8 @@ fn emulating(stem: &str) -> DeviceProfile {
+@@ -218,6 +218,8 @@ fn f16s(v: impl IntoIterator<Item = f64>) -> Vec<u8> {
  pub(super) fn narrow_graphics() -> DeviceProfile {
      use crate::vk::{ShaderStageFlags as S, SubgroupFeatureFlags as O};
-     let mut desc = crate::pipeline::testing::description("runtime-floor").expect("description");
+     let mut desc = description("runtime-floor").expect("description");
 +    desc.features
 +        .insert(crate::device::VkFeature::VertexPipelineStoresAndAtomics);
      desc.subgroup.size = 4;
      desc.subgroup.supported_stages = S::VERTEX | S::FRAGMENT | S::COMPUTE;
      desc.subgroup.supported_operations =
 diff --git a/crates/metal2vulkan/src/tests/engine_stage_io.rs b/crates/metal2vulkan/src/tests/engine_stage_io.rs
-index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456a5807dd9 100644
+index 548c6a2ca9830b9dcf3ba6cb4e0f08a3f9f37feb..073ce839ab44379293883fcce168f0046dfb57e4 100644
 --- a/crates/metal2vulkan/src/tests/engine_stage_io.rs
 +++ b/crates/metal2vulkan/src/tests/engine_stage_io.rs
-@@ -252,9 +252,10 @@ fn locations_are_relocation_only() {
+@@ -236,9 +236,10 @@ fn locations_are_relocation_only() {
  }
  
  /// The refusals of the fixture's feature-dependent entries name the capability (the primitive id's
@@ -1837,7 +1730,7 @@ index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456
  #[test]
  fn feature_dependent_entries_name_their_capability() {
      use crate::device::requirements::VkFeature as F;
-@@ -274,11 +275,17 @@ fn feature_dependent_entries_name_their_capability() {
+@@ -258,11 +259,17 @@ fn feature_dependent_entries_name_their_capability() {
              other => panic!("{entry}: {other:?}"),
          }
      };
@@ -1860,12 +1753,12 @@ index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456
      // A vertex `Layer` takes the output feature.
      compile(&bc, "stage_io_vertex_layer", &floor).expect("the floor's Layer output");
      needs(
-@@ -611,25 +618,33 @@ fn a_vertex_function_without_outputs_writes_the_default_point_size() {
-         }
-         Err(AssembleError::Rejected(why)) => panic!("llvm-as rejected ob3_index_buffer.ll: {why}"),
-     };
+@@ -641,25 +648,33 @@ fn a_device_below_metals_largest_point_announces_its_point_size() {
+ #[test]
+ fn a_vertex_function_without_outputs_writes_the_default_point_size() {
+     let bc = llvm_assemble(&engine_dir().join("ob3_index_buffer.ll"));
 -    for stem in ["runtime-floor", "moltenvk-m3"] {
--        let p = prof(stem);
+-        let p = profile(stem).expect("profile");
 -        let a = compile(&bc, "ob3_index_buffer", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
 -        assert!(a.interface.io.outputs.is_empty(), "{stem}: a void function");
 -        assert_eq!(
@@ -1884,7 +1777,7 @@ index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456
 -        );
 +    // `runtime-floor` omits `vertexPipelineStoresAndAtomics`, so the buffer-writing vertex
 +    // function is refused by capability there; `moltenvk-m3` enables it and emits default PointSize.
-+    let floor = prof("runtime-floor");
++    let floor = profile("runtime-floor").expect("profile");
 +    match compile(&bc, "ob3_index_buffer", &floor) {
 +        Err(Error::Unsupported(u)) => {
 +            assert_eq!(u.feature, Feature::StageStoresAndAtomics);
@@ -1892,7 +1785,7 @@ index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456
 +        other => panic!("runtime-floor: expected StageStoresAndAtomics, got {other:?}"),
      }
 +    let stem = "moltenvk-m3";
-+    let p = prof(stem);
++    let p = profile(stem).expect("profile");
 +    let a = compile(&bc, "ob3_index_buffer", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
 +    assert!(a.interface.io.outputs.is_empty(), "{stem}: a void function");
 +    assert_eq!(
@@ -1913,10 +1806,10 @@ index 6ab813f2279d5689051478c9068bf1993d0c56c8..bb44fdc40e22c9c293093ef4aa58d456
  
  /// An attribute a function-constant predicate removes is not declared (MSL 5.8.1.3), so Metal gives
 diff --git a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
-index e163d28e59ac2ad88aaf3037bf58b4a9b6c60c0f..e0eda36d29f5b3b56b68dc4ddc0f105c0bb156dd 100644
+index 8e321ff927a77fd098ce33a3d08727860be355c6..aef835a1e215da6885022f4cd2a5117b24f4a92e 100644
 --- a/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
 +++ b/crates/metal2vulkan/src/tests/engine_stage_io_tail.rs
-@@ -213,17 +213,21 @@ fn a_fragment_primitive_id_takes_the_enabled_alternative() {
+@@ -190,17 +190,21 @@ fn a_fragment_primitive_id_takes_the_enabled_alternative() {
  }
  
  /// Fragment `Layer` and `ViewportIndex` inputs take their enabled alternatives. The floor declares
@@ -1931,7 +1824,7 @@ index e163d28e59ac2ad88aaf3037bf58b4a9b6c60c0f..e0eda36d29f5b3b56b68dc4ddc0f105c
 +/// neither.
  #[test]
  fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
-     let Some(bc) = fixture() else { return };
+     let bc = fixture();
      for (stem, caps) in [
          ("moltenvk-m3", [Cap::ShaderLayer, Cap::MultiViewport]),
          ("lavapipe", [Cap::Geometry, Cap::MultiViewport]),
@@ -1941,9 +1834,9 @@ index e163d28e59ac2ad88aaf3037bf58b4a9b6c60c0f..e0eda36d29f5b3b56b68dc4ddc0f105c
 +            [Cap::ShaderLayer, Cap::ShaderViewportIndex],
 +        ),
      ] {
-         let p = prof(stem);
+         let p = profile(stem).expect("profile");
          let a = compile(&bc, "tail_fragment_layer", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
-@@ -251,6 +255,10 @@ fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
+@@ -228,6 +232,10 @@ fn fragment_layer_and_viewport_inputs_take_the_enabled_alternatives() {
          .requirements
          .spirv_capabilities
          .contains(&spirv_cap(Cap::MultiViewport)));
@@ -1955,10 +1848,10 @@ index e163d28e59ac2ad88aaf3037bf58b4a9b6c60c0f..e0eda36d29f5b3b56b68dc4ddc0f105c
      let below = profile_without(
          "runtime-floor",
 diff --git a/scripts/regen-device-profiles/regen_device_profiles.py b/scripts/regen-device-profiles/regen_device_profiles.py
-index bf03cdbe88b22019b2f7f0b36a349a97a6eaa06e..6da88c2484d34a130cfa00c4abca80c7f6a16a3d 100755
+index 0bcbb52d7c535e499c02cbbd37bb5c1a453fa880..0a1ed269cc10e5f2e9934f785b988470092d29b4 100755
 --- a/scripts/regen-device-profiles/regen_device_profiles.py
 +++ b/scripts/regen-device-profiles/regen_device_profiles.py
-@@ -113,9 +113,9 @@ RUNTIME_FLOOR = {
+@@ -104,9 +104,9 @@ RUNTIME_FLOOR = {
              "shaderStorageImageExtendedFormats", "samplerAnisotropy",
              "shaderImageGatherExtended", "shaderInt16", "independentBlend",
              "fragmentStoresAndAtomics", "logicOp", "fullDrawIndexUint32", "imageCubeArray",
@@ -1971,7 +1864,7 @@ index bf03cdbe88b22019b2f7f0b36a349a97a6eaa06e..6da88c2484d34a130cfa00c4abca80c7
              "occlusionQueryPrecise")},
          "VkPhysicalDeviceVulkan11Features": {member: True for member in (
              "storageBuffer16BitAccess", "multiview", "shaderDrawParameters")},
-@@ -141,8 +141,7 @@ RUNTIME_FLOOR = {
+@@ -132,8 +132,7 @@ RUNTIME_FLOOR = {
              "shaderDemoteToHelperInvocation", "shaderTerminateInvocation",
              "shaderZeroInitializeWorkgroupMemory", "synchronization2", "dynamicRendering",
              "pipelineCreationCacheControl", "maintenance4")},

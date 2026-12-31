@@ -1,0 +1,7 @@
+stdio: spawn=0 child=0 echo=1
+cloexec default: spawn=0 child=0 echo=1
+setexec: spawn=0 child=0 echo=1
+not a fileport: spawn=22 child=-1 echo=0
+parent lock: spawn=0 child=0
+setexec lock: child=0
+end: reached

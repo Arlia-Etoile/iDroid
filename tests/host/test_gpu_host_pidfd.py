@@ -39,7 +39,10 @@ class GpuHostPidfdTest(unittest.TestCase):
         proc = (ROOT / "kernel/proc.cpp").read_text()
         setup = gpu[gpu.index("    const int pfd = pidfd::open(peer.pid);"):]
         setup = setup[:setup.index("\n  }\n  ::close(fd);")]
-        spawn = proc[proc.index("  // File actions ("):proc.index("  if (flags & 0x400)")]
+        start = proc.index("  // File actions (")
+        spawn = proc[start:proc.index("  if (wait_setup) {", start)]
+        helpers = "\n".join(function(proc, "static int " + name + "(") for name in
+                            ("resolve_spawn_fileports", "spawn_dup2", "spawn_fileport_dup2"))
         start = bsd.index("Sys bsd(Ctx& c,")
         front = bsd[start:bsd.index("  switch (n) {", start)]
         front = front.replace("Sys bsd(Ctx& c,", "Sys bsd_front(Ctx& c,", 1) + "  return Sys::ok();\n}\n"
@@ -56,6 +59,7 @@ class GpuHostPidfdTest(unittest.TestCase):
 #include <string>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -81,11 +85,22 @@ void adopt_peer(pid_t pid) { ucred peer{}; peer.pid = g_host_pid = pid;
 }
 namespace fileport { bool is_endpoint(int) { return false; } bool is_internal_fd(int) { return false; } }
 namespace kevent { bool is_internal_fd(int) { return false; } void fd_gone(int) {} void fd_duplicated(int, int) {} }
+namespace mig { enum class Kobj { kFileport }; }
+namespace ipc { mig::Kobj kobject_of(uint32_t, uint64_t* key) { *key = 1; return mig::Kobj::kFileport; } }
+namespace fileport { int copy(uint64_t, bool*, int) { return open("/dev/null", O_RDONLY | O_CLOEXEC); } }
+namespace fsevents { void fd_received(int) {} }
+namespace darwin { int err(int error) { return error; } }
 namespace wifi { bool is_internal_fd(int) { return false; } }
 namespace path {
 constexpr size_t kMax = 4096;
 int resolutions = 0;
-int resolve(const char*, bool, char*) { ++resolutions; return -1; }
+const char* resolved = nullptr;  // what a path is on the host, or null for one that is refused
+int resolve(const char*, bool, char* host, char*, const char*, bool) {
+  ++resolutions;
+  if (!resolved) return idroid::darwin::ELOOP_;
+  strcpy(host, resolved);
+  return 0;
+}
 bool has_nofollow_prefix(const char*) { return false; }
 int chdir(const char* p) { return ::chdir(p); }
 const char* process_cwd() { return "."; }
@@ -104,17 +119,32 @@ bool is_internal_exec_fd(int fd) {
          is_open_receiver(fd) || net_is_internal_fd(fd);
 }
 void net_fd_closed(int) {}
+void net_fd_received(int) {}
 void necp_duplicated(int, int) {}
 void note_exec_pipe(int) {}
 uint64_t exec_fd_gen(int) { return 0; }
 void forget_exec_fd(int, uint64_t) {}
-int spawn_open(const char*, int, unsigned) { std::abort(); }
+int refusal = EACCES;
+int spawn_open(const char* name, int flags, unsigned) {  // a host that opens /dev/null alone
+  if (!strcmp(name, "/dev/null")) return ::open(name, flags);
+  errno = refusal;
+  return -1;
+}
 Lock g_open_lock, g_pipe_exec_lock, fd_slots[256];
 std::vector<int> g_pending_opens, g_pending_pipe_dups;
-int g_collector_fd = -1;
-''' + function(bsd, "struct FdWatch {") + ";\nFdWatch* fd_watches[std::size(fd_slots)];\n" + function(bsd, "FdWatch*& fd_watch_list(") + "\n" + function(bsd, "void fd_replaced(") + "\n" + function(bsd, "Lock& fd_slot(int fd) {") + "\ntemplate<class F>\n" + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
+int g_collector_fd = -1, g_clock_fd = -1;
+''' + function(bsd, "struct FdWatch {") + ";\nFdWatch* fd_watches[std::size(fd_slots)];\n" + function(bsd, "FdWatch*& fd_watch_list(") + "\n" + function(bsd, "void fd_replaced(") + "\n" + function(bsd, "Lock& fd_slot(int fd) {") + r'''
+struct EndedCalls {  // the calls that wait on a descriptor (waiting_call.h): none here
+  Hold slot;
+  explicit EndedCalls(int fd, int = -1) : slot(fd_slot(fd)) {}
+  bool no_source() const { return false; }
+  void replaced() {}
+};
+template<class F>
+''' + function(bsd, "int change_fd(") + "\n" + function(bsd, "int close_guest_slot(") + "\n" + function(bsd, "int replace_guest_slot(") + "\n" + function(bsd, "static bool takes_fd(") + "\n" + front + "\n" + function(info, "bool is_hidden_fd(") + r'''
 }
 namespace proc {
+''' + helpers + r'''
 void file_actions(uint64_t fa, bool setexec, unsigned flags) {
   // The fixture supplies valid copied actions; production validates these before fork.
   std::vector<uint8_t> fa_actions;
@@ -124,6 +154,7 @@ void file_actions(uint64_t fa, bool setexec, unsigned flags) {
     assert(count >= 0 && count <= 256);
     fa_actions.assign(bytes + 8, bytes + 8 + static_cast<size_t>(count) * 1040);
   }
+  auto fail_setup = [](int error) { throw error; };
 ''' + spawn + r'''
 }
 }
@@ -206,6 +237,20 @@ int main() {
   for (bool setexec : {false, true}) {
     action(0, fd, 0, setexec); action(1, fd, 0, setexec); action(2, normal, fd, setexec);
     action(2, fd, normal, setexec); action(3, fd, 0, setexec);
+    std::vector<uint8_t> actions(1040);
+    int type = 4;
+    std::memcpy(actions.data(), &type, 4);
+    std::memcpy(actions.data() + 8, &fd, 4);
+    bool needed = false;
+    int error = proc::resolve_spawn_fileports(actions, setexec, needed);
+    if (!check(setexec ? error == darwin::EBADF_ : !error && needed,
+               "only SETEXEC checks the parent's internal descriptors")) return 1;
+    try {
+      action(4, normal, fd, setexec);
+      return 1;
+    } catch (int e) {
+      if (!check(e == darwin::EBADF_, "FILEPORT_DUP2 must reject a protected child slot")) return 1;
+    }
     if (!check(gpu::has_host() && (fcntl(fd, F_GETFD) & FD_CLOEXEC) && path::resolutions == 0,
                "spawn/SETEXEC OPEN CLOSE DUP2 INHERIT keep pidfd private")) return 1;
   }
@@ -217,6 +262,9 @@ int main() {
   if (!check(!(fcntl(high, F_GETFD) & FD_CLOEXEC), "ordinary spawn INHERIT still clears CLOEXEC")) return 1;
   action(1, high, 0);
   if (!check(fcntl(high, F_GETFD) == -1 && errno == EBADF, "ordinary spawn CLOSE still closes")) return 1;
+  action(4, normal, high);
+  if (!check(fcntl(high, F_GETFD) == 0, "FILEPORT_DUP2 can reuse a vacated slot")) return 1;
+  close(high);
   // /dev/fsevents is known by its number alone (fsevents.h), which the actions must not leave behind.
   for (bool setexec : {false, true}) {
     int device = open("/dev/null", O_RDONLY), twin = fcntl(normal, F_DUPFD_CLOEXEC, 100);
@@ -228,6 +276,53 @@ int main() {
     action(1, device, 0, setexec);
     if (!check(!fsevents::is_device(device), "spawn CLOSE of the FSEvents device forgets it")) return 1;
     ::close(twin);
+  }
+  // An OPEN action the resolver refuses fails the spawn instead of leaving the child with the
+  // descriptor the parent had: fail_setup answers posix_spawn's caller with the error.
+  {
+    int refused = 0;
+    try { action(0, 7, O_RDONLY); }
+    catch (int e) { refused = e; }
+    if (!check(refused == idroid::darwin::ELOOP_, "spawn OPEN refused by the resolver fails the spawn")) return 1;
+  }
+  // So does one the host refuses, but for the console: launchd's boot tasks name it, and only root
+  // may open the host's. The child has the parent's descriptor then, or /dev/null for want of one.
+  {
+    int ends[2], refused = 0;
+    assert(pipe(ends) == 0);
+    struct stat before{}, after{}, null{};
+    assert(fstat(ends[0], &before) == 0 && stat("/dev/null", &null) == 0);
+    path::resolved = "/private/var/log/refused";
+    try { action(0, ends[0], O_RDONLY); }
+    catch (int e) { refused = e; }
+    if (!check(refused == EACCES, "spawn OPEN refused by the host fails the spawn")) return 1;
+    path::resolved = "/dev/console";
+    try {
+      action(0, ends[0], O_RDONLY);
+      if (!check(fstat(ends[0], &after) == 0 && after.st_ino == before.st_ino && after.st_dev == before.st_dev,
+                 "spawn OPEN of a console the host refuses keeps the parent's descriptor")) return 1;
+      ::close(ends[0]);
+      action(0, ends[0], O_RDONLY);
+    } catch (int) {
+      check(false, "spawn OPEN of a console the host refuses does not fail the spawn");
+      return 1;
+    }
+    if (!check(fstat(ends[0], &after) == 0 && after.st_rdev == null.st_rdev,
+               "spawn OPEN of a console the host refuses opens /dev/null where the parent has nothing")) return 1;
+    // Exec would close the parent's, and leave the child with nothing.
+    assert(fcntl(ends[1], F_SETFD, FD_CLOEXEC) == 0);
+    action(0, ends[1], O_RDWR);
+    if (!check(fstat(ends[1], &after) == 0 && after.st_rdev == null.st_rdev && fcntl(ends[1], F_GETFD) == 0,
+               "spawn OPEN of a console the host refuses opens /dev/null over a close-on-exec descriptor")) return 1;
+    // An error that is not about the host's console is the caller's.
+    trap::refusal = ENOTDIR;
+    refused = 0;
+    try { action(0, ends[1], O_RDONLY | O_DIRECTORY); }
+    catch (int e) { refused = e; }
+    if (!check(refused == ENOTDIR, "spawn OPEN of the console fails the spawn for another error")) return 1;
+    trap::refusal = EACCES;
+    ::close(ends[0]); ::close(ends[1]);
+    path::resolved = nullptr;
   }
   pid_t child = fork(); assert(child >= 0);
   if (!child) {

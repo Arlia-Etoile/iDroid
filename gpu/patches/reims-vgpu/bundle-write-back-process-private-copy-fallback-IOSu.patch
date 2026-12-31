@@ -10,34 +10,29 @@ Upstream-Status: Pending
 Signed-off-by: tqmane <nomu78@iwink.jp>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxIOSurface.mm | 17 +++++++++++++++++
- 1 file changed, 17 insertions(+)
+ guest/bundle/src/RgfxIOSurface.mm | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxIOSurface.mm b/guest/bundle/src/RgfxIOSurface.mm
-index 9328cf336801238620375347b5ad7b963f5cbbc9..6740d573b27d939b9e86b787a470e8253d2a6df3 100644
+index 00a1f2f9ebbcc4bf2a8b05287889eef827206c18..faded8696586324aac84bfa31e8c3984fc2ed6a3 100644
 --- a/guest/bundle/src/RgfxIOSurface.mm
 +++ b/guest/bundle/src/RgfxIOSurface.mm
-@@ -2560,6 +2560,23 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
+@@ -2726,11 +2726,13 @@ void rgfxIOSurfaceWriteBack(const std::vector<std::shared_ptr<void>> &writes)
  			continue;
  		}
  		done.push_back(s);
-+		if (s->inPlace) {
+-		// A copy beside the view in place: under a read-write lock, which has the device cache's
+-		// next use take the pages. The kext was named none of its writes, so the lock waits for none
+-		// of them; it is taken before the view's own lock.
+-		CopyWriteLock cpu(s->surface, s->beside);
++		if (s->inPlace)
 +			continue;
-+		}
-+		// A process-private fallback copy (!shared) is unknown to the kext (rgfxIOSurfaceWritesPosted
-+		// skipped it), so its GPU writes would otherwise never advance IOSurfaceGetSeed and other
-+		// processes (such as backboardd compositing PencilKit tiles) would keep stale blank pixels.
-+		// Locking here cannot wait on this buffer's own writes because the kext tracks none for it.
-+		if (!s->shared) {
-+			CopyWriteLock write(s->surface, true);
-+			ViewLock g(s->lock);
-+			if (write.held()) {
-+				s->writeBack(&write);
-+			} else {
-+				s->writeBack();
-+			}
-+			continue;
-+		}
++		// Neither a private copy nor a copy beside an in-place view names its
++		// writes to the kext. Unlocking advances the seed for other processes.
++		// Take the surface lock before the view lock.
++		CopyWriteLock cpu(s->surface, s->beside || !s->shared);
  		ViewLock g(s->lock);
- 		s->writeBack();
+-		s->writeBack(s->beside ? &cpu : nullptr);
++		s->writeBack(s->beside || cpu.held() ? &cpu : nullptr);
  	}
+ }

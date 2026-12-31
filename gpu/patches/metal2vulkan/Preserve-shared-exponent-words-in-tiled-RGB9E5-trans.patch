@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Tue, 29 Dec 2026 03:27:24 +0800
+Subject: [PATCH] Preserve shared exponent words in tiled RGB9E5 transfers
+
+A tiled RGB9E5Float upload followed by a readback on Adreno 840
+(512.842.3) turns 0x2a252427 into 0x244a484e. Both represent the
+same colour, but Metal retains the original level zero bytes. Adding
+a compatible view alone does not prevent this conversion.
+
+For sampled or transfer-only tiled textures use a mutable R32_UINT
+image with the original floating-point view, after checking the
+device can make the image with its usages, sizes and view list.
+The lower levels of this format are cleared, never blit-filtered.
+Keep the old path for rendering, storage and unsupported images.
+
+RUNTIME_VERSION 2745. Tested with tiled_copies on Adreno 840.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/texture.rs    | 44 ++++++++++++++++++-
+ .../src/texture/contents.rs                   |  1 +
+ crates/metal2vulkan/src/cache/mod.rs          |  2 +-
+ 3 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index 7a98667eb7e93f38437df251b9337e6f7c67207e..2a223754413ea4dd7767c5a5e69e98bb1eac8e5e 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -3904,6 +3904,11 @@ impl Device {
+             }
+             _ => self.prepare(&d)?,
+         };
++        if d.pixel_format == PixelFormat::RGB9E5Float
++            && matches!(source, Source::Fed | Source::Over(_, _, _, Unplaced::Tiled))
++        {
++            plan.preserve_shared_exponents(self.core(), &d, &shape);
++        }
+         let (index, borrowed_index) = match reach {
+             Reach::Index(index) if reached(d.pixel_format, usage) != index.is_some() => {
+                 return Err(Error::Refused(Refusal::TextureIndex { index }));
+@@ -4650,6 +4655,8 @@ pub(crate) struct Plan {
+     /// move its bytes, the two formats' texels being the same size. `None` for every other
+     /// texture: a multisampled one, and one whose usage lacks `RenderTarget`, among them.
+     attachment_word: Option<WordAttachment>,
++    /// A tiled RGB9E5 texture held as R32_UINT for bit-preserving fills and copies.
++    copy_words: bool,
+     /// A pass renders the image's depth at sample positions of its own
+     /// ([`RenderPassDescriptor::sample_positions`](crate::RenderPassDescriptor::sample_positions)):
+     /// the image is made with `VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT`, which
+@@ -4906,6 +4913,7 @@ impl Plan {
+             },
+             extended: false,
+             attachment_word: None,
++            copy_words: false,
+             attachment_reads: false,
+             aspects: vk::ImageAspectFlags::COLOR,
+             unit: None,
+@@ -5019,9 +5027,40 @@ impl Plan {
+         flags
+     }
+ 
+-    /// The image's format: its word's where the texture renders through it (`attachment_word`),
+-    /// else the texture's own.
++    /// Copy RGB9E5 as words. A transfer of the float format can normalize its shared
++    /// exponent, changing bits even when the colour is unchanged. The sampled view
++    /// keeps the original format. Tiled lower levels are cleared, never filtered.
++    fn preserve_shared_exponents(&mut self, core: &Core, d: &TextureDescriptor, shape: &Shape) {
++        use vk::ImageUsageFlags as U;
++        let usage = self.image_usage();
++        // Keep the optional resolve usage in the query: a pass resolves through
++        // the float view. Never change a storage or render target's own format.
++        if !(U::TRANSFER_SRC | U::TRANSFER_DST | U::SAMPLED).contains(self.usage) {
++            return;
++        }
++        let mut words = self.clone();
++        words.copy_words = true;
++        if words.view_formats.is_empty() {
++            words.view_formats.push(self.format);
++        }
++        if !words.view_formats.contains(&vk::Format::R32_UINT) {
++            words.view_formats.push(vk::Format::R32_UINT);
++        }
++        let query = words.query(shape, vk::ImageTiling::OPTIMAL, usage, words.flags(shape));
++        if core.image_format_properties(&query).is_some_and(|p| {
++            d.mipmap_level_count <= p.max_mip_levels
++                && p.sample_counts.contains(words.samples)
++                && size_within(shape.extent, shape.layers, &p).is_ok()
++        }) {
++            *self = words;
++        }
++    }
++
++    /// The image's format: its word's where copies or rendering require it, else its own.
+     fn image_format(&self) -> vk::Format {
++        if self.copy_words {
++            return vk::Format::R32_UINT;
++        }
+         self.attachment_word
+             .map_or(self.format, |word| word.word_format().into())
+     }
+@@ -6946,6 +6985,7 @@ fn form(
+         home,
+         extended: false,
+         attachment_word,
++        copy_words: false,
+         positions: false,
+         attachment_reads: false,
+         aspects,
+diff --git a/crates/metal2vulkan-runtime/src/texture/contents.rs b/crates/metal2vulkan-runtime/src/texture/contents.rs
+index ec6e20065945fb4855a78b638cf86a199b06cc19..974d9be147c58602f209a9b3089917f440c06126 100644
+--- a/crates/metal2vulkan-runtime/src/texture/contents.rs
++++ b/crates/metal2vulkan-runtime/src/texture/contents.rs
+@@ -721,6 +721,7 @@ impl Plan {
+             home: vk::ImageLayout::GENERAL,
+             extended: viewed,
+             attachment_word: None,
++            copy_words: false,
+             positions: false,
+             attachment_reads: false,
+             aspects: held.aspects,
+diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
+index 8b74444db86aa7349d84dbe4423b2a9ca6ca396a..d9e8dab0a3f1a3a8ccdd5ceae003c2b848656936 100644
+--- a/crates/metal2vulkan/src/cache/mod.rs
++++ b/crates/metal2vulkan/src/cache/mod.rs
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
+ /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
+ /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
+ /// keeps no history.
+-pub const RUNTIME_VERSION: u32 = 2744;
++pub const RUNTIME_VERSION: u32 = 2745;
+ 
+ /// Writes a digest as lowercase hex.
+ pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

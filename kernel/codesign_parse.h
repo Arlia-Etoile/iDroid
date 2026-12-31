@@ -82,6 +82,8 @@ inline void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
 struct ParsedSig {
   char ident[256];
   char team[64];
+  uint32_t macho_platform;
+  uint32_t macho_sdk;
   uint64_t slice_offset;
   uint64_t superblob_file_off;  // file offset of CS_SuperBlob (for on-demand CS_OPS_BLOB)
   uint64_t cd_file_off;         // file offset of chosen SHA-256 CodeDirectory (for on-demand CDHash)
@@ -312,6 +314,20 @@ inline bool parse_macho_signature(int fd, ParsedSig* s, bool eager_cdhash = true
     for (uint32_t i = 0, off = 0; i < ncmds && off + 8 <= sz; ++i) {
       uint32_t cmd = le32(cmds + off), csz = le32(cmds + off + 4);
       if (csz < 8 || csz > sz - off) break;
+      if (cmd == 0x32 && csz >= 24) {  // LC_BUILD_VERSION
+        s->macho_platform = le32(cmds + off + 8);
+        s->macho_sdk = le32(cmds + off + 16);
+      } else if (cmd == 0x24 && csz >= 16) {  // LC_VERSION_MIN_MACOSX
+        if (!s->macho_platform) {
+          s->macho_platform = 1;
+          s->macho_sdk = le32(cmds + off + 12);
+        }
+      } else if (cmd == 0x25 && csz >= 16) {  // LC_VERSION_MIN_IPHONEOS
+        if (!s->macho_platform) {
+          s->macho_platform = 2;
+          s->macho_sdk = le32(cmds + off + 12);
+        }
+      }
       if (cmd == 0x1d && csz >= 16) {  // LC_CODE_SIGNATURE
         uint32_t dataoff = le32(cmds + off + 8), datasize = le32(cmds + off + 12);
         if (datasize >= 12 && datasize <= kMaxSigBytes) {

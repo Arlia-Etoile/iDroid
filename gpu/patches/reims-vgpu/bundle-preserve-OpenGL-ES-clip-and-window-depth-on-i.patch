@@ -3,42 +3,150 @@ From: LiangKam <lweijin87@gmail.com>
 Date: Thu, 17 Dec 2026 13:42:46 +0800
 Subject: [PATCH] bundle: preserve OpenGL ES clip and window depth on iOS
 
+The iOS GL renderer hands the device GL vertex functions. Map their
+clip space to Metal's at generation and apply the inverse mapping to
+the window depth when setting viewports. A pass marked as OpenGL by
+the guest still takes GL restart rules, but skips a second conversion
+by hosts with native OpenGL depth support.
+
 Upstream-Status: Pending
 Signed-off-by: LiangKam <lweijin87@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- guest/bundle/src/RgfxCommandObjects.mm        | 47 ++++++++---
+ .../include/reims_graphics_wire.h             |  4 +
+ crates/reims-vgpu-graphics/src/ops.rs         |  3 +
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 21 +++--
+ guest/bundle/src/RgfxCommandObjects.mm        | 55 ++++++++++---
  guest/bundle/src/RgfxGLLowering.cpp           | 79 ++++++++++++++++++-
  guest/bundle/src/RgfxGLLowering.hpp           |  5 +-
  guest/bundle/src/RgfxGLViewports.hpp          | 37 +++++++++
  guest/bundle/src/RgfxMetalDevice+Pipelines.mm |  3 +
  guest/bundle/src/RgfxRenderPipelineState.h    |  1 +
  guest/bundle/tests/gl_tests.mm                | 62 +++++++++++++++
- 7 files changed, 219 insertions(+), 15 deletions(-)
+ 10 files changed, 248 insertions(+), 22 deletions(-)
  create mode 100644 guest/bundle/src/RgfxGLViewports.hpp
 
+diff --git a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+index 824a0bd3c16f0f7f95139937316932112faa6c33..749074766c05529fc45f0290a80e1094f0dfa210 100644
+--- a/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
++++ b/crates/reims-vgpu-graphics/include/reims_graphics_wire.h
+@@ -320,6 +320,10 @@
+ // that does not know the flag restarts strips alone.
+ #define RGFX_PASS_FLAG_OPENGL_MODE (1 << 6)
+ 
++// The guest has mapped GL clip and viewport depths into Metal's range. The GL mode
++// flag still selects the GL primitive restart rules.
++#define RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED (1 << 7)
++
+ // Where the colour attachment array starts in an `ENCODER_BEGIN_RENDER` op's
+ // body: right after the fixed [`RgfxRenderPassDesc`].
+ #define RGFX_RENDER_PASS_COLOR_OFFSET 152
+diff --git a/crates/reims-vgpu-graphics/src/ops.rs b/crates/reims-vgpu-graphics/src/ops.rs
+index edc8cb5966b64b83be8eb44b0777cc5d03b8c87b..21288b87f1036b1547303724e95d67639002fba9 100644
+--- a/crates/reims-vgpu-graphics/src/ops.rs
++++ b/crates/reims-vgpu-graphics/src/ops.rs
+@@ -399,6 +399,9 @@ pub const RGFX_PASS_FLAG_RATE_MAP: u32 = 1 << 5;
+ /// (measured on the M3 Max, macOS 27.0.1; in any other pass Metal restarts strips alone). A host
+ /// that does not know the flag restarts strips alone.
+ pub const RGFX_PASS_FLAG_OPENGL_MODE: u32 = 1 << 6;
++/// The guest has mapped GL clip and viewport depths into Metal's range. The GL mode
++/// flag still selects the GL primitive restart rules.
++pub const RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED: u32 = 1 << 7;
+ 
+ /// One colour attachment of a render pass (`colorAttachments[i]`). Absent (sets
+ /// nothing) when `texture_obj_id` is 0.
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index f0056a73046802437382d889dac8dbfc8eb0856e..4ae7b1f3ad95e6cc4e3973ff57817d1b4ef1d79d 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -197,7 +197,8 @@ use reims_vgpu_graphics::ops::{
+     RGFX_OP_GROUP_VIDEO, RGFX_OP_GUEST_TIMES, RGFX_OP_PIECES_BEFORE, RGFX_OP_QUEUE_BARRIER,
+     RGFX_OP_SCHEDULED_WANTED, RGFX_OP_SIGNAL_EVENT, RGFX_OP_SUBMITTED, RGFX_OP_SURFACE_ORDER,
+     RGFX_OP_SURFACE_USE, RGFX_OP_UPLOADS_WRITTEN, RGFX_OP_WAIT_EVENT,
+-    RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_OPENGL_MODE,
++    RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT, RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED,
++    RGFX_PASS_FLAG_OPENGL_MODE,
+     RGFX_PASS_FLAG_RATE_MAP, RGFX_PASS_FLAG_RT_ARRAY_LENGTH, RGFX_PASS_FLAG_RT_SIZE,
+     RGFX_PASS_FLAG_SAMPLE_POSITIONS, RGFX_PASS_FLAG_VISIBILITY_RESULT,
+     RGFX_PASS_MAX_SAMPLE_POSITIONS, RGFX_RENDER_PASS_COLOR_OFFSET, RgfxCommandBuffer,
+@@ -5386,7 +5387,8 @@ impl<P: Platform> GraphicsDecoder<P> {
+             open_gl: desc.flags & RGFX_PASS_FLAG_OPENGL_MODE != 0,
+             ..render::PassFacts::default()
+         };
+-        pass.open_gl_mode_enabled = facts.open_gl;
++        pass.open_gl_mode_enabled =
++            facts.open_gl && desc.flags & RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED == 0;
+         if desc.flags & RGFX_PASS_FLAG_VISIBILITY_RESULT != 0 {
+             let v = body
+                 .get(off..off + size_of::<RgfxRenderPassVisibility>())
+@@ -14767,18 +14769,25 @@ pub(super) mod tests {
+         )
+     }
+ 
+-    /// A pass in OpenGL's mode is one to the platform, whose draws then keep OpenGL's clip space,
+-    /// and any other pass is not.
++    /// A GL pass keeps GL's clip space unless the guest already mapped its depths.
++    /// Both GL paths keep the same restart rules.
+     #[test]
+     fn a_pass_in_opengl_s_mode_is_one_to_the_platform() {
+         let (_p, dec) = setup();
+-        for (flags, want) in [(0, false), (RGFX_PASS_FLAG_OPENGL_MODE, true)] {
++        let gl = RGFX_PASS_FLAG_OPENGL_MODE;
++        let mapped = RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED;
++        for (flags, depth, restart) in [
++            (0, false, false),
++            (gl, true, true),
++            (gl | mapped, false, true),
++            (mapped, false, false),
++        ] {
+             let body = begin_render_body();
+             let (mut head, rest) = RgfxRenderPassDesc::read_from_prefix(&body).unwrap();
+             head.flags |= flags;
+             let body = [head.as_bytes(), rest].concat();
+             let (pass, facts) = dec.build_render_pass(&body, |_| true).unwrap();
+-            assert_eq!((pass.open_gl_mode_enabled, facts.open_gl), (want, want));
++            assert_eq!((pass.open_gl_mode_enabled, facts.open_gl), (depth, restart));
+         }
+     }
+ 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63f5b23cd1 100644
+index 7e10ef809acbec0d5fa24336b27d29f3b5c92807..6b8f8df790df39aaff10e4457728d2c908e16c30 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -56,6 +56,7 @@
+@@ -39,6 +39,7 @@
  #import "RgfxCommandObjects.h"
  #include "RgfxLogOnce.hpp"
  #import "RgfxBuffer.h"
 +#include "RgfxGLViewports.hpp"
  #import "RgfxComputePipelineState.h"
+ #import "RgfxDescriptorRead.h"
  #import "RgfxEvent.h"
- #import "RgfxFence.h"
-@@ -4593,6 +4594,8 @@ - (void)useInternalResidencySets:(const id<MTLResidencySet> _Nonnull[_Nonnull])r
- #pragma clang attribute push(__attribute__((objc_externally_retained)), apply_to = objc_method)
+@@ -822,8 +823,14 @@ uint32_t fillRenderPass(MTLRenderPassDescriptor *d, RgfxRenderPassDesc *desc,
+ 		flags |= RGFX_PASS_FLAG_DEFAULT_RASTER_SAMPLE_COUNT;
+ 		desc->default_raster_sample_count = static_cast<uint32_t>(samples);
+ 	}
+-	if (openGLPass(d))
++	if (openGLPass(d)) {
+ 		flags |= RGFX_PASS_FLAG_OPENGL_MODE;
++#if TARGET_OS_IOS
++		// iOS maps the vertex position and viewport already. Keep GL restart
++		// semantics without also requesting the host's clip-space conversion.
++		flags |= RGFX_PASS_FLAG_OPENGL_DEPTH_MAPPED;
++#endif
++	}
+ 	desc->flags = flags;
+ 
+ 	MTLRenderPassDepthAttachmentDescriptor *dep = d.depthAttachment;
+@@ -5198,6 +5205,8 @@ - (void)set##Stage##SamplerStates:(const id<MTLSamplerState> __nullable [__nonnu
+ 	} while (0)
  
  @implementation RgfxRenderCommandEncoder {
 +	RgfxGLViewports _viewports;
 +	bool _glDepth;
- 	RgfxEncoder *_enc; // borrowed: the command buffer's encoder, or the segment below
  	// A parallel pass's sub-encoder's own stream, which the pass joins into its command buffer's
  	// at its end (RgfxEncoder::SegmentOf); null for an encoder of its own pass.
-@@ -4786,9 +4789,37 @@ - (void)endEncoding
+ 	std::unique_ptr<RgfxEncoder> _segment;
+@@ -5410,9 +5419,37 @@ - (void)endEncoding
  
  // --- state -------------------------------------------------------------------
  
@@ -50,7 +158,7 @@ index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63
 +		return;
 +	}
 +	const size_t count = _viewports.array.size();
-+	std::vector<RgfxViewportElem> elems(count);
++	std::vector<RgfxOpViewport> elems(count);
 +	for (size_t i = 0; i < count; i++) {
 +		const MTLViewport v = _viewports.at(i, _glDepth);
 +		elems[i].origin_x_bits = f64bits(v.originX);
@@ -74,9 +182,9 @@ index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63
 +				[self rgfxApplyViewports];
 +		}
  		_pipeline = pipelineState;
+ 		rgfxNoteCompile(_enc, pipelineState);
  		if ([(id)pipelineState isKindOfClass:[RgfxRenderPipelineState class]])
- 			_air = [(RgfxRenderPipelineState *)pipelineState rgfxStageArguments];
-@@ -4824,21 +4855,13 @@ - (void)setAlphaTestReferenceValue:(float)value
+@@ -5450,21 +5487,13 @@ - (void)setAlphaTestReferenceValue:(float)value
  
  - (void)setViewport:(MTLViewport)viewport
  {
@@ -87,7 +195,7 @@ index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63
  }
  - (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
  {
--	std::vector<RgfxViewportElem> elems(count);
+-	std::vector<RgfxOpViewport> elems(count);
 -	for (NSUInteger i = 0; i < count; i++) {
 -		elems[i].origin_x_bits = f64bits(viewports[i].originX);
 -		elems[i].origin_y_bits = f64bits(viewports[i].originY);
@@ -103,10 +211,10 @@ index 1ecc9d17bc4be709b9a4befe6cbc0c1cc18c6b67..779e49a7ef5cf92348ef16b5ba841a63
  - (void)setScissorRect:(MTLScissorRect)rect
  {
 diff --git a/guest/bundle/src/RgfxGLLowering.cpp b/guest/bundle/src/RgfxGLLowering.cpp
-index 879204024398472ad19e44edbab749f3419fd341..87d26a8939ee0095e45a50908e7b748278852b64 100644
+index 237315b035dd47834727aa830cfcadfc5adeaeeb..7f81d3bb5cffa3747c462a11240d8d58e5e2d6f5 100644
 --- a/guest/bundle/src/RgfxGLLowering.cpp
 +++ b/guest/bundle/src/RgfxGLLowering.cpp
-@@ -790,7 +790,70 @@ bool RgfxGLSortDeclarations(std::string &text)
+@@ -871,7 +871,70 @@ bool RgfxGLSortDeclarations(std::string &text)
  	return true;
  }
  
@@ -178,9 +286,9 @@ index 879204024398472ad19e44edbab749f3419fd341..87d26a8939ee0095e45a50908e7b7482
  {
  	std::vector<std::string> lines;
  	for (size_t at = 0; at <= text.size();) {
-@@ -914,6 +977,13 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
- 	    refOp(named.ops[0], entry) && node(entry, e) && e.ops.size() >= 3 && refOp(e.ops[1], outputsAt) &&
+@@ -996,6 +1059,13 @@ bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signatur
  	    refOp(e.ops[2], inputsAt) && node(outputsAt, outputs) && node(inputsAt, inputs)) {
+ 		const StructTypes structs = structTypes(lines);
  		for (size_t i = 0; i < outputs.ops.size(); i++) {
 +			if (!glVertex.empty()) {
 +				unsigned id = 0;
@@ -190,9 +298,9 @@ index 879204024398472ad19e44edbab749f3419fd341..87d26a8939ee0095e45a50908e7b7482
 +					changed |= mapGLDepth(lines, glVertex, i);
 +			}
  			unsigned n = 0;
- 			if (refOp(outputs.ops[i], n) && n < nodeLine.size() && nodeLine[n] < lines.size())
- 				changed |= normalizeNode(lines[nodeLine[n]], false,
-@@ -1903,7 +1973,12 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
+ 			NodeText out;
+ 			if (refOp(outputs.ops[i], n) && node(n, out) && !out.ops.empty() && out.ops[0] == "!\"air.primitive_id\"") {
+@@ -2220,7 +2290,12 @@ bool RgfxLowerGLIR(const uint8_t *ir, size_t irLength, const uint8_t *plugin, si
  		if (printed != nullptr)
  			l.disposeMessage(printed);
  		const bool sorted = RgfxGLSortDeclarations(text);
@@ -203,17 +311,17 @@ index 879204024398472ad19e44edbab749f3419fd341..87d26a8939ee0095e45a50908e7b7482
 +			glVertex = f.name;
 +#endif
 +		const bool normalized = RgfxGLNormalizeStageText(text, signatureOf(l, module, f.name), glVertex) || sorted;
+ 		if (link != nullptr)
+ 			ok = RgfxGLLinkText(text, *link, why);
  		// A kernel of a patch control point input is made per stage input descriptor, from its text.
- 		if (f.stage == RgfxMetallibStage::Kernel && text.find("!\"air.patch_control_point_input\"") != std::string::npos)
- 			out.stageInText = text;
 diff --git a/guest/bundle/src/RgfxGLLowering.hpp b/guest/bundle/src/RgfxGLLowering.hpp
-index ed73fc3040cccb5037c3516c3131898355a5eef6..c47bc41aa01a9ebb7e43c7d37140ad4a3e5369d6 100644
+index 6fb70583382069b46f01f016165047e59f061c99..12efd982040de26b0729b3f030077f8af342733d 100644
 --- a/guest/bundle/src/RgfxGLLowering.hpp
 +++ b/guest/bundle/src/RgfxGLLowering.hpp
-@@ -163,7 +163,10 @@ struct RgfxGLSignature {
- /// pointee size, and an output or input node without air.arg_type_name gets the name
+@@ -237,7 +237,10 @@ struct RgfxGLSignature {
  /// `signature` gives its value (an input's by its parameter index), and an air.arg_name where it
- /// has none. True where it changed `text`; `text` is unchanged otherwise.
+ /// has none. A vertex function's air.primitive_id output is the varying user(rgfx_primitive_id).
+ /// True where it changed `text`; `text` is unchanged otherwise.
 -bool RgfxGLNormalizeStageText(std::string &text, const RgfxGLSignature &signature);
 +/// Pass the iOS GL vertex entry name once at generation to map its clip depth.
 +/// Without a name this only normalizes metadata, as on macOS.
@@ -266,10 +374,10 @@ index 0000000000000000000000000000000000000000..6039b9c024df37c2dec1a4a468a7c40d
 +	}
 +};
 diff --git a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-index 61e7c268390189099984cc06378b7b46d28927b8..fd5730ffa6c0772e76770a572615e8ae5444c750 100644
+index 51335c73ddd492f2854cccbbaaa5fb5e9cbc92cd..fb695f5dd5445d2237b75d06e903ba59f3af14c3 100644
 --- a/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
 +++ b/guest/bundle/src/RgfxMetalDevice+Pipelines.mm
-@@ -860,6 +860,9 @@ static State rgfxUnlessRefused(State state, NSError *__autoreleasing *error)
+@@ -861,6 +861,9 @@ - (void)rgfxOnceCompiled:(nullable id)state call:(dispatch_block_t)call
  	                                                    serializer:[self serializer]
  	                                                         known:[self knownPipelines]
  	                                                         error:error];
@@ -280,19 +388,19 @@ index 61e7c268390189099984cc06378b7b46d28927b8..fd5730ffa6c0772e76770a572615e8ae
  	return rgfxUnlessRefused(state, error);
  }
 diff --git a/guest/bundle/src/RgfxRenderPipelineState.h b/guest/bundle/src/RgfxRenderPipelineState.h
-index 0b7deea17ce7ab26439328ccc9848fbf17d88d0b..332a783db28733f8afc7e9374c1ba4cd9ee701b5 100644
+index f2e1ba563543911478e75774c8187d386fff2e33..8a5bb57820c23c717956962be8dce625bd89b335 100644
 --- a/guest/bundle/src/RgfxRenderPipelineState.h
 +++ b/guest/bundle/src/RgfxRenderPipelineState.h
 @@ -44,6 +44,7 @@ struct RgfxStageArguments {
  NS_ASSUME_NONNULL_BEGIN
  
- @interface RgfxRenderPipelineState : RgfxResource <MTLRenderPipelineState>
+ @interface RgfxRenderPipelineState : RgfxPipelineState <MTLRenderPipelineState>
 +@property(nonatomic) BOOL rgfxGLDepth;
  
  /// Creates a render pipeline state from `descriptor`, mapping it into
  /// RgfxRenderPipelineParams and serialising an RGFX_CMD_RENDER_PIPELINE_CREATE.
 diff --git a/guest/bundle/tests/gl_tests.mm b/guest/bundle/tests/gl_tests.mm
-index eb4b034f133ca9f779e5292307572f03d9bf8a42..84e3bd0785bc9f0cf2a6a603255b7511038d060c 100644
+index 95a4f8d639cbc7627f9625f3d5cf37bd1966296a..b1ed9438dc8e6a3d05c0f78d6d04b5beeb74ad80 100644
 --- a/guest/bundle/tests/gl_tests.mm
 +++ b/guest/bundle/tests/gl_tests.mm
 @@ -52,6 +52,7 @@

@@ -11,73 +11,115 @@ iDroid: c4c9bb0
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- .../src/core/testkit/death/sys/linux.rs       | 29 +++++++++++++++----
- crates/reims-vgpu-vulkan/src/gpu/resource.rs  |  7 ++++-
- crates/reims-vgpu-vulkan/src/os/files.rs      | 20 ++++++++++---
- .../reims-vgpu-vulkan/src/os/linux/hints.rs   |  7 ++++-
- .../reims-vgpu-vulkan/src/os/linux/threads.rs | 13 +++++++++
- 5 files changed, 65 insertions(+), 11 deletions(-)
+ crates/reims-vgpu-c/src/station.rs            |  6 ++---
+ crates/reims-vgpu-video/src/library_pages.rs  | 21 +++++++++++++---
+ .../reims-vgpu-video/src/vaapi/va/display.rs  |  4 +--
+ crates/reims-vgpu-vulkan/src/gpu/resource.rs  |  7 +++++-
+ crates/reims-vgpu-vulkan/src/os.rs            |  8 +++---
+ crates/reims-vgpu-vulkan/src/os/files.rs      | 20 ++++++++++++---
+ crates/reims-vgpu-vulkan/src/os/linux.rs      | 25 ++++++++++++++++---
+ .../reims-vgpu-vulkan/src/os/linux/hints.rs   |  7 +++++-
+ .../reims-vgpu-vulkan/src/os/linux/threads.rs | 13 ++++++++++
+ .../src/rt_platform/buffer.rs                 |  5 +++-
+ .../src/graphics/tests/resumed_rt.rs          |  4 ++-
+ 11 files changed, 95 insertions(+), 25 deletions(-)
 
-diff --git a/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs b/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs
-index 7da4133fb29b0b223c162e7cb9a1de763abc04dc..9240e0fdc583678c7a4ade2d60054997d5865e1d 100644
---- a/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs
-+++ b/crates/reims-vgpu-vulkan/src/core/testkit/death/sys/linux.rs
-@@ -36,21 +36,41 @@ pub union Handler {
- 
- /// glibc's `struct sigaction` as `sigaction(2)` takes it: the handler, `sigset_t` (1024 bits),
- /// the flags, and the restorer, which glibc sets itself.
-+#[cfg(not(target_os = "android"))]
- #[repr(C)]
- #[derive(Clone, Copy)]
- pub struct SigAction {
-     pub handler: Handler,
--    pub mask: [u64; 16],
-+    pub mask: [u64; SIGSET_WORDS],
-     pub flags: c_int,
-     pub restorer: usize,
+diff --git a/crates/reims-vgpu-c/src/station.rs b/crates/reims-vgpu-c/src/station.rs
+index 68930ebae790f5b2118517061db19693b293d7b2..91a317e1e1a6379912cff295a60684f78646fc75 100644
+--- a/crates/reims-vgpu-c/src/station.rs
++++ b/crates/reims-vgpu-c/src/station.rs
+@@ -119,7 +119,7 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
+         Err(s) => return s,
+     };
+     let known = c.radio == RVG_STATION_RADIO_MADE_UP
+-        || cfg!(any(target_os = "linux", target_os = "android")) && c.radio == RVG_STATION_RADIO_NETWORK_MANAGER
++        || cfg!(target_os = "linux") && c.radio == RVG_STATION_RADIO_NETWORK_MANAGER
+         || cfg!(windows) && c.radio == RVG_STATION_RADIO_NATIVE_WIFI;
+     let (Some(wake), true, false) = (callbacks.wake, known, station.is_null()) else {
+         return RVG_ERR_INVALID_ARGUMENT;
+@@ -160,7 +160,7 @@ unsafe fn create(config: *const RvgStationConfig, station: *mut *mut RvgStation)
  }
  
-+/// bionic's 64-bit `struct sigaction` as `sigaction(2)` takes it: the flags, the handler,
-+/// `sigset_t` (an `unsigned long`, 64 bits), and the restorer.
-+#[cfg(target_os = "android")]
-+#[repr(C)]
-+#[derive(Clone, Copy)]
-+pub struct SigAction {
-+    pub flags: c_int,
-+    pub handler: Handler,
-+    pub mask: [u64; SIGSET_WORDS],
-+    pub restorer: usize,
-+}
-+
-+/// The 64-bit words of the C library's `sigset_t`: glibc's 1024 bits, bionic's 64.
-+#[cfg(not(target_os = "android"))]
-+const SIGSET_WORDS: usize = 16;
-+/// The 64-bit words of the C library's `sigset_t`: glibc's 1024 bits, bionic's 64.
-+#[cfg(target_os = "android")]
-+const SIGSET_WORDS: usize = 1;
-+
- impl SigAction {
-     /// The action `handler` with `flags` and no signal masked.
-     pub const fn new(handler: Handler, flags: c_int) -> SigAction {
-         SigAction {
-             handler,
--            mask: [0; 16],
-+            mask: [0; SIGSET_WORDS],
-             flags,
-             restorer: 0,
+ /// The host's own radio.
+-#[cfg(any(target_os = "linux", target_os = "android"))]
++#[cfg(target_os = "linux")]
+ fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
+     reims_vgpu_wireless::station::network_manager::NetworkManager::start(
+         reports,
+@@ -175,7 +175,7 @@ fn host_radio(reports: Reports) -> std::io::Result<Box<dyn Radio>> {
+ }
+ 
+ /// No radio of the host's is built for here, and `create` has refused it.
+-#[cfg(not(any(any(target_os = "linux", target_os = "android"), windows)))]
++#[cfg(not(any(target_os = "linux", windows)))]
+ fn host_radio(_: Reports) -> std::io::Result<Box<dyn Radio>> {
+     Err(std::io::ErrorKind::Unsupported.into())
+ }
+diff --git a/crates/reims-vgpu-video/src/library_pages.rs b/crates/reims-vgpu-video/src/library_pages.rs
+index 1f655d4dd7c8b839c97052e6cbc746c6a4e6cbba..9c78121a177282494e6bd65091ace95f5cfac687 100644
+--- a/crates/reims-vgpu-video/src/library_pages.rs
++++ b/crates/reims-vgpu-video/src/library_pages.rs
+@@ -259,7 +259,9 @@ mod linux {
+     /// The segment of `header`, of an object whose addresses are from `base`, where it is loaded
+     /// and never written.
+     fn segment(base: libc::Elf64_Addr, header: &libc::Elf64_Phdr) -> Option<Segment> {
+-        if header.p_type != libc::PT_LOAD || header.p_flags & libc::PF_W != 0 {
++        // ELF program header flags (elf.h). libc on Android does not expose PF_W.
++        const PF_W: u32 = 2;
++        if header.p_type != libc::PT_LOAD || header.p_flags & PF_W != 0 {
+             return None;
          }
-@@ -84,9 +104,8 @@ unsafe extern "C" {
-     pub safe fn getpagesize() -> c_int;
-     pub fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
-     pub safe fn raise(sig: c_int) -> c_int;
--    /// `pthread_t` is an `unsigned long`, passed as a pointer-sized value.
--    pub safe fn pthread_self() -> *mut c_void;
--    pub fn pthread_getname_np(thread: *mut c_void, name: *mut c_char, len: usize) -> c_int;
-+    pub safe fn pthread_self() -> libc::pthread_t;
-+    pub fn pthread_getname_np(thread: libc::pthread_t, name: *mut c_char, len: usize) -> c_int;
-     pub safe fn _exit(status: c_int) -> !;
-     safe fn gettid() -> c_int;
-     fn sigaltstack(stack: *const StackT, old: *mut StackT) -> c_int;
+         let from = usize::try_from(base.wrapping_add(header.p_vaddr)).ok()?;
+@@ -281,7 +283,10 @@ mod linux {
+ 
+ /// A driver library whose pages the host takes back, for the tests of what reads them ahead, here
+ /// and in the crate's host.
+-#[cfg(all(any(target_os = "linux", target_os = "android"), any(test, feature = "testkit")))]
++#[cfg(all(
++    any(target_os = "linux", target_os = "android"),
++    any(test, feature = "testkit")
++))]
+ #[allow(
+     clippy::unwrap_used,
+     clippy::expect_used,
+@@ -322,8 +327,16 @@ pub mod testkit {
+             let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+             let from = (maps.lines())
+                 .filter_map(|line| line.split_whitespace().nth(5))
+-                .find(|file| file.contains("libgcc_s"))
+-                .expect("the program's unwinder");
++                // Android links its unwinder statically. Use bionic's math library
++                // as the small, already mapped ELF image to copy there.
++                .find(|file| {
++                    if cfg!(target_os = "android") {
++                        file.ends_with("/libm.so")
++                    } else {
++                        file.contains("libgcc_s")
++                    }
++                })
++                .expect("a small shared library mapped by this process");
+             let program = std::env::current_exe().unwrap();
+             static COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+             let copy = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+diff --git a/crates/reims-vgpu-video/src/vaapi/va/display.rs b/crates/reims-vgpu-video/src/vaapi/va/display.rs
+index 0d3fecc4d7bde49cc4aba791b8673feb926ddb2f..1304bbbab2260959c5c1cb9c3e4371e8a681a2d3 100644
+--- a/crates/reims-vgpu-video/src/vaapi/va/display.rs
++++ b/crates/reims-vgpu-video/src/vaapi/va/display.rs
+@@ -253,12 +253,12 @@ pub(crate) struct Turn;
+ /// Whether the render node `node` is the kernel driver i915's, as sysfs names it.
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ fn is_i915(node: &File) -> bool {
+-    use std::os::linux::fs::MetadataExt as _;
++    use std::os::unix::fs::MetadataExt as _;
+ 
+     let Ok(meta) = node.metadata() else {
+         return false;
+     };
+-    let rdev = meta.st_rdev();
++    let rdev = meta.rdev();
+     // glibc's gnu_dev_major and gnu_dev_minor.
+     let major = ((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff);
+     let minor = (rdev & 0xff) | ((rdev >> 12) & !0xff);
 diff --git a/crates/reims-vgpu-vulkan/src/gpu/resource.rs b/crates/reims-vgpu-vulkan/src/gpu/resource.rs
 index cb17ca30964e2781c20ac87a623bd8112897e9b3..66679b96622972b6860f43695f992c99575c7b2b 100644
 --- a/crates/reims-vgpu-vulkan/src/gpu/resource.rs
@@ -103,6 +145,32 @@ index cb17ca30964e2781c20ac87a623bd8112897e9b3..66679b96622972b6860f43695f992c99
                          -1,
                          0,
                      )
+diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
+index bc22dd84d89df73bf67517bf5905968f6366fd12..a5021c47a8d8ac339574e311a06ccca1d334eb90 100644
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -118,17 +118,17 @@ pub(crate) use host_os::give_wake_slice;
+ /// The program's code and constants, and those of the GPU driver, whose function is given, put in
+ /// memory of the process's own, which Linux does not drop as it drops pages of files, on a thread
+ /// of its own, once in the process (`os/linux/code.rs`); nothing on other hosts.
+-#[cfg(any(target_os = "linux", target_os = "android"))]
++#[cfg(target_os = "linux")]
+ pub use host_os::keep_code_in_memory;
+ /// The code stays pages of its files on this host.
+-#[cfg(not(any(target_os = "linux", target_os = "android")))]
++#[cfg(not(target_os = "linux"))]
+ pub fn keep_code_in_memory(_driver: usize) {}
+ /// [`keep_code_in_memory`] for the libraries of NVIDIA's video, each named by a function it holds,
+ /// each once in the process, from the guest's first use of video.
+-#[cfg(any(target_os = "linux", target_os = "android"))]
++#[cfg(target_os = "linux")]
+ pub use host_os::keep_video_code_in_memory;
+ /// The code stays pages of its files on this host.
+-#[cfg(not(any(target_os = "linux", target_os = "android")))]
++#[cfg(not(target_os = "linux"))]
+ pub fn keep_video_code_in_memory(_functions: &[usize]) {}
+ /// The calling thread keeps its whole name for the pacing line, which Linux cuts at 15 bytes
+ /// (`os/linux/thread_times.rs`).
 diff --git a/crates/reims-vgpu-vulkan/src/os/files.rs b/crates/reims-vgpu-vulkan/src/os/files.rs
 index f3f802315ac6e25858c9d5d211b670d977271206..e1f7b236e04365d6e49d252c299dda6da491910c 100644
 --- a/crates/reims-vgpu-vulkan/src/os/files.rs
@@ -155,14 +223,86 @@ index f3f802315ac6e25858c9d5d211b670d977271206..e1f7b236e04365d6e49d252c299dda6d
      pub(crate) fn new(first: u64, length: u64, backing: Backing) -> Registration {
          Registration::made(first, length, backing, false)
      }
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux.rs b/crates/reims-vgpu-vulkan/src/os/linux.rs
+index 44624dfc49e4e1216220e6ea1a9c7bd457c78a0b..c64949a4f1bb8eb6d862a19988f844f0d780bfb4 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux.rs
+@@ -8,9 +8,11 @@
+ 
+ mod budget;
+ mod clock;
++#[cfg(not(target_os = "android"))]
+ mod code;
+ mod device_lend;
+ mod dma_buf;
++#[cfg(not(target_os = "android"))]
+ mod heap_trim;
+ mod hints;
+ mod import;
+@@ -24,6 +26,7 @@ use std::time::Duration;
+ 
+ pub use clock::LinuxClock;
+ pub(crate) use clock::thread_cpu_ns;
++#[cfg(not(target_os = "android"))]
+ pub use code::{keep_code_in_memory, keep_video_code_in_memory};
+ pub use device_lend::{
+     LendRefusal, LentDmaBuf, MappingsHeld, dma_buf_of_host, hold_mappings, map_for_pointer,
+@@ -65,11 +68,16 @@ pub(crate) const SHORT_WAITS: bool = true;
+ 
+ /// A compile-pool make ended after `took` of wall time: a trim of the heap follows a heavy one
+ /// (`heap_trim.rs`), and what it ran of the libraries' code stays in memory (`code.rs`).
++#[cfg(not(target_os = "android"))]
+ pub fn make_ended(took: Duration) {
+     heap_trim::make_ended(took);
+     code::compile_ended();
+ }
+ 
++/// Android uses bionic and leaves the executable and driver mapped from their files.
++#[cfg(target_os = "android")]
++pub fn make_ended(_took: Duration) {}
++
+ /// The clocks.
+ pub type OsClock = LinuxClock;
+ /// The threads.
+@@ -119,17 +127,26 @@ pub(crate) fn open_file_limit() -> u64 {
+     }
+ }
+ 
+-/// The host's kernel's release, `7.3.8-1-cachyos`, read once; empty where /proc tells none.
++/// The kernel release, read once for VM policy and device-loss reports.
++/// Android may deny /proc/sys/kernel/osrelease. Read it from uname.
+ fn kernel_release() -> &'static str {
+     static RELEASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+     RELEASE.get_or_init(|| {
+-        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+-        release.trim().to_owned()
++        let mut system = std::mem::MaybeUninit::<libc::utsname>::uninit();
++        // SAFETY: uname fills the structure on success, including a terminated release.
++        if unsafe { libc::uname(system.as_mut_ptr()) } != 0 {
++            return String::new();
++        }
++        // SAFETY: the successful call initialized the structure.
++        let system = unsafe { system.assume_init() };
++        // SAFETY: uname wrote a terminated release into the live structure.
++        let release = unsafe { CStr::from_ptr(system.release.as_ptr()) };
++        release.to_string_lossy().into_owned()
+     })
+ }
+ 
+ /// The host's system as a lost device's lines name it: Linux with its kernel's release, `Linux
+-/// 7.3.8-1-cachyos`, and `Linux` alone where /proc tells none. Not the host's name.
++/// 7.3.8-1-cachyos`, and `Linux` alone where the release is unavailable.
+ pub fn host_version() -> String {
+     format!("Linux {}", kernel_release()).trim_end().to_owned()
+ }
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/hints.rs b/crates/reims-vgpu-vulkan/src/os/linux/hints.rs
-index 82a32454ac65cc51194c5fbf55c8d0ed0e827680..d53773948788b13ee9a8630c6149315c73070b9b 100644
+index 74630130d9b1a0e9bcc35926f5faf48d2eeb8317..450f832fbd1b0fdad66b1801678e41c9c2eee302 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/hints.rs
 +++ b/crates/reims-vgpu-vulkan/src/os/linux/hints.rs
-@@ -289,7 +289,12 @@ fn thread_class(name: &str) -> &str {
- /// kernel reads them now, with `flags` added: the slice it reads back after.
- fn set_slice(ns: u64, flags: u64) -> std::io::Result<u64> {
-     let mut request = read_slice()?;
+@@ -283,7 +283,12 @@ fn thread_class(name: &str) -> &str {
+ /// kernel reads them now, with `SCHED_FLAG_RESET_ON_FORK`: the slice it reads back after.
+ fn set_wake_slice(tid: i32) -> std::io::Result<u64> {
+     let mut request = read_slice(tid)?;
 -    if ![libc::SCHED_OTHER, libc::SCHED_BATCH, libc::SCHED_IDLE]
 +    // The Android libc bindings use Linux's name for the ordinary time-sharing policy.
 +    #[cfg(target_os = "android")]
@@ -174,10 +314,10 @@ index 82a32454ac65cc51194c5fbf55c8d0ed0e827680..d53773948788b13ee9a8630c6149315c
          .any(|fair| u32::try_from(*fair).is_ok_and(|fair| fair == request.sched_policy))
      {
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-index 6675f6ce34ca50fef8969ba5534a0b48618729d2..813af02ad2bb8ba098daaa0243a344f408669a73 100644
+index 84601cb8a6af5ac0a78566f32413b83dfe9b03e6..81b75396a13f771269ce25ef6c60af30d70ede79 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
 +++ b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
-@@ -114,6 +114,19 @@ mod tests {
+@@ -102,6 +102,19 @@ mod tests {
  
      const WAIT: Duration = Duration::from_secs(10);
  
@@ -197,3 +337,34 @@ index 6675f6ce34ca50fef8969ba5534a0b48618729d2..813af02ad2bb8ba098daaa0243a344f4
      /// The running thread's name, as Linux keeps it.
      fn current_name() -> String {
          let mut buf = [0 as libc::c_char; 64];
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index c5539de00abf2663fafe948dc3564afa234969ff..554d50901f255bc843c8dcaa99fea7e3caf85d5c 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -2332,7 +2332,10 @@ fn pointers_first() -> bool {
+ }
+ 
+ /// The process's imports take pointers first ([`pointers_first`]).
+-#[cfg(all(any(target_os = "linux", target_os = "android"), any(test, feature = "testkit")))]
++#[cfg(all(
++    any(target_os = "linux", target_os = "android"),
++    any(test, feature = "testkit")
++))]
+ static POINTERS_FIRST: AtomicBool = AtomicBool::new(false);
+ 
+ /// Has the process's imports made from now on take their pages' pointer first, for a test of what
+diff --git a/crates/reims-vgpu/src/graphics/tests/resumed_rt.rs b/crates/reims-vgpu/src/graphics/tests/resumed_rt.rs
+index 88c8ebb01fd53bc7d24639004477106b489dacd9..83051bc23a7294cd02a359fe6a717dbf78866da9 100644
+--- a/crates/reims-vgpu/src/graphics/tests/resumed_rt.rs
++++ b/crates/reims-vgpu/src/graphics/tests/resumed_rt.rs
+@@ -176,7 +176,9 @@ impl Vm {
+         let vm = Vm::made(ram, false);
+         let gpu = vm.platform.metal_device(None).unwrap();
+         println!("rt's device: {}", gpu.facts().name);
+-        if !gpu.rt().buffer_device_address_capture_replay() || !cfg!(any(target_os = "linux", target_os = "android")) {
++        if !gpu.rt().buffer_device_address_capture_replay()
++            || !cfg!(any(target_os = "linux", target_os = "android"))
++        {
+             println!("the device gives no address again; unchecked");
+             return None;
+         }

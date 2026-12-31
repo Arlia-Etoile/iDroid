@@ -34,7 +34,7 @@ is built and is tested: [gpu/README.md](../../gpu/README.md).
   connection when `kOpen` advertises `kOpenOneWay`, optionally upgraded via
   `kAttachShmRpc` [v1] or `kAttachShmRpcWatch` [v2] to a shared-memory SPSC RPC ring in
   `kernel/gpu_shm_rpc.h` when `kOpen` advertises `kOpenShmRpc` / `kOpenShmRpcWatch`),
-  magic `IGLK`, operations 1 to 24 (`kernel/gpu_link.h`). `gpu_link.h` and `gpu_shm_rpc.h`
+  magic `IGLK`, operations 1 to 25 (`kernel/gpu_link.h`). `gpu_link.h` and `gpu_shm_rpc.h`
   include no `ikernel` header, so a host builds against them alone.
 
   When `kOpen` returns `kOpenOneWay` in `out[0]`, the client keeps a dedicated ordered
@@ -52,11 +52,12 @@ is built and is tested: [gpu/README.md](../../gpu/README.md).
   which unmaps the Shared pool block in `ikernel` before returning it on the ordered channel
   so preceding destroys arrive first), single-object `Submit` (selector `0x105`, which returns
   a nonzero host sequence number for non-queue destroys), and tracked queue destroys — remain
-  synchronous `kMethod` calls. Long-blocking calls (`TakeAnswers`, `SurfaceBlock`, `PoolTake`
-  [selector `16`, which also receives a `dma-buf` fd via `SCM_RIGHTS`], `kEventExport`,
-  `kEventImport`, and shader/pipeline compilation `Submit`s) use separate pooled connections
-  and drain pending one-way packets on the ordered connection first via a synchronous
-  `Features` (selector `3`) barrier.
+  synchronous `kMethod` calls. Long-blocking calls (`TakeAnswers`, `SurfaceBlock`,
+  `SurfaceBlockRelease`, `PoolTake` [selector `16`, which also receives a `dma-buf` fd via
+  `SCM_RIGHTS`], `Alloc`, `Free`, `kEventExport`, `kEventImport`, shader-read
+  `TEXTURE_FROM_IOSURFACE`, and shader/pipeline compilation `Submit`s) use separate pooled
+  connections and drain pending one-way packets on the ordered connection first via a
+  synchronous `Features` (selector `3`) barrier.
 - **G3. The device is described before it is opened.** `kHello` returns a device record
   that the bundle is answered from. `--gpu-record FILE` answers from a stored record with
   no host: a device object, nothing drawn (`gpu/record/`).
@@ -80,18 +81,39 @@ is built and is tested: [gpu/README.md](../../gpu/README.md).
     peers continue to negotiate v1 via `kAttachShmRpc`.
 
   The GPU host and the guest processes must therefore be able to map the same memory.
+  A guest may also share a texture name through an IOSurface token when the host
+  advertises shared texture names. Selectors 23 and 24 travel through `kMethod`.
+  The calling process holds the token locally and the kernel pins it through the
+  reply. The last reference sends `kSurfaceGone` to retire the name, including a
+  token with no backing block in surface RAM.
 - **G5. Presentation has two paths.** With a presenter (`kPresent`, `kSwap`), the swap's
   picture goes to the screen from the GPU with no copy and the host reports when it was on
-  the glass (`kShown`). The guest's display colour matrix (`IOMobileFramebufferSetMatrix`)
+  the glass (`kShown`). While the picture on the screen is the host's, `SwapEnd` of a swap
+  with events returns with at most `kSwapsPending` swaps, its own among them, still without
+  the host's reply (or after a second), so a host slower than the guest's refresh is not given
+  ever more stale pictures to show.
+  The guest's display colour matrix (`IOMobileFramebufferSetMatrix`)
   also reaches the host over `kDisplayColor` (op 24) so the presenter can apply it on linear
   RGB in its own display pass when the host backend defers display colour to the GPU layer
   (`kDisplayDefersColor` / `kDisplayColorApplied` in `kernel/display_link.h`). Without a
   presenter, the host answers `kIOReturnUnsupported` and `ikernel` shows the surface's pages
   itself, as copied frames on the panel link ([links.md](links.md)). A correct host backend
-  needs only the second path.
+  needs only the second path. Where a compatible app explicitly reports no visible display
+  surface (`kDisplayShowingHidden`), the host declines with `kPresentHidden` (`kPresent`
+  `out[0]` alongside `kIOReturnUnsupported`, or `kSwap` optional `out[1]` alongside
+  `SwapResult::Panel`): `ikernel` keeps the latest picture on the panel link for reconnecting
+  and independent panel viewers while pacing `SwapEnd` to the host's hidden wait, and passes
+  optional `kPresent` `in[5] = kPresentPaceHidden` once `SwapEnd` is paced so the host may
+  use its longer steady hidden wait (waking immediately when the surface returns or the link
+  falls back). Older kernels omit `in[5]` and keep the shorter initial hidden wait; older
+  hosts never return `kPresentHidden` and leave `SwapEnd` unpaced.
 - **G6. A surface is released only once the screen has its own copy** (`run_swap`,
   `swap_reply` in `kernel/gpu_link.h`). A lost or invalid reply never authorises a read of
-  the source.
+  the source. A hidden decline follows the same uncopied ownership rule: `ikernel` keeps
+  only the latest declined frame held as the panel's front picture until replaced by the
+  next swap, releasing each previous frame's compositor signals as its successor takes over
+  or when `show_swaps` processes a queued blank (`swaps_blank()` wakes paced `SwapEnd`
+  callers immediately).
 - **G7. Older hosts keep working.** New operations and wider requests are refused by an
   older host before it changes any state, and are asked again in the older form
   (`ask_swap`, `read_shown`).

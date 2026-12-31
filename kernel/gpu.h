@@ -69,9 +69,14 @@ void reset_after_fork();
 // Async-signal-safe SIGSEGV hook for write-protected Shared pool texture pages.
 bool handle_pool_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr);
 // Restores writability on any write-protected Shared pool pages overlapping [addr, addr + len).
+// True where a host call that failed on the range is worth one more try, so also for pages
+// another thread has restored already: a caller must bound its retries.
 bool prepare_write(uint64_t addr, uint64_t len);
 // Whether every byte in [lo, hi) lies in an active, logically writable Shared pool watch block.
 bool is_watched_writable(uint64_t lo, uint64_t hi);
+// The first byte of [lo, hi) in a page that is write-protected or about to be; hi if none is.
+// Changes nothing.
+uint64_t first_protected(uint64_t lo, uint64_t hi);
 // Invalidates GPU pool watch tracking when the guest changes protections or unmaps a range.
 void on_protect(uint64_t addr, uint64_t len, int new_prot);
 void on_unmap(uint64_t addr, uint64_t len);
@@ -87,11 +92,11 @@ int32_t trap(uint32_t type, uint32_t index, const uint64_t* args);
 
 // ---- shared events across processes (with a host) ------------------------------------------------
 //
-// reims-vgpu's kext hands a process's shared event to another through a port: a connection of
-// type 'RGSE' on the accelerator, which the process that opened it makes name its event
-// (selector 10) and of which any process that holds it makes an event of its own (selector
-// 11). Here the port is a kernel object every process reads the same, its datum
-// kEventPortTag | the name the host gave it (kernel/gpu_link.h).
+// The Metal bundle uses an IOSurface as the event's token. The surface holds the host's
+// name (kernel/gpu_link.h) until its last reference, including any Mach ports, goes away.
+// Older bundles use a connection of type 'RGSE' whose datum is kEventPortTag | the name.
+// These two selectors are the old connection's export and import calls.
+inline constexpr uint32_t kEventExport = 10, kEventImport = 11;
 inline constexpr uint32_t kEventClient = 0x52475345;
 inline constexpr uint64_t kEventPortTag = 1ull << 63;
 
@@ -118,9 +123,12 @@ void event_signal(uint64_t name, uint64_t value);
 // its part of the frame against (kernel/gpu_link.h's kPresent). `swap`, where nonzero, is the
 // swap's id, which shown() names it by once it is on the screen. `not_before_ns`
 // (CLOCK_MONOTONIC), where nonzero, is the time the screen is not to show the picture before
-// (kernel/frame_pace.h).
+// (kernel/frame_pace.h). `*hidden` (where asked for): the host declined the picture because
+// the app explicitly has no visible display surface (kPresentHidden). `pace_hidden`: the
+// kernel is already pacing SwapEnd while hidden, so the host may use its steady hidden wait.
 bool present_surface(uint32_t surface, bool* copied = nullptr, uint64_t since_ns = 0, uint64_t period_ns = 0,
-                     uint32_t swap = 0, uint64_t not_before_ns = 0);
+                     uint32_t swap = 0, uint64_t not_before_ns = 0, bool* hidden = nullptr,
+                     bool pace_hidden = false);
 // A swap the screen has shown (kernel/gpu_link.h's kShown): the id its present gave, when its
 // picture was on the glass (CLOCK_MONOTONIC nanoseconds) and how long before that the screen's
 // compositor took it (0: not known).
@@ -144,12 +152,12 @@ bool frame_thread(bool compositor = false, bool launch = false);
 // is no host or the host does not support kDisplayColor.
 bool color_matrix(const float m[9], uint64_t generation = 0);
 
-// The single-layer case with no outstanding release from the previous swap. `swap` and
-// `not_before_ns` as present_surface's.
+// The single-layer case with no outstanding release from the previous swap. `swap`,
+// `not_before_ns`, and `hidden` as present_surface's.
 gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
                                  uint64_t signal_name, uint64_t signal_value, uint32_t swap = 0,
-                                 uint64_t not_before_ns = 0);
+                                 uint64_t not_before_ns = 0, bool* hidden = nullptr);
 
 // ---- surfaces in place (with a host) -------------------------------------------------------------
 //
@@ -180,6 +188,17 @@ uint32_t released_surfaces(std::span<const uint32_t> ids);
 // past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
 // first fork, and so the same in every process.
 uint32_t surface_row_alignment();
+// Driver-probed linear render-target plane layout reported by the GPU host (kSurfacePlaneLayout):
+// `alignment` is the minimum offset alignment, `size_alignment` is the trailing size rounding,
+// and `rt_tile_bytes`/`rt_header_bytes` give a per-128x64-tile metadata tail plus fixed header
+// bytes when a driver requires them (e.g. Mali Transaction Elimination CRC metadata).
+struct SurfacePlaneLayout {
+  uint32_t alignment;
+  uint32_t size_alignment;
+  uint32_t rt_tile_bytes;
+  uint32_t rt_header_bytes;
+};
+SurfacePlaneLayout surface_plane_layout();
 // Has CoreVideo lay out its buffers' rows at surface_row_alignment() too: writes the guest's
 // preference com.apple.corevideo corevideo_minimum_alignment (in /Library/Preferences, every
 // user's) under the root. CoreVideo aligns the bytes per row of the buffers it makes to the least

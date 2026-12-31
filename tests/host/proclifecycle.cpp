@@ -7,9 +7,11 @@
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/socket.h>
-#include <thread>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <atomic>
+#include <thread>
 
 #include "../../kernel/proc.cpp"
 #include "../../kernel/ipc.cpp"
@@ -31,6 +33,12 @@ bool copy_out(uint64_t dst, const void* src, size_t n) {
   return true;
 }
 void necp_duplicated(int, int, bool, bool) {}
+bool test_files_close = true, test_mapped_lock = false;
+int open_file_list() { return test_files_close ? 0 : -1; }
+bool close_all_files(int) { return true; }
+void note_description_lock(int) {}
+void forget_mapped_files() {}
+bool may_hold_mapped_lock() { return test_mapped_lock; }
 void net_fd_closed(int) {}
 bool necp_has_route_watch() { return false; }
 void necp_route_tick() {}
@@ -59,6 +67,7 @@ void release_process(int32_t) {}
 }
 namespace identity {
 bool mac() { return false; }
+bool vision() { return false; }
 }
 
 namespace vm {
@@ -139,10 +148,16 @@ extern "C" int __wrap_waitid(idtype_t type, id_t id, siginfo_t* si, int options)
 #ifndef IDROID_REAL_IOSURFACE  // surfaceexittest.cpp has the kernel's own
 namespace idroid::iosurface {
 void port_gone(uint32_t) { fatal("unexpected IOSurface"); }
-// Another surface can have the process's from here on: it must have ended on the host.
+// Another surface can have the process's from here on: it must have ended on the host, or be
+// giving them back itself as the last thing it does (leave), before anyone else asks.
+int32_t gave_back;
 void process_gone(int32_t pid) {
+  if (pid == proc::self_pid()) {
+    gave_back = pid;
+    return;
+  }
   for (const auto& p : proc::g->procs) {
-    if (p.pid != pid || p.host_pid <= 0) continue;
+    if (p.pid != pid || p.host_pid <= 0 || p.leaving) continue;
     char path[32], stat[256] = {};
     snprintf(path, sizeof path, "/proc/%d/stat", p.host_pid);
     FILE* f = fopen(path, "re");
@@ -248,6 +263,16 @@ void host_ended(const Child& c) {
   int r;
   do { r = waitid(P_PID, c.host, &si, WEXITED | WNOWAIT); } while (r < 0 && errno == EINTR);
   check(r == 0 && si.si_pid == c.host, "host exit without consuming status");
+}
+// waitid(P_PID): a poll, for an exit. The status it names, or -1: no child has one.
+int poll_exit(int32_t pid, bool keep) {
+  idroid::trap::Ctx ctx{};
+  int32_t info[26] = {};  // Darwin's siginfo_t: si_signo, si_errno, si_code, si_pid, si_uid, si_status
+  uint64_t args[4] = {1, static_cast<uint64_t>(pid), reinterpret_cast<uint64_t>(info),
+                      1u | 4u | (keep ? 0x20u : 0u)};  // WNOHANG | WEXITED | WNOWAIT
+  Sys r = p::wait_id(ctx, args);
+  check(!r.err, "waitid");
+  return info[3] == pid ? info[5] : -1;
 }
 void refs(int32_t expected) {
   ipc::IpcHold h;
@@ -355,6 +380,188 @@ void blocking_wait(int32_t selector) {
   check(w.result.err == 0 && w.result.v0 == static_cast<uint64_t>(c.pid) && w.status == (17 << 8),
         "blocking wait returns the published child");
   refs(baseline_refs);
+}
+
+// A child that ends by itself has its status taken while the host still holds it (leave), by a
+// waiter for any child and by one that is in the host's waitid for it. The host's own record is
+// collected later, and a second wait finds no child.
+void early_status(bool specific) {
+  struct sigaction sa{}, old{};
+  sa.sa_handler = [](int) {};
+  check(!sigaction(idroid::kTerminateSignal, &sa, &old), "wake signal handler");
+  Child c = reserve_child(false);
+  int go[2];
+  check(!pipe(go), "early status pipe");
+  c.host = ::fork();
+  check(c.host >= 0, "fork leaving child");
+  if (!c.host) {
+    close(go[1]);
+    p::g_self = c.slot;
+    ipc::become_task(c.task);
+    byte(go[0], false);
+    p::on_exit(0x117 << 8);  // exit(0x117): wait4 has the low eight bits
+    p::leave(c.pid);
+#ifndef IDROID_REAL_IOSURFACE
+    check(idroid::iosurface::gave_back == c.pid && p::g->procs[c.slot].leaving, "its surfaces go back first");
+#endif
+    byte(go[0], false);  // the host taking it apart, for as long as the test likes
+    _exit(23);
+  }
+  close(go[0]);
+  {
+    shm::Hold h(p::g->lock);
+    p::g->procs[c.slot].host_pid = c.host;
+  }
+  Waiter w{};
+  w.pid = specific ? c.pid : -1;
+  pthread_t th;
+  check(!pthread_create(&th, nullptr, wait_thread, &w), "early status waiter");
+  while (!w.entered.load(std::memory_order_acquire)) sched_yield();
+  usleep(100000);
+  byte(go[1], true);
+  check(!pthread_join(th, nullptr), "join early status waiter");
+  check(!w.result.err && w.result.v0 == static_cast<uint64_t>(c.pid) && w.status == (23 << 8),
+        "the status is there before the host's");
+  siginfo_t si{};
+  check(!waitid(P_PID, c.host, &si, WEXITED | WNOWAIT | WNOHANG) && !si.si_pid, "the host's process still is");
+  check(p::guest_pid_of_signal_safe(c.host) == c.pid, "the host's SIGCHLD for it still names it");
+  check(p::guest_pid_of_signal_safe(0) == -1, "and no other");
+  int status = 0;
+  check(wait_guest(-1, WNOHANG, &status).err == d::ECHILD_, "its status is taken once");
+  std::atomic<bool> unmapped{false};
+  std::thread locker([&] { p::wait_for_leaving(); unmapped = true; });
+  usleep(50000);
+  check(!unmapped, "the first lock of a file waits for the host to unmap it");
+  byte(go[1], true); close(go[1]);
+  host_ended(c);
+  locker.join();
+  p::poll_children();
+  check(waitid(P_PID, c.host, &si, WEXITED | WNOWAIT | WNOHANG) < 0 && errno == ECHILD,
+        "the host's record is collected after it");
+  refs(baseline_refs);
+  sigaction(idroid::kTerminateSignal, &old, nullptr);
+  printf("ok a leaving child's status is taken early by a %s wait\n", specific ? "specific" : "wildcard");
+}
+
+// What is told of a leaving child's exit (NOTE_EXIT) finds the status with a waitid that does not
+// wait, while the host still ends it: as many as there may be, and each one's SIGCHLD is its own.
+void early_exits_told() {
+  constexpr int kKids = 80;
+  Child kid[kKids];
+  int go[2], said[2];
+  check(!pipe(go) && !pipe(said), "early exits pipes");
+  for (Child& c : kid) {
+    c = reserve_child(false);
+    int start[2];
+    check(!pipe(start), "early exits start");
+    c.host = ::fork();
+    check(c.host >= 0, "fork leaving child");
+    if (!c.host) {
+      close(go[1]); close(said[0]); close(start[1]);
+      byte(start[0], false);
+      p::g_self = c.slot;
+      ipc::become_task(c.task);
+      p::on_exit((c.pid & 0x7f) << 8);
+      p::leave(c.pid);
+      byte(said[1], true);
+      char b;
+      while (::read(go[0], &b, 1) < 0) {}
+      _exit(c.pid & 0x7f);
+    }
+    close(start[0]);
+    {
+      shm::Hold h(p::g->lock);
+      p::g->procs[c.slot].host_pid = c.host;
+    }
+    byte(start[1], true); close(start[1]);
+  }
+  close(go[0]); close(said[1]);
+  for (int i = 0; i < kKids; ++i) byte(said[0], false);
+  p::poll_children();
+  for (Child& c : kid) {
+    uint32_t execs, forks;
+    bool exited;
+    int status;
+    check(p::event_state(c.pid, &execs, &forks, &exited, &status) && exited, "its exit is told");
+    check(poll_exit(c.pid, true) == (c.pid & 0x7f), "waitid has it, and leaves it");
+    check(poll_exit(c.pid, false) == (c.pid & 0x7f), "waitid takes it");
+    int none;
+    check(wait_guest(c.pid, WNOHANG, &none).err == d::ECHILD_, "once");
+  }
+  for (Child& c : kid) check(p::guest_pid_of_signal_safe(c.host) == c.pid, "each host child still has its name");
+  close(go[1]); close(said[0]);
+  for (Child& c : kid) host_ended(c);
+  for (int i = 0; i < kKids; ++i) p::poll_children();
+  siginfo_t si{};
+  for (Child& c : kid) check(waitid(P_PID, c.host, &si, WEXITED | WNOWAIT | WNOHANG) < 0, "and is collected");
+  refs(baseline_refs);
+  puts("ok an exit that is told is there for waitid, for more children than the last few");
+}
+
+// A process that cannot close its files early, or may hold a lock through a mapping, is the host's to
+// end: a wait for any child does not stay with it while another one ends. What it used is known.
+void late_status(bool mapped) {
+  Child c = reserve_child(false);
+  int go[2], said[2];
+  check(!pipe(go) && !pipe(said), "late status pipes");
+  c.host = ::fork();
+  check(c.host >= 0, "fork stalled child");
+  if (!c.host) {
+    close(go[1]); close(said[0]);
+    byte(go[0], false);  // the parent has published it: leave() is only for one that is
+    p::g_self = c.slot;
+    ipc::become_task(c.task);
+    (mapped ? idroid::trap::test_mapped_lock : idroid::trap::test_files_close) = mapped;
+    p::self().children_ru.ru_nivcsw = 1000000;
+    p::on_exit(9 << 8);
+    p::leave(c.pid);
+    check(!p::self().leaving && p::self().exit_ru_known, "its files are the host's to close");
+    byte(said[1], true);
+    byte(go[0], false);
+    _exit(9);
+  }
+  {
+    shm::Hold h(p::g->lock);
+    p::g->procs[c.slot].host_pid = c.host;
+  }
+  close(go[0]); close(said[1]);
+  byte(go[1], true);
+  byte(said[0], false);
+  Child other = child(false, false);
+  Waiter w{};
+  w.pid = -1;
+  pthread_t th;
+  check(!pthread_create(&th, nullptr, wait_thread, &w), "late status waiter");
+  while (!w.entered.load(std::memory_order_acquire)) sched_yield();
+  usleep(50000);
+  byte(other.go, true); close(other.go);
+  check(!pthread_join(th, nullptr) && !w.result.err && w.result.v0 == static_cast<uint64_t>(other.pid),
+        "a stalled child does not keep another's status back");
+  byte(go[1], true);
+  host_ended(c);
+  int status = 0;
+  struct rusage ru{};
+  Sys got = p::wait_child(c.pid, 0, status, nullptr, &ru);
+  check(!got.err && got.v0 == static_cast<uint64_t>(c.pid) && status == (9 << 8), "its status is the host's");
+  check(ru.ru_nivcsw >= 1000000, "with its own children's use");
+  close(go[1]); close(said[0]);
+  refs(baseline_refs);
+}
+
+// The slot may be another process's by the time leave() looks.
+void left_slot() {
+  Child c = child(false, false);
+  const int own = p::g_self;
+  p::g_self = c.slot;
+  p::leave(c.pid);  // another host process's
+  p::leave(c.pid + 1000);
+  p::g_self = own;
+  check(!p::g->procs[c.slot].leaving && !p::g->procs[c.slot].exit_ru_known, "a slot of another process stays");
+  byte(c.go, true); close(c.go);
+  int status = 0;
+  check(!wait_guest(c.pid, 0, &status).err && status == (17 << 8), "and so does its status");
+  refs(baseline_refs);
+  puts("ok only its own process leaves a slot");
 }
 
 void silent_termination() {
@@ -1185,6 +1392,120 @@ void* start_observer(void*) {
   return nullptr;
 }
 
+// Who answers for a process: what launchd starts, itself; what that starts, the same one,
+// however deep, until it is gone.
+void responsible_process() {
+  constexpr int kFirst = p::kMaxProcs - 5;
+  auto add = [](int k, int32_t pid, const p::Proc& parent) -> p::Proc& {
+    p::Proc& q = p::g->procs[k];
+    check(!q.used, "a free slot");
+    q.used = true;
+    q.pid = pid;
+    q.ppid = parent.pid;
+    q.responsible = p::responsible_for_child_of(parent);
+    return q;
+  };
+  p::Proc& app = add(kFirst, 90001, p::self());
+  p::Proc& tool = add(kFirst + 1, 90002, app);
+  add(kFirst + 2, 90003, tool);
+  p::Proc& waived = add(kFirst + 3, 90004, app);
+  waived.responsible = 0;  // as a spawn with a Quarantine extension leaves it
+  check(p::responsible_of(1) == 1, "launchd answers for itself");
+  check(p::responsible_of(90001) == 90001, "what launchd starts answers for itself");
+  check(p::responsible_of(90002) == 90001, "a tool answers to the app that runs it");
+  check(p::responsible_of(90003) == 90001, "so does what the tool runs");
+  check(p::responsible_of(90004) == 90004, "a child let go answers for itself");
+  check(p::responsible_of(90009) == 0, "no process, no answer");
+  // What is said of the process that answers is all that process's.
+  auto describe = [](p::Proc& q, uint32_t uid, int32_t asid, const char* path) {
+    q.cred.euid = uid;
+    q.asid = asid;
+    snprintf(q.path, sizeof q.path, "%s", path);
+  };
+  describe(app, 501, 100007, "/Applications/App.app/App");
+  describe(tool, 502, 100008, "/usr/sbin/tool");
+  auto whole = [](const p::ResponsibleProcess& r, bool of_app) {
+    return r.pid == (of_app ? 90001 : 90002) && r.cred.euid == (of_app ? 501u : 502u) &&
+           r.asid == (of_app ? 100007 : 100008) &&
+           !strcmp(r.path, of_app ? "/Applications/App.app/App" : "/usr/sbin/tool");
+  };
+  p::ResponsibleProcess r;
+  check(p::responsible_process_of(90002, &r) && whole(r, true), "a tool's query describes the app");
+  check(!p::responsible_process_of(90009, &r), "no process, no description");
+  // Also while the app comes and goes: it is described, or the tool is, never a part of each.
+  std::atomic<bool> stop{false};
+  std::thread reaper([&] {
+    while (!stop) {
+      shm::Hold h(p::g->lock);
+      app.used = !app.used;
+    }
+    shm::Hold h(p::g->lock);
+    app.used = true;
+  });
+  int as_app = 0, as_tool = 0, wrong = 0;
+  for (int i = 0; i < 2000000 && (i < 20000 || !as_app || !as_tool); ++i) {
+    if (!p::responsible_process_of(90002, &r)) ++wrong;
+    else if (whole(r, true)) ++as_app;
+    else if (whole(r, false)) ++as_tool;
+    else ++wrong;
+  }
+  stop = true;
+  reaper.join();
+  check(!wrong && as_app && as_tool, "a live tool is always answered for, by one whole process");
+
+  app.exited = true;
+  check(p::responsible_of(90003) == 90003, "it answers for itself once the app is gone");
+  check(p::responsible_process_of(90002, &r) && whole(r, false), "and is described itself");
+  // XNU's fork copies the parent's responsible pid whatever became of it. That one is gone, so
+  // what the tool runs now answers for itself, not to the tool.
+  p::Proc& late = add(kFirst + 4, 90005, tool);
+  check(late.responsible == 90001 && p::responsible_of(90005) == 90005,
+        "a child the tool starts after that answers for itself");
+
+  // An exec that takes its responsibility on (POSIX_SPAWN_SETEXEC with a Quarantine extension)
+  // does so with its new image: no one sees the one without the other.
+  p::Proc& me = p::self();
+  char path_before[idroid::path::kMax];
+  snprintf(path_before, sizeof path_before, "%s", me.path);
+  const auto set = [&] {
+    shm::Hold h(p::g->lock);
+    me.responsible = 90002;
+    snprintf(me.path, sizeof me.path, "/gone/old");
+  };
+  set();
+  p::record_exec_image("/gone/new", nullptr, 0);
+  check(me.responsible == 90002 && !strcmp(me.path, "/gone/new"), "an exec keeps its responsible process");
+  stop = false;
+  std::atomic<int> apart{0}, seen{0};
+  std::thread reader([&] {
+    while (!stop) {
+      shm::Hold h(p::g->lock);
+      if (!strcmp(me.path, "/gone/new") && me.responsible) ++apart;
+      if (!strcmp(me.path, "/gone/old") && !me.responsible) ++apart;
+      ++seen;
+    }
+  });
+  {
+    shm::Hold h(p::g->lock);
+    me.responsible = 0;
+  }
+  p::record_exec_image("/gone/new", nullptr, 0, 0, nullptr, true);
+  while (!seen) sched_yield();
+  apart = 0;
+  for (int i = 0; i < 2000; ++i) {
+    set();
+    p::record_exec_image("/gone/new", nullptr, 0, 0, nullptr, true);
+    check(!me.responsible, "one that takes it on answers for itself");
+  }
+  stop = true;
+  reader.join();
+  check(!apart, "from its new image on, not before");
+  p::record_exec_image(path_before, nullptr, 0);
+  for (int k = kFirst; k < p::kMaxProcs; ++k)
+    memset(static_cast<void*>(&p::g->procs[k]), 0, sizeof(p::Proc));
+  puts("ok the responsible process is inherited");
+}
+
 void background_and_orphan_cleanup() {
   Child c = child(false, false);
   idroid::thread_error = EAGAIN;
@@ -1718,6 +2039,26 @@ void q1_stray_waitid_errors() {
   finish_rejected(y, "collected on a later pass");
   puts("ok stray collect errors: EINTR retried, other errors keep the record");
 }
+// libquarantine's setters (calls 181, 183 and 184); what a child starts with is
+// responsible_process()'s.
+void responsible_setter() {
+  Child c = child(false, false);
+  check(p::set_responsible(c.pid, 1) && p::responsible_of(c.pid) == 1, "another process answers for the child");
+  check(!p::set_responsible(c.pid, 999999) && p::responsible_of(c.pid) == 1, "one that does not exist changes nothing");
+  check(!p::set_responsible(999999, 1), "nor is there one to answer for");
+  check(p::set_responsible(c.pid, c.pid) && p::responsible_of(c.pid) == c.pid, "its own pid: itself again");
+  check(p::set_responsible(1, c.pid) && p::responsible_of(1) == c.pid, "the child answers for its parent");
+  check(p::terminate_process(c.pid) == 0, "terminate_process ends child");
+  int st = 0;
+  Sys wr = wait_guest(c.pid, 0, &st);
+  check(!wr.err && static_cast<int32_t>(wr.v0) == c.pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL,
+        "child ended on SIGKILL and reaped");
+  check(p::responsible_of(1) == 1, "once it is gone, the parent answers for itself");
+  check(p::set_responsible(1, 0), "clear the parent's");
+  close(c.go);
+  refs(baseline_refs);
+  puts("ok responsible process setter");
+}
 }  // namespace
 
 // A thread that waits for the end of its process keeps its signals blocked: a SIGTERM that comes
@@ -1754,6 +2095,7 @@ int main(int argc, char** argv) {
   retained_port = ipc::entry(name)->port;
   baseline_refs = ipc::g->ports[retained_port].srights;
   const char* group = argc > 1 ? argv[1] : "all";
+  responsible_process();
   if (!strcmp(group, "all") || !strcmp(group, "pending")) {
     idle_children();
     pending_waits();
@@ -1770,9 +2112,16 @@ int main(int argc, char** argv) {
     detached_undo_waiter();
     guest_abort();
     silent_termination();
+    early_status(false); early_status(true);
+    early_exits_told();
+    late_status(false); late_status(true);
+    left_slot();
     for (int i = 0; i < 8; ++i) killed_after_exit_report();
   }
-  if (!strcmp(group, "all") || !strcmp(group, "dyld")) dyld_record();
+  if (!strcmp(group, "all") || !strcmp(group, "dyld")) {
+    dyld_record();
+    responsible_setter();
+  }
   // Manual polls must not race an observer thread: run them before any test starts one
   // (the observer, once started, runs for the rest of the process).
   if (!strcmp(group, "all") || !strcmp(group, "q1")) {

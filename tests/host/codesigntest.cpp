@@ -825,6 +825,35 @@ int main() {
     }
   }
 
+  // LC_BUILD_VERSION populates macho_platform and macho_sdk in ParsedSig.
+  {
+    auto cd = build_codedir(0x20200, 2, "com.example.tool", true, "ABCDE12345", true);
+    auto sb = build_superblob({{0, cd}});
+    const size_t cmds_off = 32;
+    const size_t cmds_sz = 24 + 16;  // LC_BUILD_VERSION (24) + LC_CODE_SIGNATURE (16)
+    const size_t sig_off = 256;
+    std::vector<uint8_t> img(sig_off + sb.size(), 0);
+    put_le32(img, 0, 0xFEEDFACF);
+    put_le32(img, 16, 2);
+    put_le32(img, 20, static_cast<uint32_t>(cmds_sz));
+    put_le32(img, cmds_off + 0, 0x32);       // LC_BUILD_VERSION
+    put_le32(img, cmds_off + 4, 24);
+    put_le32(img, cmds_off + 8, 1);          // PLATFORM_MACOS
+    put_le32(img, cmds_off + 12, 0x000e0000);  // minos 14.0.0
+    put_le32(img, cmds_off + 16, 0x001b0200);  // sdk 27.2.0
+    put_le32(img, cmds_off + 24 + 0, 0x1d);  // LC_CODE_SIGNATURE
+    put_le32(img, cmds_off + 24 + 4, 16);
+    put_le32(img, cmds_off + 24 + 8, static_cast<uint32_t>(sig_off));
+    put_le32(img, cmds_off + 24 + 12, static_cast<uint32_t>(sb.size()));
+    memcpy(img.data() + sig_off, sb.data(), sb.size());
+    int fd = make_memfd(img);
+    cp::ParsedSig sig{};
+    bool ok = fd >= 0 && cp::parse_macho_signature(fd, &sig);
+    check(ok && sig.macho_platform == 1 && sig.macho_sdk == 0x001b0200,
+          "LC_BUILD_VERSION extracts macho_platform and macho_sdk");
+    cp::free_parsed_sig(&sig);
+    if (fd >= 0) close(fd);
+  }
 
   printf("codesigntest: %s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;

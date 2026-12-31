@@ -40,6 +40,7 @@ REAL = [
     "static synchronized void shutdown(",
     "private static void powerOff(",
     "private static void stopDevice(",
+    "static synchronized void restartPhone(",
 ]
 
 STUBS = {
@@ -71,7 +72,8 @@ STUBS = {
         class ExitReport { static void finish() {} }
         class TorchLink { static void turnOff() {} }
         class HomeReady { static volatile boolean marker; static boolean isSince(Context c, long ms) { return marker; } }
-        enum Device { PHONE, WATCH; static Device now = PHONE; static Device current(Context c) { return now; } }""",
+        enum Device { PHONE, WATCH; static Device now = PHONE; static Device current(Context c) { return now; }
+            boolean iphone() { return this == PHONE; } }""",
 }
 
 KERNEL = r"""package dev.idroid.panel;
@@ -106,9 +108,11 @@ final class Kernel {
 
     // What the watchers do to the system, in order.
     static final List<String> did = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-    static volatile boolean phantomKill, launchd;
+    static volatile boolean phantomKill, launchd, question;
     static volatile Runnable meanwhile;
     static void closeVideo() {}
+    static boolean hasFirmware(Context c) { return true; }
+    static void switchTo(Context c, Device d) { did.add("switch"); }
     static void stopForBoot(Context c) { did.add("shutdown, the companion too"); }
     static void awaitPanelGone(Context c) { did.add("await"); }
     static State boot(Context c) { did.add("boot"); return bootResult; }
@@ -197,6 +201,12 @@ final class Kernel {
         }
     }
 
+    static void restarted(String... expected) {
+        did.clear();
+        restartPhone(new Context());
+        check(did.equals(java.util.Arrays.asList(expected)), "the app's restart, expected " + java.util.Arrays.asList(expected));
+    }
+
     static void mark(File marker, String word) {
         try {
             Files.write(marker.toPath(), word.getBytes("US-ASCII"));
@@ -210,6 +220,7 @@ final class Kernel {
         Runnable nothing = () -> {};
         EndListener activity = new EndListener() {
             @Override public void onEnd(boolean restart) { did.add(restart ? "restarted" : "off"); }
+            @Override public boolean asksFirst() { return question; }
             @Override public void onFailure(boolean ran, boolean phantom, String why) {
                 did.add((ran ? "stopped" : "did not start") + (phantom ? ", phantom" : ", " + why));
             }
@@ -244,7 +255,13 @@ final class Kernel {
         run(marker, "exit 5", nothing, "kill true false");
         check(!BackgroundService.running, "the service outlived iOS in the background");
         run(marker, "exit 82", nothing, "shutdown, the companion too", "await", "boot");
+        // The app's own restart boots here too, unless the activity has a question to ask first.
+        restarted("switch", "boot");
         onEnd = activity;
+        restarted("switch", "boot");
+        question = true;
+        restarted("switch");
+        question = false;
 
         // A system an earlier app process booted has no handle, and had come up.
         // What it left behind goes, and the watch that runs beside a phone stays.

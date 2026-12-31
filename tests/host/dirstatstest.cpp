@@ -102,6 +102,64 @@ static Sys call_ffsctl(int fd, uint32_t req, void* data, uint64_t opts = 0) {
 // getattrlist refuses a result buffer outside the guest's addresses, where the stack is.
 static uint8_t* guest_buf;
 
+// Count only the final component. A document ID query must pin and stat the
+// replacement if the name changes after the walk.
+static const char *watched, *replacement;
+static int lookups;
+extern "C" int __real_stat(const char*, struct stat*);
+extern "C" int __real_lstat(const char*, struct stat*);
+extern "C" int __wrap_stat(const char* name, struct stat* st) {
+  if (watched && !strcmp(watched, name)) ++lookups;
+  return __real_stat(name, st);
+}
+extern "C" int __wrap_lstat(const char* name, struct stat* st) {
+  int r = __real_lstat(name, st);
+  if (watched && !strcmp(watched, name)) {
+    ++lookups;
+    if (!r && replacement && rename(replacement, name)) fatal("replace during lookup: %s", strerror(errno));
+  }
+  return r;
+}
+
+static void test_getattrlist() {
+  const bool saved = darwin::g_macos_ssv;
+  darwin::g_macos_ssv = true;
+  const char* name = "/private/var/outside/attrs";
+  const std::string file = std::string(path::root()) + name;
+  const std::string next = file + "-next";
+  check(write_file(file, 11) && write_file(next, 33), "prepare getattrlist files");
+  // ATTR_CMN_OBJTYPE, ATTR_CMN_FULLPATH and ATTR_FILE_TOTALSIZE.
+  uint32_t al[6] = {5, 0x8000008, 0, 0, 2, 0};
+  uint32_t type;
+  uint64_t size;
+  auto get = [&](const char* path, uint64_t flags = 0) {
+    lookups = 0;
+    memset(guest_buf, 0, 128);
+    Sys r = getattrlist_path(path, reinterpret_cast<uint64_t>(al), reinterpret_cast<uint64_t>(guest_buf), 128, flags);
+    memcpy(&type, guest_buf + 4, 4);
+    memcpy(&size, guest_buf + 16, 8);
+    return r.err;
+  };
+  watched = file.c_str();
+  check(!get(name) && type == 1 && size == 11 && lookups == 1,
+        "getattrlist uses the final lstat once");
+  check(write_file(file, 22) && !get("/private/var/app/escape/attrs") && size == 22 && lookups == 1 &&
+            !memcmp(guest_buf + 24, name, strlen(name) + 1),
+        "getattrlist returns the resolved guest path and fresh size with one lookup");
+  check(!get("/private/var/app/escape", 1) && type == 5 && !get("/private/var/app/escape/", 1) && type == 2,
+        "FSOPT_NOFOLLOW reports the link unless a slash requires its directory");
+  check(get("/private/var/app/escape/attrs", 0x800) == darwin::ELOOP_ &&
+            get("/private/var/app/escape/", 0x800) == darwin::ELOOP_,
+        "FSOPT_NOFOLLOW_ANY forbids traversal even for a trailing slash");
+  check(get("/private/var/app/escape/attrs/") == darwin::ENOTDIR_ && get("/absent") == darwin::ENOENT_,
+        "getattrlist preserves directory and missing-file errors");
+  al[1] = 0x8100000;  // ATTR_CMN_DOCUMENT_ID instead of ATTR_CMN_OBJTYPE
+  replacement = next.c_str();
+  check(!get(name) && size == 33, "document ID uses the pinned file's size");
+  replacement = watched = nullptr;
+  darwin::g_macos_ssv = saved;
+}
+
 static bool query_vol_spaceused(const char* guest_path, uint64_t* used_out) {
   uint32_t al[6] = {5 /*ATTR_BIT_MAP_COUNT*/, 0, 0x80000000u /*ATTR_VOL_INFO*/ | 0x800000u /*ATTR_VOL_SPACEUSED*/, 0, 0, 0};
   uint8_t* buf = guest_buf;
@@ -170,6 +228,50 @@ int main() {
 
   path::set_root(root);
 
+  // realpath asks about each component before descending through it. A later
+  // walk can reuse a sealed directory but must return the same packed bytes.
+  {
+    darwin::g_macos_ssv = true;
+    mk("/System");
+    std::string lib = mk("/System/Library");
+    mk("/System/Library/Caches");
+    check(symlink("Library", (std::string(root) + "/System/alias").c_str()) == 0, "create system link");
+    uint32_t attrs[] = {5, 0x2b, 0, 0, 0, 0};  // NAME, DEVID, OBJTYPE, OBJID
+    auto query = [&](const char* name) {
+      memset(guest_buf, 0xaa, 64);
+      return getattrlist_path(name, reinterpret_cast<uint64_t>(attrs),
+                              reinterpret_cast<uint64_t>(guest_buf), 64, 1 /* FSOPT_NOFOLLOW */).err;
+    };
+    check(!query("/System/Library"), "cold directory identity");
+    uint8_t cold[64];
+    memcpy(cold, guest_buf, sizeof cold);
+    char host[path::kMax];
+    struct stat st{};
+    check(!path::resolve("/System/alias/Caches", true, host) && !stat(lib.c_str(), &st) &&
+              path::cached_sealed_directory_inode("/System/Library") == st.st_ino,
+          "the walk records the resolved sealed directory");
+    check(!query("/System/Library") && !memcmp(cold, guest_buf, sizeof cold),
+          "warm and cold directory attributes agree including padding");
+    attrs[1] |= 0x20000;  // ACCESSMASK needs the real permissions too.
+    check(!query("/System/Library"), "warm directory with additional attributes");
+    uint32_t mode;
+    memcpy(&mode, guest_buf + 28, sizeof mode);
+    check(mode == (st.st_mode & 0177777), "directory mode comes from stat");
+    attrs[1] = 0x2b;
+    check(!path::cached_sealed_directory_inode("/System/Library/Caches") &&
+              !path::cached_sealed_directory_inode("/System/alias") && !query("/System/alias"),
+          "writable directories and symlinks have no sealed directory identity");
+    uint32_t type;
+    memcpy(&type, guest_buf + 16, sizeof type);
+    check(type == 5 /* VLNK */, "no-follow reports the link itself");
+    check(query("/System/Library/absent") == darwin::ENOENT_, "missing leaf still fails");
+    path::invalidate_sys_cache();
+    check(!path::cached_sealed_directory_inode("/System/Library"), "invalidation drops directory identity");
+    darwin::g_macos_ssv = false;
+    check(!path::resolve("/System/Library", true, host) &&
+              !path::cached_sealed_directory_inode("/System/Library"), "iOS directories stay mutable");
+  }
+
   // 1. VOL_CAP_FMT_CLONE_MAPPING is advertised in ATTR_VOL_CAPABILITIES.
   uint32_t fmt_caps = 0;
   check(query_vol_caps("/private/var", &fmt_caps) && (fmt_caps & 0x04000000u) != 0,
@@ -179,6 +281,7 @@ int main() {
   //    and does not follow symlinks to outside trees.
   check(write_file(outside + "/big.bin", 2 * 1024 * 1024), "create outside file");
   check(symlink("/private/var/outside", (app + "/escape").c_str()) == 0, "create symlink to outside dir");
+  test_getattrlist();
 
   std::string deep = app;
   constexpr int kDepth = 70;

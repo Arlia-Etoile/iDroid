@@ -14,60 +14,67 @@ Signed-off-by: TangYuanqing <22631775+TangYuanqing@users.noreply.github.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/reims-vgpu/src/graphics/compile.rs | 43 +++++++++--------------
- 1 file changed, 17 insertions(+), 26 deletions(-)
+ crates/reims-vgpu/src/graphics/compile.rs     | 56 +++++++++++--------
+ crates/reims-vgpu/src/graphics/tests/stage.rs |  9 +--
+ 2 files changed, 38 insertions(+), 27 deletions(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
-index f8c36713ce756cfe9fdd15565164600029844531..00114734862a5cd36cb630df9f0e45016a57bd5f 100644
+index 0bced543ff0223ea2bf359f4f086d4a70ef89a96..40bede227e41e9992fa3d41802cbb8211374de5b 100644
 --- a/crates/reims-vgpu/src/graphics/compile.rs
 +++ b/crates/reims-vgpu/src/graphics/compile.rs
-@@ -30,21 +30,12 @@
- //! ([`reims_vgpu_vulkan::core::trace`]), its hand-over, start and end as `cmphand`, `cmpstart`
- //! and `cmpend` events, each with the object's id.
+@@ -34,25 +34,25 @@
+ //! compiler, seconds or minutes of it, and nothing takes a thread back from it. Two limits keep
+ //! them off a thread. All contexts' together run on at most all of the pool's threads but one, its
+ //! driver threads ([`driver_threads`]): the pool has one thread more than its driver compiles, and
+-//! it sleeps while no library make or pipeline reply waits. So a create, whose process waits for
+-//! its reply, waits for no finish, whichever contexts' finishes run. And any one context's run on
++//! it sleeps while no library make or pipeline reply waits. A create need not wait for another
++//! context's finishes to return from the driver. And any one context's run on
+ //! at most all of the driver threads but one, so another context's finish gets a thread too. The
+ //! contexts other than the scanout owner's leave that one between them, however many compile, so a
+ //! pipeline the display's next frame needs waits for none of theirs. All apply even to a finish a
+-//! command buffer asked for, and the first two to the scanout owner itself. Libraries and pipeline
+-//! replies can use every thread. On a pool of one thread no limit leaves any.
++//! command buffer asked for, and the first two to the scanout owner itself. Each context's
++//! pipeline replies also count against its own limit, since a create can enter the driver on
++//! Android. Libraries can use every thread. On a pool of one thread no limit leaves any.
  //!
--//! **A thread left for other work.** On a pool of two or more threads, the finishes and
--//! pre-passes of any one context can take at most all but one thread between them. These jobs
--//! can spend minutes in the driver's compiler. Priority alone cannot get the scanout owner a
--//! thread once every thread is busy. The limit applies even to a finish a command buffer asked
--//! for and to the scanout owner itself. Libraries and pipeline replies can use every thread.
--//! A lone context can finish fewer pipelines at once, and two contexts' driver jobs can still
--//! occupy every thread.
--//!
--//! The lone context pays for the thread it leaves even while no other context waits. In a
--//! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two threads
--//! without the limit and 56 with it, 14 and 19 on four threads, and 7 and 8 on eight. With the
+ //! The lone context pays for the driver thread it leaves even while no other context waits. In a
+ //! simulation of the scheduler, 56 equal finishes of one context took 28 rounds on two driver
+ //! threads without that limit and 56 with it, 14 and 19 on four, and 7 and 8 on eight. With the
 -//! finishes split evenly between two contexts, or with 56 pipeline replies of one context, the
 -//! rounds were the same with and without it. These are scheduling rounds, not times measured in
--//! a guest. What a create does before its reply, its calls into the driver included, is outside
--//! the limit, and nothing here interrupts a compile that is stuck.
-+//! **A thread left for other work.** On a pool of two or more threads, one context's
-+//! pipeline creates, finishes and pre-passes may take all but one thread between them.
-+//! Even a pipeline's reply can enter a driver's compiler on Android. The limit includes
-+//! the scanout owner and promoted finishes. A library can take the last thread since
-+//! another context's pipeline may need it to finish. The lone context trades throughput
-+//! for this guarantee. Two contexts can still occupy every thread of the pool.
+-//! a guest.
++//! finishes split evenly between two contexts, the rounds were the same with and without it.
++//! These are scheduling rounds, not times measured in a guest.
+ //!
+ //! With the limit on each context alone, two contexts' finishes took every thread: on a macOS
+ //! guest's first boot on a Mac host they held all 8 for 21.5 s, and its processes waited 23.2 s in
+ //! all for the replies of creates whose own makes took 2.5 s (measured). What a create does before
+-//! its reply, its calls into the driver included, is outside both limits, and nothing here
++//! its reply, its calls into the driver included, is outside the global limit, and nothing here
+ //! interrupts a compile that is stuck.
  //!
  //! **Compute creates held to the host's free memory.** The driver's create of a compute pipeline
- //! can take hundreds of MiB while it runs: three at once of one framework's kernels, as a guest
-@@ -292,7 +283,7 @@ pub(crate) enum CompileKind {
- impl CompileKind {
-     /// The jobs that share the per-context limit ("A thread left for other work").
-     fn limited(self) -> bool {
--        matches!(self, Self::Finish | Self::Prepass)
-+        matches!(self, Self::Pipeline | Self::Finish | Self::Prepass)
+@@ -549,13 +549,15 @@ impl ContextQueue {
      }
  }
  
-@@ -500,7 +491,7 @@ impl ContextQueue {
+-/// A context's running jobs, counted two ways.
++/// A context's running jobs.
+ #[derive(Default)]
  struct Running {
      /// All but pre-passes, for taking turns.
      compiles: usize,
 -    /// Finishes and pre-passes, for the per-context limit.
-+    /// Pipeline replies, finishes and pre-passes, for the per-context limit.
++    /// Finishes, pre-passes and guesses, for the global driver limits.
      limited: usize,
++    /// Pipeline replies count only against this context's allowance.
++    replies: usize,
  }
  
-@@ -512,7 +503,7 @@ struct PoolState {
+ /// What the pool's threads share.
+@@ -566,7 +568,7 @@ struct PoolState {
      /// The contexts with compiles waiting, in the order they take turns: a context goes to the
      /// back as a compile of it is taken and as one ends.
      turns: VecDeque<u32>,
@@ -75,45 +82,111 @@ index f8c36713ce756cfe9fdd15565164600029844531..00114734862a5cd36cb630df9f0e4501
 +    /// Each context with work running, and how many driver jobs it may run together.
      running: HashMap<u32, Running>,
      per_context: usize,
-     /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]): one
-@@ -2427,9 +2418,9 @@ mod tests {
-         pool.wait_idle();
+     /// The pre-passes' makes running, and the most that run at once ([`prepass_limit`]).
+@@ -686,9 +688,12 @@ impl PoolState {
+                 } else {
+                     q.first(kind, held).is_some()
+                 }
+-            }) && (!kind.limited()
+-                || (!others_full || self.favoured == Some(*c))
+-                    && (self.running.get(c)).is_none_or(|n| n.limited < self.per_context))
++            }) && (!kind.limited() || !others_full || self.favoured == Some(*c))
++                && (kind == CompileKind::Library
++                    || self
++                        .running
++                        .get(c)
++                        .is_none_or(|n| n.limited + n.replies < self.per_context))
+         };
+         self.favoured.filter(eligible).or_else(|| {
+             self.turns
+@@ -764,6 +769,9 @@ impl PoolState {
+         } else {
+             n.compiles += 1;
+         }
++        if kind == CompileKind::Pipeline {
++            n.replies += 1;
++        }
+         if kind.limited() {
+             n.limited += 1;
+             if queued.of.creates_compute() {
+@@ -796,6 +804,9 @@ impl PoolState {
+             } else {
+                 n.compiles -= 1;
+             }
++            if kind == CompileKind::Pipeline {
++                n.replies -= 1;
++            }
+             if kind.limited() {
+                 n.limited -= 1;
+                 if of.creates_compute() {
+@@ -2864,10 +2875,9 @@ mod tests {
+         }
      }
  
 -    /// Three of the scanout owner's driver jobs are stuck. Its promoted finish and a pre-pass
--    /// must each leave the last thread to the other context. The owner's own library and reply
--    /// can still use it. Only one thread is free, so we can check the order the jobs start in.
+-    /// must each leave the last driver thread to the other context. The owner's own library and
+-    /// reply can still use it. Only one thread is free, so we can check the order the jobs start
+-    /// in.
 +    /// Count a pipeline reply among the three running driver jobs of the scanout owner.
 +    /// Only its library may still use the last thread. Another context's finish and
 +    /// pre-pass can use it even while the owner's promoted finish is waiting.
      #[test]
      fn a_context_s_finishes_and_prepasses_leave_one_thread_free() {
          use CompileKind::{Finish, Library, Pipeline, Prepass};
-@@ -2437,7 +2428,7 @@ mod tests {
-         let pool = pool(4);
+@@ -2875,7 +2885,7 @@ mod tests {
+         let pool = pool(5);
          let starts = Starts::default();
          pool.favour(1);
 -        let held = [(Finish, 2), (Prepass, 3), (Finish, 4)]
 +        let held = [(Finish, 2), (Prepass, 3), (Pipeline, 4)]
              .map(|(kind, id)| hold_compile(&pool, &starts, CompileOf::new(kind, obj(1, id))));
+         let other = occupy(&pool, &starts);
          let go = occupy(&pool, &starts);
-         for (kind, context, name) in [
-@@ -2453,14 +2444,14 @@ mod tests {
+@@ -2892,14 +2902,14 @@ mod tests {
          pool.prioritize(&[obj(1, 1)]);
          drop(go);
          assert_eq!(
--            &started(&starts, 8)[4..],
+-            &started(&starts, 9)[5..],
 -            ["library.1", "reply.1", "finish.2", "prepass.2"]
-+            &started(&starts, 7)[4..],
++            &started(&starts, 8)[5..],
 +            ["library.1", "finish.2", "prepass.2"]
          );
-         drop(held);
+         drop((held, other));
          pool.wait_idle();
--        let mut rest = starts.lock()[8..].to_vec();
-+        let mut rest = starts.lock()[7..].to_vec();
+-        let mut rest = starts.lock()[9..].to_vec();
++        let mut rest = starts.lock()[8..].to_vec();
          rest.sort();
 -        assert_eq!(rest, ["finish.1", "prepass.1"]);
 +        assert_eq!(rest, ["finish.1", "prepass.1", "reply.1"]);
      }
  
-     /// The scanout owner's reply and finish can run even with a promoted finish of the other
+     /// A guess at a later create goes behind every compile something waits for, and in its turn
+diff --git a/crates/reims-vgpu/src/graphics/tests/stage.rs b/crates/reims-vgpu/src/graphics/tests/stage.rs
+index 6760cadcd47cc45913a9dcdda6bf0a270ab8ff7c..097cf67ee00c55e0d22a35ad08427c20b02483c4 100644
+--- a/crates/reims-vgpu/src/graphics/tests/stage.rs
++++ b/crates/reims-vgpu/src/graphics/tests/stage.rs
+@@ -380,7 +380,7 @@ fn a_held_make_a_buffer_waits_for_goes_ahead_of_the_compiles_waiting() {
+         "the buffer asked for nothing: {:x?}",
+         pool.held_creates()
+     );
+-    // The threads each hold one of the others, and the rest wait.
++    // Fill this context's compile slots and leave the rest waiting.
+     pool.hold();
+     for n in 0..OTHERS {
+         guest.send(
+@@ -393,11 +393,12 @@ fn a_held_make_a_buffer_waits_for_goes_ahead_of_the_compiles_waiting() {
+         eventually(|| queued(obj(CONTEXT, 20 + OTHERS - 1))),
+         "the others were not handed over"
+     );
+-    // The held one's first make, and one of the others for each thread.
+-    let taken = 1 + pool.driver_threads() + 1;
++    // The held one's first make, then one pending pipeline reply per slot. Even
++    // with threads free, this context must wait for one of those replies.
++    let taken = 1 + pool.driver_threads().saturating_sub(1).max(1);
+     assert!(
+         eventually(|| pool.pipelines_taken().len() == taken),
+-        "a thread took none of the others"
++        "the pending replies did not fill the context's compile slots"
+     );
+     assert!(platform.world().stages().end(7, FillEnd::Filled));
+     assert!(eventually(|| queued(held)), "not made again");

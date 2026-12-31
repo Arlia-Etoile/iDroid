@@ -52,6 +52,10 @@ STUBS = {
         public boolean hasAcc;
         public float acc;
         public double lat, lon;
+        public boolean hasAlt;
+        public double alt;
+        public boolean hasVert;
+        public float vert;
         public Location() {}
         public Location(long timeNs, boolean hasAcc, float acc) {
             this.timeNs = timeNs;
@@ -63,10 +67,10 @@ STUBS = {
         public float getAccuracy() { return acc; }
         public double getLatitude() { return lat; }
         public double getLongitude() { return lon; }
-        public boolean hasAltitude() { return false; }
-        public double getAltitude() { return 0; }
-        public boolean hasVerticalAccuracy() { return false; }
-        public float getVerticalAccuracyMeters() { return 0; }
+        public boolean hasAltitude() { return hasAlt; }
+        public double getAltitude() { return alt; }
+        public boolean hasVerticalAccuracy() { return hasVert; }
+        public float getVerticalAccuracyMeters() { return vert; }
         public boolean hasSpeed() { return false; }
         public float getSpeed() { return 0; }
         public boolean hasBearing() { return false; }
@@ -150,6 +154,10 @@ STUBS = {
         static final Device PHONE = new Device();
         static Device current(android.content.Context c) { return PHONE; }
     """,
+    "dev.idroid.panel.PanelLink": """
+        boolean retired;
+        boolean stopped() { return retired; }
+    """,
     "dev.idroid.panel.MotionAxes": """
         static float filterSpeed(boolean h, float v) { return v; }
         static float filterCourse(boolean hb, float b, boolean hs, float s) { return b; }
@@ -160,6 +168,7 @@ DRIVER = """package dev.idroid.panel;
 
 import android.content.Context;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.location.LocationRequest;
 import java.util.Arrays;
@@ -190,13 +199,28 @@ public class LocationFilterTest {
         check(LocationLink.shouldAcceptFix(true, 180f, t0 + 3_000_000_001L, t0), "fallback after 3s");
         check(LocationLink.shouldAcceptFix(false, 0f, t0 + 4_000_000_000L, t0), "unknown acc fallback after 3s");
 
+        // Non-finite horizontal accuracy, altitude, and vertical accuracy must be normalized.
+        check(!LocationLink.isValidAccuracy(true, Float.POSITIVE_INFINITY), "reject +Inf accuracy");
+        check(!LocationLink.isValidAccuracy(true, Float.NaN), "reject NaN accuracy");
+        check(!LocationLink.isValidAccuracy(true, 0f), "reject 0 accuracy");
+        check(!LocationLink.shouldAcceptFix(true, Float.POSITIVE_INFINITY, t0 + 1_000_000_000L, t0),
+                "reject +Inf accuracy in hold");
+        check(Float.isNaN(LocationLink.filterAltitude(true, Double.POSITIVE_INFINITY)), "filter +Inf alt");
+        check(Float.isNaN(LocationLink.filterAltitude(true, 1e40)), "filter float-overflow alt");
+        check(Float.isNaN(LocationLink.filterAltitude(false, 12.0)), "filter missing alt");
+        check(LocationLink.filterAltitude(true, 42.5) == 42.5f, "preserve finite alt");
+        check(LocationLink.filterVerticalAccuracy(true, Float.POSITIVE_INFINITY) == -1f, "filter +Inf vert acc");
+        check(LocationLink.filterVerticalAccuracy(true, Float.NaN) == -1f, "filter NaN vert acc");
+        check(LocationLink.filterVerticalAccuracy(true, -2f) == -1f, "filter negative vert acc");
+        check(LocationLink.filterVerticalAccuracy(true, 3.5f) == 3.5f, "preserve finite vert acc");
+
         // End-to-end provider switching & filtering through start/setDemanded/onLocationChanged/onCarPlayRouteChanged/stop.
         Context app = new Context();
         android.os.Build.VERSION.SDK_INT = 36;
         android.os.SystemClock.elapsedNs = t0;
         CarPlay.active = null;
         BatteryLink.posted.clear();
-        Object link1 = new Object();
+        PanelLink link1 = new PanelLink();
         LocationLink.attach(app, link1);
         LocationLink.setDemand(app, link1, LocationLink.DEMAND_OFF);
         LocationLink.start(app);
@@ -240,34 +264,69 @@ public class LocationFilterTest {
         check(BatteryLink.posted.size() == 3, "stale fix after provider upgrade must stay rejected");
 
         // CarPlay disconnects without waiting for a location callback -> immediate drop back to FUSED.
+        LocationListener oldGps = app.lm.activeListener;
         CarPlay.active = null;
         LocationLink.onCarPlayRouteChanged();
         check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
                 "CarPlay disconnect without fix must immediately return to FUSED only: " + app.lm.registered);
 
-        // Tunnel fallback (> 3 s after last precise fix) is accepted.
+        // A late GPS callback must neither publish nor restart the hold on coarse fixes.
         android.os.SystemClock.elapsedNs = t0 + 5_000_000_000L;
+        oldGps.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 5f));
+        check(BatteryLink.posted.size() == 3, "retired GPS listener must not post a fix");
         app.lm.activeListener.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 120f));
         check(BatteryLink.posted.size() == 4, "coarse fallback after 3s hold must be accepted");
 
+        LocationListener beforeStop = app.lm.activeListener;
         LocationLink.stop(app);
         check(app.lm.activeListener == null && app.lm.registered.isEmpty(), "stop must remove updates");
+        beforeStop.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 5f));
+        check(BatteryLink.posted.size() == 4, "a callback after stop must not post a fix");
 
         // Demand drop while in foreground removes updates immediately; demand while stopped stays inactive.
         LocationLink.start(app);
         check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
                 "re-entering foreground while demanded must re-register");
+        // A stopped reader can clear its own demand, but cannot restart it.
+        link1.retired = true;
+        LocationLink.setDemand(app, link1, LocationLink.DEMAND_OFF);
+        check(app.lm.activeListener == null, "the stopped reader must clear its own demand");
+        LocationLink.setDemand(app, link1, LocationLink.DEMAND_HIGH);
+        check(app.lm.activeListener == null, "a stopped reader must not restart location");
+
         // A retired PanelLink delivering a late positive update and cleanup after a replacement
         // attaches must neither reclaim ownership nor clear the replacement's demand.
-        Object link2 = new Object();
+        PanelLink link2 = new PanelLink();
         LocationLink.attach(app, link2);
         LocationLink.setDemand(app, link2, LocationLink.DEMAND_BALANCED);
+        // The old reader can finish its connection setup after the new one has already read demand.
+        LocationLink.attach(app, link1);
         LocationLink.setDemand(app, link1, LocationLink.DEMAND_HIGH);
         LocationLink.setDemand(app, link1, LocationLink.DEMAND_OFF);
         check(app.lm.registered.equals(Arrays.asList(LocationManager.FUSED_PROVIDER)),
                 "retired owner positive update and cleanup must not affect replacement owner's demand");
         check(app.lm.qualities.equals(Arrays.asList(LocationRequest.QUALITY_BALANCED_POWER_ACCURACY)),
                 "stepping down to balanced must downgrade quality and ignore retired owner");
+        // The callback itself can discover that permission has gone away.
+        app.granted = false;
+        app.lm.activeListener.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 5f));
+        check(app.lm.activeListener == null && BatteryLink.posted.size() == 4,
+                "a fix must not be posted when reconciliation removes its listener");
+        app.granted = true;
+        LocationLink.start(app);
+        check(app.lm.activeListener != null, "the replacement's demand must survive re-grant");
+
+        // A fix can arrive after the route changes but before the route-change callback.
+        LocationListener fused = app.lm.activeListener;
+        int posted = BatteryLink.posted.size();
+        CarPlay.active = new CarPlay.Link();
+        fused.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 5f));
+        check(app.lm.activeListener != fused && BatteryLink.posted.size() == posted + 1,
+                "a live fix that triggers the CarPlay upgrade must still be posted");
+        app.lm.activeListener.onLocationChanged(new Location(t0 + 5_000_000_000L, true, 120f));
+        check(BatteryLink.posted.size() == posted + 1, "route change must retain the new precision hold");
+        CarPlay.active = null;
+        LocationLink.onCarPlayRouteChanged();
         LocationLink.setDemand(app, link2, LocationLink.DEMAND_OFF);
         check(app.lm.activeListener == null && app.lm.registered.isEmpty(),
                 "clearing demand by current owner must remove updates");
@@ -344,6 +403,28 @@ public class LocationFilterTest {
         LocationLink.start(app);
         check(app.lm.registered.equals(Arrays.asList(LocationManager.NETWORK_PROVIDER)),
                 "CarPlay coarse-only fallback must register NETWORK when FUSED fails: " + app.lm.registered);
+        LocationLink.stop(app);
+        LocationLink.setDemand(app, link2, LocationLink.DEMAND_OFF);
+
+        // Non-finite fields delivered via onLocationChanged must serialize as 65f / NaN / -1f.
+        app.lm.failSecurity.clear();
+        BatteryLink.posted.clear();
+        LocationLink.attach(app, link2);
+        LocationLink.setDemand(app, link2, LocationLink.DEMAND_BALANCED);
+        LocationLink.start(app);
+        Location nonFinite = new Location(t0 + 20_000_000_000L, true, Float.POSITIVE_INFINITY);
+        nonFinite.hasAlt = true;
+        nonFinite.alt = 1e40;
+        nonFinite.hasVert = true;
+        nonFinite.vert = Float.POSITIVE_INFINITY;
+        android.os.SystemClock.elapsedNs = t0 + 20_000_000_000L;
+        app.lm.activeListener.onLocationChanged(nonFinite);
+        check(BatteryLink.posted.size() == 1, "non-finite fix still delivered with fallback accuracy");
+        java.nio.ByteBuffer pkt = java.nio.ByteBuffer.wrap(BatteryLink.posted.get(0)).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        check(pkt.getInt(0) == LocationLink.MAGIC, "packet magic");
+        check(Float.isNaN(pkt.getFloat(20)), "overflow altitude encoded as NaN");
+        check(pkt.getFloat(24) == 65f, "+Inf accuracy falls back to 65m");
+        check(pkt.getFloat(28) == -1f, "+Inf vertical accuracy falls back to -1");
         LocationLink.stop(app);
         LocationLink.setDemand(app, link2, LocationLink.DEMAND_OFF);
         System.out.println("LocationFilterTest: ok");

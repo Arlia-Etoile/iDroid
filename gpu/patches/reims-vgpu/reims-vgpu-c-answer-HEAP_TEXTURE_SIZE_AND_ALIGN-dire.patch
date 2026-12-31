@@ -17,10 +17,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  4 files changed, 162 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index d62b9c4dfd033386846e214546b13a0e5a8c95f6..75b04f8b8dee3c1faf8f77c0728f58ade5cf79f2 100644
+index c72b62575fa1293dd48867171d8904d784382c95..d42506d8a8636efca8bab3864999ab0826b80c1b 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -1661,6 +1661,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
+@@ -1668,6 +1668,23 @@ RvgStatus rvg_graphics_device_snapshot_load(RvgGraphicsDevice *device,
                                              char *why,
                                              size_t why_length);
  
@@ -41,14 +41,14 @@ index d62b9c4dfd033386846e214546b13a0e5a8c95f6..75b04f8b8dee3c1faf8f77c0728f58ad
 +                                                uint8_t *answer_out,
 +                                                size_t answer_cap);
 +
- // A new Wi-Fi device, as the chip comes out of reset. Its config and table are read before the
- // table is the library's: a struct_size refusal runs no destroy, and a later refusal runs it.
- // Refusals: RVG_ERR_INVALID_ARGUMENT (no config or out-pointer, no dma_read or dma_write, a
+ // A new station, whose Wi-Fi the guest has not turned on yet. Refusals: RVG_ERR_INVALID_ARGUMENT
+ // (no config or out-pointer, no wake, a radio this host has none of), RVG_ERR_HOST_RESOURCES (no
+ // thread for the radio; or no radio of the host's that this process may use, which a line of the
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index 0c917abc4a488ee0ef0d43c1ebb872b4d369f782..97e4b08b955d9e1653570d5ffafbc73447a81d97 100644
+index 382fbc2bc955432b7e8435d87a79d0e41e9b342d..97ebe2097f8109495d77966993cd6be81c74fe99 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -1834,5 +1834,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
+@@ -1787,5 +1787,50 @@ pub unsafe extern "C" fn rvg_graphics_device_snapshot_load(
      })
  }
  
@@ -100,10 +100,10 @@ index 0c917abc4a488ee0ef0d43c1ebb872b4d369f782..97e4b08b955d9e1653570d5ffafbc734
  #[cfg(test)]
  mod tests;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index 7405e3e0995bfa76e4231933a4773a7bb40b01b5..a41e20cd039ccf1107a0feb3da6e4133276fae5c 100644
+index 84011500cecc01751b9cdf3490c12118867b7353..1c3949c88b23d86b65fe9541d60a2fe84bcfbee9 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -1304,3 +1304,81 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
+@@ -1057,3 +1057,81 @@ fn a_stop_request_is_asked_only_of_a_guest_that_took_it() {
          rvg_graphics_device_release(device);
      }
  }
@@ -186,19 +186,19 @@ index 7405e3e0995bfa76e4231933a4773a7bb40b01b5..a41e20cd039ccf1107a0feb3da6e4133
 +    }
 +}
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index 5819fc9c53bfab1f01c5391eb4ba8db52ca7a191..50341720b6fa4fda44d4f536f5e5bb5f2c8f991c 100644
+index 8ae80af237fa5096cb79a21714aaf8fa875f9aaa..e995e6d2c5d4a705311dcc28ee2371b536b319d0 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -124,7 +124,7 @@ use reims_vgpu_graphics::wire::{
-     RgfxHeapOverPages, RgfxIcbState, RgfxLibraryLookup, RgfxMsgHeader, RgfxPageRun,
-     RgfxPipelineAnswersQuery, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake,
-     RgfxRateMapAnswer, RgfxRateMapState, RgfxSamplerState, RgfxScheduledAsk, RgfxSharedEventName,
--    RgfxSharedTexture, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
-+    RgfxSharedTexture, RgfxSizeAndAlign, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
+@@ -121,7 +121,7 @@ use reims_vgpu_graphics::wire::{
+     RgfxCbComplete, RgfxCbScheduled, RgfxCbSubmitted, RgfxColorEntry, RgfxCommandBufferPiece,
+     RgfxComplete, RgfxDisplayColor, RgfxEventSignalled, RgfxLibraryLookup, RgfxMsgHeader,
+     RgfxPageRun, RgfxPoolGive, RgfxPoolTake, RgfxPrivateGive, RgfxPrivateTake, RgfxScheduledAsk,
+-    RgfxSharedEventName, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
++    RgfxSharedEventName, RgfxSizeAndAlign, RgfxSurfacePages, RgfxSurfacePagesLayout, RgfxVideoCaps,
  };
  use reims_vgpu_graphics::{
      CompleteAnswer, CompletionPoster, CursorImage, DoorbellAt, Host, Mode, PoolAnswer,
-@@ -1805,6 +1805,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1683,6 +1683,27 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
          self.pool.as_ref().map(Pool::range)
      }
  
@@ -211,7 +211,7 @@ index 5819fc9c53bfab1f01c5391eb4ba8db52ca7a191..50341720b6fa4fda44d4f536f5e5bb5f
 +        &self,
 +        message: &[u8],
 +    ) -> Result<[u8; size_of::<RgfxSizeAndAlign>()], Error> {
-+        entry::run(|_| {
++        entry::run(|| {
 +            let control = self.ending.upgrade().ok_or(Error::HostResources)?;
 +            let answer = control
 +                .decoder()

@@ -12,10 +12,10 @@ Signed-off-by: TeslaZY <TeslaZY@outlook.com>
  1 file changed, 8 insertions(+), 5 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index e24901956e87c93626c95bff478f965795ce5121..1e0f799dc3b799ab7c7b94e31e38b9bd534b2534 100644
+index ac68b86e451e42d76d8eea0dbbb5a48eb3360f9b..3ea866bd9f7a0b05fdecd123f776154e85e6a934 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -5008,6 +5008,9 @@ fn linear_layout(
+@@ -5764,6 +5764,9 @@ fn linear_layout(
      shape: &Shape,
      plan: &Plan,
  ) -> Option<(vk::SubresourceLayout, vk::MemoryRequirements)> {
@@ -25,7 +25,7 @@ index e24901956e87c93626c95bff478f965795ce5121..1e0f799dc3b799ab7c7b94e31e38b9bd
      let max = linear_extent(core, shape, plan, None)?;
      if d.width > max.width || d.height > max.height {
          return None;
-@@ -5020,15 +5023,15 @@ fn linear_layout(
+@@ -5776,15 +5779,15 @@ fn linear_layout(
      let device = &core.device;
      // SAFETY: the device is live, and makes a linear image of the format, usage and extent.
      let image = unsafe { device.create_image(&info, None) }.ok()?;

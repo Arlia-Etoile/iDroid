@@ -11,29 +11,30 @@ command records). On warm boots, draws binding two-plane XR10 surfaces
 therefore re-ran full AIR decode and specialization synchronously on the
 encoding thread (measured 41.3 ms on Adreno 840).
 
-Hash the non-own variant inputs under a separate "render-variant-v1"
+Hash the non-own variant inputs under a separate "render-variant-v2"
 domain tag so variant records never collide with own records, read and
-persist them through the existing renders/ record store, and only record
-bare fragment lowerings when bare_vertex_untouched holds.
+persist them through the existing renders/ record store, including
+3D views, viewport folding, storage swizzles and placed samples in the key.
+The no-inputs form always reuses the lowered vertex stage upstream.
 
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/kernel_map.rs |  5 ++
  crates/metal2vulkan-runtime/src/render.rs     | 84 +++++++++++++++----
- .../src/tests/main_cells.rs                   | 58 +++++++++++++
- 3 files changed, 132 insertions(+), 15 deletions(-)
+ .../src/tests/main_cells.rs                   | 78 +++++++++++++++++
+ 3 files changed, 151 insertions(+), 16 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/kernel_map.rs b/crates/metal2vulkan-runtime/src/kernel_map.rs
-index 414911ab4226004c9182512feae2676e0d334264..10f5775d773912293eac55679e6bcba0544d7fb8 100644
+index 228aa60f2dc678a8fa78c6edf2f9fb012cd84d1e..5c896d60919c9180b64f62b8189aa5e3d495a6ed 100644
 --- a/crates/metal2vulkan-runtime/src/kernel_map.rs
 +++ b/crates/metal2vulkan-runtime/src/kernel_map.rs
-@@ -288,6 +288,11 @@ impl Kinds {
-         self.0 & Kinds::EXTENDED != 0
+@@ -455,6 +455,11 @@ impl Kinds {
+         self.0 & Kinds::SRGB_PLANES != 0
      }
  
 +    /// Raw bit representation of all kinds and states, for render variant record keys.
-+    pub(crate) fn raw(self) -> u16 {
++    pub(crate) fn raw(self) -> u32 {
 +        self.0
 +    }
 +
@@ -41,90 +42,72 @@ index 414911ab4226004c9182512feae2676e0d334264..10f5775d773912293eac55679e6bcba0
      pub(crate) fn state(self, of: usize) -> XrSrgbState {
          let bits = self.0 >> (Kinds::STATES as usize + 4 * of);
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 2755daa7224e2b17183a01ff06dc3094e5fa8c95..bc33bb97a7f10c9b12c0f99f6c5db9e1f04c1d70 100644
+index 862879c50f1953bce31d549015a01dc6bf8fb81e..5544f9167aea6cb998dde5f982530faf95936845 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1836,7 +1836,7 @@ fn render_pipeline_state(
+@@ -2273,9 +2273,8 @@ pub(crate) fn render_state_of(
+ /// its attributes itself ([`RenderPipelineState::folded`]), counted
+ /// ([`Metrics::depth_range_twins`](crate::Metrics::depth_range_twins),
+ /// [`Metrics::viewport_twins`](crate::Metrics::viewport_twins),
+-/// [`Metrics::pulled_twins`](crate::Metrics::pulled_twins)). The device's map of contents keeps each under the descriptor's key with them, and the cache directory neither
+-/// reads nor keeps such a content's record: a record is a state's own content's, one with that map
+-/// and one without. Where `asked` is an encoder's, the lookup counts in
++/// [`Metrics::pulled_twins`](crate::Metrics::pulled_twins)). The device's map of contents keeps each under the descriptor's key with them, and the cache directory
++/// keeps a distinct record for each variant. Where `asked` is an encoder's, the lookup counts in
+ /// [`Metrics::content_lookups_at_encode`](crate::Metrics), and a content made here counts in
+ /// [`Metrics::translations_at_encode`](crate::Metrics), and one for `chroma`'s 4:2:2 textures in
+ /// [`Metrics::chroma_contents`](crate::Metrics) too, and for its textures held in two planes in
+@@ -2313,7 +2312,7 @@ fn render_pipeline_state(
                  // change the tile-read choice without changing the device profile.
                  let digest = key.pipeline.digest();
                  let alternate: Hash256;
--                let content = if core.tile_image_color_read
-+                let base = if core.tile_image_color_read
+-                let content = if core.capabilities.tile_image_color_read
++                let base = if core.capabilities.tile_image_color_read
                      && !core.tile_reads(descriptor.raster_sample_count)
                  {
                      use sha2::{Digest, Sha256};
-@@ -1849,20 +1849,32 @@ fn render_pipeline_state(
+@@ -2326,18 +2325,18 @@ fn render_pipeline_state(
                  } else {
                      digest
                  };
--                // A content for a pass's 2D arrays or for its draws' bindings has no record of
--                // its own, nor has one that reads its commands' records, whose name would be that
--                // of the state's content under the device's other form of executions.
-+                // A state's own content keeps its record under the descriptor digest (and
-+                // extended-range flag); a content for 2D arrays, draw bindings, chroma/two-plane
-+                // decoding, or indirect records hashes those inputs with a separate domain tag so
-+                // it never collides with an own record and still skips encode-time specialization.
-+                let indirect_records = reads_records(core, descriptor);
-                 let own = (arrays, words, aliases.any(), chroma.any()) == (0, 0, false, false)
--                    && !reads_records(core, descriptor);
+-                // A content for a pass's 2D arrays or for its draws' bindings or viewport has no
+-                // record of its own, nor has one that reads its commands' records, whose name
+-                // would be that of the state's content under the device's other form of executions.
+-                let own = key.made_for.is_own() && !reads_records(core, descriptor);
 -                let content = (content, chroma.kinds.maps());
 -                let record = match own {
 -                    true => recorded(core, descriptor, content),
 -                    false => None,
-+                    && !indirect_records;
++                // Variant records also name bindings, fold and pass choices, and
++                // whether command records are read. Own records keep the descriptor key.
++                let indirect_records = reads_records(core, descriptor);
 +                let variant_digest: Hash256;
-+                let content = if own {
++                let content = if key.made_for.is_own() && !indirect_records {
 +                    (base, chroma.kinds.maps())
 +                } else {
-+                    variant_digest = variant_record_digest(
-+                        base,
-+                        indirect_records,
-+                        arrays,
-+                        words,
-+                        aliases,
-+                        chroma,
-+                    );
++                    variant_digest = variant_record_digest(base, indirect_records, &key.made_for);
 +                    (&variant_digest, false)
                  };
-+                let record = recorded(core, descriptor, content);
-                 let made_for: MadeFor = (arrays, words, aliases.clone(), chroma);
 -                // The lowerings a record names, or those made now, which a content of its own
 -                // keeps in its record, its no inputs form's fragment lowering with them where
--                // it needs one ([`Bare`]).
-+                // The lowerings a record names, or those made now, kept in its record, its no
-+                // inputs form's fragment lowering with them where it needs one ([`Bare`]) and
-+                // reuses the lowered vertex module (`bare_vertex_untouched`).
+-                // it needs one ([`RenderCompiled::bare`]).
++                let record = recorded(core, descriptor, content);
++                // The bare form always shares the vertex lowering (lowered_without_inputs).
                  let (lowered, bare, mut lowerings, kept) = match record {
                      Some((lowered, bare, lowerings)) => (lowered, bare, lowerings, true),
                      None => {
-@@ -1884,7 +1896,8 @@ fn render_pipeline_state(
-                         }
-                         let inputs = (Fold::default(), false);
-                         let mut bare_descriptor;
--                        let bare_base = if bare_vertex_untouched(words, aliases, chroma) {
-+                        let untouched = bare_vertex_untouched(words, aliases, chroma);
-+                        let bare_base = if untouched {
-                             bare_descriptor = descriptor.clone();
-                             bare_descriptor.vertex = lowered.vertex.clone();
-                             &bare_descriptor
-@@ -1893,10 +1906,12 @@ fn render_pipeline_state(
-                         };
-                         let (bare, made) =
-                             lowered_content(core, bare_base, &made_for, inputs, &budget)?;
--                        (lowerings.bare, bared) = (made.fragment, true);
-+                        if untouched {
-+                            (lowerings.bare, bared) = (made.fragment, true);
-+                        }
+@@ -2357,7 +2356,7 @@ fn render_pipeline_state(
+                         (lowerings.bare, bared) = (made.fragment, true);
                          Ok(bare)
                      })?;
 -                if own && (!kept || bared) {
 +                if !kept || bared {
                      cache::keep_record(core, content, &lowerings);
                  }
-                 Ok((core.kernels).keep_render(key, Arc::new(compiled), &core.counters))
-@@ -5204,3 +5219,42 @@ pub(crate) fn bare_vertex_untouched(words: u64, aliases: &Aliases, chroma: Chrom
-         && (slots, planes) == (0, 0)
-         && kinds.handles() == Kinds::default()
+                 compiled.origin = Origin::render(descriptor, began);
+@@ -6102,3 +6101,56 @@ impl crate::kept::Handle for RenderPipelineState {
+         Some(&object.inner.kept_by)
+     }
  }
 +
 +/// Record digest for a non-`own` render content (one with 2D array fetches, word-bound buffers,
@@ -133,21 +116,35 @@ index 2755daa7224e2b17183a01ff06dc3094e5fa8c95..bc33bb97a7f10c9b12c0f99f6c5db9e1
 +pub(crate) fn variant_record_digest(
 +    base: &Hash256,
 +    indirect_records: bool,
-+    arrays: u8,
-+    words: u64,
-+    aliases: &Aliases,
-+    chroma: Chroma,
++    made_for: &MadeFor,
 +) -> Hash256 {
 +    use sha2::{Digest, Sha256};
 +    let mut hasher = Sha256::new();
-+    hasher.update(b"render-variant-v1");
++    let MadeFor {
++        layered,
++        words,
++        aliases,
++        chroma,
++        fold,
++        rows,
++        records,
++        placed,
++    } = made_for;
++    hasher.update(b"render-variant-v2");
 +    hasher.update(base);
-+    hasher.update([u8::from(indirect_records), arrays]);
++    hasher.update([
++        u8::from(indirect_records),
++        layered.arrays,
++        layered.volumes,
++        fold.0,
++        u8::from(*rows),
++        u8::from(*records),
++        u8::from(*placed),
++    ]);
 +    hasher.update(words.to_le_bytes());
 +    for table in &aliases.slots {
 +        hasher.update((table.len() as u32).to_le_bytes());
-+        for &(slot, form) in table {
-+            hasher.update(slot.to_le_bytes());
++        for form in table {
 +            let encoded = format!("{form:?}");
 +            hasher.update((encoded.len() as u32).to_le_bytes());
 +            hasher.update(encoded.as_bytes());
@@ -166,28 +163,32 @@ index 2755daa7224e2b17183a01ff06dc3094e5fa8c95..bc33bb97a7f10c9b12c0f99f6c5db9e1
 +    hasher.finalize().into()
 +}
 diff --git a/crates/metal2vulkan-runtime/src/tests/main_cells.rs b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
-index 41fb146007a140e160d01cf721fa43ffe2951c60..12492f976b7bf9376e9f61c2079fe26e47d1f2b5 100644
+index a6affc914c935ecf3d2a32c0a23d9cf29260d923..0a3a0aa00fc08ec474de9593d3fc62359e88c397 100644
 --- a/crates/metal2vulkan-runtime/src/tests/main_cells.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/main_cells.rs
-@@ -498,3 +498,61 @@ fn a_words_twins_permanent_refusal_is_reported_without_poisoning_plain() {
+@@ -405,3 +405,81 @@ fn a_words_twins_permanent_refusal_is_reported_without_poisoning_plain() {
      });
      assert_eq!(draw.ok(), Some(plain_pipeline));
  }
 +
 +#[test]
 +fn variant_record_digest_distinguishes_every_input() {
-+    use crate::kernel_map::{Aliases, Chroma, Kinds};
++    use crate::kernel_map::{Aliases, Chroma, Kinds, Layered, MadeFor, SlotForm};
 +    use crate::render::variant_record_digest;
++    use crate::render::Fold;
 +    use crate::texture::AliasForm;
 +    use metal2vulkan::metal::format::ExtendedRange;
 +
 +    let base = [0x42u8; 32];
 +    let other_base = [0x43u8; 32];
-+    let empty_aliases = Aliases::default();
 +    let frag_alias = Aliases {
 +        slots: [
 +            Vec::new(),
-+            vec![(3, AliasForm::Codes(ExtendedRange::Rg10X12))],
++            vec![SlotForm {
++                slot: 3,
++                alias: Some(AliasForm::Codes(ExtendedRange::Rg10X12)),
++                swizzle: None,
++            }],
 +        ],
 +    };
 +    let clean_chroma = Chroma::default();
@@ -197,32 +198,48 @@ index 41fb146007a140e160d01cf721fa43ffe2951c60..12492f976b7bf9376e9f61c2079fe26e
 +        kinds: Kinds::default().extended(true),
 +    };
 +
-+    let d_empty = variant_record_digest(&base, false, 0, 0, &empty_aliases, clean_chroma);
++    let digest = |inputs: MadeFor| variant_record_digest(&base, false, &inputs);
++    let d_empty = digest(MadeFor::default());
 +    assert_ne!(d_empty, base, "domain tag separates variant from base");
-+    assert_eq!(
-+        d_empty,
-+        variant_record_digest(&base, false, 0, 0, &empty_aliases, clean_chroma),
-+        "deterministic"
-+    );
-+
++    assert_eq!(d_empty, digest(MadeFor::default()), "deterministic");
 +    let cases = [
-+        variant_record_digest(&other_base, false, 0, 0, &empty_aliases, clean_chroma),
-+        variant_record_digest(&base, true, 0, 0, &empty_aliases, clean_chroma),
-+        variant_record_digest(&base, false, 1, 0, &empty_aliases, clean_chroma),
-+        variant_record_digest(&base, false, 0, 1 << 32, &empty_aliases, clean_chroma),
-+        variant_record_digest(&base, false, 0, 0, &frag_alias, clean_chroma),
-+        variant_record_digest(&base, false, 0, 0, &empty_aliases, two_plane_chroma),
-+        variant_record_digest(
-+            &base,
-+            false,
-+            0,
-+            0,
-+            &empty_aliases,
-+            Chroma {
-+                planes: [0, 8],
-+                ..clean_chroma
++        variant_record_digest(&other_base, false, &MadeFor::default()),
++        variant_record_digest(&base, true, &MadeFor::default()),
++        digest(MadeFor {
++            layered: Layered {
++                arrays: 1,
++                volumes: 0,
 +            },
-+        ),
++            ..Default::default()
++        }),
++        digest(MadeFor {
++            layered: Layered {
++                arrays: 0,
++                volumes: 1,
++            },
++            ..Default::default()
++        }),
++        digest(MadeFor {
++            fold: Fold::new(false, true, false),
++            ..Default::default()
++        }),
++        digest(MadeFor {
++            placed: true,
++            ..Default::default()
++        }),
++        digest(MadeFor {
++            words: 1 << 32,
++            ..Default::default()
++        }),
++        digest(MadeFor {
++            aliases: frag_alias,
++            ..Default::default()
++        }),
++        digest(MadeFor::of(two_plane_chroma)),
++        digest(MadeFor::of(Chroma {
++            planes: [0, 8],
++            ..clean_chroma
++        })),
 +    ];
 +    for (i, a) in cases.iter().enumerate() {
 +        assert_ne!(*a, d_empty, "case {i} differs from empty");

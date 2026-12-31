@@ -15,14 +15,14 @@ Signed-off-by: Lancy <i@lancy.me>
  guest/bundle/src/RgfxSerializer.hpp    |   4 +
  guest/bundle/src/RgfxUploads.h         |  21 ++--
  guest/bundle/src/RgfxUploads.mm        |  60 +++++++++--
- guest/bundle/tests/shell_tests.mm      | 138 +++++++++++++++++++++++++
- 8 files changed, 259 insertions(+), 16 deletions(-)
+ guest/bundle/tests/shell_tests.mm      | 144 +++++++++++++++++++++++++
+ 8 files changed, 265 insertions(+), 16 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
-index acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0..ef3c999f2265069d17162bb8bbe112b8c3d884c7 100644
+index 4aec90bde2eb9f64dcdde5612f6480d400ad5428..501112f45663dda5e428566d1bc79a6bd913048e 100644
 --- a/guest/bundle/src/RgfxCommandObjects.mm
 +++ b/guest/bundle/src/RgfxCommandObjects.mm
-@@ -101,6 +101,7 @@
+@@ -86,6 +86,7 @@
  #include "RgfxReplyReader.hpp"
  #include "RgfxRingWriter.hpp"
  #include "RgfxSerializer.hpp"
@@ -30,7 +30,7 @@ index acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0..ef3c999f2265069d17162bb8bbe112b8
  #include "RgfxSubmittedWaits.hpp"
  #include "RgfxTextureUploads.hpp"
  #include "reims_graphics_wire.h"
-@@ -1221,8 +1222,10 @@ - (void)rgfxTakeSlot
+@@ -1411,8 +1412,10 @@ - (void)rgfxTakeSlot
  {
  	RgfxRegion *region = self.region;
  	std::lock_guard<std::mutex> hold(_stateLock);
@@ -42,7 +42,7 @@ index acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0..ef3c999f2265069d17162bb8bbe112b8
  	return _bodyPool;
  }
  
-@@ -1235,8 +1238,11 @@ - (void)rgfxTakeSlot
+@@ -1546,8 +1549,11 @@ - (void)rgfxCountUnfinished:(int32_t)by
  	RgfxSlabs *slabs = self.slabs;
  	const bool managed = self.uploadsManaged;
  	std::lock_guard<std::mutex> hold(_stateLock);
@@ -55,28 +55,28 @@ index acc5ba3393ce328fa9d66fbbb3c0a1ffba42ddf0..ef3c999f2265069d17162bb8bbe112b8
  	return _uploadPool;
  }
  
-@@ -3467,6 +3473,8 @@ - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg
- 	// those releases hold arm their timer once the waiters are let go (RgfxRingLaterArms).
- 	RgfxRingLaterArms arms;
+@@ -3960,6 +3966,8 @@ - (void)rgfxDeliverCompletion:(const RgfxCbComplete *)msg
+ 	// queue's next record runs, so an app that waits for each buffer has no more than one buffer's
+ 	// objects still to go.
  	_kept.clear();
 +	if (_uploads != nullptr)
 +		_uploads->delivered();
  	[self rgfxLetResidencySetsGo];
- 	[self rgfxRunWaiters:&_completedWaiters done:&_completedWaitersDone];
- 	if (_done != nil && !_left.exchange(true)) {
+ }
+ 
 diff --git a/guest/bundle/src/RgfxRegion.cpp b/guest/bundle/src/RgfxRegion.cpp
-index 8a9a6cc544e22c8bbd5a0f2f7e84db08f84721e9..67cab909027d7e29ef430806c06a91fa067c8db9 100644
+index af8a958920df599426aa75111865dc798b2d0b62..d04004e6d0112ae54c7c34cf7dfea725820422aa 100644
 --- a/guest/bundle/src/RgfxRegion.cpp
 +++ b/guest/bundle/src/RgfxRegion.cpp
-@@ -10,6 +10,7 @@
+@@ -9,6 +9,7 @@
+ #include <mach/mach_vm.h>
  #include <os/log.h>
- #include <time.h>
  
 +#include <algorithm>
  #include <cstring>
  
  #include "RgfxFilePages.hpp"
-@@ -64,9 +65,30 @@ void RgfxRegion::setReclaim(ReclaimFn reclaim, void *context)
+@@ -63,9 +64,30 @@ void RgfxRegion::setReclaim(ReclaimFn reclaim, void *context)
  	m_reclaimContext = context;
  }
  
@@ -109,7 +109,7 @@ index 8a9a6cc544e22c8bbd5a0f2f7e84db08f84721e9..67cab909027d7e29ef430806c06a91fa
  
  void RgfxRegion::setSurfaceSource(SurfaceAcquireFn acquire, ReleaseFn release, void *context)
 diff --git a/guest/bundle/src/RgfxRegion.hpp b/guest/bundle/src/RgfxRegion.hpp
-index b529cbb6466127cab764748d0b200463e6ed7905..d8d79a1f2ad4568e2ef78db6839a32f6de02609a 100644
+index 19184a1887b5e676104cfe4b09c4f20719ea8e8b..d06737aec3bfc8bba88ba62bd0eec898240283b0 100644
 --- a/guest/bundle/src/RgfxRegion.hpp
 +++ b/guest/bundle/src/RgfxRegion.hpp
 @@ -50,6 +50,7 @@
@@ -120,7 +120,7 @@ index b529cbb6466127cab764748d0b200463e6ed7905..d8d79a1f2ad4568e2ef78db6839a32f6
  #include <mutex>
  #include <tuple>
  #include <vector>
-@@ -154,6 +155,14 @@ public:
+@@ -157,6 +158,14 @@ public:
  	typedef bool (*ReclaimFn)(void *context);
  	void setReclaim(ReclaimFn reclaim, void *context);
  
@@ -135,7 +135,7 @@ index b529cbb6466127cab764748d0b200463e6ed7905..d8d79a1f2ad4568e2ef78db6839a32f6
  	/// The shared block of an IOSurface plane (acquireSurface): the block, its serial (unique to
  	/// the block's allocation) and whether this ask made it, so its bytes are not yet the
  	/// plane's. A block in place may be `cached` (acquireSurfacePages).
-@@ -408,6 +417,7 @@ private:
+@@ -413,6 +422,7 @@ private:
  	void *m_sourceContext = nullptr;
  	ReclaimFn m_reclaim = nullptr; // the process's blocks kept for reuse, where set (the slabs)
  	void *m_reclaimContext = nullptr;
@@ -144,10 +144,10 @@ index b529cbb6466127cab764748d0b200463e6ed7905..d8d79a1f2ad4568e2ef78db6839a32f6
  	ReleaseFn m_surfaceRelease = nullptr;
  	void *m_surfaceContext = nullptr;
 diff --git a/guest/bundle/src/RgfxSerializer.cpp b/guest/bundle/src/RgfxSerializer.cpp
-index 5fd6d3c42a20783cb53b98d44b4b92d94177b720..ba7659e447323489b6b49f49c157bdb323d3e482 100644
+index 35eee38618128440063028fc24e8685d2a1e0687..69ee3d7556e0774faacc43b25ad0e4089685a0f9 100644
 --- a/guest/bundle/src/RgfxSerializer.cpp
 +++ b/guest/bundle/src/RgfxSerializer.cpp
-@@ -85,6 +85,12 @@ uint64_t RgfxRetireGate::stamp() const
+@@ -125,6 +125,12 @@ uint64_t RgfxRetireGate::stamp() const
  	return m_last;
  }
  
@@ -161,10 +161,10 @@ index 5fd6d3c42a20783cb53b98d44b4b92d94177b720..ba7659e447323489b6b49f49c157bdb3
  {
  	bool waits = false;
 diff --git a/guest/bundle/src/RgfxSerializer.hpp b/guest/bundle/src/RgfxSerializer.hpp
-index 273e7d6fb533f54ece54431304c2ce6b79cace99..695b43ec2017c4f46fcefc55d4489e08d51a3d48 100644
+index b2c2772435304f6303663d518dfcb29f08d3f70b..57330a4e89abc15ef884ca38402007223e1239c4 100644
 --- a/guest/bundle/src/RgfxSerializer.hpp
 +++ b/guest/bundle/src/RgfxSerializer.hpp
-@@ -342,6 +342,8 @@ public:
+@@ -316,6 +316,8 @@ public:
  	/// The serial of the last buffer committed, 0 where none was: a give-back stamped with it
  	/// waits for every buffer committed up to it.
  	uint64_t stamp() const;
@@ -173,20 +173,20 @@ index 273e7d6fb533f54ece54431304c2ce6b79cace99..695b43ec2017c4f46fcefc55d4489e08
  	/// Runs `after` once every buffer committed up to `stamp` is done: here, where none of them
  	/// is in flight or the gate is closed, else held for completed().
  	void release(uint64_t stamp, std::function<void()> after);
-@@ -961,6 +963,8 @@ public:
+@@ -948,6 +950,8 @@ public:
  	/// The buffer `serial` is done: completed by the host, failed, or gone without its
  	/// completion. Runs the destroys' give-backs that waited for it alone.
  	void commandBufferDone(uint64_t serial) { m_retires.completed(serial); }
 +	/// A snapshot for cache eviction only. Destruction always takes its own stamp.
 +	bool wouldDeferGiveBack() const { return m_retires.wouldDefer(); }
- 	/// The destroys' give-backs that wait for command buffers now, and the most that waited.
+ 	/// The destroys' give-backs that wait for command buffers now.
  	size_t heldGiveBacks() const { return m_retires.held(); }
- 	size_t heldGiveBacksPeak() const { return m_retires.peak(); }
+ 
 diff --git a/guest/bundle/src/RgfxUploads.h b/guest/bundle/src/RgfxUploads.h
-index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0824c5862 100644
+index 953ddd356a2d2e429c1d05e6a13c8fcbdc2b04bd..278507096d95bc8614bbd61cb700877f5823c067 100644
 --- a/guest/bundle/src/RgfxUploads.h
 +++ b/guest/bundle/src/RgfxUploads.h
-@@ -85,7 +85,7 @@ struct RgfxUploadChunk {
+@@ -80,7 +80,7 @@ struct RgfxUploadChunk {
  	uint64_t written = 0;
  };
  
@@ -195,7 +195,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  public:
  	/// A pool over `slabs` where given, else over `region`, its chunks' buffers created through
  	/// `serializer` for `device` (weak; nil in a unit test), Managed where `managed` (the
-@@ -101,7 +101,11 @@ public:
+@@ -96,7 +96,11 @@ public:
  	bool take(uint64_t size, RgfxUploadChunk *chunk);
  
  	/// Takes back chunks a command buffer is done with.
@@ -208,7 +208,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  
  	/// How many chunks the pool has made (diagnostics and tests).
  	uint64_t made() const;
-@@ -117,6 +121,7 @@ private:
+@@ -112,6 +116,7 @@ private:
  	__weak id<MTLDevice> m_device;
  	mutable std::mutex m_lock;
  	std::vector<RgfxUploadChunk> m_free;
@@ -216,7 +216,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  	uint64_t m_made = 0;
  };
  
-@@ -128,8 +133,8 @@ using RgfxBodyBlock = RgfxMessageBlock;
+@@ -123,8 +128,8 @@ using RgfxBodyBlock = RgfxMessageBlock;
  /// completion (the host read the message out of it before it ran the buffer), or as a buffer no
  /// completion comes for goes, and reused by a later such buffer, so the block stays
  /// the process's, and in its window, with no kext call per buffer. A block is a power of two of
@@ -227,7 +227,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  /// (RgfxMessageBlock: write-back for a message built there a piece at a time, write-combined where
  /// the kext maps parts so for one copied whole at the commit): so of each size and kind it makes
  /// blocks only up to the most of its buffers encoded and in flight at once (the queue's
-@@ -140,13 +145,13 @@ using RgfxBodyBlock = RgfxMessageBlock;
+@@ -135,13 +140,13 @@ using RgfxBodyBlock = RgfxMessageBlock;
  /// out-of-line buffer cost what an inline one does, about 2.1 to 2.5 us a dispatch, up to 2000
  /// in flight. It gives back all it holds when it goes. Locked: commits and completions come on
  /// any thread.
@@ -243,7 +243,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  	RgfxBodyPool(const RgfxBodyPool &) = delete;
  	RgfxBodyPool &operator=(const RgfxBodyPool &) = delete;
  
-@@ -155,6 +160,7 @@ public:
+@@ -150,6 +155,7 @@ public:
  	bool take(uint64_t size, bool writeBack, RgfxBodyBlock *block) override;
  	/// Takes back a block a command buffer is done with.
  	void giveBack(const RgfxBodyBlock &block) override;
@@ -251,7 +251,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  	/// How many blocks the pool has made (diagnostics and tests).
  	uint64_t made() const;
  
-@@ -225,6 +231,8 @@ public:
+@@ -219,6 +225,8 @@ public:
  	/// Gives every chunk taken back to the pool: the host is done reading them. A cursor's run
  	/// taken before it is the pool's again, and the cursor's next put takes another.
  	void giveBack();
@@ -260,7 +260,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  
  	/// Whether a put() found no chunk: the command buffer's inline bytes are not all bound, so
  	/// it fails (MTLCommandBufferErrorOutOfMemory, as Metal's does when memory runs out).
-@@ -253,6 +261,7 @@ private:
+@@ -254,6 +262,7 @@ private:
  	void noteWritten(const RgfxUploadCursor &cursor);
  
  	std::shared_ptr<RgfxUploadPool> m_pool;
@@ -269,7 +269,7 @@ index 0485d0ec7c2261e6a1899615ff9b0472b9aa903d..b5e54a848b91bd25209dba4b3655c9a0
  	std::vector<RgfxUploadChunk> m_chunks;       // taken, until giveBack
  	RgfxUploadCursor m_spare;                    // the run an ended encoder handed back, if any
 diff --git a/guest/bundle/src/RgfxUploads.mm b/guest/bundle/src/RgfxUploads.mm
-index b52b46870b51e4749ac766db76f4c6cec225f7dc..73a3b6e7f60a4f77bf6481895fb5e0e23caf0d56 100644
+index c6104f7d03d79eea2c43188702a33858db4fc373..db865339e94b526403f14d2c161556eff9c4c038 100644
 --- a/guest/bundle/src/RgfxUploads.mm
 +++ b/guest/bundle/src/RgfxUploads.mm
 @@ -112,9 +112,11 @@ uint64_t alignUp(uint64_t v, uint64_t a)
@@ -352,7 +352,7 @@ index b52b46870b51e4749ac766db76f4c6cec225f7dc..73a3b6e7f60a4f77bf6481895fb5e0e2
  }
  
  bool RgfxUploadArena::refill(RgfxUploadCursor &cursor, const void *bytes, uint64_t length,
-@@ -311,7 +348,16 @@ uint64_t alignUp(uint64_t v, uint64_t a)
+@@ -314,7 +351,16 @@ uint64_t alignUp(uint64_t v, uint64_t a)
  	m_generation.fetch_add(1, std::memory_order_relaxed);
  	os_unfair_lock_unlock(&m_lock);
  	if (m_pool != nullptr && !chunks.empty()) {
@@ -371,10 +371,10 @@ index b52b46870b51e4749ac766db76f4c6cec225f7dc..73a3b6e7f60a4f77bf6481895fb5e0e2
  }
  
 diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
-index 057ec8104a459e54faaf8b1325b58ac3a0f5fa95..8cbd5b0fde3005859ba8fce6782e258b65574935 100644
+index 6b4f7fcb62d72b40834d468a19ec85417b79ccfe..2f59b7c1c21079ceb5c6e299ee579097016a32e3 100644
 --- a/guest/bundle/tests/shell_tests.mm
 +++ b/guest/bundle/tests/shell_tests.mm
-@@ -119,6 +119,8 @@
+@@ -121,6 +121,8 @@
  // The queue's buffers for its command buffers' messages (RgfxCommandObjects.mm).
  @interface RgfxCommandQueue (TestMessageStores)
  - (std::shared_ptr<RgfxMessageStores>)rgfxMessageStores;
@@ -383,7 +383,7 @@ index 057ec8104a459e54faaf8b1325b58ac3a0f5fa95..8cbd5b0fde3005859ba8fce6782e258b
  @end
  
  @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineState,
-@@ -17042,6 +17044,140 @@ static void release(void *c, uint64_t offset)
+@@ -17284,6 +17286,146 @@ static void release(void *c, uint64_t offset)
  	}
  };
  
@@ -512,7 +512,13 @@ index 057ec8104a459e54faaf8b1325b58ac3a0f5fa95..8cbd5b0fde3005859ba8fce6782e258b
 +		}];
 +		finish(first);
 +		CHECK(next != nil);
++		[next addCompletedHandler:^(id<MTLCommandBuffer>) {}];
 +		finish(next);
++		// Completion can wake waiters before the retained bindings go. The queue runs
++		// the next handler only after those releases, so wait through that handler.
++		id<MTLCommandBuffer> fence = [f.queue commandBuffer];
++		[fence addCompletedHandler:^(id<MTLCommandBuffer>) {}];
++		finish(fence);
 +		CHECK(uploads->made() == 1);
 +		auto reclaimed = region.allocate(size);
 +		CHECK(reclaimed.ok);
@@ -524,10 +530,10 @@ index 057ec8104a459e54faaf8b1325b58ac3a0f5fa95..8cbd5b0fde3005859ba8fce6782e258b
  // A queue's pool of blocks for out-of-line command buffers keeps every block given back: a
  // second stream as deep as the first makes none and gives none back to the region, a take reuses
  // the smallest free block that holds its message, and the pool gives back all it holds as it goes.
-@@ -28588,6 +28724,8 @@ int main(int argc, char **argv)
- 		test_completion_thread_stops();
- 		test_uncompleted_buffer_releases();
- 		test_command_buffer_out_of_line();
+@@ -30478,6 +30620,8 @@ int main(int argc, char **argv)
+ 		test_passes_not_in_parts();
+ 		test_a_part_that_fails();
+ 		test_what_a_part_holds();
 +		test_region_reclaims_idle_queue_blocks();
 +		test_upload_reuse_during_completion();
  		test_body_pool_keeps_every_block();

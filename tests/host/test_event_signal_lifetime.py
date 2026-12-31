@@ -44,7 +44,7 @@ PREAMBLE = r'''
 #include <thread>
 #include <vector>
 #include "reims_graphics_wire.h"
-#include "RgfxSharedEventPorts.hpp"
+#include "RgfxSharedEventNames.hpp"
 #include "gpu/host/display_events.hpp"
 using idroid::EventPort;
 using idroid::DisplayEvents;

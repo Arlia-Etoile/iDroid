@@ -11,6 +11,7 @@
 // where that copy reaches the pixels.
 #pragma once
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,12 @@ void reset_after_fork();
 // Releases orphaned mappings captured across fork once VM and memobj locks are reset.
 void finish_fork_cleanup();
 void port_gone(uint32_t id);
+
+// The accelerator's shared-event token calls require a local reference to the IOSurface.
+// A display swap has the surface's Mach port instead and only looks up the published name.
+int32_t event_token(uint32_t id, bool exporting, std::span<const uint64_t> in, std::span<uint64_t> out);
+uint64_t event_name(uint32_t id);
+
 // Returns the references process `pid` (a guest's) ended with. Nothing of it may run any more: the
 // memory of its surfaces can be another surface's from here on.
 void process_gone(int32_t pid);
@@ -84,7 +91,8 @@ void unhold(uint32_t id);
 // as whole pages. False for a surface that lies in none, or is not that. The surface's CPU
 // locks go to the GPU's host from here on. On success call registration_done
 // when the exchange ends, including on failure.
-bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length);
+bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length,
+                   bool* may_defer = nullptr);
 // Complete the pin taken by pages_for_gpu. If a submitted call lost its
 // reply, the shared range must also outlive that GPU client.
 void registration_done(uint32_t id, uint64_t unconfirmed_client);
@@ -96,6 +104,11 @@ bool ram_pixels(uint32_t id, uint64_t base, uint64_t length, uint64_t* at);
 // such surface.
 bool keep(uint32_t id);
 void let_go(uint32_t id);
+
+// Retain a shared-texture token for a single GPU method. Only a client
+// holding the surface locally can export or import its texture.
+bool retain_texture_token(uint32_t id, bool exporting);
+void release_texture_token(uint32_t id);
 // Before this process reads the pixels of surface `id` without a lock of the client's (the
 // panel link's scan of the front buffer): they hold what the GPU drew.
 void cpu_reads(uint32_t id);

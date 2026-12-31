@@ -17,16 +17,16 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/metal2vulkan-runtime/README.md         |   7 +-
  .../src/tests/storage_element.rs              |  36 +++-
- .../src/tests/two_plane_targets.rs            | 161 +++++++++++-------
+ .../src/tests/two_plane_targets.rs            | 167 +++++++++++-------
  crates/metal2vulkan-runtime/src/texture.rs    |  36 ++--
  crates/metal2vulkan/src/cache/mod.rs          |   2 +-
- 5 files changed, 163 insertions(+), 79 deletions(-)
+ 5 files changed, 166 insertions(+), 82 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/README.md b/crates/metal2vulkan-runtime/README.md
-index e0700e8f2aa249d2bf9f5e6ec74a30cdd6b77d1e..e87fe78725f7b4ee34366fda24a08d37daa09ce6 100644
+index 23e38cb4059b34ce031625ceb559bd818a98a5df..56caa093a6a514e3b51eaf4107c5ceabe12dc086 100644
 --- a/crates/metal2vulkan-runtime/README.md
 +++ b/crates/metal2vulkan-runtime/README.md
-@@ -4846,8 +4846,11 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
+@@ -5225,8 +5225,11 @@ all stores needed by the resumed rendering. Visibility queries and late stores k
    that a kernel read, a pass cleared and a draw blended into, where the RX 7900 XTX lays both
    planes in place and copies nothing. A view in the same format shares the surface's two
    planes, including their copies where needed. A view in another format that shaders read or
@@ -41,10 +41,10 @@ index e0700e8f2aa249d2bf9f5e6ec74a30cdd6b77d1e..e87fe78725f7b4ee34366fda24a08d37
    `444f` surface of `YCBCR8_444_2P` a consumer's walk met, rows 4,096 and 8,192 bytes apart, is
    copied for `Pitch` on every device measured (llvmpipe, RX 7900 XTX, Radeon 780M, RX 550,
 diff --git a/crates/metal2vulkan-runtime/src/tests/storage_element.rs b/crates/metal2vulkan-runtime/src/tests/storage_element.rs
-index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f65c3b492 100644
+index e38da9d5caeb3da51230bb8d46819ba3df4ad0e2..c7de551d3740759e1f47fa09bc80893aa11e0487 100644
 --- a/crates/metal2vulkan-runtime/src/tests/storage_element.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/storage_element.rs
-@@ -189,8 +189,8 @@ pub(crate) mod on_device {
+@@ -161,8 +161,8 @@ pub(crate) mod on_device {
      ) {
          use crate::tests::chroma_pairs::on_device::buffer_of;
          let _grant = device
@@ -52,10 +52,10 @@ index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f
 -            .expect("four textures");
 +            .grant_indices(IndexClass::Texture, 2, 8)
 +            .expect("eight textures");
-         let write = state(device, library, "rrp_sw_write_f");
+         let write = kernel_state(device, library, "rrp_sw_write_f");
          let mut bytes = [83; 192];
          bytes[128..130].copy_from_slice(&[96, 160]);
-@@ -200,6 +200,17 @@ pub(crate) mod on_device {
+@@ -172,6 +172,17 @@ pub(crate) mod on_device {
          let rgb = [160.0, 83.0, 96.0, 255.0].map(|x| x / 255.0);
          let every =
              TextureUsage::SHADER_READ | TextureUsage::SHADER_WRITE | TextureUsage::RENDER_TARGET;
@@ -73,7 +73,7 @@ index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f
          for (index, pf, want, usage) in [
              (2, PixelFormat::YCBCR84202P, Some(converted), every),
              (3, PixelFormat::RGB84202P, Some(rgb), every),
-@@ -210,9 +221,14 @@ pub(crate) mod on_device {
+@@ -182,9 +193,14 @@ pub(crate) mod on_device {
                  TextureUsage::SHADER_WRITE,
              ),
              (5, PixelFormat::RGB84202P, None, TextureUsage::SHADER_WRITE),
@@ -88,7 +88,7 @@ index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f
              let texture = surface
                  .new_ycbcr_texture(&d, Some(index), [(0, 64), (128, 64)], conversion)
                  .unwrap_or_else(|e| panic!("{name}: {pf:?} of {usage:?}: {e}"));
-@@ -222,7 +238,16 @@ pub(crate) mod on_device {
+@@ -194,7 +210,16 @@ pub(crate) mod on_device {
                  let got = out.contents().expect("a Shared buffer");
                  // SAFETY: the 256-byte Shared buffer is alive and the dispatch finished.
                  let got = unsafe { got.cast::<[f32; 4]>().as_ptr().read() };
@@ -104,11 +104,11 @@ index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f
 +                    assert_eq!(got, want, "{name}: {pf:?} read");
 +                }
              }
-             let answer = dispatch(device, &write, &texture, out);
-             assert!(
-@@ -238,6 +263,11 @@ pub(crate) mod on_device {
-                 "{name}: {pf:?} of {usage:?}: {answer:?}"
-             );
+             dispatch(device, &write, &texture, out)
+                 .unwrap_or_else(|e| panic!("{name}: {pf:?} of {usage:?}: {e}"));
+@@ -203,6 +228,11 @@ pub(crate) mod on_device {
+             let held = unsafe { held.cast::<[u8; 192]>().as_ptr().read() };
+             assert_eq!(held, bytes, "{name}: {pf:?} of {usage:?} written");
          }
 +        let ptr = second.contents().expect("a Shared buffer");
 +        // SAFETY: the 256-byte Shared buffer is alive and all commands finished.
@@ -119,10 +119,10 @@ index d5e7d25bb5b5811fe2ed18c2679e4161cf3d8445..51fa143ace6fd633e0683028042aa05f
  
      /// Two kernels over the argument buffer at buffer 0, whose one member is a texture's 8-byte
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b22ae5f7f0 100644
+index 703f04ef265b3013cc755a6f45671977e4fa0b09..c5e0a767e0c85aa52eaafbedda81320ea74b68f1 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -1274,6 +1274,8 @@ mod on_device {
+@@ -1286,6 +1286,8 @@ mod on_device {
      /// texture and first view go. A kernel reads the surface's alpha bytes through it. A clear
      /// through it reaches both planes, including where each needs a copy, and where the view
      /// has render-target usage alone, which a kernel reads all the same where [`reads_unasked`].
@@ -130,11 +130,11 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
 +    /// pass render both planes. The view answers the original usage.
      #[test]
      fn every_device_reads_and_renders_both_planes_through_a_surface_s_own_format_view() {
-         let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
-@@ -1284,10 +1286,18 @@ mod on_device {
+         let reads = library(&engine_dir().join("fpv_swizzled_reads.ll"));
+@@ -1294,10 +1296,18 @@ mod on_device {
              .collect();
          let cleared = codes(CLEAR.map(|v| through_half(v as f32)));
-         each_device(Label::TwoPlaneSurfaceView, |name, _, device| {
+         each_device(|name, _, device| {
 -            let _textures = (device.grant_indices(IndexClass::Texture, 1, 12))
 +            let _textures = (device.grant_indices(IndexClass::Texture, 1, 30))
                  .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -152,12 +152,11 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
                  for (index, apart) in FORMS {
                      let first = base + index;
                      let (buffer, original, at, rows) =
-@@ -1304,8 +1314,16 @@ mod on_device {
+@@ -1314,7 +1324,15 @@ mod on_device {
                      };
                      let parent = view(&original, first + 2);
                      let child = view(&parent, first + 4);
--                    let readable =
--                        usage.contains(TextureUsage::SHADER_READ) || reads_unasked(&device, apart);
+-                    let readable = usage.contains(TextureUsage::SHADER_READ)
 +                    for texture in [&original, &parent, &child] {
 +                        assert_eq!(
 +                            texture.descriptor().usage,
@@ -167,11 +166,10 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
 +                    }
 +                    let readable = usage.is_empty()
 +                        || usage.contains(TextureUsage::SHADER_READ)
-+                        || reads_unasked(&device, apart);
+                         || reads_unasked(&device, &original);
                      assert_eq!(parent.two_plane(), readable, "{name}: the view's element");
                      assert_eq!(child.two_plane(), readable, "{name}: its view's element");
-                     drop((original, parent));
-@@ -1329,6 +1347,7 @@ mod on_device {
+@@ -1339,6 +1357,7 @@ mod on_device {
                      }
                  }
              }
@@ -179,7 +177,7 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
          });
      }
  
-@@ -1665,68 +1684,92 @@ mod on_device {
+@@ -1663,72 +1682,96 @@ mod on_device {
              let state = state(name, &device, &d);
              let _textures = (device.grant_indices(IndexClass::Texture, 1, 2))
                  .unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -233,7 +231,7 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
 +                            .render_command_encoder(&pass(&colors, Some(CLEAR)))
 +                            .unwrap_or_else(|e| panic!("{name} {case} clear: {e}"));
 +                        encoder.end_encoding();
-+                        run(name, &cb);
++                        ran(name, &cb);
 +                    }
 +                    let cb = queue.command_buffer().expect("a draw command buffer");
 +                    let clear = same_pass_clear.then_some(CLEAR);
@@ -247,7 +245,7 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
 +                        .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
 +                        .unwrap_or_else(|e| panic!("{name} {case} draw: {e}"));
                      encoder.end_encoding();
-                     run(name, &cb);
+                     ran(name, &cb);
 -                }
 -                let cb = queue.command_buffer().expect("a draw command buffer");
 -                let clear = same_pass_clear.then_some(CLEAR);
@@ -261,11 +259,15 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
 -                    .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
 -                    .unwrap_or_else(|e| panic!("{name} {case} draw: {e}"));
 -                encoder.end_encoding();
--                run(name, &cb);
+-                ran(name, &cb);
 -                let after = counters.metrics();
 -                assert!(
--                    after.attachment_loop_reads > before.attachment_loop_reads,
--                    "{name} {case}: expected feedback-loop fallback draw"
+-                    if via_inputs {
+-                        after.attachment_in_place_reads > before.attachment_in_place_reads
+-                    } else {
+-                        after.attachment_loop_reads > before.attachment_loop_reads
+-                    },
+-                    "{name} {case}: expected two-plane fetch (inputs: {via_inputs})"
 -                );
 -
 -                let words = read(&color0, 4);
@@ -285,8 +287,12 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
                      assert!(
 -                        near(got, want),
 -                        "{name} {case}: ({x}, {y}): {got:?} vs {want:?}"
-+                        after.attachment_loop_reads > before.attachment_loop_reads,
-+                        "{name} {case}: expected feedback-loop fallback draw"
++                        if via_inputs {
++                            after.attachment_in_place_reads > before.attachment_in_place_reads
++                        } else {
++                            after.attachment_loop_reads > before.attachment_loop_reads
++                        },
++                        "{name} {case}: expected a two-plane attachment read"
                      );
 +
 +                    let (words, bytes) = match &backing {
@@ -315,12 +321,12 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
                  }
 +                println!(
 +                    "two_plane_four_color_fetch: {name}: surface={surface_backed}, view={view}, render_pass_inputs={}, both planes exact",
-+                    device.core().render_pass_inputs
++                    device.core().capabilities.render_pass_inputs()
 +                );
              }
 -            println!(
 -                "two_plane_four_color_fetch: {name}: render_pass_inputs={}, both planes exact",
--                device.core().render_pass_inputs
+-                device.core().capabilities.render_pass_inputs()
 -            );
 -            drop((color0, c1, c2, c3, state, queue));
 +            drop(state);
@@ -328,10 +334,10 @@ index 24ca855120621d3f03ad55fe16061d7438c128b7..c6a8caccebec02ce7d904a6af82063b2
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e454596ed 100644
+index c12875e150b130a5abbd2385315d392c2144b495..dfa685136bc6cfc7e0986365a7dfed6b5cfe619f 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -12042,8 +12042,11 @@ impl Buffer {
+@@ -14168,8 +14168,11 @@ impl Buffer {
      /// [`DrawKind::FetchedAttachment`](crate::DrawKind::FetchedAttachment). A pass renders the
      /// texture's colour words and its alpha plane, as two colour attachments, into the buffer's
      /// bytes (or the copies' images, which go back to them).
@@ -345,7 +351,7 @@ index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e
      /// [`Gap::TextureView`] of [`TextureViewKind::SecondPlane`].
      ///
      /// Err: [`Gap::TextureFormat`] for a format not held as its planes;
-@@ -12053,10 +12056,9 @@ impl Buffer {
+@@ -14179,10 +14182,9 @@ impl Buffer {
      /// [`Gap::YCbCrPlanes`] on a device whose limits hold no second-plane array
      /// (`DeviceProfile::second_planes`) and for a swizzle other than each channel's own. Also
      /// [`Gap::TextureOverBuffer`] for a texture
@@ -359,7 +365,7 @@ index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e
      pub fn new_ycbcr_texture(
          &self,
          descriptor: &TextureDescriptor,
-@@ -12196,18 +12198,16 @@ impl Buffer {
+@@ -14322,18 +14324,16 @@ impl Buffer {
      /// ([`TextureInner::alpha_plane`]). Each is the image [`Buffer::new_texture`] makes over the
      /// buffer, in place where the device's linear image takes it and the counted copy elsewhere.
      ///
@@ -382,7 +388,7 @@ index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e
              || d.mipmap_level_count != 1
              || d.sample_count != 1
              || d.array_length != 1
-@@ -12218,11 +12218,19 @@ impl Buffer {
+@@ -14344,11 +14344,19 @@ impl Buffer {
          }
          let device = self.device();
          // The texture's own refusals come before its alpha plane is made.
@@ -405,15 +411,15 @@ index c626d5157775c778ecdd380f0df238664b424305..acc849a396f9dc09648735a0db42ee2e
              ..*d
          };
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index c9acf7b2697371c5101fdbca26cf65f813874b1f..fe31d87060d23ad53d76a6488038b396343823b9 100644
+index fdd4701f6858bab4c4ba21bd6460667096528347..7e86ab750835ffe5ef3d50bcdcc0f09320b7128d 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2707;
-+pub const RUNTIME_VERSION: u32 = 2708;
+-pub const RUNTIME_VERSION: u32 = 2732;
++pub const RUNTIME_VERSION: u32 = 2733;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {

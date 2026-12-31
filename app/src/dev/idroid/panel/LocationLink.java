@@ -48,10 +48,12 @@ final class LocationLink {
     private static LocationListener listener;
     private static boolean foreground;
     private static int demandLevel;
-    private static Object demandOwner;
+    private static PanelLink demandOwner;
     private static boolean carPlayNavActive;
     private static boolean highAccuracyActive;
     private static long lastPreciseFixNs;
+    /** The latest window to want fixes (stopFor): one closing after it must not stop them. */
+    private static java.lang.ref.WeakReference<Context> owner;
 
     private LocationLink() {}
 
@@ -63,6 +65,21 @@ final class LocationLink {
         return (nowNs > 0 && fixTimeNs > nowNs) ? nowNs : fixTimeNs;
     }
 
+    static boolean isValidAccuracy(boolean hasAccuracy, float accuracyM) {
+        return hasAccuracy && Float.isFinite(accuracyM) && accuracyM > 0f;
+    }
+
+    static float filterAltitude(boolean hasAltitude, double altitudeM) {
+        if (!hasAltitude || !Double.isFinite(altitudeM)) return Float.NaN;
+        float f = (float) altitudeM;
+        return Float.isFinite(f) ? f : Float.NaN;
+    }
+
+    static float filterVerticalAccuracy(boolean hasVerticalAccuracy, float verticalAccuracyM) {
+        return (hasVerticalAccuracy && Float.isFinite(verticalAccuracyM) && verticalAccuracyM >= 0f)
+                ? verticalAccuracyM : -1f;
+    }
+
     /**
      * Rejects out-of-order older fixes (e.g. delayed Fused callbacks arriving behind a newer GNSS
      * fix) and suppresses coarse cell/Wi-Fi jumps (> 60 m) for 3 s after a fresh high-precision
@@ -72,7 +89,7 @@ final class LocationLink {
         if (lastHighAccNs <= 0 || fixTimeNs <= 0) return true;
         if (fixTimeNs < lastHighAccNs) return false;
         if (fixTimeNs - lastHighAccNs > HIGH_ACCURACY_HOLD_NS) return true;
-        return hasAccuracy && accuracyM > 0f && accuracyM <= COARSE_REJECT_MIN_M;
+        return isValidAccuracy(hasAccuracy, accuracyM) && accuracyM <= COARSE_REJECT_MIN_M;
     }
 
     private static boolean carPlayNavigationActive(Context c) {
@@ -115,39 +132,42 @@ final class LocationLink {
 
     /** Fixes from now on, where the permission is granted and the guest asks for location. */
     static synchronized void start(Context c) {
+        owner = new java.lang.ref.WeakReference<>(c);
         activeApp = c.getApplicationContext();
         foreground = true;
-        reconcileLocked(true);
+        reconcileLocked(true, null);
     }
 
     /**
      * Binds location demand ownership to the newly connected PanelLink so neither late positive
      * messages nor cleanup from a retired reader can interfere with the replacement connection.
      */
-    static synchronized void attach(Context c, Object owner) {
+    static synchronized void attach(Context c, PanelLink owner) {
+        // An old reader can finish connecting after its replacement. Check the volatile
+        // stop flag here, under the same lock as the handover.
+        if (owner.stopped() || demandOwner == owner) return;
         if (c != null && activeApp == null) activeApp = c.getApplicationContext();
-        if (demandOwner == owner) return;
         demandOwner = owner;
         if (demandLevel != DEMAND_OFF) {
             demandLevel = DEMAND_OFF;
-            reconcileLocked(true);
+            reconcileLocked(true, null);
         }
     }
 
     /**
      * Called when the guest reports its location demand tier (0 off, 1 balanced, 2 high).
-     * Ignores both positive and negative updates from retired PanelLink readers.
+     * Only the current owner may update demand. Its final cleanup can still turn it off.
      */
-    static synchronized void setDemand(Context c, Object owner, int level) {
+    static synchronized void setDemand(Context c, PanelLink owner, int level) {
+        if (owner != demandOwner || (level > DEMAND_OFF && owner.stopped())) return;
         if (c != null && activeApp == null) activeApp = c.getApplicationContext();
-        if (owner != demandOwner) return;
         int clamped = level <= 0 ? DEMAND_OFF : (level >= DEMAND_HIGH ? DEMAND_HIGH : DEMAND_BALANCED);
         if (demandLevel == clamped) return;
         demandLevel = clamped;
-        reconcileLocked(true);
+        reconcileLocked(true, null);
     }
 
-    private static void reconcileLocked(boolean resetFilter) {
+    private static void reconcileLocked(boolean resetFilter, Location fix) {
         if (activeApp == null) return;
         boolean carPlayNav = carPlayNavigationActive(activeApp);
         boolean want = foreground && (demandLevel != DEMAND_OFF || carPlayNav) && granted(activeApp);
@@ -155,6 +175,9 @@ final class LocationLink {
             removeUpdatesLocked(activeApp, true);
             return;
         }
+        // A fix from the current listener can be the first sign of a route change.
+        // Accept it while demand and permission still hold, before replacing providers.
+        if (fix != null) sendLocked(activeApp, fix);
         boolean wantHigh = carPlayNav || demandLevel >= DEMAND_HIGH;
         if (listener == null) {
             startInternal(activeApp, carPlayNav, wantHigh, resetFilter);
@@ -183,8 +206,7 @@ final class LocationLink {
         LocationListener l = new LocationListener() {
             @Override
             public void onLocationChanged(Location loc) {
-                send(app, loc);
-                syncProviders(app, this);
+                onFix(this, loc);
             }
 
             // (Abstract before Android 11: these three have no default there.)
@@ -261,7 +283,7 @@ final class LocationLink {
                 }
             }
         }
-        if (best != null) send(app, best);  // something at once, until the first fresh fix
+        if (best != null) sendLocked(app, best);  // something at once, until the first fresh fix
         if (any) {
             activeApp = app;
             listener = l;
@@ -272,38 +294,50 @@ final class LocationLink {
 
     /** Reconciles providers immediately when CarPlay publishes or clears its route. */
     static synchronized void onCarPlayRouteChanged() {
-        reconcileLocked(false);
+        reconcileLocked(false, null);
     }
 
-    private static synchronized void syncProviders(Context app, LocationListener current) {
-        if (listener != current) return;
-        reconcileLocked(false);
+    private static synchronized void onFix(LocationListener current, Location loc) {
+        if (listener == current) reconcileLocked(false, loc);
+    }
+
+    /**
+     * At a window's onStop: stops the fixes unless a newer window wants them (a system switched to
+     * in a desktop window opens before the old window stops: DesktopWindow.openAs).
+     */
+    static synchronized void stopFor(Context c) {
+        Context o = owner == null ? null : owner.get();
+        if (o != null && o != c) return;
+        stop(c);
     }
 
     static synchronized void stop(Context c) {
+        owner = null;
         foreground = false;
         Context app = activeApp != null ? activeApp : (c != null ? c.getApplicationContext() : null);
         if (app != null) removeUpdatesLocked(app, true);
     }
 
-    private static void send(Context app, Location loc) {
+    private static void sendLocked(Context app, Location loc) {
         if (loc == null) return;
         long fixNs = clampFixTimeNs(loc.getElapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos());
-        boolean hasAcc = loc.hasAccuracy() && loc.getAccuracy() > 0f;
-        float acc = hasAcc ? loc.getAccuracy() : 65f;
-        synchronized (LocationLink.class) {
-            if (!shouldAcceptFix(hasAcc, acc, fixNs, lastPreciseFixNs)) return;
-            if (hasAcc && acc <= HIGH_ACCURACY_MAX_M && fixNs > lastPreciseFixNs) {
-                lastPreciseFixNs = fixNs;
-            }
+        boolean rawHasAcc = loc.hasAccuracy();
+        float rawAcc = rawHasAcc ? loc.getAccuracy() : 0f;
+        boolean hasAcc = isValidAccuracy(rawHasAcc, rawAcc);
+        float acc = hasAcc ? rawAcc : 65f;
+        if (!shouldAcceptFix(hasAcc, acc, fixNs, lastPreciseFixNs)) return;
+        if (hasAcc && acc <= HIGH_ACCURACY_MAX_M && fixNs > lastPreciseFixNs) {
+            lastPreciseFixNs = fixNs;
         }
         ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(MAGIC);
         b.putDouble(loc.getLatitude());
         b.putDouble(loc.getLongitude());
-        b.putFloat(loc.hasAltitude() ? (float) loc.getAltitude() : Float.NaN);
+        boolean hasAlt = loc.hasAltitude();
+        b.putFloat(filterAltitude(hasAlt, hasAlt ? loc.getAltitude() : Double.NaN));
         b.putFloat(acc);
-        b.putFloat(Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy() ? loc.getVerticalAccuracyMeters() : -1f);
+        boolean hasVertAcc = Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy();
+        b.putFloat(filterVerticalAccuracy(hasVertAcc, hasVertAcc ? loc.getVerticalAccuracyMeters() : -1f));
         boolean hasSpeed = loc.hasSpeed();
         float rawSpeed = hasSpeed ? loc.getSpeed() : -1f;
         b.putFloat(MotionAxes.filterSpeed(hasSpeed, rawSpeed));

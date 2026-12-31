@@ -7,6 +7,7 @@ final class PhoneDisplay {
     static final String PIXEL_PERFECT = "pixel-perfect", IMMERSIVE = "immersive";
     static final float TALL_MAX = 5f / 2;
     static final int AUTO = -1, IPHONE_14 = -2;
+    static final int DEFAULT_WIDTH = AUTO, DEFAULT_SCALE = AUTO;
     // 360 pt at 3x is 1080 pixels wide: on the many 1080 x 2340 (19.5:9) phones, such as the
     // Galaxy A56, the tall-screen height below makes it exactly the panel's resolution, so iOS
     // draws no more pixels than the screen has. kernel/identity.cpp accepts the same widths.
@@ -19,19 +20,19 @@ final class PhoneDisplay {
         this(requested, quality, false);
     }
 
-    PhoneDisplay(int requested, int quality, boolean saving) {
-        this(requested, quality, saving, 0, 0);
+    PhoneDisplay(int requested, int quality, boolean prefer2x) {
+        this(requested, quality, prefer2x, 0, 0);
     }
 
-    PhoneDisplay(int requested, int quality, boolean saving, int shortSide, int longSide) {
-        this(requested, quality, saving, shortSide, longSide, 0);
+    PhoneDisplay(int requested, int quality, boolean prefer2x, int shortSide, int longSide) {
+        this(requested, quality, prefer2x, shortSide, longSide, 0);
     }
 
-    PhoneDisplay(int requested, int quality, boolean saving, int shortSide, int longSide, int navigation) {
-        this(requested, quality, saving, shortSide, longSide, navigation, false);
+    PhoneDisplay(int requested, int quality, boolean prefer2x, int shortSide, int longSide, int navigation) {
+        this(requested, quality, prefer2x, shortSide, longSide, navigation, false);
     }
 
-    PhoneDisplay(int requested, int quality, boolean saving, int shortSide, int longSide,
+    PhoneDisplay(int requested, int quality, boolean prefer2x, int shortSide, int longSide,
                  int navigation, boolean fillTall) {
         this.shortSide = shortSide;
         this.longSide = longSide;
@@ -43,7 +44,7 @@ final class PhoneDisplay {
         usableHeight = navigationRoom(shortSide, longSide, navigation, fillTall)
                 ? longSide - navigation : longSide;
         this.quality = quality == AUTO || quality == 2 ? quality : 3;
-        scale = this.quality == AUTO ? (saving ? 2 : 3) : this.quality;
+        scale = this.quality == AUTO ? (prefer2x ? 2 : 3) : this.quality;
         if (requested == IPHONE_14) {
             // Some apps estimate keyboard height from a table of known screen sizes.
             // A 390 pt width alone can still be taller than the iPhone 14 (#3834).
@@ -108,19 +109,34 @@ final class PhoneDisplay {
         return fillTall || ratio <= 21f / 9;
     }
 
+    /** A rectangle in the panel's top edge is a window from this many times its width deep. The
+     * drops drawn square that are known are 1.2 to 1.4 times as deep, the window 2.1 times. */
+    private static final float WINDOW_DEPTH = 1.75f;
+
     /**
      * The camera hole in the middle of the panel's top edge as "centre,width,height" in the
      * guest's points, the centre from the top; or null: there is none, or a picture of this shape
      * does not reach the panel's top edge. The hole and the panel are in the same pixels, turned
      * by `turns` quarters (Display.getRotation); `navigation` of them at the panel's bottom edge
      * are Android's bar. A hole that reaches the edge is a drop, or reported up to it: the
-     * camera is the round end of it.
+     * camera is the round end of it. `rectangle` says top..bottom is a rectangle the cutout's own
+     * outline is, rather than the rectangle Android reports for it or any other shape: a deep one
+     * is a window in the edge, with its camera in the middle of its depth.
      */
     static String cameraHole(int width, int height, int scale, int navigation, int turns,
             int panelWidth, int panelHeight, float left, float top, float right, float bottom) {
+        return cameraHole(width, height, scale, navigation, turns, panelWidth, panelHeight,
+                left, top, right, bottom, false);
+    }
+
+    /** {@link #cameraHole(int, int, int, int, int, int, int, float, float, float, float)} of a
+     * cutout whose own outline is a rectangle in the panel's top edge. */
+    static String cameraHole(int width, int height, int scale, int navigation, int turns,
+            int panelWidth, int panelHeight, float left, float top, float right, float bottom,
+            boolean rectangle) {
         if (turns > 0) {
             return cameraHole(width, height, scale, navigation, turns - 1, panelHeight, panelWidth,
-                    panelHeight - bottom, left, panelHeight - top, right);
+                    panelHeight - bottom, left, panelHeight - top, right, rectangle);
         }
         if (width <= 0 || height <= 0 || scale <= 0 || panelWidth <= 0 || panelHeight <= panelWidth) return null;
         // PanelView fits the picture into the area above the bar, in the middle of it.
@@ -132,12 +148,21 @@ final class PhoneDisplay {
         // may leave at most the same seam on the sides. Pillarboxed tablets and foldables stay stock.
         if (area - height * ratio > 2 * point || panelWidth - width * ratio > 2 * point) return null;
         float across = right - left;
-        if (top <= 0) top = bottom - across;
-        float centrePt = (top + bottom) / 2 / point;
-        float heightPt = (bottom - top) / point;
+        if (across <= 0) return null;
+        // The camera is a circle as wide as the hole. A hole that reaches the panel's top edge
+        // otherwise ends at the camera's bottom, so the camera is the round end of it: that is what
+        // the rectangle Android reports and a notch both say. A cutout whose own outline is a
+        // rectangle may be that as well, a drop drawn square (116 x 140 px, #5884). Only one much
+        // deeper than it is wide (68 x 144 px, #5583) is a window in the edge, with its camera in
+        // the middle of its depth.
+        boolean window = rectangle && bottom > WINDOW_DEPTH * across;
+        float cameraTop = top > 0 ? top : (window ? (bottom - across) / 2 : bottom - across);
+        float cameraBottom = top > 0 ? bottom : cameraTop + across;
+        float centrePt = (cameraTop + cameraBottom) / 2 / point;
+        float heightPt = (cameraBottom - cameraTop) / point;
         // Reject cutouts whose padded island (max(28 pt content min, holeHeight + 4 pt)) cannot fit
         // with a 2 pt top margin below the display edge, or whose height exceeds stock 36.67 pt (#5128).
-        if (top <= 0 || across <= 0 || across > panelWidth * 0.3f || bottom <= top
+        if (cameraTop <= 0 || cameraBottom <= cameraTop || across > panelWidth * 0.3f
                 || heightPt > 36.67f || Math.max(28f, heightPt + 4f) > 2f * (centrePt - 2f)
                 || bottom > panelHeight * 0.08f
                 // The guest puts the island in the middle: it still covers a hole two points off.
@@ -246,6 +271,9 @@ final class PhoneDisplay {
     boolean standard() { return width == 1170 && height == 2532; }
 
     /** Whether the iPhone's resolution matches the available portrait area. */
+    /** A panel longer than the stock layout goes: the one that Immersive makes a difference on. */
+    boolean tall() { return shortSide > 0 && (float) longSide / shortSide > 21f / 9; }
+
     boolean nativeFit() { return shortSide > 0 && width == shortSide && height == usableHeight; }
 
     /**

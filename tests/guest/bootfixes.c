@@ -876,16 +876,42 @@ int main(int argc, char** argv) {
   }
 
   // 17. __mac_syscall("Quarantine", 182): process responsibility query returns the
-  //     responsible audit_token_t and executable path (used by macOS tccd attribution).
+  //     responsible audit_token_t and executable path (used by macOS tccd attribution). It is
+  //     the process call 180 names, the same one for a child as for its parent.
   {
     int ok = 1;
+    uint64_t owner = 0, childs = 0;
+    uint64_t mine[5] = {(uint64_t)getpid(), (uint64_t)(uintptr_t)&owner};
+    if (__mac_syscall("Quarantine", 180, mine) != 0 || !owner) ok = 0;
+    int hold[2] = {-1, -1};
+    if (pipe(hold) != 0) ok = 0;
+    pid_t kid = fork();
+    if (kid == 0) {
+      char c;
+      close(hold[1]);
+      read(hold[0], &c, 1);
+      _exit(0);
+    }
+    uint64_t its[5] = {(uint64_t)kid, (uint64_t)(uintptr_t)&childs};
+    if (kid < 0 || __mac_syscall("Quarantine", 180, its) != 0 || childs != owner) ok = 0;
+    // Asked of the child while it lives, call 182 describes that same process.
+    int32_t kid_tok[8] = {};
+    char kid_path[1024] = {};
+    uint64_t kid_len = sizeof kid_path;
+    uint64_t kid_req[10] = {(uint64_t)kid, 1, (uint64_t)(uintptr_t)kid_tok,
+                            (uint64_t)(uintptr_t)&kid_len, (uint64_t)(uintptr_t)kid_path};
+    if (kid < 0 || __mac_syscall("Quarantine", 182, kid_req) != 0) ok = 0;
+    close(hold[0]);
+    close(hold[1]);
+    if (kid > 0) waitpid(kid, NULL, 0);
     int32_t tok[8] = {};
     uint64_t zero_len = 0;
     uint64_t req1[10] = {(uint64_t)getpid(), 1, (uint64_t)(uintptr_t)tok,
                          (uint64_t)(uintptr_t)&zero_len};
     if (__mac_syscall("Quarantine", 182, req1) != 0 || tok[1] != (int32_t)geteuid() ||
         tok[2] != (int32_t)getegid() || tok[3] != (int32_t)getuid() ||
-        tok[4] != (int32_t)getgid() || tok[5] != (int32_t)getpid() || tok[7] != 1) {
+        tok[4] != (int32_t)getgid() || tok[5] != (int32_t)owner || tok[7] != 1 ||
+        memcmp(kid_tok, tok, sizeof tok) != 0) {
       ok = 0;
     }
 
@@ -901,7 +927,8 @@ int main(int argc, char** argv) {
         (uint64_t)(uintptr_t)&len2, (uint64_t)(uintptr_t)buf2,
     };
     if (__mac_syscall("Quarantine", 182, req2) != 0 || path_len == 0 ||
-        strlen(path) + 1 != path_len || strstr(path, "bootfixes") == NULL ||
+        strlen(path) + 1 != path_len || kid_len != path_len || strcmp(kid_path, path) != 0 ||
+        (owner == (uint64_t)getpid() && strstr(path, "bootfixes") == NULL) ||
         len1 != 0 || len2 != 0) {
       ok = 0;
     }

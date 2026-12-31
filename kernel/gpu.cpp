@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <initializer_list>
 #include <map>
 #include <mutex>
@@ -74,10 +75,14 @@ constexpr uint32_t kRgfxSelDoorbell = 0;
 constexpr uint32_t kRgfxSelFeatures = 3;
 constexpr uint32_t kRgfxSelSubmitBatch = 5;
 constexpr uint32_t kRgfxSelTakeAnswers = 7;
+constexpr uint32_t kRgfxSelSurfaceBlockRelease = 8;
 constexpr uint32_t kRgfxSelSurfaceRetire = 9;
 constexpr uint32_t kRgfxSelPoolTake = 16;
 constexpr uint32_t kRgfxSelPoolGive = 17;
+constexpr uint32_t kRgfxSelSharedEventTokenExport = 28;
+constexpr uint32_t kRgfxSelSharedEventTokenImport = 29;
 constexpr uint32_t kRgfxSelOpenContext = 0x100;
+constexpr uint32_t kRgfxSelAlloc = 0x101;
 constexpr uint32_t kRgfxSelFree = 0x102;
 constexpr uint32_t kRgfxSelQueueCreate = 0x103;
 constexpr uint32_t kRgfxSelQueueDestroy = 0x104;
@@ -85,11 +90,15 @@ constexpr uint32_t kRgfxSelSubmit = 0x105;
 constexpr uint32_t kRgfxSelWaitCompletions = 0x107;
 constexpr uint32_t kRgfxSelSurfaceBlock = 0x109;
 constexpr uint32_t kRgfxSelDeviceInfo = 0x10b;
+// RgfxUserClientABI.hpp: the last scalar names an IOSurface token.
+constexpr uint32_t kRgfxSelSharedTextureExport = 23;
+constexpr uint32_t kRgfxSelSharedTextureImport = 24;
 constexpr uint32_t kRgfxSubmitBatchBytes = 4096;
 constexpr uint32_t kRgfxControlRingId = 0;
 constexpr uint32_t kRgfxCmdObjectDestroy = 513;
 constexpr uint32_t kRgfxCmdBufferAtOffset = 518;
 constexpr uint32_t kRgfxCmdTextureFromBuffer = 520;
+constexpr uint32_t kRgfxCmdTextureFromIOSurface = 521;
 constexpr uint32_t kRgfxCmdLibraryCreate = 524;
 constexpr uint32_t kRgfxCmdRenderPipelineCreate = 525;
 constexpr uint32_t kRgfxCmdComputePipelineCreate = 526;
@@ -105,13 +114,17 @@ constexpr uint32_t kRgfxBufferAtOffsetSize = 56;
 constexpr uint32_t kRgfxHeapOverPoolSize = 56;
 constexpr uint32_t kRgfxTextureFromBufferMinSize = 104;
 constexpr uint32_t kRgfxLinearTextureFromBufferMinSize = 112;
+// RgfxTextureFromIOSurface (reims_graphics_wire.h, wire v3): 120 bytes, desc.usage (u32) at offset 96.
+constexpr uint32_t kRgfxTextureFromIOSurfaceSize = 120;
+constexpr uint32_t kRgfxTextureFromIOSurfaceUsageOffset = 96;
+constexpr uint32_t kRgfxTextureUsageShaderRead = 1;
 constexpr uint32_t kRgfxWireVersion = 3;
 constexpr uint64_t kRgfxAllocationsOffset = 4ull << 20;
 constexpr uint32_t kRgfxContextObjIdShift = 40;
 constexpr uint64_t kRgfxContextVaBase = 1ull << 46;
 constexpr uint64_t kRgfxContextVaSpan = 1ull << 41;
 // The feature bits the host acts on as it offers them; from bit 3 a bit holds only where
-// the guest's driver took it, and this one takes none.
+// the guest's driver took it, as recorded by gpu-host.
 constexpr uint64_t kRgfxFeaturesUnasked = 7;
 // Contexts whose bundle takes no span from the kext hold kRgfxContextVaSpan each of the
 // guest's GPU addresses, [1 << 46, 1 << 47): 32 of them.
@@ -124,7 +137,7 @@ struct Record {
   uint32_t wire_version;
   uint64_t region_size;
   uint64_t features;  // as the host offers them
-  uint64_t taken;     // as it read back from a driver that took none
+  uint64_t taken;     // as read back after driver negotiation
   uint32_t features_ext;
   uint32_t device_info_size;
   uint32_t video_caps_size;
@@ -158,6 +171,7 @@ constexpr size_t kDeviceInfoArchNameAt = 0x458 + 256;  // after name[RGFX_DEVICE
 constexpr size_t kDeviceInfoArchNameMax = 64;
 // From the device info, at adopt (before the first fork).
 uint32_t g_surface_rows = kSurfaceRowsLeast;
+SurfacePlaneLayout g_plane_layout{kSurfaceRowsLeast, kSurfaceRowsLeast, 0, 0};
 uint32_t g_vendor_id = 0, g_device_id = 0;
 
 bool parse_hex_u32(std::string_view s, uint32_t* out) {
@@ -317,6 +331,9 @@ std::vector<int> g_idle, g_busy;  // its connections
 // that must stay strictly FIFO-ordered behind them. Optionally upgraded to a shared-memory
 // SPSC RPC ring (`g_ordered_rpc`) when the host advertises kOpenShmRpc. Lock order:
 // g_ordered_lock -> g_lock.
+// Free and SurfaceBlockRelease calls that this process began, and those that ended.
+std::atomic<uint32_t> g_releases_begun{0}, g_releases_ended{0};
+std::atomic<int64_t> g_alloc_retry_timeout_ms{5000};
 std::mutex g_ordered_lock;
 int g_ordered_fd = -1;
 gpulink::ShmRpc* g_ordered_rpc = nullptr;
@@ -1311,15 +1328,56 @@ bool is_tracked_queue_locked(uint64_t obj_id) {
 
 void forget_queue_locked(uint64_t obj_id) { std::erase(g_queues, obj_id); }
 
+struct ReleaseCount {
+  const bool on;
+  ReleaseCount(gpulink::Op op, uint32_t selector)
+      : on(op == gpulink::kMethod &&
+           (selector == kRgfxSelFree || selector == kRgfxSelSurfaceBlockRelease)) {
+    if (on) g_releases_begun.fetch_add(1);
+  }
+  ~ReleaseCount() {
+    if (on) g_releases_ended.fetch_add(1);
+  }
+};
+
+// Whether a release has ended since `seen` were; waits for one while any is under way.
+// Checks thread_ending() and the absolute deadline before accepting a changed counter so
+// continuous release completions on other threads cannot extend retries indefinitely.
+bool release_ended_since(uint32_t* seen, std::chrono::steady_clock::time_point deadline) {
+  while (true) {
+    if (thread_ending() || std::chrono::steady_clock::now() >= deadline) return false;
+    const uint32_t begun = g_releases_begun.load();
+    const uint32_t ended = g_releases_ended.load();
+    if (ended != *seen) {
+      *seen = ended;
+      return true;
+    }
+    if (begun == ended) return false;
+    usleep(1000);
+  }
+}
+
 bool is_long_blocking_call(gpulink::Op op, uint32_t selector, const std::string& struct_in) {
   if (op == gpulink::kEventExport || op == gpulink::kEventImport) return true;
+  // Calls that may wait on gpu-host/reims-vgpu for GPU work or block release must not hold
+  // g_ordered_lock: reims-vgpu's BLOCK_RELEASE waits for published queue buffers to drain
+  // (drain_context_after_published), which needs concurrent Doorbell calls on g_ordered_lock.
   if (selector == kRgfxSelTakeAnswers || selector == kRgfxSelSurfaceBlock ||
-      selector == kRgfxSelPoolTake)
+      selector == kRgfxSelSurfaceBlockRelease || selector == kRgfxSelPoolTake ||
+      selector == kRgfxSelAlloc || selector == kRgfxSelFree)
     return true;
   if (selector == kRgfxSelSubmit && struct_in.size() >= sizeof(uint32_t)) {
     uint32_t type = 0;
     memcpy(&type, struct_in.data(), sizeof type);
     switch (type) {
+      case kRgfxCmdTextureFromIOSurface: {
+        // gpu-host only waits on other contexts' surface writers when desc.usage == kShaderRead.
+        // Keep non-shader-read views (e.g. render targets) on the ordered ShmRpc channel.
+        if (struct_in.size() < kRgfxTextureFromIOSurfaceSize) return true;
+        uint32_t usage = 0;
+        memcpy(&usage, struct_in.data() + kRgfxTextureFromIOSurfaceUsageOffset, sizeof usage);
+        return usage == kRgfxTextureUsageShaderRead;
+      }
       case kRgfxCmdLibraryCreate:
       case kRgfxCmdRenderPipelineCreate:
       case kRgfxCmdComputePipelineCreate:
@@ -1455,7 +1513,8 @@ GonePorts* g_gone = nullptr;
 
 // A request of no client's, on `fd`: the reply's result, kIOReturnNotReady where the host is
 // gone.
-int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
+int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr,
+                   uint64_t* out1 = nullptr) {
   gpulink::Request rq{};
   rq.magic = gpulink::kMagic;
   rq.op = op;
@@ -1467,6 +1526,7 @@ int32_t plain_call(int fd, gpulink::Op op, std::initializer_list<uint64_t> in, u
   if (op == gpulink::kSurfaceClientGone && (rp.scalars_out != 1 || rp.struct_out_size))
     return kIOReturnNotReady;
   if (out0) *out0 = rp.out[0];
+  if (out1) *out1 = rp.scalars_out >= 2 ? rp.out[1] : 0;
   return rp.result;
 }
 
@@ -1562,19 +1622,40 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
                         struct_in.size() > gpulink::kStructMax;
   const bool need_surface_prep =
       !bad_args && selector == kRgfxSelSurfaceBlock && in.size() == 6 && op == gpulink::kMethod;
-  if (require_open && (bad_args || need_surface_prep)) {
+  const bool texture = op == gpulink::kMethod &&
+      (selector == kRgfxSelSharedTextureExport || selector == kRgfxSelSharedTextureImport);
+  if (require_open && (bad_args || need_surface_prep || texture)) {
     std::lock_guard<std::mutex> hold(g_lock);
     if (g_opens == 0) return kIOReturnNotOpen;
   }
   if (bad_args) return kIOReturnBadArgument;
+  struct TokenHold {
+    uint32_t id = 0;
+    ~TokenHold() { if (id) iosurface::release_texture_token(id); }
+  } token;
+  if (texture) {
+    const bool exporting = selector == kRgfxSelSharedTextureExport;
+    if (in.size() != (exporting ? 3u : 4u) || out.size() != 1 || !struct_in.empty() ||
+        !in.back() || in.back() > UINT32_MAX)
+      return kIOReturnBadArgument;
+    const auto id = static_cast<uint32_t>(in.back());
+    if (!iosurface::retain_texture_token(id, exporting)) return kIOReturnNotFound;
+    token.id = id;
+  }
   if (need_surface_prep) {
     // A surface's block in place (base, length, size, 1, IOSurfaceID, cacheable): the host
     // hears where the surface's pixels lie in the surface RAM. One that lies in none is copied.
     shm::QuiesceGuard quiesce;
     uint64_t at = 0, length = 0;
-    if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length))
+    bool may_defer = false;
+    if (!iosurface::pages_for_gpu(static_cast<uint32_t>(in[4]), in[0], in[1], &at, &length, &may_defer))
       return kIOReturnUnsupported;
-    const uint64_t more[] = {in[0], in[1], in[2], in[3], in[4], in[5], at, length};
+    // The bundle passes 1 for cacheable or 2 to offer a list of resident pages.
+    // gpu-host can check the shared RAM directly. Both offers mean cacheable
+    // here and only pages_for_gpu can authorize deferral on our link.
+    const uint64_t cache_flags =
+        in[5] ? (uint64_t{1} | (may_defer ? gpulink::kSurfaceBlockDefer : 0)) : 0;
+    const uint64_t more[] = {in[0], in[1], in[2], in[3], in[4], cache_flags, at, length};
     uint64_t client = 0;
     const int32_t result = host_method(selector, more, struct_in, struct_out_max, out, struct_out,
                                        op, require_open, &client);
@@ -1684,12 +1765,31 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
       std::lock_guard<std::mutex> hold(g_lock);
       return (require_open && g_opens == 0) ? kIOReturnNotOpen : kIOReturnAborted;
     }
-    const int fd = take_connection(&generation, &owner, require_open);
+    const ReleaseCount count(op, selector);
+    uint32_t releases = g_releases_ended.load();
+    int fd = take_connection(&generation, &owner, require_open);
     if (fd == -2) return kIOReturnNotOpen;
     if (fd < 0) return kIOReturnNotReady;
     answered = exchange(fd, rq, struct_in.data(), rp, struct_out,
                         selector == kRgfxSelPoolTake ? &recv_fd : nullptr, &submitted,
                         selector == kRgfxSelPoolTake);
+    // The host's allocator does not see a block whose release another thread still waits for,
+    // and refuses at once an Alloc that needs it. On the ordered channel that Alloc came after
+    // the release, so here it goes again after it, to the same client.
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(
+                              g_alloc_retry_timeout_ms.load(std::memory_order_relaxed));
+    while (answered && op == gpulink::kMethod && selector == kRgfxSelAlloc &&
+           rp.result == kIOReturnNoMemory && release_ended_since(&releases, deadline)) {
+      give_connection(fd, generation, true);
+      const uint32_t same_generation = generation;
+      const uint64_t same_owner = owner;
+      fd = take_connection(&generation, &owner, require_open, &same_generation, &same_owner);
+      if (fd == -2 || fd == -3) return kIOReturnNotOpen;
+      if (fd < 0) return kIOReturnNotReady;
+      submitted = false;
+      answered = exchange(fd, rq, struct_in.data(), rp, struct_out, nullptr, &submitted, false);
+    }
     // Closing the accelerator shuts down the socket even if the host has
     // not yet entered surface_block. Remember this connection's client id,
     // not the possibly reopened client. A failed send cannot have queued a packet.
@@ -1869,6 +1969,27 @@ bool use_host(const char* socket_path) {
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   const bool ok = exchange(fd, rq, nullptr, rp, bytes) && rp.result == 0 && adopt(socket_path, bytes);
+  if (ok) {
+    gpulink::Request lrq{};
+    lrq.magic = gpulink::kMagic;
+    lrq.op = gpulink::kSurfacePlaneLayout;
+    gpulink::Reply lrp{};
+    std::vector<uint8_t> lbytes;
+    g_plane_layout = {g_surface_rows, g_surface_rows, 0, 0};
+    if (exchange(fd, lrq, nullptr, lrp, lbytes) && lrp.result == 0 && lrp.scalars_out >= 4) {
+      auto valid_pow2 = [](uint64_t v) {
+        return v >= kSurfaceRowsLeast && v <= kSurfaceRowsMost && (v & (v - 1)) == 0;
+      };
+      const uint32_t a = valid_pow2(lrp.out[0]) ? static_cast<uint32_t>(lrp.out[0]) : g_surface_rows;
+      const uint32_t sa = valid_pow2(lrp.out[1]) ? static_cast<uint32_t>(lrp.out[1]) : g_surface_rows;
+      const uint32_t tb = lrp.out[2] <= 4096 ? static_cast<uint32_t>(lrp.out[2]) : 0;
+      const uint32_t hb = lrp.out[3] <= 4096 ? static_cast<uint32_t>(lrp.out[3]) : 0;
+      g_plane_layout = {std::max(a, g_surface_rows), std::max(sa, g_surface_rows), tb, tb ? hb : 0};
+      logf("ikernel: IOSurface plane layout: align=%u size_align=%u rt_tile_bytes=%u rt_header_bytes=%u",
+           g_plane_layout.alignment, g_plane_layout.size_alignment,
+           g_plane_layout.rt_tile_bytes, g_plane_layout.rt_header_bytes);
+    }
+  }
   ucred peer{};
   socklen_t len = sizeof peer;
   if (ok && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.pid > 0) {
@@ -1921,6 +2042,7 @@ bool has_host() {
 }
 
 uint32_t surface_row_alignment() { return g_surface_rows; }
+SurfacePlaneLayout surface_plane_layout() { return g_plane_layout; }
 
 void write_corevideo_alignment() {
   const char* root = path::root();
@@ -1950,8 +2072,27 @@ void write_corevideo_alignment() {
     if (got == n && memcmp(have, plist, n) == 0) return;
   }
   mkdir(dir, 0755);
-  int fd = ::open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  // A guest owns this name as much as any other under the root: with O_TRUNC and no
+  // O_NOFOLLOW a link planted there made the kernel overwrite whatever it pointed at,
+  // which can be a host path outside the root. Write a fresh regular file or nothing.
+  int fd = ::open(fresh, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
   bool ok = fd >= 0;
+  if (!ok) logf("ikernel: CoreVideo preferences %s: not written (%s)", fresh, strerror(errno));
+  if (ok) {
+    struct stat st;
+    ok = fstat(fd, &st) == 0;
+    if (!ok) {
+      logf("ikernel: CoreVideo preferences %s: not written (%s)", fresh, strerror(errno));
+    } else if (!S_ISREG(st.st_mode)) {
+      // The staging entry is removed below with the rest of a failed write.
+      logf("ikernel: CoreVideo preferences %s: not a regular file, refused", fresh);
+      ok = false;
+    }
+    if (!ok) {
+      ::close(fd);
+      fd = -1;
+    }
+  }
   size_t off = 0;
   while (ok && off < static_cast<size_t>(n)) {
     ssize_t w = write(fd, plist + off, static_cast<size_t>(n) - off);
@@ -2066,12 +2207,18 @@ void after_fork(bool child) {
   g_lock.unlock();
 }
 
+void set_alloc_retry_timeout_for_test(int64_t ms) {
+  g_alloc_retry_timeout_ms.store(ms, std::memory_order_relaxed);
+}
+
 void reset_after_fork() {
   // The parent's client is the parent's: its connections are only closed here, which ends
   // nothing while the parent holds them, and its window's range is free again.
   new (&g_lock) std::mutex();
   new (&g_connect_lock) std::mutex();
   new (&g_ordered_lock) std::mutex();
+  g_releases_begun.store(0);
+  g_releases_ended.store(0);
   new (&g_plain_lock) std::mutex();
   close_plain();  // also called on execve without a fork
   new (&g_ram_lock) std::mutex();
@@ -2226,18 +2373,15 @@ bool prepare_write(uint64_t addr, uint64_t len) {
       if (pool_page + step > gpulink::kPoolWatchPages) break;
       const uint32_t w = static_cast<uint32_t>(pool_page >> 6);
       const uint64_t bits = step_mask << (pool_page & 63u);
-      bool saw_protected = false;
       for (;;) {
         uint8_t st = g_watch_page_state[pool_page].load(std::memory_order_acquire);
         if (st == kPoolPageNone || st == kPoolPageGuestBlocked) break;
         if (st == kPoolPageRestored) {
-          if (saw_protected) changed = true;
+          // Another thread may have restored the page since the caller's host call failed on it,
+          // before or after this function began: the call is worth one more try either way.
+          changed = true;
           break;
         }
-        // Any protected or in-transition watch state means this caller observed a watched
-        // protection cycle; if another writer finishes restoring RW (even after a lost CAS on
-        // Protected/Protecting), preserve retry eligibility when kPoolPageRestored is reached.
-        saw_protected = true;
         if (st == kPoolPagePublishing || st == kPoolPageRestoring || st == kPoolPageCancel) {
           gpulink::shm_rpc_pause();
           continue;
@@ -2280,6 +2424,29 @@ bool prepare_write(uint64_t addr, uint64_t len) {
     }
   }
   return changed;
+}
+
+uint64_t first_protected(uint64_t lo, uint64_t hi) {
+  if (lo >= hi || g_pool_watch_active.load(std::memory_order_relaxed) == 0) return hi;
+  struct Guard {
+    Guard() { g_watch_fault_inflight.fetch_add(1, std::memory_order_acq_rel); }
+    ~Guard() { g_watch_fault_inflight.fetch_sub(1, std::memory_order_release); }
+  } inflight;
+  if (!g_watch_rpc.load(std::memory_order_acquire)) return hi;
+  const uint64_t host_page = static_cast<uint64_t>(pool_watch_host_step()) << 12;
+  for (const auto& b : g_watch_blocks) {
+    if (b.active.load(std::memory_order_acquire) != 1) continue;
+    const uint64_t end = std::min(hi, b.end);
+    for (uint64_t va = std::max(lo, b.va) & ~(host_page - 1ull); va < end; va += host_page) {
+      const uint64_t pool_page = (b.pool_offset + (va - b.va)) >> 12;
+      if (pool_page >= gpulink::kPoolWatchPages) break;
+      const uint8_t st = g_watch_page_state[pool_page].load(std::memory_order_acquire);
+      if (st == kPoolPageNone || st == kPoolPageRestored || st == kPoolPageGuestBlocked) continue;
+      hi = std::max(va, lo);
+      break;
+    }
+  }
+  return hi;
 }
 
 bool is_watched_writable(uint64_t lo, uint64_t hi) {
@@ -2416,6 +2583,13 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
   }
 
   if (!g_host.empty()) {
+    if (selector == kRgfxSelSharedEventTokenExport || selector == kRgfxSelSharedEventTokenImport) {
+      const bool exporting = selector == kRgfxSelSharedEventTokenExport;
+      if (in.size() != 4 || in[3] > UINT32_MAX || out.size() != (exporting ? 1u : 2u) ||
+          !struct_in.empty() || struct_out_max)
+        return kIOReturnBadArgument;
+      return iosurface::event_token(static_cast<uint32_t>(in[3]), exporting, in.first(3), out);
+    }
     if (!log_on(Log::kFrames) || selector == kRgfxSelWaitCompletions)
       return host_method(selector, in, struct_in, struct_out_max, out, struct_out, gpulink::kMethod,
                          true);
@@ -2449,9 +2623,8 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
     case kRgfxSelOpenContext: {
       // The context's number, its object-id and GPU-address bases, and its window: the
       // range of this process where its parts of the region lie, nothing of it mapped yet.
-      // Five outputs: a client that asks for the span or a doorbell page reads a kext
-      // feature this one does not offer.
-      if (!in.empty() || out.size() != 5) return kIOReturnBadArgument;
+      // The bundle asks for the span and a doorbell page even on a recorded device.
+      if (!in.empty() || out.size() < 5 || out.size() > 7) return kIOReturnBadArgument;
       std::lock_guard<std::mutex> hold(g_lock);
       if (g_slot >= 0) return kIOReturnExclusiveAccess;
       int slot = -1;
@@ -2477,6 +2650,8 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
       out[2] = kRgfxContextVaBase + static_cast<uint64_t>(slot) * kRgfxContextVaSpan;
       out[3] = g_window;
       out[4] = g_record.region_size;
+      if (out.size() >= 6) out[5] = kRgfxContextVaSpan;
+      if (out.size() == 7) out[6] = 0;
       return 0;
     }
     case kRgfxSelWaitCompletions: {
@@ -2517,10 +2692,9 @@ int32_t event_method(uint64_t name, uint32_t selector, std::span<const uint64_t>
   // reims-vgpu's kRgfxSharedEventMethodExport and kRgfxSharedEventMethodImport: the context,
   // the event's id and its listen queue's in; the device's status out, and the value for an
   // import.
-  constexpr uint32_t kExport = 10, kImport = 11;
   if (g_host.empty()) return kIOReturnUnsupported;
-  const bool exporting = selector == kExport;
-  if ((!exporting && selector != kImport) || in.size() != 3 || out.size() != (exporting ? 1u : 2u))
+  const bool exporting = selector == kEventExport;
+  if ((!exporting && selector != kEventImport) || in.size() != 3 || out.size() != (exporting ? 1u : 2u))
     return kIOReturnUnsupported;
   {
     // The caller's context is its client's, which it has open.
@@ -2545,7 +2719,8 @@ namespace {
 int g_display_fd = -1;
 int g_display_pid = 0;
 
-int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr) {
+int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_t* out0 = nullptr,
+                     uint64_t* out1 = nullptr) {
   if (g_host.empty()) return kIOReturnUnsupported;
   if (g_display_pid != getpid()) {  // a fork's child: the parent's connection is not its own
     if (g_display_fd >= 0) ::close(g_display_fd);
@@ -2554,7 +2729,7 @@ int32_t display_call(gpulink::Op op, std::initializer_list<uint64_t> in, uint64_
   }
   if (g_display_fd < 0) g_display_fd = dial();
   if (g_display_fd < 0) return kIOReturnNotReady;
-  const int32_t r = plain_call(g_display_fd, op, in, out0);
+  const int32_t r = plain_call(g_display_fd, op, in, out0, out1);
   if (r == kIOReturnNotReady) {  // no answer, or the port names no event
     ::close(g_display_fd);
     g_display_fd = -1;
@@ -2572,22 +2747,24 @@ void event_signal(uint64_t name, uint64_t value) { display_call(gpulink::kEventS
 gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t period_ns,
                                  uint64_t wait_name, uint64_t wait_value, uint32_t timeout_ms,
                                  uint64_t signal_name, uint64_t signal_value, uint32_t swap,
-                                 uint64_t not_before_ns) {
+                                 uint64_t not_before_ns, bool* hidden) {
   // A host from before the swap's id and time takes the request without them (gpu_link.h's
   // ask_swap): its swaps are then shown as they were before, with no times told of them.
   static std::atomic<bool> g_plain_swaps{false};
-  uint64_t out = 0;
+  if (hidden) *hidden = false;
+  uint64_t out = 0, out1 = 0;
   bool plain = g_plain_swaps.load(std::memory_order_relaxed);
   const int32_t result = gpulink::ask_swap(
       [&](bool whole) {
         out = 0;
+        out1 = 0;
         if (whole)
           return display_call(gpulink::kSwap, {surface, since_ns, period_ns, wait_name, wait_value, timeout_ms,
                                                signal_name, signal_value, swap, not_before_ns},
-                              &out);
+                              &out, &out1);
         return display_call(gpulink::kSwap, {surface, since_ns, period_ns, wait_name, wait_value, timeout_ms,
                                              signal_name, signal_value},
-                            &out);
+                            &out, &out1);
       },
       kIOReturnBadArgument, &plain);
   if (plain && !g_plain_swaps.exchange(true, std::memory_order_relaxed))
@@ -2595,7 +2772,9 @@ gpulink::SwapResult swap_surface(uint32_t surface, uint64_t since_ns, uint64_t p
   if (result == kIOReturnUnsupported) return gpulink::SwapResult::Separate;
   // A lost reply may follow a completed present. Do not replay it.
   // The caller must retire its registered front before any recovery RPC.
-  return gpulink::swap_reply(result == 0, out);
+  const auto swap_result = gpulink::swap_reply(result == 0, out);
+  if (hidden) *hidden = (swap_result == gpulink::SwapResult::Panel && out1 == gpulink::kPresentHidden);
+  return swap_result;
 }
 
 bool frame_thread(bool compositor, bool launch) {
@@ -2669,11 +2848,16 @@ bool color_matrix(const float m[9], uint64_t generation) {
 }
 
 bool present_surface(uint32_t surface, bool* copied, uint64_t since_ns, uint64_t period_ns, uint32_t swap,
-                     uint64_t not_before_ns) {
+                     uint64_t not_before_ns, bool* hidden, bool pace_hidden) {
   uint64_t out = 0;
-  const bool shown =
-      display_call(gpulink::kPresent, {surface, since_ns, period_ns, swap, not_before_ns}, &out) == 0;
+  const int32_t r =
+      pace_hidden
+          ? display_call(gpulink::kPresent,
+                         {surface, since_ns, period_ns, swap, not_before_ns, gpulink::kPresentPaceHidden}, &out)
+          : display_call(gpulink::kPresent, {surface, since_ns, period_ns, swap, not_before_ns}, &out);
+  const bool shown = r == 0;
   if (copied) *copied = shown && out == 1;
+  if (hidden) *hidden = !shown && out == gpulink::kPresentHidden;
   return shown;
 }
 

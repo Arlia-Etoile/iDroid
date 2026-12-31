@@ -159,8 +159,6 @@ inline bool record_matches(const std::vector<uint8_t>& record, const std::string
   return false;
 }
 
-constexpr size_t kSeedSize = 32;
-
 // The key a password travels under between a client and coreauthd.
 inline void transport_key(const uint8_t seed[kSeedSize], const uint8_t context[kContextIdSize],
                           uint8_t key[32]) {

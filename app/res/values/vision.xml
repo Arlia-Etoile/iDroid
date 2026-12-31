@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="vision_gpu_required">visionOS needs a Vulkan driver that can draw the entire display. Try a different GPU driver in Settings. CPU rendering is unavailable.</string>
+    <string name="vision_intro">Experimental single display at 1920 × 1080. Tap or click to select, drag to scroll, and use two fingers to zoom and pan. The buttons on the right open Home, toggle zoom, rotate the display and show a compact keyboard.</string>
+    <string name="vision_prepare_failed">Could not prepare visionOS 27.2.1 (24N124). Check the firmware and the preparation logs.</string>
+    <string name="vision_home">Home</string>
+    <string name="vision_home_hint">Tap an app when the Home icons appear. The first scene can take a moment to draw.</string>
+    <string name="vision_zoom">Zoom in or fit the display</string>
+    <string name="vision_rotate">Rotate the Android display</string>
+    <string name="vision_keys">Show compact keyboard</string>
+    <string name="vision_hide_keys">Hide compact keyboard</string>
+    <string name="vision_space">Space</string>
+    <string name="vision_keys_busy">No keyboard slot is available. Try again when the display is connected or unplug an external keyboard.</string>
+    <string name="vision_wait">Waiting for the visionOS display</string>
+    <string name="vision_wait_detail">The first boot can take several minutes. If the display stays blank, check the boot and GPU logs.</string>
+</resources>

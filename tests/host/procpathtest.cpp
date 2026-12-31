@@ -26,6 +26,7 @@
 #include "../../kernel/vm.h"
 
 namespace idroid {
+namespace identity { bool vision() { return false; } }
 uint32_t g_log_mask = 0;
 void logf(const char* fmt, ...) {
   va_list ap;

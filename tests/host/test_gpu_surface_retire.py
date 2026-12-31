@@ -41,22 +41,37 @@ PREAMBLE = r"""
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 #include "gpu/host/queue_waiters.hpp"
 #include "gpu/host/surface_writes.hpp"
 using idroid::QueueWaiters;
 using idroid::SurfaceWrites;
-constexpr int32_t kIOReturnSuccess = 0, kIOReturnAborted = 1, kIOReturnBadArgument = 2;
+constexpr int32_t kIOReturnSuccess = 0, kIOReturnAborted = 1, kIOReturnBadArgument = 2,
+                  kIOReturnUnsupported = 3;
 constexpr unsigned RGFX_CONTEXT_OBJ_ID_SHIFT = 40, RGFX_CMD_SURFACE_DOWNLOAD = 1, RGFX_EVT_COMPLETE = 2,
-                   RGFX_STATUS_OK = 0, kRgfxAccelMethodSurfaceRetire = 3;
-constexpr uint64_t kSurfaceGenAt = 0, kCompletedSeqno = 0;
+                   RGFX_STATUS_OK = 0, RGFX_STATUS_REFUSED = 1, kRgfxAccelMethodSurfaceRetire = 3,
+                   RGFX_CMD_SURFACE_PAGES = 4, RGFX_SURFACE_PAGES_CACHED = 1u << 0,
+                   RGFX_SURFACE_PAGES_ATTACH = 1u << 2;
+constexpr uint64_t kSurfaceGenAt = 0, kCompletedSeqno = 0, kSurfaceTotal = 65536, kSurfaceRunsFrom = 64;
 struct RgfxSurfaceDownload { struct { uint32_t type; } header; uint64_t block_offset; };
+struct RgfxSurfacePages {
+  struct { uint32_t type; } header;
+  uint32_t context, run_count;
+  uint64_t block_offset, block_size, runs_offset, length;
+};
+struct RgfxSurfacePagesCache { uint32_t flags, reserved; };
+constexpr size_t RGFX_SURFACE_PAGES_CACHE_OFFSET = sizeof(RgfxSurfacePages);
+constexpr size_t RGFX_SURFACE_PAGES_LAYOUT_OFFSET =
+    sizeof(RgfxSurfacePages) + sizeof(RgfxSurfacePagesCache);
 template <class T> const T& bytes_of(const T& t) { return t; }
-uint32_t status_of(const std::vector<uint8_t>&) { return RGFX_STATUS_OK; }
+uint32_t status_of(const std::vector<uint8_t>& r) { return r.empty() ? RGFX_STATUS_OK : r[0]; }
 void store64(volatile uint8_t* at, uint64_t v) { __atomic_store_n(reinterpret_cast<volatile uint64_t*>(at), v, __ATOMIC_RELEASE); }
 uint64_t load64(volatile uint8_t* at) { return __atomic_load_n(reinterpret_cast<volatile uint64_t*>(at), __ATOMIC_ACQUIRE); }
 void say(const char* line, ...) { fputs(line, stderr); fputc(10, stderr); }
-bool peer_gone(int) { return false; }
+static std::atomic<int> g_gone_fd{-100};
+bool peer_gone(int fd) { return fd >= 0 && fd == g_gone_fd.load(std::memory_order_acquire); }
 constexpr bool g_trace = false, g_verbose = false;
 constexpr uint32_t RGFX_RING_HEADER_SIZE = 64, RGFX_EVT_CB_COMPLETE = 5, RGFX_EVT_CB_SUBMITTED = 6,
                    RGFX_EVT_CB_SCHEDULED = 7, RGFX_CB_OK = 0;
@@ -71,28 +86,52 @@ struct Queue {
 };
 struct Client { uint64_t context = 1; std::string name; std::vector<Queue> queues; };
 struct SurfaceBlock {
-  uint64_t offset = 0, serial = 1, cpu_gen = 0;
-  bool making = false, releasing = false, syncing = false, written = false;
+  uint64_t offset = 0, serial = 1, cpu_gen = 0, length = 4096;
+  uint32_t last_context = 1;
+  bool making = false, releasing = false, syncing = false, written = false, deferred = false;
   SurfaceWrites::List writes;
 };
 struct Host {
   std::mutex surface_lock_, lock_;
   std::condition_variable surface_changed_;
   std::map<uint32_t, SurfaceBlock> surfaces_;
+  std::unordered_set<uint32_t> cpu_written_surfaces_;
+  bool cpu_written_overflow_ = false;
   std::map<uint64_t, std::unique_ptr<Client>> clients_;
   QueueWaiters queue_waiters_;
   SurfaceWrites surface_writes_;
   uint64_t region_words[8] = {};
   volatile uint8_t* region_ = reinterpret_cast<volatile uint8_t*>(region_words);
-  uint64_t surface_locks_ = 0, surface_downloads_ = 0;
+  uint64_t surface_locks_ = 0, surface_downloads_ = 0, surface_deferred_attached_ = 0;
   std::mutex trace_lock_;
   uint64_t trace_base_ns_ = 0;
   std::map<std::pair<uint64_t, uint64_t>, std::string> posted_text_;
   template <class... A> void note_delivery(A&&...) {}
   template <class... A> void note_gpu_time(A&&...) {}
-  uint32_t surface_waits_out_ = 0, surface_downloads_refused_ = 0, surface_retire_waiters_ = 0;
+  uint32_t surfaces_refused_ = 0, surface_waits_out_ = 0, surface_downloads_refused_ = 0, surface_retire_waiters_ = 0;
+  std::mutex post_lock_;
+  std::vector<uint32_t> posted_types_;
+  std::atomic<uint32_t> attach_status_{RGFX_STATUS_OK};
+  std::atomic<int> kill_fd_during_attach_{-100};
   template <class M, class Gone>
-  int32_t post(const M&, unsigned, std::vector<uint8_t>*, void*, Gone) { return kIOReturnSuccess; }
+  int32_t post(const M& msg, unsigned, std::vector<uint8_t>* reply, void*, Gone gone) {
+    uint32_t type = 0;
+    memcpy(&type, &msg, sizeof type);
+    {
+      std::lock_guard<std::mutex> g(post_lock_);
+      posted_types_.push_back(type);
+    }
+    if (type == RGFX_CMD_SURFACE_PAGES) {
+      // Simulate the requesting peer dying while ATTACH is in flight; ATTACH must NOT cancel.
+      int kill_fd = kill_fd_during_attach_.exchange(-100, std::memory_order_acq_rel);
+      if (kill_fd >= 0) g_gone_fd.store(kill_fd, std::memory_order_release);
+      assert(!gone() && "ATTACH must not be interruptible once submitted");
+      if (reply) reply->assign(1, static_cast<uint8_t>(attach_status_.load(std::memory_order_acquire)));
+      return kIOReturnSuccess;
+    }
+    if (reply) reply->assign(1, RGFX_STATUS_OK);
+    return kIOReturnSuccess;
+  }
 """
 TESTS = r"""
 };
@@ -192,6 +231,76 @@ int main() {
   c.queues[0].ahead.insert(next + 1);
   store64(h.region_ + 16, next + 2);
   assert(h.retire(c, kQueue, next + 2) == kIOReturnSuccess && c.queues[0].ahead.empty());
+
+  // --- Deferred surface lock / attach coherence regressions ---
+  // 1. Pre-registration CPU write lock records surface id; read-only lock does not.
+  assert(h.surface_lock(-1, 88, true) == kIOReturnSuccess && !h.cpu_written_surfaces_.count(88));
+  assert(h.surface_lock(-1, 88, false) == kIOReturnSuccess && h.cpu_written_surfaces_.count(88) == 1);
+
+  // 2. Unwritten deferred surface: read-only lock skips ATTACH and does not mark CPU-written;
+  //    write lock records CPU-written on the existing block, attaches, and bumps gen.
+  {
+    SurfaceBlock& d = h.surfaces_[90];
+    d.serial = 90;
+    d.offset = 0;
+    d.deferred = true;
+    d.written = false;
+    h.posted_types_.clear();
+    assert(h.surface_lock(-1, 90, true) == kIOReturnSuccess);
+    assert(d.deferred && h.posted_types_.empty() && !h.cpu_written_surfaces_.count(90));
+    assert(h.surface_lock(-1, 90, false) == kIOReturnSuccess);
+    assert(!d.deferred && d.cpu_gen == 1 && load64(h.region_) == 1 && h.cpu_written_surfaces_.count(90) == 1);
+    assert(h.posted_types_.size() == 1 && h.posted_types_[0] == RGFX_CMD_SURFACE_PAGES);
+  }
+
+  // 3. GPU-written deferred surface: read-only lock attaches BEFORE downloading.
+  {
+    SurfaceBlock& d = h.surfaces_[91];
+    d.serial = 91;
+    d.deferred = true;
+    d.written = true;
+    h.posted_types_.clear();
+    assert(h.surface_lock(-1, 91, true) == kIOReturnSuccess);
+    assert(!d.deferred && !d.written);
+    assert(h.posted_types_.size() == 2 &&
+           h.posted_types_[0] == RGFX_CMD_SURFACE_PAGES &&
+           h.posted_types_[1] == RGFX_CMD_SURFACE_DOWNLOAD);
+  }
+
+  // 4. Peer exits while ATTACH is in flight: ATTACH still completes, clears d.deferred so a
+  //    surviving holder never retries ATTACH, while the dead caller gets kIOReturnAborted.
+  {
+    SurfaceBlock& d = h.surfaces_[92];
+    d.serial = 92;
+    d.deferred = true;
+    d.written = true;
+    h.posted_types_.clear();
+    const uint64_t attached_before = h.surface_deferred_attached_;
+    h.kill_fd_during_attach_.store(42, std::memory_order_release);
+    assert(h.surface_lock(42, 92, false) == kIOReturnAborted);
+    g_gone_fd.store(-100, std::memory_order_release);
+    assert(!d.deferred && d.written && h.surface_deferred_attached_ == attached_before + 1);
+    assert(h.posted_types_.size() == 1 && h.posted_types_[0] == RGFX_CMD_SURFACE_PAGES);
+    // Surviving holder downloads without re-sending ATTACH.
+    h.posted_types_.clear();
+    assert(h.surface_lock(43, 92, true) == kIOReturnSuccess);
+    assert(h.posted_types_.size() == 1 && h.posted_types_[0] == RGFX_CMD_SURFACE_DOWNLOAD);
+  }
+
+  // 5. Concurrent ATTACH refusals on distinct surfaces update surfaces_refused_ race-free (TSan).
+  {
+    h.surfaces_[93].serial = 93, h.surfaces_[93].deferred = true;
+    h.surfaces_[94].serial = 94, h.surfaces_[94].deferred = true;
+    h.attach_status_.store(RGFX_STATUS_REFUSED, std::memory_order_release);
+    const uint32_t refused_before = h.surfaces_refused_;
+    std::thread t1([&] { assert(h.surface_lock(-1, 93, false) == kIOReturnUnsupported); });
+    std::thread t2([&] { assert(h.surface_lock(-1, 94, false) == kIOReturnUnsupported); });
+    t1.join();
+    t2.join();
+    h.attach_status_.store(RGFX_STATUS_OK, std::memory_order_release);
+    assert(h.surfaces_refused_ == refused_before + 2);
+    assert(h.surfaces_[93].deferred && h.surfaces_[94].deferred);
+  }
 }
 """
 
@@ -201,7 +310,9 @@ class SurfaceRetire(unittest.TestCase):
         retire = block('      case kRgfxAccelMethodSurfaceRetire: {')
         helpers = ''.join(block(s) for s in ('  bool still_runs(', '  bool finished_alone(',
                                             '  uint64_t completed_through(', '  const Queue* queue_of(',
-                                            '  static bool finished(', '  uint64_t note_completed('))
+                                            '  static bool finished(', '  uint64_t note_completed(',
+                                            '  void note_cpu_written_locked(',
+                                            '  std::pair<int32_t, uint32_t> attach_surface_pages('))
         code = (PREAMBLE + '  static constexpr size_t kAheadMost = 1024;\n' + helpers
                 + block('  int32_t surface_lock(int fd,')
                 + '\n  int32_t retire(Client& c, uint64_t queue, uint64_t seqno) {\n'

@@ -23,25 +23,24 @@ Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/include/reims_vgpu.h      |  14 +
- crates/reims-vgpu-c/src/ffi/tests.rs          |   1 +
  crates/reims-vgpu-c/src/graphics.rs           |  46 ++-
  crates/reims-vgpu-c/src/graphics/tests.rs     |   1 +
  crates/reims-vgpu-c/tests/c/harness.c         |   1 +
- crates/reims-vgpu-vulkan/src/rt_platform.rs   |   3 +-
- .../src/rt_platform/buffer.rs                 | 284 +++++++++++++++++-
+ crates/reims-vgpu-vulkan/src/rt_platform.rs   |   4 +-
+ .../src/rt_platform/buffer.rs                 | 285 +++++++++++++++++-
  .../src/rt_platform/command.rs                |   1 +
- .../src/rt_platform/texture.rs                |  14 +
- crates/reims-vgpu/src/graphics.rs             |  10 +
+ .../src/rt_platform/texture.rs                |  12 +
+ crates/reims-vgpu/src/graphics.rs             |  12 +-
  crates/reims-vgpu/src/lib.rs                  |   3 +-
  crates/reims-vgpu/src/pool.rs                 |  19 ++
- crates/reims-vgpu/src/pool/rt_blocks.rs       |  26 +-
- 13 files changed, 418 insertions(+), 5 deletions(-)
+ crates/reims-vgpu/src/pool/rt_blocks.rs       |  29 +-
+ 12 files changed, 418 insertions(+), 9 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/include/reims_vgpu.h b/crates/reims-vgpu-c/include/reims_vgpu.h
-index b6d7cb254e0b1e278dda164bcd8502b6de1051ec..6f71f89341ba94dcb8e83cba80efd99d9381f413 100644
+index e1d274464fbf5a5679d16d3b40ee1d303974cdee..415c69bacab1491222b941dc8617b394d2c54c21 100644
 --- a/crates/reims-vgpu-c/include/reims_vgpu.h
 +++ b/crates/reims-vgpu-c/include/reims_vgpu.h
-@@ -535,6 +535,17 @@ typedef void (*RvgGraphicsPoolAddFdFn)(void *ctx,
+@@ -479,6 +479,17 @@ typedef void (*RvgGraphicsPoolAddFdFn)(void *ctx,
                                         int32_t dmabuf_fd,
                                         uint64_t fd_offset);
  
@@ -59,7 +58,7 @@ index b6d7cb254e0b1e278dda164bcd8502b6de1051ec..6f71f89341ba94dcb8e83cba80efd99d
  // `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
  // `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
  // `physical_address` once it is out of the guest's address space and no thread of the host's
-@@ -638,6 +649,9 @@ typedef struct {
+@@ -586,6 +597,9 @@ typedef struct {
    // processes via `SCM_RIGHTS`. A host built before it, whose `struct_size` ends before it, gives
    // none.
    RvgGraphicsPoolAddFdFn pool_add_fd;
@@ -69,33 +68,22 @@ index b6d7cb254e0b1e278dda164bcd8502b6de1051ec..6f71f89341ba94dcb8e83cba80efd99d
  } RvgGraphicsCallbacks;
  
  // `pointer(ctx, x, y, width, height, buttons)`: the pointer is at (`x`, `y`) in the guest's
-diff --git a/crates/reims-vgpu-c/src/ffi/tests.rs b/crates/reims-vgpu-c/src/ffi/tests.rs
-index f276cf03a92413dac4d9cacb46789432e3af4a73..d36077ca3e8ef102086e161bd831fa0206ffb5d9 100644
---- a/crates/reims-vgpu-c/src/ffi/tests.rs
-+++ b/crates/reims-vgpu-c/src/ffi/tests.rs
-@@ -115,6 +115,7 @@ fn a_panic_in_a_callback_of_the_first_export_ends_in_the_hook() {
-             pool_remove: None,
-             scanout_written: None,
-             pool_add_fd: None,
-+            pool_watch_sync: None,
-         };
-         let config = crate::graphics::RvgGraphicsDeviceConfig {
-             struct_size: crate::sized::size_u32::<crate::graphics::RvgGraphicsDeviceConfig>(),
 diff --git a/crates/reims-vgpu-c/src/graphics.rs b/crates/reims-vgpu-c/src/graphics.rs
-index ed2c4bbdd41388dd1a0828409fe8162321f876ca..ea54bc25f77093307be3e8c40a1477220e806e25 100644
+index 7b535da751c6b97e76b9d24fa67d8d2deca8051e..0df7577ce333678184945178b19780d101de7eed 100644
 --- a/crates/reims-vgpu-c/src/graphics.rs
 +++ b/crates/reims-vgpu-c/src/graphics.rs
-@@ -12,7 +12,8 @@ use std::sync::Arc;
+@@ -12,8 +12,8 @@ use std::sync::Arc;
  
  use reims_vgpu::{
      DisplayFrame, GraphicsCallbacks, GraphicsConfig, GraphicsDevice, GraphicsRaiseFn, GuestArch,
--    PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused, ScanoutWrittenFn,
-+    PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, PoolWatchSyncFn, RawDoorbell, Refused,
-+    ScanoutWrittenFn,
+-    GuestSetsClockFn, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, RawDoorbell, Refused,
+-    ScanoutWrittenFn,
++    GuestSetsClockFn, PoolAddFdFn, PoolAddFn, PoolConfig, PoolRemoveFn, PoolWatchSyncFn,
++    RawDoorbell, Refused, ScanoutWrittenFn,
  };
  #[cfg(not(windows))]
- use reims_vgpu::{GraphicsRouteDoorbellFn, GraphicsRouteDoorbellPageFn};
-@@ -278,6 +279,20 @@ pub type RvgGraphicsPoolAddFdFn = Option<
+ use reims_vgpu::{DoorbellAt, GraphicsRouteDoorbellFn};
+@@ -267,6 +267,20 @@ pub type RvgGraphicsPoolAddFdFn = Option<
      ),
  >;
  
@@ -116,7 +104,7 @@ index ed2c4bbdd41388dd1a0828409fe8162321f876ca..ea54bc25f77093307be3e8c40a147722
  /// `pool_remove(ctx, physical_address, length)`: unmap the piece of the pool at
  /// `physical_address` that pool_add mapped, and call rvg_graphics_device_pool_removed with
  /// `physical_address` once it is out of the guest's address space and no thread of the host's
-@@ -391,6 +406,9 @@ pub struct RvgGraphicsCallbacks {
+@@ -385,6 +399,9 @@ pub struct RvgGraphicsCallbacks {
      /// Maps a piece of the guest's Shared pool using an exported dma-buf descriptor instead of a
      /// host pointer. A host built before it, whose `struct_size` ends before it, gives none.
      pub pool_add_fd: RvgGraphicsPoolAddFdFn,
@@ -126,28 +114,27 @@ index ed2c4bbdd41388dd1a0828409fe8162321f876ca..ea54bc25f77093307be3e8c40a147722
  }
  
  // SAFETY: repr(C), a u32 first; a pointer and optional function pointers.
-@@ -792,6 +810,7 @@ unsafe fn create(
-             route_doorbell_page,
-             pool_add: pool_add(&table, callbacks.pool_add),
-             pool_add_fd: pool_add_fd(&table, callbacks.pool_add_fd),
-+            pool_watch_sync: pool_watch_sync(&table, callbacks.pool_watch_sync),
-             pool_remove: pool_remove(&table, callbacks.pool_remove),
-             scanout_written: scanout_written(&table, callbacks.scanout_written),
+@@ -734,6 +751,7 @@ unsafe fn create(
+             pool_remove: pool_remove(t, callbacks.pool_remove),
+             scanout_written: scanout_written(t, callbacks.scanout_written),
+             guest_sets_clock: guest_sets_clock(t, callbacks.guest_sets_clock),
++            pool_watch_sync: pool_watch_sync(t, callbacks.pool_watch_sync),
          },
-@@ -857,6 +876,31 @@ fn pool_add_fd(table: &Arc<Table>, f: RvgGraphicsPoolAddFdFn) -> Option<PoolAddF
+         window: window.is_some().then(|| window_configs.next()).flatten(),
+         display_count: c.display_count,
+@@ -797,6 +815,30 @@ fn pool_add_fd(t: Ctx, f: RvgGraphicsPoolAddFdFn) -> Option<PoolAddFdFn> {
      Some(add)
  }
  
 +/// The host's pool_watch_sync, called with the table's ctx.
-+fn pool_watch_sync(table: &Arc<Table>, f: RvgGraphicsPoolWatchSyncFn) -> Option<PoolWatchSyncFn> {
++fn pool_watch_sync(t: Ctx, f: RvgGraphicsPoolWatchSyncFn) -> Option<PoolWatchSyncFn> {
 +    let f = f?;
-+    let t = table.clone();
 +    let sync: PoolWatchSyncFn = Arc::new(move |physical_address, page_mask, runs| {
 +        const MAX_RUNS: usize = 64;
 +        let mut raw = [0u64; MAX_RUNS * 2];
 +        let count = ffi::host_call("pool_watch_sync", || unsafe {
 +            f(
-+                t.ctx(),
++                t.get(),
 +                physical_address,
 +                page_mask.as_ptr(),
 +                u32::try_from(page_mask.len()).unwrap_or(u32::MAX),
@@ -164,51 +151,52 @@ index ed2c4bbdd41388dd1a0828409fe8162321f876ca..ea54bc25f77093307be3e8c40a147722
 +}
 +
  /// The host's pool_remove, called with the table's ctx.
- fn pool_remove(table: &Arc<Table>, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRemoveFn> {
+ fn pool_remove(t: Ctx, f: RvgGraphicsPoolRemoveFn) -> Option<PoolRemoveFn> {
      let f = f?;
 diff --git a/crates/reims-vgpu-c/src/graphics/tests.rs b/crates/reims-vgpu-c/src/graphics/tests.rs
-index 51b5e06a71408466c0d4596e96859f15997b0380..292a48d3d0edef4816c5b99e3de56299e09402e4 100644
+index a9a56db0954b1202945931c9934d6809e3678f53..04ee674e8994133e372e8ec6274aa4879a1bfc7f 100644
 --- a/crates/reims-vgpu-c/src/graphics/tests.rs
 +++ b/crates/reims-vgpu-c/src/graphics/tests.rs
-@@ -29,6 +29,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
-         pool_remove: None,
+@@ -18,6 +18,7 @@ fn callbacks() -> RvgGraphicsCallbacks {
          scanout_written: None,
+         guest_sets_clock: None,
          pool_add_fd: None,
 +        pool_watch_sync: None,
      }
  }
  
 diff --git a/crates/reims-vgpu-c/tests/c/harness.c b/crates/reims-vgpu-c/tests/c/harness.c
-index 10b5b59a1e17d387b6ce9794b5e14f0d62cf3e85..aabc23937570a2e246d2ccba2540fa942b53a6b3 100644
+index bcf3d120027a3fc336e479d6ec5a0635f7360aec..e77a9faea5a22989bd44c7eb60bea5c923a675c9 100644
 --- a/crates/reims-vgpu-c/tests/c/harness.c
 +++ b/crates/reims-vgpu-c/tests/c/harness.c
-@@ -139,6 +139,7 @@ static void check_graphics(void) {
+@@ -131,6 +131,7 @@ static void check_graphics(void) {
                                 NULL,
                                 NULL,
                                 NULL,
 +                               NULL,
                                 NULL};
      RvgGraphicsDeviceConfig c = {
-         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 2, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0};
+         sizeof c, &cb, NULL, NULL, NULL, RVG_GUEST_ARCH_X86_64, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, 0, 0};
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform.rs b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-index 6302dd74de47db1556ac6ce37f2dc7ed5040bf55..6e17bb2e52d172c16e7c73ea82d33e3b96737168 100644
+index eed4d2da38296a7f13756afd66de8caadf70391e..5752bcbd051b5659f2b5b3e52f8714d51659ecd0 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform.rs
-@@ -103,7 +103,8 @@ pub use blit::RtBlitEncoder;
- #[cfg(any(target_os = "linux", target_os = "android"))]
- pub use buffer::import_host_block;
+@@ -114,8 +114,8 @@ use crate::recorder::recorded;
+ 
+ pub use blit::RtBlitEncoder;
  pub use buffer::{
--    KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch, import_known, pages_memory_kind,
-+    KnownBlocks, PoolWatchSyncFn, RestoreFence, RtBuffer, holds_at_its_pitch, import_known,
-+    pages_memory_kind,
+-    BlockHolds, IMPORTS_SCATTERED, KnownBlocks, RestoreFence, RtBuffer, holds_at_its_pitch,
+-    import_known, import_known_runs, pages_memory_kind,
++    BlockHolds, IMPORTS_SCATTERED, KnownBlocks, PoolWatchSyncFn, RestoreFence, RtBuffer,
++    holds_at_its_pitch, import_known, import_known_runs, pages_memory_kind,
  };
- pub use command::RtCommandBuffer;
- pub use compute::RtComputeEncoder;
+ #[cfg(any(target_os = "linux", target_os = "android"))]
+ pub use buffer::{import_host_block, takes_pointer};
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf782847586814 100644
+index 138b4f779da9575861de25b4cb9f7b55cc802922..0e59545dbfd32ad8584d5bca1d93bcc7cb92e8fc 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
-@@ -922,6 +922,102 @@ impl Drop for RtBuffer {
+@@ -969,6 +969,102 @@ impl Drop for RtBuffer {
  /// block that is one holds (`super::copied`, "Released"). A handle of the device's set: its clones
  /// are the same set (`RtDevice::known_blocks`). With them, the host's mappings of the device's
  /// dma-buf imports and the pages of its copies ([`HostMappings`]), known or not.
@@ -311,7 +299,7 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
  #[derive(Default, Clone)]
  pub struct KnownBlocks {
      /// The blocks known, by their GPU address.
-@@ -935,6 +1031,8 @@ pub struct KnownBlocks {
+@@ -982,6 +1078,8 @@ pub struct KnownBlocks {
      /// The pages each live copy's import holds a copy of (the module's docs, "A copy at the
      /// refusal point"), the block's `contents` in place of rt's mapping of the copy.
      homes: HostMappings,
@@ -319,8 +307,8 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
 +    pool_watch: Arc<PoolWatch>,
  }
  
- /// Interim, until rt takes the mapping of a dma-buf it imports, which it answers no `contents`
-@@ -1004,10 +1102,99 @@ impl KnownBlocks {
+ /// Interim, until rt takes the mapping of a dma-buf it imports, which it answers no `contents` for:
+@@ -1083,10 +1181,99 @@ impl KnownBlocks {
          drop(known);
          let copy = self.copies.lock().remove(&id);
          let import = self.imports.lock().remove(&id);
@@ -418,9 +406,9 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
 +    }
 +
      /// The known block that holds the `length` bytes at GPU address `address`, and their offset
-     /// in it.
-     pub fn at(&self, address: u64, length: u64) -> Option<(rt::Block, u64)> {
-@@ -3442,7 +3629,16 @@ impl RtObj<RtBuffer> {
+     /// in it. The whole of a block is its own on the GPU, so its `len` bounds it here, as it does
+     /// not bound what the host maps at its address ([`Self::mapping`]).
+@@ -3732,7 +3919,18 @@ impl RtObj<RtBuffer> {
      ) {
          if let Some(texture) = texture {
              let bytes = texel_bytes(desc, offset, bytes_per_row, self.byte_length());
@@ -430,7 +418,9 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
 +                let start = made.offset().saturating_add(bytes.start);
 +                let end = made.offset().saturating_add(bytes.end);
 +                if let Some(hold) =
-+                    self.device.known_blocks().watch_pool_range(made.block(), start, end)
++                    self.device
++                        .known_blocks()
++                        .watch_pool_range(made.block(), start, end)
 +                {
 +                    texture.set_pool_watch(hold);
 +                }
@@ -438,7 +428,7 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
          }
      }
  }
-@@ -9872,4 +10068,90 @@ mod tests {
+@@ -11165,4 +11363,89 @@ mod tests {
          // SAFETY: deallocator ran; matches `alloc_zeroed`.
          unsafe { std::alloc::dealloc(memory, layout) };
      }
@@ -463,8 +453,7 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
 +        let dirty = Arc::new(AtomicBool::new(true));
 +        let dirty_cb = Arc::clone(&dirty);
 +        known.set_pool_watch_sync(Arc::new(move |_gpa, mask, runs| {
-+            if mask.first().copied().unwrap_or(0) & 1 != 0
-+                && dirty_cb.swap(false, Ordering::AcqRel)
++            if mask.first().copied().unwrap_or(0) & 1 != 0 && dirty_cb.swap(false, Ordering::AcqRel)
 +            {
 +                runs.push((0, 4096));
 +            }
@@ -530,22 +519,22 @@ index ce6efdb82bda03e10128da18fc9e7184b0738a86..5ff96dfd3734622d91208e1154cf7828
 +    }
  }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-index 0176e2b112f1760f4adc7086120a150f004e5ea8..c3a592b7a2b662275218b3331bde715b4f46e27a 100644
+index 80e1a61ba1e861cbb024a2362e4650b383b24e87..0054b7cac361e26662df00fa6d67d14e6d45c117 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/command.rs
-@@ -1631,6 +1631,7 @@ impl CommandBuffer<RtPlatform> for RtObj<RtCommandBuffer> {
-                     &self.part_synced,
+@@ -1742,6 +1742,7 @@ impl RtObj<RtCommandBuffer> {
                      self.cut.load(Ordering::Relaxed),
-                 );
+                 )
+                 .map_err(|no_base| no_base.error())?;
 +                self.device.known_blocks().sync_pool_watches();
-                 if let Err(error) = self.kept.takes().take(&self.device) {
-                     self.kept.refused(&error);
+                 if let Err(NilCause::Memory) = self.kept.takes().take(&self.device) {
+                     self.kept.3.fail(ERROR_OUT_OF_MEMORY);
                  }
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
-index d1a4bc7a980f074f1451d762fb02e2baa52e66e9..cb111c0413740c3270a30b0d093922f97b34d12b 100644
+index 355069a345982ed6dc15994ba72b3b0312f87822..49c90c002e2095d66afc65bc0b60842fbf588d99 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/texture.rs
-@@ -332,6 +332,9 @@ pub struct RtTexture {
+@@ -320,6 +320,9 @@ pub struct RtTexture {
      /// made, which a retarget of the image makes views of another (the module's docs,
      /// "Retargets"); unset for any other texture.
      views: OnceLock<Arc<Views>>,
@@ -555,7 +544,15 @@ index d1a4bc7a980f074f1451d762fb02e2baa52e66e9..cb111c0413740c3270a30b0d093922f9
  }
  
  /// rt's texture of an [`RtTexture`]: the one it was made with, and the one a retarget made of
-@@ -499,6 +502,11 @@ impl RtTexture {
+@@ -455,6 +458,7 @@ impl RtTexture {
+             over: OnceLock::new(),
+             two_plane: OnceLock::new(),
+             held: OnceLock::new(),
++            pool_watch: OnceLock::new(),
+             named: super::fault::Named::default(),
+             viewed: None,
+             views: OnceLock::new(),
+@@ -538,6 +542,11 @@ impl RtTexture {
          let _ = self.over.set((buffer, bytes));
      }
  
@@ -567,46 +564,30 @@ index d1a4bc7a980f074f1451d762fb02e2baa52e66e9..cb111c0413740c3270a30b0d093922f9
      /// Notes that it is rt's texture over both planes of the surface a buffer stands for
      /// (`RtBuffer::ycbcr_texture`): once, as the buffers' piece makes it.
      pub(super) fn set_two_plane(&self) {
-@@ -662,6 +670,10 @@ impl RtObj<RtTexture> {
-                 Some(buffer) => OnceLock::from(buffer.clone_ref()),
-                 None => OnceLock::new(),
-             },
-+            pool_watch: match self.pool_watch.get() {
-+                Some(hold) => OnceLock::from(Arc::clone(hold)),
-+                None => OnceLock::new(),
-+            },
+@@ -692,6 +701,9 @@ impl RtObj<RtTexture> {
+             if let Some(buffer) = self.held.get() {
+                 view.held = OnceLock::from(buffer.clone_ref());
+             }
++            if let Some(hold) = self.pool_watch.get() {
++                view.pool_watch = OnceLock::from(Arc::clone(hold));
++            }
+             view
          });
          if let (Some(state), Some(view)) = (&mut state, &view) {
-             state.made.retain(|made| made.strong_count() > 0);
-@@ -1024,6 +1036,7 @@ fn answered(
-         over: OnceLock::new(),
-         two_plane: OnceLock::new(),
-         held: OnceLock::new(),
-+        pool_watch: OnceLock::new(),
-     })
- }
- 
-@@ -1091,6 +1104,7 @@ pub(super) fn drawable(
-         over: OnceLock::new(),
-         two_plane: OnceLock::new(),
-         held: OnceLock::new(),
-+        pool_watch: OnceLock::new(),
-     });
-     super::fault::name_role_texture(&drawable, super::fault::Role::SwapchainImage);
-     drawable
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
-index eca426f61d6d63918e0b0c186075dd43b389d4cd..ea921387bdf3d93e604da756f00f6f773000f782 100644
+index 58748ec534e19107abcf7c99803e618e28f0b587..b662bd79992aea932596ce80a5d0ceb124cd55cd 100644
 --- a/crates/reims-vgpu/src/graphics.rs
 +++ b/crates/reims-vgpu/src/graphics.rs
-@@ -196,6 +196,7 @@ use crate::memory::{GuestMemoryLease, MemoryMap};
- use crate::platform::{ApiPlatform, api_state};
+@@ -195,7 +195,7 @@ use crate::platform::ApiPlatform;
+ use crate::polled::polled;
  use crate::pool::{
-     Give, HostBlocks, Pool, PoolAddFdFn, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
-+    PoolWatchSyncFn,
-     PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
+     BlockHolds, Give, Pool, PoolAddFdFn, PoolAddFn, PoolConfig, PoolHost, PoolLedger, PoolRemoveFn,
+-    PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
++    PoolWatchSyncFn, PrivateBlocks, PrivateGive, PrivateTakeAnswer, PrivateTakeError, TAKE_MAX,
  };
  use crate::refused::Refused;
-@@ -401,6 +402,10 @@ pub struct GraphicsCallbacks {
+ use crate::snapshot_bytes::{Reader, SnapshotRead, SnapshotWrite, Writer, damaged};
+@@ -411,6 +411,10 @@ pub struct GraphicsCallbacks {
      /// `DMA_BUF`-aware variant of `pool_add` ([`PoolAddFdFn`]); when set beside `pool_remove`,
      /// enables the Shared pool only when the GPU exports Shared blocks as mappable `DMA_BUF` fds.
      pub pool_add_fd: Option<PoolAddFdFn>,
@@ -617,23 +598,24 @@ index eca426f61d6d63918e0b0c186075dd43b389d4cd..ea921387bdf3d93e604da756f00f6f77
      /// Unmaps a piece of the pool ([`PoolRemoveFn`]); needed with [`GraphicsConfig::pool`].
      pub pool_remove: Option<PoolRemoveFn>,
      /// Answers whether the guest wrote a display's scanout since its last ask
-@@ -1094,6 +1099,11 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
+@@ -1026,6 +1030,12 @@ impl<P: ApiPlatform> GraphicsDevice<P> {
                                  .as_ref()
                                  .is_some_and(|s| s.enable_shared_dmabuf());
                              debug_assert!(enabled, "exports_shared_dmabuf() was true above");
-+                            if let (Some(source), Some(watch)) =
-+                                (block_source.as_ref(), config.callbacks.pool_watch_sync.as_ref())
-+                            {
++                            if let (Some(source), Some(watch)) = (
++                                block_source.as_ref(),
++                                config.callbacks.pool_watch_sync.as_ref(),
++                            ) {
 +                                source.set_pool_watch_sync(Arc::clone(watch));
 +                            }
                          }
                          let clock = Arc::clone(&platform);
                          let now = Box::new(move || clock.clock().now_mono());
 diff --git a/crates/reims-vgpu/src/lib.rs b/crates/reims-vgpu/src/lib.rs
-index b66e0e9b36d115525aec66c54a235405056df978..a0547cf9f953852b3c98cd61db43af483e168897 100644
+index 163ad9ceff099dd9c89bed8cabe7fb526f4aac48..748f2087dfcd9d4a742475316e25187a21a86369 100644
 --- a/crates/reims-vgpu/src/lib.rs
 +++ b/crates/reims-vgpu/src/lib.rs
-@@ -56,7 +56,8 @@ pub use graphics::{
+@@ -61,7 +61,8 @@ pub use helper::helper_main;
  pub use memory::{HostFile, MemoryFile, MemoryMap};
  pub use platform::ApiPlatform;
  pub use pool::{
@@ -642,12 +624,12 @@ index b66e0e9b36d115525aec66c54a235405056df978..a0547cf9f953852b3c98cd61db43af48
 +    RELEASE_DELAY,
  };
  pub use refused::Refused;
- pub use reims_vgpu_graphics::RawDoorbell;
+ pub use reims_vgpu_graphics::{DoorbellAt, RawDoorbell};
 diff --git a/crates/reims-vgpu/src/pool.rs b/crates/reims-vgpu/src/pool.rs
-index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebed43143eb 100644
+index 7a0231520db6eb3c112624680b9390fbca943dcf..e501f2667fdb149b198d8388c9757c263e4c63a2 100644
 --- a/crates/reims-vgpu/src/pool.rs
 +++ b/crates/reims-vgpu/src/pool.rs
-@@ -496,6 +496,14 @@ pub trait BlockSource: Send + Sync {
+@@ -545,6 +545,14 @@ pub trait BlockSource: Send + Sync {
          None
      }
  
@@ -662,7 +644,7 @@ index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebe
      /// Gives `to` the bytes of a block of either class from its first to its last, a piece at a time, each
      /// but the last a multiple of [`crate::snapshot_bytes::CHUNK`] long, waiting for the GPU's copy
      /// of each. Refused where a copy is, or as `to` refuses.
-@@ -593,6 +601,11 @@ pub type PoolAddFn = Arc<dyn Fn(u64, *mut u8, u64) + Send + Sync>;
+@@ -642,6 +650,11 @@ pub type PoolAddFn = Arc<dyn Fn(u64, *mut u8, u64) + Send + Sync>;
  /// can forward the fd via `SCM_RIGHTS` for zero-copy `mmap` in guest processes.
  pub type PoolAddFdFn = Arc<dyn Fn(u64, *mut u8, u64, i32, u64) + Send + Sync>;
  
@@ -674,7 +656,7 @@ index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebe
  /// `(physical_address, length)`: unmap the piece at `physical_address`, then say so once no
  /// thread of the host's touches it ([`Pool::removed`]). Called on the pool's thread before it
  /// gives the piece's block back, with no lock of the device's held; it must not wait for a lock
-@@ -1559,6 +1572,9 @@ impl Pool {
+@@ -1632,6 +1645,9 @@ impl Pool {
              takes::import_carves(&mut st.carves, &snap.carves);
          }
          for (gpa, blk) in &restored_pieces {
@@ -684,7 +666,7 @@ index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebe
              if let Some(ptr) = blk.contents {
                  if let Some(add_fd) = &self.shared.host.add_fd {
                      #[cfg(unix)]
-@@ -1911,6 +1927,9 @@ impl Shared {
+@@ -2002,6 +2018,9 @@ impl Shared {
                  takes::spawn_zeroer(self);
              }
              // The take waiting on it, where it still does, looks where the piece went.
@@ -695,20 +677,19 @@ index 5a3de13e14a66bfe7412454231bb31093ae0465f..5ba166905b809e7c273a2459e001bebe
              if let Ok((at, contents)) = placed {
                  if let Some(add_fd) = &self.host.add_fd {
 diff --git a/crates/reims-vgpu/src/pool/rt_blocks.rs b/crates/reims-vgpu/src/pool/rt_blocks.rs
-index 24a4fa0270bc76db6b9b2b4140ccfa70db736dc0..d5e9bdcaa853e34f2596d68af182f4718fe11a2f 100644
+index c4b604e390912446b1725a2023d04b8b3dcf3efb..a44ece620bb3e886ed7b43fff4d90ea40319b1e7 100644
 --- a/crates/reims-vgpu/src/pool/rt_blocks.rs
 +++ b/crates/reims-vgpu/src/pool/rt_blocks.rs
-@@ -45,7 +45,8 @@ use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
- 
+@@ -46,7 +46,7 @@ use reims_vgpu_vulkan::rt_platform::{RtDevice, RtObj};
  use super::replay_identity::no_replay;
  use super::{
--    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, ReplayIdentity,
-+    BlockCapture, BlockError, BlockId, BlockInfo, BlockSource, MemoryClass, PoolWatchSyncFn,
-+    ReplayIdentity,
+     BlockCapture, BlockError, BlockHolds, BlockId, BlockInfo, BlockSource, MemoryClass,
+-    ReplayIdentity,
++    PoolWatchSyncFn, ReplayIdentity,
  };
  use crate::Error;
  use crate::refused::Refused;
-@@ -105,6 +106,10 @@ pub(crate) trait Knowing: Send + Sync {
+@@ -106,6 +106,10 @@ pub(crate) trait Knowing: Send + Sync {
      fn know(&self, block: rt::Block);
      /// Forgets the block `id`, about to go back to rt, dropping the handle it held.
      fn forget(&self, id: rt::BlockId);
@@ -719,7 +700,7 @@ index 24a4fa0270bc76db6b9b2b4140ccfa70db736dc0..d5e9bdcaa853e34f2596d68af182f471
  }
  
  impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
-@@ -118,6 +123,14 @@ impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
+@@ -119,6 +123,14 @@ impl Knowing for reims_vgpu_vulkan::rt_platform::KnownBlocks {
              self, id,
          ));
      }
@@ -734,7 +715,18 @@ index 24a4fa0270bc76db6b9b2b4140ccfa70db736dc0..d5e9bdcaa853e34f2596d68af182f471
  }
  
  /// What rt's refusal to take a block again was for.
-@@ -240,6 +253,17 @@ impl BlockSource for RtBlocks {
+@@ -207,7 +219,9 @@ impl BlockSource for RtBlocks {
+     /// is suspended.
+     fn replay_identity(&self) -> Result<ReplayIdentity, String> {
+         let (rt, facts) = (self.device.rt(), self.device.facts());
+-        if !rt.buffer_device_address_capture_replay() || !cfg!(any(target_os = "linux", target_os = "android")) {
++        if !rt.buffer_device_address_capture_replay()
++            || !cfg!(any(target_os = "linux", target_os = "android"))
++        {
+             return Err(no_replay(&facts.name));
+         }
+         let build = reims_vgpu_vulkan::stamp::commit();
+@@ -274,6 +288,17 @@ impl BlockSource for RtBlocks {
          self.held.lock().get(&block)?.dmabuf()
      }
  

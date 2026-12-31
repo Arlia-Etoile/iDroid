@@ -41,6 +41,7 @@ const Identity& get();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, an Apple TV's, or a Mac's.
 bool phone();
 bool watch();
+bool vision();  // Monocular Apple Vision Pro (N301AP).
 bool homeview();
 bool tv();  // tvOS family, including HomeView
 bool mac();

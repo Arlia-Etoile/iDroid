@@ -11,3 +11,5 @@ const noXattr = unix.ENOATTR
 func publishApps(stage string, dir int, name string) error {
 	return unix.RenameatxNp(unix.AT_FDCWD, stage, dir, name, unix.RENAME_EXCL)
 }
+
+func clearGuestModeXattr(path string) {}

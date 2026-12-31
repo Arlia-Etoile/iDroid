@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: tqmane <nomu78@iwink.jp>
+Date: Thu, 24 Dec 2026 18:41:17 +0900
+Subject: [PATCH] rt_platform: report copy refusal reason instead of prior
+ HostMemory limit
+
+Upstream-Status: Pending
+
+Signed-off-by: tqmane <nomu78@iwink.jp>
+---
+ crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 0e59545dbfd32ad8584d5bca1d93bcc7cb92e8fc..9d7f8320293f39f1186ad7b9ae86188f5e7963ed 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -3138,7 +3138,7 @@ fn refused(
+         then,
+         &no.why(),
+         (Kind::Merges, None),
+-        |_| refuse(),
++        |uncopied| refused_uncopied(sel, uncopied),
+     )
+ }
+ 

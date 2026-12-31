@@ -13,7 +13,7 @@
 //
 // MemWarm runs a single low-priority worker thread (`gpu-warm`, nice +2) that:
 // - on cold start: queues async POSIX_FADV_WILLNEED readahead on the GPU cache files in priority
-//   order (pipeline answers -> VkPipelineCache blob -> youngest g<N> renders -> translations);
+//   order (VkPipelineCache parts -> youngest g<N> renders -> translations);
 // - on foreground resume (after being hidden for >= kMinHiddenMs): cancels immediately if hidden
 //   again, otherwise warms gpu-host's private swapped-out pages (exact PM_SWAP runs via
 //   swap_warm.h), swapped pages of live IOSurface blocks inside /memfd:idroid-surfaces (via
@@ -198,10 +198,9 @@ class MemWarm {
   }
 
   // Issues POSIX_FADV_WILLNEED across the GPU cache tree in priority order:
-  // 1. reims-vgpu-pipeline-answers/*
-  // 2. reims-vgpu-rt/pipelines-*
-  // 3. reims-vgpu-rt/g<young>/renders/*
-  // 4. reims-vgpu-rt/g<young>/translations/*
+  // 1. reims-vgpu-rt/pipelines-*
+  // 2. reims-vgpu-rt/g<young>/renders/*
+  // 3. reims-vgpu-rt/g<young>/translations/*
   static CacheStats warm_cache_dir(const std::string& cache_dir, const Policy& policy,
                                    const std::atomic<bool>* cancel) {
     CacheStats stats{};
@@ -271,7 +270,6 @@ class MemWarm {
       closedir(d);
     };
 
-    warm_dir(cache_dir + "/reims-vgpu-pipeline-answers", nullptr);
     const std::string rt_dir = cache_dir + "/reims-vgpu-rt";
     warm_dir(rt_dir, "pipelines-");
     const std::string gen = youngest_generation(rt_dir);

@@ -18,10 +18,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 143 insertions(+), 6 deletions(-)
 
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1be06b8daa 100644
+index 607a51ed32fd82a44e8b9ada9048bf184f8b9ac4..731640926fb93c3f5428012e74929d7b6ccf7832 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
-@@ -1801,12 +1801,18 @@ impl Copied {
+@@ -2079,12 +2079,18 @@ impl Copied {
          for chunk in chunks.flatten() {
              scanned += CHUNK.to_u64();
              let at = chunk * CHUNK;
@@ -30,10 +30,10 @@ index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1b
 -            // second 4 KiB stack copy (`agreed`) when a chunk has no base (>96% of live bytes) and
 -            // lets `first_diff_words` run strictly race-free 128-bit NEON on quiescent memory.
 -            // SAFETY: the chunk lies in the pages, mapped until the copy goes (`new`'s contract).
--            unsafe { read_chunk(self.home.as_ptr().add(at), &mut now) };
+-            unsafe { read_chunk(self.home.chunk_ptr(chunk), &mut now) };
 +            // An unchanged chunk with an existing baseline needs no snapshot.
 +            // SAFETY: the pages remain mapped for the lifetime of the copy.
-+            let home = unsafe { self.home.as_ptr().add(at) };
++            let home = unsafe { self.home.chunk_ptr(chunk) };
 +            if let Some(was) = base.of(chunk) {
 +                // SAFETY: home and the locked baseline are readable for CHUNK bytes.
 +                if unsafe { chunk_matches(home, was) } {
@@ -46,7 +46,7 @@ index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1b
              let given = base.is_given(chunk);
              let before = written;
              let need_base = !given && writes.as_mut().is_some_and(|runs| reaches(runs, chunk));
-@@ -2117,6 +2123,48 @@ impl Runs {
+@@ -2430,6 +2436,48 @@ impl Runs {
      }
  }
  
@@ -95,7 +95,7 @@ index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1b
  /// The chunk at `from` read into `into` with a raw copy, as memory others write at any time is
  /// read.
  ///
-@@ -3609,4 +3657,93 @@ mod tests {
+@@ -4108,4 +4156,93 @@ mod tests {
          runs.add_run(last + 3..last + 5);
          assert_eq!(runs.whole, Some(0..last + 5));
      }
@@ -148,7 +148,7 @@ index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1b
 +            u.writes.is_empty(),
 +            "read-only binding must have no write ranges"
 +        );
-+        copy_in(&uses);
++        copy_in(&uses).expect("bases");
 +        assert_eq!(copied.base_bytes(), 0, "read-only chunks need no base");
 +        let mut got = [0u8; 4];
 +        // SAFETY: `CHUNK - 4..CHUNK` lies within `copied.copy`.
@@ -171,7 +171,7 @@ index 031b2846051ee28022fd3d0ee4c7a5b519ef8bd5..4f8863eb2b52caeb24c80063af927c1b
 +        used.add_ranges(&copied, false, 0, std::iter::once(0..len.to_u64()));
 +        used.add_ranges(&copied, true, 0, std::iter::once(0..len.to_u64()));
 +        let uses = used.take();
-+        copy_in(&uses);
++        copy_in(&uses).expect("bases");
 +        assert_eq!(
 +            copied.base_bytes(),
 +            len.to_u64(),

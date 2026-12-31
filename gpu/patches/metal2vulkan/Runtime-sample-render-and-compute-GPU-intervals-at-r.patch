@@ -17,50 +17,51 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  crates/metal2vulkan-runtime/src/encoder.rs    |  13 +
  crates/metal2vulkan-runtime/src/lib.rs        |   1 +
  crates/metal2vulkan-runtime/src/pass_trace.rs | 247 ++++++++++++++++++
- .../src/render_encoder.rs                     |  13 +
+ .../src/render_encoder.rs                     |  16 +-
  .../src/tests/one_path.rs                     |   5 +
- 6 files changed, 301 insertions(+), 3 deletions(-)
+ 6 files changed, 303 insertions(+), 4 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/pass_trace.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
-index 4f4223cf89f4da098e53b0acaf3a27ae93cd7f10..abc06eab36af48def699cf0bf76e47ea4b2ad762 100644
+index d94eaf4214415ff13ef94ead18887a47996894d1..a8fe0ae928968324c62585796ed8d76cd5255dac 100644
 --- a/crates/metal2vulkan-runtime/src/command.rs
 +++ b/crates/metal2vulkan-runtime/src/command.rs
-@@ -600,6 +600,7 @@ impl LastDraw {
+@@ -724,6 +724,7 @@ pub(crate) struct Standing {
  /// one per command buffer it holds at once, allocate one.
  #[derive(Default)]
  pub(crate) struct Gpu {
 +    trace: Option<Box<crate::pass_trace::Trace>>,
      pub(crate) recorder: Option<Recorder>,
      pub(crate) segments: Vec<Segment>,
-     /// Each heap's block the commands use (`useHeap:`), once: a block released meanwhile is
-@@ -736,6 +737,7 @@ impl Gpu {
+     /// The buffers, textures, sampler states and pipeline states the encoders bound, declared or
+@@ -835,6 +836,7 @@ impl Gpu {
      /// keeping its room within a bound, and answers what goes back to the device.
      fn clear(&mut self) -> Used {
          let Gpu {
 +            trace: _,
              recorder,
              segments,
-             blocks,
-@@ -1495,13 +1497,16 @@ impl CommandBuffer {
+             kept,
+@@ -1793,7 +1795,7 @@ impl CommandBuffer {
          (building.device.core().counters).add(&mut building.tally);
          let Building {
              device,
 -            gpu,
 +            mut gpu,
+             started,
              stamps,
              presents,
-             ..
-         } = *building;
+@@ -1806,6 +1808,9 @@ impl CommandBuffer {
+         }
          let handlers = (state.handlers.take()).expect("a command buffer not yet committed");
          state.times.kernel_start = times::host_time();
 +        if let Some(trace) = &mut gpu.trace {
 +            trace.committed = state.times.kernel_start;
 +        }
-         state.stamps = stamps;
          // Its drawables are presented: the presentation engine's once it has run.
          for (drawable, _, generation) in &presents {
-@@ -2001,6 +2006,10 @@ impl Building {
+             drawable.presented(*generation);
+@@ -2505,6 +2510,10 @@ impl Building {
          self.gpu.is_empty() && self.presents.is_empty()
      }
  
@@ -70,25 +71,25 @@ index 4f4223cf89f4da098e53b0acaf3a27ae93cd7f10..abc06eab36af48def699cf0bf76e47ea
 +
      /// Begins the last segment's command buffer. The command buffer's first takes its pair of
      /// timestamp queries from the device's pools and begins with the start timestamp, or, where
-     /// it gets none, counts it untimed.
-@@ -2029,6 +2038,7 @@ impl Building {
-         let command = recorder.next(core)?;
+     /// it gets none or asks for none, counts it untimed.
+@@ -2513,6 +2522,7 @@ impl Building {
          if !self.started {
              self.started = true;
+             let core = self.device.core();
 +            self.gpu.trace = crate::pass_trace::Trace::sample(&core.device);
-             self.stamps = core.stamps.take(&core.device, &core.counters);
-             match self.stamps {
-                 Some(pair) => times::write_start(&core.device, command, pair.pool, pair.first),
-@@ -3916,7 +3926,7 @@ pub(crate) fn retire(
+             self.stamps = (self.timed)
+                 .then(|| core.stamps.take(&core.device, &core.counters))
+                 .flatten();
+@@ -5342,7 +5352,7 @@ pub(crate) fn retire(
+         }
      }
-     // What was released while it was in flight may go (`crate::memory::Wait`).
-     core.pool.ended(gpu.unbound.is_some());
--    let (stamps, stages) = {
-+    let (stamps, stages, trace_scheduled) = {
+     core.pool.ended();
+-    let stages = {
++    let (stages, trace_scheduled) = {
          let mut state = lock(&inner.state);
          // One whose timestamps were read has the times they place, as Metal reports the run of a
          // command buffer that ended with an error after the GPU ran it as well as one that
-@@ -3946,6 +3956,9 @@ pub(crate) fn retire(
+@@ -5372,6 +5382,9 @@ pub(crate) fn retire(
          // not for a GPU end of its own.
          let stages = (gpu_times.filter(|_| !gpu.copy_in_only))
              .map(|(start, end)| (state.times.kernel_end, start, end));
@@ -98,12 +99,12 @@ index 4f4223cf89f4da098e53b0acaf3a27ae93cd7f10..abc06eab36af48def699cf0bf76e47ea
          state.status = match error {
              Some(_) => CommandBufferStatus::Error,
              None => CommandBufferStatus::Completed,
-@@ -3956,8 +3969,11 @@ pub(crate) fn retire(
+@@ -5382,8 +5395,11 @@ pub(crate) fn retire(
          if !state.scheduled_ran && state.schedule_waiters > 0 {
              state.notify(&inner.scheduled);
          }
--        (state.stamps.take(), stages)
-+        (state.stamps.take(), stages, trace_scheduled)
+-        stages
++        (stages, trace_scheduled)
      };
 +    if let Some(trace) = gpu.trace.take() {
 +        trace.retire(core, trace_scheduled, gpu_times, retiring);
@@ -111,10 +112,10 @@ index 4f4223cf89f4da098e53b0acaf3a27ae93cd7f10..abc06eab36af48def699cf0bf76e47ea
      let used = gpu.clear();
      inner.queue.release(gpu);
      // Its stages from its scheduling on, by the times it already holds and the host time its
-@@ -4055,6 +4071,9 @@ impl Drop for CbInner {
+@@ -5506,6 +5522,9 @@ impl Drop for CbInner {
+             if gpu.recorder.is_some() && core.submit_calls.dropped() {
+                 core.pool.nudge();
              }
-             let core = device.core();
-             unpend(&gpu.segments);
 +            if let Some(trace) = gpu.trace.take() {
 +                trace.retire(core, None, None, 0);
 +            }
@@ -122,10 +123,10 @@ index 4f4223cf89f4da098e53b0acaf3a27ae93cd7f10..abc06eab36af48def699cf0bf76e47ea
              if let Some(pair) = stamps {
                  core.stamps.give_back(pair);
 diff --git a/crates/metal2vulkan-runtime/src/encoder.rs b/crates/metal2vulkan-runtime/src/encoder.rs
-index 0da07bebefe8089a8784e91ea647442eab48ee8b..f47ad0eebb1c15db7662ff49b7fcb4870c9bf7c2 100644
+index fd979f6a2ae57f4933b8a142e2b41d4a7a21ff79..2de52048704eafe37f130d979aed92ba83051274 100644
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -3528,6 +3528,16 @@ impl Building {
+@@ -4417,6 +4417,16 @@ impl Building {
              if !push.is_empty() && self.push_needed(push) {
                  device.cmd_push_constants(command, core.layout, PUSH_STAGES, 0, push);
              }
@@ -142,7 +143,7 @@ index 0da07bebefe8089a8784e91ea647442eab48ee8b..f47ad0eebb1c15db7662ff49b7fcb487
              match *launch {
                  Launch::Direct(groups) => {
                      device.cmd_dispatch(command, groups[0], groups[1], groups[2]);
-@@ -3536,6 +3546,9 @@ impl Building {
+@@ -4425,6 +4435,9 @@ impl Building {
                      device.cmd_dispatch_indirect(command, buffer, offset);
                  }
              }
@@ -153,20 +154,20 @@ index 0da07bebefe8089a8784e91ea647442eab48ee8b..f47ad0eebb1c15db7662ff49b7fcb487
          Ok(())
      }
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index 5b19a47c43bb1c8db4188eebbb0617ce14714659..b655cfc1e87df3d7347fdbc84eb366e39200939a 100644
+index 119c26612d642d83ef961b8870cd5e5054fd25d8..771773053c13e0289b51ec0595df269750b37faa 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -59,6 +59,7 @@ mod mesh_draw;
- mod over;
+@@ -76,6 +76,7 @@ mod over;
  mod own;
+ mod own_buffer;
  mod pass;
 +mod pass_trace;
+ mod past;
  mod pipeline;
  mod pixel_format_info;
- mod places;
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c20979da57dca9386576c480be58dbf5c2ee8ec
+index 0000000000000000000000000000000000000000..928a1a1122a17a5a83e06c24580be464a0c0d1ab
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -0,0 +1,247 @@
@@ -374,7 +375,7 @@ index 0000000000000000000000000000000000000000..2c20979da57dca9386576c480be58dbf
 +    ) {
 +        if let Some(line) = self.line(scheduled, gpu_times, retiring, |first| {
 +            // SAFETY: both queries belong to this sample, now complete. The read never waits.
-+            let pair = unsafe { readback::timestamps(&core.device, self.pool, first) };
++            let pair = unsafe { readback::timestamps(&core.device, self.pool, first, None) };
 +            pair.map(|(a, b)| core.ticks.span(a, b))
 +        }) {
 +            let _ = writeln!(std::io::stderr().lock(), "{line}");
@@ -418,12 +419,12 @@ index 0000000000000000000000000000000000000000..2c20979da57dca9386576c480be58dbf
 +    assert!(trace.line(None, None, 0, |_| unreachable!()).is_none());
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 35a0444b816cfe29efc908dd99c475b302dc0927..a41448623ac3d103036f460aef344b037a167039 100644
+index 0b11a450dcb819b6e7f9013b48aa511a881a3f66..fb88eac06c0f3c3beb0de3e5e56cd1417344ecd8 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -2082,6 +2082,13 @@ fn begin(
+@@ -2375,6 +2375,13 @@ fn begin(
+         false => building.overs_untracked(),
      }
-     building.overs_after(overs_after(), false);
      building.count(Metric::Passes);
 +    if let Some(trace) = building.pass_trace() {
 +        let descriptor = match *source {
@@ -432,10 +433,10 @@ index 35a0444b816cfe29efc908dd99c475b302dc0927..a41448623ac3d103036f460aef344b03
 +        };
 +        trace.render(&core.device, command, pass, descriptor);
 +    }
-     if !planes_in && !wider_clear && !pass.stands_in {
-         for t in pass.each_target_mut() {
-             t.at_home |= t.moves();
-@@ -8211,6 +8218,9 @@ impl RenderCommandEncoder {
+     // A pass that resolves, or renders through images of the runtime's own, finds each at home.
+     let own = |t: &Target| t.ycbcr.is_some() || t.stand_in.is_some();
+     if !building.loops().is_empty() && (pass.resolving || pass.targets().any(own)) {
+@@ -10445,6 +10452,9 @@ impl RenderCommandEncoder {
              loop_ends(core, building, self.command);
              self.pass.end(&core.device, self.command);
          }
@@ -445,18 +446,28 @@ index 35a0444b816cfe29efc908dd99c475b302dc0927..a41448623ac3d103036f460aef344b03
          building.count(Metric::RenderingInterrupts);
          // The rendering's end resolved each resolve of the pass, as the encoder's end does again.
          if self.pass.resolving {
-@@ -8447,6 +8457,9 @@ impl RenderCommandEncoder {
+@@ -10808,7 +10818,8 @@ impl RenderCommandEncoder {
+         let unordered = building.unordered();
+         let beside = unordered.waits() || unordered.beside();
+         unordered.pass_ended();
+-        if self.stays_open(&mut building) {
++        // Each sampled encoder needs its own timestamp pair outside rendering.
++        if building.pass_trace().is_none() && self.stays_open(&mut building) {
+             self.leave_open(building);
+             return;
+         }
+@@ -10896,6 +10907,9 @@ impl RenderCommandEncoder {
                  self.pass.end(device, self.command);
              }
          }
 +        if let Some(trace) = building.pass_trace() {
 +            trace.end(device, self.command);
 +        }
-         self.copy_results(&mut building);
+         self.copy_results(&mut building, beside);
          if self.pass.resolving {
              for _ in self.pass.resolves() {
 diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
-index c0bd0d1535737518209466222baad9ae2f1ca82b..d15cc6cadc2e8029f5711f3893db2cd7564a6aa0 100644
+index 87b39120f5da7c6d9acefaea6b92505229aa0fe1..60463554f1dfe8f97caa873cf37b054797fcf670 100644
 --- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
 @@ -89,6 +89,11 @@ const ALLOWED: &[(&str, &str)] = &[

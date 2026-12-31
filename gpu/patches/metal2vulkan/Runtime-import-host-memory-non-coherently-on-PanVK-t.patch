@@ -17,10 +17,10 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  1 file changed, 12 insertions(+), 6 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-index e6ab069346f3547a000daee3abcd8419fab71b96..0a3209c1135af4c97eefc7bd9e06a7a30473a201 100644
+index 579511ac202825b42e947f866817a0a8392cdbe3..d5e860e6a437705730b41db404cd24f21a58180d 100644
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -1364,15 +1364,21 @@ impl Device {
+@@ -1085,15 +1085,21 @@ impl Device {
          };
          let rebinds_arrays = vulkan12.driver_id == vk::DriverId::QUALCOMM_PROPRIETARY;
          let driver_id = vulkan12.driver_id.as_raw();

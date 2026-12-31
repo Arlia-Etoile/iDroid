@@ -152,14 +152,11 @@ scripts/gpu-sources.sh && scripts/build-gpu.sh && scripts/build.sh && scripts/bu
 scripts/demo.sh                 # installs the app and the firmware, and opens it
 ```
 
-On a Mac with the command line tools and no Xcode, `scripts/build-gpu.sh lib host` has no Metal
-compiler to run (`xcrun: unable to find utility "metal"`); `RVG_COMMITTED_METALLIBS=1` in its
-environment takes the metallibs committed in the working copy instead, the path a Linux host always
-takes, whose record is checked against these sources the same way. It is the opt-in and nothing else:
-a Mac whose Xcode has a compiler that runs takes the committed metallibs too when the variable is
-set, and the build says so, because those are the ones it then links. The APK workflow builds the
-library on a Linux runner, which takes them anyway; only the guest's parts and the Metal bundles
-are built on a Mac there.
+For the host library, reims-vgpu checks the committed metallibs against their sources and uses
+them on both Mac and Linux. A Mac only needs Xcode's Metal toolchain for this step if a shader
+has changed or the committed files fail verification. On Linux a mismatch stops the build.
+After editing a shader, run `cargo xtask metallibs` in the reims-vgpu working copy on a Mac
+with Xcode to regenerate the libraries and their source record.
 
 ### Vulkan adapter
 
@@ -221,6 +218,12 @@ the limit before blending the highlight over a pressed button. Clipping only
 at the final store can turn both the Back arrow and its background white.
 
 ## Display timing
+
+To compare Android presentation paths, use `HOST_FLAGS='--display-route reader'`
+with `scripts/boot-gpu.sh` to select AImageReader. The default `auto` offers direct
+AHardwareBuffer delivery and retains the reader fallback. The choice is independent
+of the Shared pool. The host logs the delivery path after its first successful
+send to the panel relay and whenever that path changes.
 
 Pass `HOST_FLAGS=--trace-frames` to a development boot to log each host display
 request, including timeouts and refused pictures. It is independent of `-v` and
@@ -314,6 +317,7 @@ while the host's ordinary lines remain.
 ```sh
 scripts/build-guest.sh                           # tests/guest: metaldev, metaltri, metalsurf, metalblur, metalfetch
 scripts/test-gpu.sh /usr/local/bin/metaltri      # a triangle and a compute pass, read back
+scripts/test-gpu.sh /usr/local/bin/metalevent    # a shared event passed to another process and signalled both ways
 scripts/test-gpu.sh --record /usr/local/bin/metaldev   # a device object from the record
 scripts/test-gpu.sh /usr/local/bin/metalsurf --publish # publish twice under one write lock (surfaces in place, cached)
 scripts/test-gpu.sh --script gpu/tests/regress.sh      # ikernel's tests with a host beside them
@@ -334,13 +338,14 @@ the colour it draws into (`[[color(n)]]`), checked pixel by pixel against what M
 leaves. Its arguments shape the pass after the one Core Animation composites in:
 
 ```sh
-# metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE [SHORT [OVERLAP [PLAIN [MIXED [NOSEED [BLEND [READ0 [TILES [DRAWS [ROUNDED [SMALL]]]]]]]]]]]]]]]]]]
+# metalfetch [WIDTH HEIGHT [FORMAT [CELLS [ROUNDS [HEAP [THREE [SURFACE [SHORT [OVERLAP [PLAIN [MIXED [NOSEED [BLEND [READ0 [TILES [DRAWS [ROUNDED [SMALL [TIME]]]]]]]]]]]]]]]]]]]
 scripts/test-gpu.sh /usr/local/bin/metalfetch 512 512 115 4 2                                  # the plain shape
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1170 2532 80 10 2 0 1 1                          # three attachments, over a surface
 scripts/test-gpu.sh /usr/local/bin/metalfetch 256 256 80 4 4 0 1 1 0 0 1 0 1                   # NOSEED: unloaded scratch reads
 scripts/test-gpu.sh /usr/local/bin/metalfetch 256 256 80 4 3 0 1 1 0 0 1 0 1 0 1 4             # READ0 + TILES: overlapping primitives
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 30        # DRAWS: long pass over colour 0
 scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 8 0 1 1 0 0 0 0 1 0 1 0 1 0 1   # SMALL: load colour 0 under a tight scissor
+scripts/test-gpu.sh /usr/local/bin/metalfetch 1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 10 0 0 100   # TIME: how long that pass takes
 ```
 
 Run `scripts/test-gpu.sh /usr/local/bin/metalroute` for the Maps route case (#3709).
@@ -356,6 +361,27 @@ Where scaled vertex formats are missing the vertex shader reads the bytes itself
 round clears the stored output and subsequent rounds load it, with no full-frame seed draw.
 Check every pixel, including those outside the scissor. For GPU timings compare the
 `Load+Store` rounds with `HOST_FLAGS='-v --env M2V_TRACE_PASSES=1'`.
+
+`TIME` runs the pass that many times more once the checked rounds are done, without the copy
+and the check, and prints the 50th and 95th percentile of the later half: the GPU's time for
+the pass, and the time from commit to completion. A driver without calibrated timestamps gives
+no GPU time (Turnip on a Linux 5.15 vendor kernel), and the second is then the one to compare.
+
+To compare the device's own driver with a bundled one, run the same arguments with each. The
+installed app's library directory has the bundled drivers, and `Gpu.java` the environment it
+gives each of them (`driver`, `TurnipMode`):
+
+```sh
+export IDROID_TARGET=app
+LIBS=$(adb shell pm path dev.idroid.panel | tr -d '\r' | sed -n 's|^package:\(.*\)/base.apk$|\1|p')/lib/arm64
+TURNIP="--env IDROID_VULKAN_DRIVER_NAME=libvulkan_freedreno.so --env TU_DEBUG=noubwc --driver $LIBS"
+PASS="1168 2528 80 1 2 0 1 1 0 0 1 0 1 0 1 0 10 0 0 100"
+scripts/test-gpu.sh /usr/local/bin/metalfetch $PASS                            # the device's own
+HOST_FLAGS="-v $TURNIP" scripts/test-gpu.sh /usr/local/bin/metalfetch $PASS    # Turnip
+```
+
+Run them in turn more than once: a warm phone holds its clocks down. A device under the normal
+floor needs `--env M2V_SMALL_FLOOR=1` for both.
 
 `THREE` gives the pass three colour attachments as Core Animation's have (the stored one,
 then `RGBA16Float` and `R32Float` neither loaded nor stored), `SURFACE` renders into an
@@ -557,13 +583,20 @@ never contributes to this distribution. `--log frames` prints the individual
 measurement in `frame phase:` and the rolling budget in `frame pace:`.
 
 Three missed or predicted late frames in the last six feedback records at
-the current depth add one refresh. To remove one refresh during motion,
-16 consecutive frames must have enough time to reach the earlier latch with
-at least 1/12 refresh to spare. When Android deadline data is available,
-the same margin must hold there too. A pause of four refreshes lets four
-such frames suffice. A gap of 120 refreshes or a change of guest period
-resets the estimate and depth. Only frames issued at the current depth
-contribute to these decisions.
+the current depth add one refresh. Send time is checked against
+SurfaceFlinger's latch lead, while GPU readiness (`send + budget`) is checked
+against a learned display deadline lead that starts at zero, rises at step-up
+from non-cascaded late frames whose GPU finished after latch, and lowers when
+an on-time frame finishes closer to glass. After 16 consecutive frames with at
+least 1/12 refresh to spare against both deadlines, depth steps down on the
+next swap whose earlier target clears the previous swap's target by at least
+3/4 refresh (a skipped beat or brief gap), so two consecutive transactions
+never share one `desiredPresentTime`. When Android deadline data is available,
+the same margin must hold for send time on sampled frames (or raw slack when
+delivery is unsampled). A pause of four refreshes lets four such frames
+suffice. A gap of 120 refreshes or a change of guest period resets the
+estimate and depth. Only frames issued at the current depth contribute to
+these decisions.
 
 Each side says what it does, so an ikernel, a host and an app of different builds still show
 frames. The app says in 'IDSH' whether it tells glass times and keeps frames to their times. A
@@ -607,9 +640,11 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
 ## Things to know
 
 - The frames go to the app's layer only while the app is in front; while the app is
-  connected in the background, presents are paced to about 10 per second and the panel
-  link gets those copied pictures (with no app connected they fall back to the panel link
-  at full rate). `adb install` ends the app and moves the
+  connected in the background, `ikernel` paces `SwapEnd` to about 2 per second while
+  keeping the latest picture available on the panel link for reconnecting and independent
+  panel clients (CPU-composed YCbCr swaps continue through the panel link; older kernels
+  without hidden `SwapEnd` pacing fall back to about 10 per second; with no app connected
+  frames fall back to the panel link at full rate). `adb install` ends the app and moves the
   package, and with it the relay; the host starts the relay anew from where the package
   is then, so opening the app again is enough.
 - With frames on the display link, a panel link client's `shot` gets a picture only once
@@ -823,10 +858,17 @@ A `set_bytes` copy read as a 64-bit integer exposed a separate compiler issue on
 Adreno 840. See [splitting a 64-bit integer on Adreno 840](../docs/gpu/adreno-integer-words.md)
 for the two Vulkan operations that separate the words without losing bits.
 
-On Linux and Android the completion thread can wait on a submission's
-`SYNC_FD` and a host wakeup `eventfd`. This avoids busy polling in some
-drivers' timeline waits. The thread uses the timeline wait when it needs to
-watch event semaphores or the device cannot export a fence for that submission.
+The runtime's completion thread waits for the oldest submission on one progress
+semaphore. Waiting for any of several semaphores can spin in the driver. A second
+thread handles work that becomes ready on the host during that wait, including
+shared event notifications and command buffer handlers.
+
+On Adreno 840 (Qualcomm 512.842.3), the GPU check's two 32-lane SIMD groups in
+one 64-lane subgroup left all 128 matrix result words untouched. Using
+`OpBitFieldUExtract` for the low five bits of the subgroup lane in both matrix
+loads and stores produced the expected words. The emulated 32-thread case already
+passed. The subgroup lane cannot be inferred from `LocalInvocationIndex`, even
+when the pipeline requires full subgroups.
 
 ## What does not work yet
 

@@ -8,51 +8,14 @@ Add Device::new_external_drawable_texture for imported external-memory images (s
 Upstream-Status: Pending
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/texture.rs | 154 ++++++++++++++++-----
- 1 file changed, 116 insertions(+), 38 deletions(-)
+ crates/metal2vulkan-runtime/src/texture.rs | 126 +++++++++++++++++----
+ 1 file changed, 102 insertions(+), 24 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e5ed5d841 100644
+index 3ea866bd9f7a0b05fdecd123f776154e85e6a934..e8a2ce7e95cb755b4eb15f78be597124ba4a82a8 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -38,15 +38,17 @@
- //! buffer that presents it moves it from home to the present layout at its end
- //! ([`CommandBuffer::present_drawable`](crate::CommandBuffer::present_drawable)).
- 
-+use crate::ImportHandle;
-+use crate::PlaneLayout;
- use crate::alias::{Homed, Moved, Placement};
- use crate::arrays::{Owner, ResourceId};
--use crate::buffer::{check_length, check_place, Buffer, BufferInner, BufferObject};
-+use crate::buffer::{Buffer, BufferInner, BufferObject, check_length, check_place};
- use crate::coherence::Point;
- use crate::copy_out;
- use crate::counters::{
--    home_moves, Counters, Gauge, Metric, OverCause, OverCopyKind, Part, PlaneLayoutCause, Site,
-+    Counters, Gauge, Metric, OverCause, OverCopyKind, Part, PlaneLayoutCause, Site, home_moves,
- };
--use crate::device::{lock, Core, Device};
-+use crate::device::{Core, Device, lock};
- use crate::error::{
-     AttachmentReadCause, AttachmentUsageCause, BufferTextureClass, ChromaPairsGap, ChromaPairsRule,
-     Error, Gap, Limit, Refusal, RenderPassKind, StorageElementCase, TextureBacking,
-@@ -63,13 +65,11 @@ use crate::shadow::{self, Area};
- use crate::staging::{self, Band};
- use crate::submit::Held;
- use crate::tiled::Fill;
--use crate::ImportHandle;
--use crate::PlaneLayout;
- use ash::vk;
- use metal2vulkan::device::FormatUsage;
- use metal2vulkan::metal::format::{
--    self as formats, bicubic_texels_word, ExtendedRange, FormatEmulation, WordAttachment,
--    YCbCrMatrix, YCbCrRange,
-+    self as formats, ExtendedRange, FormatEmulation, WordAttachment, YCbCrMatrix, YCbCrRange,
-+    bicubic_texels_word,
- };
- use metal2vulkan::metal::resource_word::TextureWord;
- use metal2vulkan::metal::{
-@@ -1228,11 +1228,15 @@ pub(crate) struct Image {
+@@ -1599,11 +1599,15 @@ pub(crate) struct Image {
  /// A drawable's image's turn, between the consumer's acquires and presents.
  struct Drawable {
      turn: Mutex<TurnState>,
@@ -69,8 +32,8 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
  }
  
  /// Turn and monotonic generation so an uncommitted rollback only undoes its own acquisition turn.
-@@ -1763,14 +1767,14 @@ impl Image {
-         if self.surface() || self.homed.swap(true, Ordering::Relaxed) {
+@@ -2369,14 +2373,14 @@ impl Image {
+         if self.shared() || self.homed.swap(true, Ordering::Relaxed) {
              return None;
          }
 -        // A drawable's image moves home at each acquire: from the present layout after a present.
@@ -89,8 +52,8 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
 +            _ => self.first,
          };
          let every = vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE;
-         let barrier = vk::ImageMemoryBarrier2::default()
-@@ -2850,14 +2854,79 @@ impl Device {
+         let barrier = |old, new| moved(self.image, whole(self.aspects), old, new);
+@@ -3563,14 +3567,79 @@ impl Device {
          index: Option<u32>,
          image: vk::Image,
          swapchain: &vk::SwapchainCreateInfoKHR<'_>,
@@ -172,7 +135,7 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
          {
              return Err(Error::Refused(Refusal::DrawableDescriptor));
          }
-@@ -2866,14 +2935,14 @@ impl Device {
+@@ -3579,14 +3648,14 @@ impl Device {
          if !plan.read {
              plan.sampled = None;
          }
@@ -190,9 +153,9 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
          if !missing.is_empty() {
              return Err(Error::Refused(Refusal::DrawableUsage {
                  missing: missing.as_raw(),
-@@ -2886,8 +2955,8 @@ impl Device {
+@@ -3599,8 +3668,8 @@ impl Device {
          // checked against the format (`VUID-VkSwapchainCreateInfoKHR-imageFormat-01778`).
-         let mut made = Made::default();
+         let mut made = Parts::default();
          // SAFETY: the image is the device's and bound (the caller's contract), of the plan's
 -        // format, and has the swapchain's usage, which includes the plan's.
 -        let views = unsafe { made.views(core, image, &shape, &plan, swapchain.image_usage) };
@@ -201,7 +164,7 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
          if views.is_err() {
              // SAFETY: nothing else holds the views; `made` holds no image.
              unsafe { made.destroy(core) };
-@@ -2898,7 +2967,7 @@ impl Device {
+@@ -3611,7 +3680,7 @@ impl Device {
          // general layout, the one such a pass renders it in (`crate::render_pass`).
          let inputs = core.use_inputs(plan.samples.as_raw())
              && plan.aspects == vk::ImageAspectFlags::COLOR
@@ -210,7 +173,7 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
                  vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::INPUT_ATTACHMENT,
              );
          let home = core.home(match plan.home {
-@@ -2920,7 +2989,7 @@ impl Device {
+@@ -3634,7 +3703,7 @@ impl Device {
              resolving: None,
              aspects: plan.aspects,
              format: plan.format,
@@ -219,15 +182,15 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
              view_formats: Vec::new(),
              cube: false,
              stand_ins: None,
-@@ -2937,6 +3006,7 @@ impl Device {
+@@ -3653,6 +3722,7 @@ impl Device {
                      generation: 0,
                  }),
                  from_present: AtomicBool::new(false),
 +                present_layout,
              }),
              plane: None,
-             copied_over: false,
-@@ -9531,14 +9601,18 @@ impl Texture {
+             _under: None,
+@@ -11006,14 +11076,18 @@ impl Texture {
          }
      }
  
@@ -248,8 +211,8 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
 +                .map_or(vk::ImageLayout::PRESENT_SRC_KHR, |d| d.present_layout),
              false => vk::ImageLayout::UNDEFINED,
          };
-         vk::ImageMemoryBarrier2::default()
-@@ -10700,7 +10774,7 @@ pub(crate) trait TextureObject {
+         moved(image.image, whole(image.aspects), old, image.home)
+@@ -12791,7 +12865,7 @@ pub(crate) trait TextureObject {
                  return Err(Error::Unsupported(Gap::TextureFormat {
                      pixel_format: d.pixel_format,
                      cause: TextureFormatCause::ViewNotRendered,
@@ -258,7 +221,7 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
              }
          };
          // On a device using dynamic rendering (`!render_pass_inputs`) no read goes through an
-@@ -10890,18 +10964,23 @@ pub(crate) trait TextureObject {
+@@ -12993,12 +13067,16 @@ pub(crate) trait TextureObject {
          }
      }
  
@@ -271,38 +234,11 @@ index 1e0f799dc3b799ab7c7b94e31e38b9bd534b2534..b6895e103c8f404e372da956954fce6e
 +    /// order the consumer's reads.
      fn present_barrier(&self) -> vk::ImageMemoryBarrier2<'static> {
          let image = self.object().imaged();
-+        let new_layout = image
+-        let present = vk::ImageLayout::PRESENT_SRC_KHR;
++        let present = image
 +            .drawable
 +            .as_ref()
 +            .map_or(vk::ImageLayout::PRESENT_SRC_KHR, |d| d.present_layout);
-         vk::ImageMemoryBarrier2::default()
+         moved(image.image, whole(image.aspects), image.home, present)
              .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
              .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-             .dst_stage_mask(vk::PipelineStageFlags2::NONE)
-             .dst_access_mask(vk::AccessFlags2::NONE)
-             .old_layout(image.home)
--            .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
-+            .new_layout(new_layout)
-             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-             .image(image.image)
-@@ -12283,13 +12362,12 @@ impl Buffer {
-             swizzle: TextureSwizzleChannels::DEFAULT,
-             ..*d
-         };
--        let alpha_unplaced = if device.core().separate_input_stores
--            && uses.contains(TextureUsage::RENDER_TARGET)
--        {
--            Unplaced::Optimal
--        } else {
--            Unplaced::Copy
--        };
-+        let alpha_unplaced =
-+            if device.core().separate_input_stores && uses.contains(TextureUsage::RENDER_TARGET) {
-+                Unplaced::Optimal
-+            } else {
-+                Unplaced::Copy
-+            };
-         let alpha = self.texture_over(&alpha, Reach::Views, planes[1], alpha_unplaced, None)?;
-         let image = alpha.inner.imaged();
-         // Its element of set 2 where shaders are made to read the texture, or where they are not

@@ -28,10 +28,9 @@ enum Op : uint32_t {
   // A call of the client's: `selector`, the scalars in, the struct in after the request.
   kMethod = 4,
 
-  // Shared events across processes, as reims-vgpu's kext carries them: a port of the kext's
-  // (its 'RGSE' user client) that a process opens for an event of its own, which names the
-  // event device-wide (Export) and of which any process that holds the port makes an event of
-  // its own (Import). The port is ikernel's; its name is the host's.
+  // Shared events across processes. ikernel holds one host name for the lifetime of an
+  // IOSurface token (accelerator selectors 28 and 29) or an older bundle's 'RGSE'
+  // connection (selectors 10 and 11). Both forms use the same host requests below.
   //
   // A new port: out[0] its name, which no other port has. Of no client.
   kEventPort = 5,
@@ -57,7 +56,9 @@ enum Op : uint32_t {
   // Shows the surface in[0] names (an IOSurface's id, as the textures made of it name it) on
   // the display, from the GPU's own picture of it, with no copy (kernel/display_link.h).
   // kIOReturnUnsupported where nothing takes the host's pictures now: the caller shows the
-  // surface's pages itself. out[0] is 1 where the picture is in the display's own buffer as
+  // surface's pages itself; where out[0] is kPresentHidden (the app explicitly has no visible
+  // display surface), the caller also paces SwapEnd to the host's hidden cadence while keeping
+  // the latest frame available on the panel link for reconnecting or independent viewers. out[0] is 1 where the picture is in the display's own buffer as
   // the call returns (the host's window drew it, a copy on the GPU, ordered before any work
   // on the surface that comes after): the display reads the surface no more, so it may be
   // drawn into again at once, while this picture is still on the screen. in[1], where nonzero,
@@ -67,7 +68,9 @@ enum Op : uint32_t {
   // nonzero, is the swap's id: kShown names the swap by it once its picture is on the screen.
   // in[4], where nonzero, is the time the screen is not to show the picture before
   // (CLOCK_MONOTONIC nanoseconds, kernel/frame_pace.h): the host sends it on with the frame
-  // (kernel/display_link.h's 'IDTM').
+  // (kernel/display_link.h's 'IDTM'). Optional in[5], when nonzero (kPresentPaceHidden), tells
+  // the host that the caller is pacing SwapEnd while hidden, allowing the host to use its
+  // steady hidden cadence instead of the shorter initial probe wait. Older kernels omit in[5].
   kPresent = 11,
 
   // Surfaces in place: the GPU works on an IOSurface's own pages (reims-vgpu's surface blocks,
@@ -90,7 +93,9 @@ enum Op : uint32_t {
 
   // One wait, one present and one release, in order. in[0..2] as kPresent,
   // in[3..5] as kEventWait and in[6..7] as kEventSignal; in[8..9], where given, as
-  // kPresent's in[3..4]. out[0] is SwapResult. A host whose
+  // kPresent's in[3..4]. out[0] is SwapResult; when out[0] is SwapResult::Panel because the
+  // app explicitly has no visible display surface, an optional out[1] (scalars_out >= 2) is
+  // kPresentHidden. A host whose
   // device orders the window's copy after the frame on the GPU (it shows a present once the
   // surface's writers and the command buffer that signals the event are submitted) posts the
   // present with the event instead of waiting for it, and waits for it only where the device
@@ -157,10 +162,26 @@ enum Op : uint32_t {
   // linear RGB when the display backend defers colour to the GPU layer (kDisplayDefersColor).
   // Older hosts return kIOReturnUnsupported. Of no client.
   kDisplayColor = 24,
+  // Queries the GPU host's probed linear render-target plane layout (out[0..3]:
+  // alignment, size_alignment, rt_tile_bytes, rt_header_bytes). Older hosts return
+  // kIOReturnUnsupported. Of no client.
+  kSurfacePlaneLayout = 25,
 };
 inline constexpr uint64_t kOpenOneWay = 1u;
 inline constexpr uint64_t kOpenShmRpc = 2u;
 inline constexpr uint64_t kOpenShmRpcWatch = 4u;
+// Returned in kPresent's out[0] alongside kIOReturnUnsupported (and in kSwap's optional
+// out[1] alongside SwapResult::Panel) when the Android app explicitly reported
+// kDisplayShowingHidden (distinguishing an intentionally hidden display from fallback
+// or a refused surface). Older kernels ignore out[0] on failure and scalars_out > 1.
+inline constexpr uint64_t kPresentHidden = 2u;
+// Passed in kPresent's optional in[5] when the kernel is pacing SwapEnd while hidden.
+inline constexpr uint64_t kPresentPaceHidden = 1u;
+// Optional bit in kRgfxSelSurfaceBlock in[5] (cacheable): the surface has had no CPU write
+// lock or kernel CPU write prior to GPU registration, so the host may register its zero-hole
+// pages deferred via RGFX_SURFACE_PAGES_DEFERRED. Older hosts check only in[5] != 0; older
+// kernels pass 1 without this bit so newer hosts fall back to immediate cached registration.
+inline constexpr uint64_t kSurfaceBlockDefer = 2u;
 inline constexpr unsigned kSurfacePolling = 1u;
 inline constexpr unsigned kTimeline = 1u, kTransit = 2u;
 inline constexpr unsigned kShownMax = (kScalars - 1) / 3;

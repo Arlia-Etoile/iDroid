@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstring>
 #include <ctime>
+#include <vector>
 
 #include "commpage.h"
 #include "darwin.h"
@@ -82,13 +83,13 @@ struct AuditSession {
   uint64_t flags;
 };
 struct AuditTable {
-  static constexpr int kCapacity = 128;
+  static constexpr int kCapacity = 512;
   shm::Lock changes;  // serialize creation, adoption and new port references
   shm::Lock lock;
   int32_t next_asid;
   AuditSession sessions[kCapacity];
 };
-static_assert(sizeof(AuditTable) <= 16 * 1024);  // preallocated by proc::init_first
+static_assert(sizeof(AuditTable) <= 32 * 1024);  // preallocated by proc::init_first
 std::atomic<AuditTable*> g_audit;
 
 AuditTable* audit_table() {
@@ -132,19 +133,19 @@ AuditSession* audit_alloc_locked(AuditTable* t, int32_t asid) {
 // Caller holds changes. IPC message construction reads the audit table
 // with the IPC lock held, so never query ports under the table lock.
 void audit_make_room(AuditTable* t, int32_t requested) {
-  int32_t ids[AuditTable::kCapacity];
-  int n = 0;
+  std::vector<int32_t> ids;
+  ids.reserve(AuditTable::kCapacity);
   {
     shm::Hold h(t->lock);
     for (const auto& s : t->sessions) {
       if (!s.used || s.asid == requested) return;
-      if (s.asid != 100000) ids[n++] = s.asid;
+      if (s.asid != 100000) ids.push_back(s.asid);
     }
   }
-  for (int i = 0; i < n; ++i) {
-    if (proc::audit_session_in_use(ids[i])) continue;
+  for (int32_t id : ids) {
+    if (proc::audit_session_in_use(id)) continue;
     shm::Hold h(t->lock);
-    if (auto* s = audit_find_locked(t, ids[i])) s->used = false;
+    if (auto* s = audit_find_locked(t, id)) s->used = false;
     return;
   }
 }
@@ -158,6 +159,24 @@ bool copy_out_audit_addr(const AuditSession& s, uint64_t dst, size_t len) {
   memcpy(buf + 12, s.termid, 24);
   memcpy(buf + 36, &s.asid, 4);
   memcpy(buf + 40, &s.flags, 8);
+  size_t head = len < sizeof buf ? len : sizeof buf;
+  if (head && !copy_out(dst, buf, head)) return false;
+  if (len > sizeof buf && !zero_guest(dst + sizeof buf, len - sizeof buf)) return false;
+  return true;
+}
+
+// auditpinfo_addr_t (56 bytes on 64-bit Darwin) inserts 4 bytes of alignment padding
+// between ap_asid (offset 40) and uint64_t ap_flags (offset 48). Caller passes dst = a[1] + 4
+// and len = buffer_len - 4 (at least 52 bytes).
+bool copy_out_audit_pinfo_addr(const AuditSession& s, uint64_t dst, size_t len) {
+  if (!vm::range_in_guest(dst, len)) return false;
+  uint8_t buf[52] = {};
+  memcpy(buf + 0, &s.auid, 4);
+  memcpy(buf + 4, &s.mask_s, 4);
+  memcpy(buf + 8, &s.mask_f, 4);
+  memcpy(buf + 12, s.termid, 24);
+  memcpy(buf + 36, &s.asid, 4);
+  memcpy(buf + 44, &s.flags, 8);
   size_t head = len < sizeof buf ? len : sizeof buf;
   if (head && !copy_out(dst, buf, head)) return false;
   if (len > sizeof buf && !zero_guest(dst + sizeof buf, len - sizeof buf)) return false;
@@ -411,6 +430,13 @@ AuditIdentity audit_identity_of_pid(int32_t pid) {
   return {asid, audit_auid_of(asid)};
 }
 
+bool responsible_identity(int32_t pid, proc::ResponsibleProcess* out, int32_t* auid) {
+  shm::Hold change(audit_table()->changes);
+  if (!proc::responsible_process_of(pid, out)) return false;
+  *auid = audit_auid_of(out->asid);
+  return true;
+}
+
 // launchd's exit status after reboot(): the app (Kernel.watchEnd) tells a shut down from a
 // restart by it when ikernel.reboot is missing.
 constexpr int kRebootHaltStatus = 'H', kRebootRestartStatus = 'R';
@@ -570,7 +596,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         return true;
       }
       if (cmd == 28 /*A_GETPINFO_ADDR*/) {
-        if (!a[1] || len < 44) { *out = Sys::fail(d::EINVAL_); return true; }
+        if (!a[1] || len < 56) { *out = Sys::fail(d::EINVAL_); return true; }
         int32_t pid = 0;
         if (!copy_in(&pid, a[1], 4)) { *out = Sys::fail(d::EFAULT_); return true; }
         AuditSession snap{};
@@ -583,7 +609,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
           if (!s) { *out = Sys::fail(d::EINVAL_); return true; }
           snap = *s;
         }
-        *out = copy_out_audit_addr(snap, a[1] + 4, len - 4) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
+        *out = copy_out_audit_pinfo_addr(snap, a[1] + 4, len - 4) ? Sys::ok(0) : Sys::fail(d::EFAULT_);
         return true;
       }
       *out = Sys::ok(0);

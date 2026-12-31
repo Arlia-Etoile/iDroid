@@ -18,7 +18,7 @@ Signed-off-by: weishu <twsxtd@gmail.com>
  2 files changed, 23 insertions(+), 6 deletions(-)
 
 diff --git a/guest/bundle/src/RgfxPipelineReflection.h b/guest/bundle/src/RgfxPipelineReflection.h
-index 9ae16e659fcc8b461e76572ec5ae0a7952d1ceb9..a41d9176191baf8f746a09ad0d023466f03d476e 100644
+index de5b144414fc33bcd09f334d07fb2438bb6a20ba..3768bd1aecf99a1d7ca16a006d090763d8c5f2d6 100644
 --- a/guest/bundle/src/RgfxPipelineReflection.h
 +++ b/guest/bundle/src/RgfxPipelineReflection.h
 @@ -86,6 +86,11 @@
@@ -33,7 +33,7 @@ index 9ae16e659fcc8b461e76572ec5ae0a7952d1ceb9..a41d9176191baf8f746a09ad0d023466
  // Where the module's code is not one the reader follows, an argument the AIR marks used whose only
  // reads are in code the function's constants remove is answered used, where Metal answers it
  // unused (it reflects the specialised code).
-@@ -230,8 +235,10 @@ NSArray *_Nullable RgfxStageAttributesMake(const std::vector<RgfxStageAttributeD
+@@ -243,8 +248,10 @@ NSArray *_Nullable RgfxStageAttributesMake(const std::vector<RgfxStageAttributeD
                                             NSString *__strong _Nullable *_Nonnull why);
  
  // Metal's render pipeline reflection of its stages' answers, null for a stage the pipeline does not

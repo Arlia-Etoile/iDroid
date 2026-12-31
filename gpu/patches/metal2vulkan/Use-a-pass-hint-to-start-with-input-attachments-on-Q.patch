@@ -12,18 +12,17 @@ Upstream-Status: Pending
 Signed-off-by: Cris <114834266+crisazas@users.noreply.github.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/pass.rs       |   6 +
+ crates/metal2vulkan-runtime/src/pass.rs       |   7 +
  crates/metal2vulkan-runtime/src/render.rs     |  10 +
  .../src/render_encoder.rs                     |  12 +-
- .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- .../src/tests/render_pass.rs                  | 221 ++++++++++++++++++
- 5 files changed, 249 insertions(+), 1 deletion(-)
+ .../src/tests/render_pass.rs                  | 222 ++++++++++++++++++
+ 4 files changed, 250 insertions(+), 1 deletion(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index afc5c660ee0feaa8f9e044c7031ebe74ca7ff0ad..c2d978aeb9326b1969ad0c3f4068c45977f079a0 100644
+index 18a4e70130b873feabad6f36ebe854586a31f444..ad0ae6f2e18ebc6694007c5774cab87a870ca6cd 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -481,6 +481,12 @@ pub struct RenderPassDescriptor {
+@@ -488,6 +488,12 @@ pub struct RenderPassDescriptor {
      /// any depth/stencil attachment loads or has `StoreAction::DontCare`, no resolves, no YCbCr or
      /// stand-in copies). `None` renders the full pass reach.
      pub render_area_hint: Option<[u32; 4]>,
@@ -36,12 +35,20 @@ index afc5c660ee0feaa8f9e044c7031ebe74ca7ff0ad..c2d978aeb9326b1969ad0c3f4068c459
  }
  
  impl RenderPassDescriptor {
+@@ -1354,6 +1360,7 @@ impl Pass {
+             && [d.render_target_width, d.render_target_height] == self.size
+             && d.visibility_result_buffer.is_none()
+             && d.sample_positions.is_empty()
++            && !(d.prefer_own_inputs && self.objects.as_ref().is_some_and(|p| p.deferred_inputs))
+             && d.open_gl_mode_enabled == self.open_gl
+             && colors.iter().zip(&self.colors).all(|(c, target)| {
+                 same(&c.texture, target.as_ref(), [c.level, c.slice])
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 23d93157f4a22217651954346f2b30bbc6cd6e49..d3497d23020a0e0f8c7404b97f3d24fc518d9ae6 100644
+index 44595cef0f57a2e819b376fc2070c986c738a024..47cf6c8cd86539e373c11c7b99bf1ecff8a23138 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -4732,6 +4732,16 @@ impl RenderPipelineState {
-         (masks[VERTEX], masks[FRAGMENT])
+@@ -5650,6 +5650,16 @@ impl RenderPipelineState {
+         before_the_fragments(masks)
      }
  
 +    /// No Metal counterpart: whether draws with this pipeline statically read a colour attachment
@@ -58,13 +65,13 @@ index 23d93157f4a22217651954346f2b30bbc6cd6e49..d3497d23020a0e0f8c7404b97f3d24fc
      /// rule (the threads of the descriptor's required size, else its maximum, else the object
      /// function's `[[max_total_threads_per_threadgroup(n)]]`, else 1024, as an M3 recorded them;
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 8d199d4a5cd50bd3267fbab19b73bb611975e885..4e8657f89cd76d8abddb805332cff364e6ec0835 100644
+index d718980c85ba281d9d786568e7552a1297fd3eac..c7c1aaa6373f4847ff2b0edf309d9930391926ce 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -1966,7 +1966,12 @@ fn begin(
+@@ -2201,7 +2201,12 @@ fn begin(
      }
      // Without the loop, the pass renders through render pass objects (`crate::render_pass`).
-     if !core.feedback_loop {
+     if !core.capabilities.feedback_loop {
 -        pass.objects = Some(crate::render_pass::begun(core, pass, visibility.is_none())?);
 +        let prefer_inputs = matches!(source, Source::New(d) if d.prefer_own_inputs);
 +        pass.objects = Some(crate::render_pass::begun(
@@ -75,7 +82,7 @@ index 8d199d4a5cd50bd3267fbab19b73bb611975e885..4e8657f89cd76d8abddb805332cff364
      }
      // The attachments, and where the pass resolves the resolve textures, which the pass writes:
      // a pass that resolves nothing walks no resolve.
-@@ -4139,6 +4144,11 @@ impl RenderCommandEncoder {
+@@ -4895,6 +4900,11 @@ impl RenderCommandEncoder {
          (self.pass.objects.as_ref()).is_some_and(|objects| objects.inputs())
      }
  
@@ -87,23 +94,11 @@ index 8d199d4a5cd50bd3267fbab19b73bb611975e885..4e8657f89cd76d8abddb805332cff364
      /// A draw that reads no attachment, or none in place or through a shadow: its push bytes name
      /// every texture's own element.
      #[inline]
-diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index 6fe2545dd44e7f7f024c529988dbfb8070519dac..23ac2f3fb0f2397d12dfff66bfbe290518724550 100644
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -828,6 +828,7 @@ labels! {
-     RenderAreaHintDepthStencil = "render_area_hint_depth_stencil",
-     RenderAreaHintAndClearUndefined = "render_area_hint_and_clear_undefined",
-     Layouts = "layouts",
-+    LazyOwnInputs = "lazy_own_inputs",
-     LineBytes = "line_bytes",
-     LineBytesHeap = "line_bytes_heap",
-     LineBytesImage = "line_bytes_image",
 diff --git a/crates/metal2vulkan-runtime/src/tests/render_pass.rs b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda4b5e88c0 100644
+index 725294c61af8e7e07dc644deb02b78169060ace5..7ef0f04ecc5154dbf9fd5dce1957b675899115b9 100644
 --- a/crates/metal2vulkan-runtime/src/tests/render_pass.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/render_pass.rs
-@@ -661,4 +661,225 @@ mod on_device {
+@@ -664,4 +664,226 @@ mod on_device {
              ));
          });
      }
@@ -116,14 +111,14 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +    ///   and preserves exact pixel values.
 +    #[test]
 +    fn lazy_own_inputs_skips_two_subpasses_when_unused_and_upgrades_on_demand() {
-+        let Some(library) = examples() else {
-+            return;
-+        };
++        let library = examples();
 +        let plain = descriptor(&library, "colored_fragment", PixelFormat::RGBA8Unorm);
 +        let own = descriptor(&library, "own_pixel_fragment", PixelFormat::RGBA8Unorm);
-+        each_device(Label::LazyOwnInputs, |name, _, device| {
-+            let adreno = device.core().separate_input_stores;
-+            let looped = device.core().feedback_loop;
++        each_device(|name, _, device| {
++            let adreno = device
++                .core()
++                .has_bug(crate::floor::DriverBug::InputAttachmentReads);
++            let looped = device.core().capabilities.feedback_loop;
 +            (device.grant_indices(crate::IndexClass::Texture, 4096, 1))
 +                .unwrap_or_else(|error| panic!("{name}: {error}"));
 +            let plain_state = state(name, &device, &plain);
@@ -161,7 +156,7 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +                );
 +            }
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            let after = counters.metrics();
 +            assert_eq!(
 +                after.rendering_interrupts - before.rendering_interrupts,
@@ -194,7 +189,7 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +                );
 +            }
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            assert_eq!(
 +                read(&color, 4),
 +                texels(|_, _| [0.0, 1.0, 1.0, 1.0]),
@@ -219,7 +214,7 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +                );
 +            }
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            let after = counters.metrics();
 +            if uses_own {
 +                assert_eq!(
@@ -264,7 +259,7 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +            draw(enc.set_render_pipeline_state(&own_state));
 +            draw(enc.draw_primitives(PrimitiveType::Triangle, 3, 3, 1, 0));
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            let after = counters.metrics();
 +            if uses_own {
 +                assert_eq!(
@@ -293,7 +288,7 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +                .render_command_encoder(&clear_desc)
 +                .unwrap_or_else(|e| panic!("{name}: {e}"));
 +            enc.end_encoding();
-+            run(name, &cb);
++            ran(name, &cb);
 +            let after = counters.metrics();
 +            assert_eq!(
 +                after.rendering_interrupts - before.rendering_interrupts,
@@ -311,9 +306,10 @@ index 8a81ebc5d3b6d569cdfbf9c93c7144d8ccb8803c..b11288286dc38a7239ef92927aac2bda
 +                !plain_state.uses_own_inputs(),
 +                "{name}: plain pipeline does not use own inputs"
 +            );
-+            if let Some(engine) = crate::tests::draw::on_device::library(
-+                &metal2vulkan_devtools::engine_dir().join("fragment_fetch.ll"),
-+            ) {
++            {
++                let engine = crate::tests::draw::on_device::library(
++                    &metal2vulkan_devtools::engine_dir().join("fragment_fetch.ll"),
++                );
 +                let mut fd = descriptor(&library, "colored_fragment", PixelFormat::RGBA16Float);
 +                fd.fragment = Some(metal2vulkan::pipeline::StageSource::Function(
 +                    crate::FunctionDescriptor::new(

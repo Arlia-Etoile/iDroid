@@ -21,7 +21,7 @@ repeats, whereas placing both planes in optimal tiling eliminated all
 artifacts cleanly. Read-only XR10 textures and single-plane BGR10XR render
 targets remain in-place linear.
 
-Advance RUNTIME_VERSION from 2715 to 2716 because aligned renderable
+Advance RUNTIME_VERSION because aligned renderable
 two-plane XR10 surfaces on affected drivers now report LinearFeatures and
 use optimal copied images instead of in-place linear placement.
 
@@ -29,15 +29,15 @@ Upstream-Status: Pending
 Signed-off-by: Jean Pierre <jean.pfs2@gmail.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
- crates/metal2vulkan-runtime/src/texture.rs | 29 +++++++++++++++++++++-
+ crates/metal2vulkan-runtime/src/texture.rs | 31 +++++++++++++++++++++-
  crates/metal2vulkan/src/cache/mod.rs       |  2 +-
- 2 files changed, 29 insertions(+), 2 deletions(-)
+ 2 files changed, 31 insertions(+), 2 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f965795ce5121 100644
+index f3ec0c269af69ae450fdb30ac6ce1b10e49231fe..ac68b86e451e42d76d8eea0dbbb5a48eb3360f9b 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -3153,6 +3153,11 @@ impl Device {
+@@ -3892,6 +3892,11 @@ impl Device {
                          }
                          Form::Tiled
                      }
@@ -46,10 +46,10 @@ index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f9657
 +                        over_rows(&d, &plan, &ground, (*offset, *bytes_per_row))?;
 +                        Form::Copied(OverCause::LinearFeatures)
 +                    }
-                     Unplaced::Copy | Unplaced::Refuse => {
+                     Unplaced::Copy | Unplaced::Plane | Unplaced::Refuse => {
                          let (ground, rows) = (Ground::of(core, buffer), (*offset, *bytes_per_row));
                          let checked = check_over(core, &d, &shape, &mut plan, &ground, rows)?;
-@@ -4243,6 +4248,17 @@ fn check_over(
+@@ -4979,6 +4984,17 @@ fn check_over(
      rows: (u64, u64),
  ) -> Result<Result<Laid, OverCause>, Error> {
      over_rows(d, plan, ground, rows)?;
@@ -58,7 +58,7 @@ index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f9657
 +    // two-subpass own-inputs pass alongside memoryless attachments (e.g. App Library and Today
 +    // View scroll-edge blur on Adreno 840). Keep renderable RGB10A8_2P_XR10 targets in optimal
 +    // tiling.
-+    if core.separate_input_stores
++    if core.has_bug(crate::floor::DriverBug::InputAttachmentReads)
 +        && d.pixel_format == PixelFormat::RGB10A82PXR10
 +        && usage_taken(d).contains(TextureUsage::RENDER_TARGET)
 +    {
@@ -67,7 +67,7 @@ index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f9657
      let base = match ground.kind {
          Ok(laid) => laid,
          Err(cause) => return Ok(Err(cause)),
-@@ -7201,6 +7217,10 @@ enum Unplaced {
+@@ -7985,6 +8001,10 @@ enum Unplaced {
      /// It makes none in place: a tiled texture is an image of its own whatever the linear image
      /// would take ([`Form::Tiled`]): [`Buffer::new_tiled_texture`].
      Tiled,
@@ -78,12 +78,14 @@ index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f9657
  }
  
  /// How an in-place image over a buffer lays out its texels ([`Bind::InPlace`]).
-@@ -12260,7 +12280,14 @@ impl Buffer {
+@@ -14390,7 +14410,16 @@ impl Buffer {
              swizzle: TextureSwizzleChannels::DEFAULT,
              ..*d
          };
 -        let alpha = self.texture_over(&alpha, Reach::Views, planes[1], Unplaced::Copy, None)?;
-+        let alpha_unplaced = if device.core().separate_input_stores
++        let alpha_unplaced = if device
++            .core()
++            .has_bug(crate::floor::DriverBug::InputAttachmentReads)
 +            && uses.contains(TextureUsage::RENDER_TARGET)
 +        {
 +            Unplaced::Optimal
@@ -95,15 +97,15 @@ index a4ae18e87c8ebee1268ee987e4ea6f56dd13f236..e24901956e87c93626c95bff478f9657
          // Its element of set 2 where shaders are made to read the texture, or where they are not
          // but the runtime reads it all the same, its plane at home in a layout an element names.
 diff --git a/crates/metal2vulkan/src/cache/mod.rs b/crates/metal2vulkan/src/cache/mod.rs
-index 8fbd5ae829135fca628cd02ac3e6f1bd159031c9..84f6858fe94bf06735dcb5765f3c45f294870971 100644
+index 8bba1eb36510b092c8720d4aa6d96b58808ee283..4d0afd6a858061ad30fc5675b3e09004003e5266 100644
 --- a/crates/metal2vulkan/src/cache/mod.rs
 +++ b/crates/metal2vulkan/src/cache/mod.rs
-@@ -93,7 +93,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 648;
+@@ -90,7 +90,7 @@ pub const ARTIFACT_FORMAT_VERSION: u32 = 669;
  /// changes no behaviour, and then updates that hash alone with the commit saying why, or changes
  /// behaviour and also bumps this version. The commit that bumps it says what changed; this comment
  /// keeps no history.
--pub const RUNTIME_VERSION: u32 = 2715;
-+pub const RUNTIME_VERSION: u32 = 2716;
+-pub const RUNTIME_VERSION: u32 = 2740;
++pub const RUNTIME_VERSION: u32 = 2741;
  
  /// Writes a digest as lowercase hex.
  pub(crate) fn write_hex(f: &mut fmt::Formatter<'_>, name: &str, hash: &Hash256) -> fmt::Result {
