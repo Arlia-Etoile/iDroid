@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">ให้ macOS ได้รับคีย์จากแป้นพิมพ์จริงก่อนที่ Android จะนำไปใช้เป็นทางลัดของตัวเอง เฉพาะเมื่อ macOS อยู่ด้านหน้าและเปิด «ส่งคีย์ทั้งหมดไปยัง macOS» ไว้เท่านั้น ไม่ได้อ่านหน้าจอ และไม่มีการบันทึกหรือส่งคีย์ไปที่อื่น</string>
+    <string name="key_access_help">Android เก็บทางลัดบางอย่างของทุกแอปไว้ เช่น Command-A ที่เปิดผู้ช่วย ทุกการกดปุ่มจะถูกเสนอให้บริการการช่วยการเข้าถึงก่อน และบริการนี้จะส่งคีย์ต่อไปยัง macOS\n\nทำงานเฉพาะเมื่อ macOS อยู่ด้านหน้า ไม่ได้อ่านหน้าจอ และไม่มีการบันทึกคีย์\n\nถ้า Android แจ้งว่าการตั้งค่านี้ถูกจำกัด ให้เปิดหน้านี้ของแอปในการตั้งค่า Android แตะเมนูที่มุมขวาบน อนุญาตการตั้งค่าที่ถูกจำกัด แล้วลองอีกครั้ง</string>
+    <string name="key_access_off">ปิด: แตะเพื่อเปิดในการตั้งค่าการช่วยการเข้าถึงของ Android ไม่ต้องใช้ Shizuku หรือ root</string>
+    <string name="key_access_on">เปิด: Command-A, -H, -N, -Tab และทางลัดอื่น ๆ ไปถึง macOS</string>
+    <string name="key_access_title">บริการการช่วยการเข้าถึงสำหรับแป้นพิมพ์</string>
+</resources>

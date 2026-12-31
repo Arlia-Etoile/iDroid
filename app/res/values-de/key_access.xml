@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Gibt macOS die Tasten einer physischen Tastatur, bevor Android sie für seine eigenen Tastenkürzel nimmt – nur solange macOS im Vordergrund ist und „Alle Tasten an macOS senden“ aktiv ist. Der Bildschirm wird nicht gelesen, und keine Taste wird aufgezeichnet oder an anderer Stelle gesendet.</string>
+    <string name="key_access_help">Android behält einige Kürzel jeder App für sich, etwa Command-A, das den Assistenten öffnet. Jede Taste wird zuerst einem Bedienungshilfen-Dienst angeboten, und dieser reicht sie an macOS weiter.\n\nEr wirkt nur, solange macOS im Vordergrund ist. Der Bildschirm wird nicht gelesen, und keine Taste wird aufgezeichnet.\n\nMeldet Android, die Einstellung sei eingeschränkt, öffne die Seite dieser App in Androids Einstellungen, tippe oben rechts auf das Menü, erlaube eingeschränkte Einstellungen und versuche es erneut.</string>
+    <string name="key_access_off">Aus: tippen, um den Dienst in Androids Bedienungshilfen zu aktivieren. Er braucht weder Shizuku noch Root.</string>
+    <string name="key_access_on">An: Command-A, -H, -N, -Tab und jedes andere Kürzel erreichen macOS.</string>
+    <string name="key_access_title">Bedienungshilfen-Dienst für die Tastatur</string>
+</resources>

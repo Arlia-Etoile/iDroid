@@ -6,6 +6,8 @@
     <string name="nav_title">客体快捷操作</string>
     <string name="nav_button">快捷操作悬浮球</string>
     <string name="nav_button_detail">轻点打开快捷操作，长按回到 iOS 主屏幕，拖动调整位置。</string>
+    <string name="nav_home_cores">主屏幕触控加速（实验性）</string>
+    <string name="nav_home_cores_detail">下次启动 iOS 后，触摸屏幕时让主屏幕进程短暂优先使用大核。在应用内触摸也会触发，可能增加耗电。</string>
     <string name="nav_confirm_restart">重新启动当前 iOS 客体？</string>
     <string name="nav_back">返回</string>
     <string name="nav_switcher">多任务</string>

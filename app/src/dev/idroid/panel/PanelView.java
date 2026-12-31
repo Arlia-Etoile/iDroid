@@ -337,6 +337,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private volatile boolean failed;  // the boot ended: the word and its reason are the screen, and the layer is hidden
     private final Object drawLock = new Object();  // one drawing at a time: the link's thread, the main one, a boot's
     private PanelLink link;
+    /** Direct contacts from a touchscreen on the presentation display, separate from the phone trackpad. */
+    private final ExternalTouch externalTouch = new ExternalTouch();
+    private final ExternalTouch.Sink externalTouchSink = (nanos, finger, phase, x, y) -> {
+        PanelLink target = link;
+        if (target != null) target.touch(nanos, finger, phase, x, y, false);
+    };
+    private float externalTouchX, externalTouchY;
 
     private final BootAnimation animation = new BootAnimation();
     private boolean bootShown;  // guarded by lock; once per iOS boot, even across panel loss
@@ -1164,9 +1171,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (link == null) {
             slots.reset();
             rim.reset();
+            externalTouch.reset();
             return;
         }
         slots.cancelAll(now, flushEndingBack);
+        externalTouch.cancelAll(now, externalTouchSink);
         if (stylusPointerId >= 0) {
             link.stylus(now, PanelLink.STYLUS_CANCEL, 0, stylusX, stylusY, 0f, 0f, 0f);
             stylusPointerId = -1;
@@ -1181,6 +1190,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     void cancelTouches() {
         cancelTouches(false);
+    }
+
+    /** Ends direct contacts from an external touchscreen without touching the phone trackpad. */
+    void cancelExternalTouches() {
+        if (externalTouch.isEmpty()) return;
+        externalTouch.cancelAll(SystemClock.uptimeMillis() * 1000000L, externalTouchSink);
     }
 
     private void cancelTouches(boolean forZoom) {
@@ -1531,11 +1546,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             p.setTextAlign(Paint.Align.CENTER);
             p.setColor(0xFFAEAEB2);
             p.setTextSize(16f * d);
-            c.drawText(remote != null ? getContext().getString(R.string.tv_remote) : "Trackpad", w / 2f, h * 0.48f, p);
+            c.drawText(getContext().getString(remote != null ? R.string.tv_remote : R.string.settings_mac_trackpad),
+                    w / 2f, h * 0.48f, p);
             p.setColor(0xFF6E6E73);
             p.setTextSize(12f * d);
-            c.drawText(remote != null ? getContext().getString(R.string.tv_remote_hint)
-                            : "1 finger move \u00b7 Tap click \u00b7 2 fingers right-click & scroll",
+            c.drawText(getContext().getString(remote != null ? R.string.tv_remote_hint : R.string.settings_mac_trackpad_hint),
                     w / 2f, h * 0.48f + 24f * d, p);
             return true;
         } finally {
@@ -2264,6 +2279,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         stylusPointerId = -1;
         pen.reset();  // a pen's stroke or click was the last connection's
         slots.reset();
+        externalTouch.reset();
         rim.reset();  // a finger held was the last connection's: its slot may be another's now
         waking = false;
         wakingPressed = false;
@@ -3120,6 +3136,91 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return true;
     }
 
+    /** An external USB touchscreen, not the glass of this phone. */
+    static boolean isExternalTouchscreen(MotionEvent e) {
+        if (e == null || !e.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN) || isMouseEvent(e)) return false;
+        android.view.InputDevice device = e.getDevice();
+        return device != null && Build.VERSION.SDK_INT >= 29 && device.isExternal();
+    }
+
+    /**
+     * Sends a contact from the touchscreen of the presentation display straight to macOS.
+     *
+     * <p>The phone's own screen remains the trackpad, including while this path is in use. These
+     * contacts go as native touchscreen samples, so macOS sees a direct touch on its display
+     * instead of relative pointer motion. The touchscreen may deliver its events to the
+     * presentation window, or the platform may route them to this phone's window; both are
+     * accepted and normalized by the window that actually received them.
+     */
+    boolean handleExternalTouch(MotionEvent e, int viewW, int viewH, boolean fromExternal) {
+        if (!mac || e == null || viewW <= 0 || viewH <= 0) return false;
+        if (!e.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN) || isMouseEvent(e)) return false;
+        if (!fromExternal) {
+            boolean elsewhere;
+            synchronized (lock) { elsewhere = externalHolder != null; }
+            if (!elsewhere || !isExternalTouchscreen(e)) return false;
+        }
+        if (link == null) return true;
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e);
+        if (handlePowerTouch(e)) return true;
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int i = e.getActionIndex();
+                externalPoint(e, i, -1, fromExternal, viewW, viewH);
+                if (action == MotionEvent.ACTION_DOWN) {
+                    externalTouch.primaryDown(timeOf(e), e.getPointerId(i), externalTouchX, externalTouchY,
+                            externalTouchSink);
+                } else {
+                    externalTouch.down(timeOf(e), e.getPointerId(i), externalTouchX, externalTouchY,
+                            externalTouchSink);
+                }
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+                for (int h = 0; h <= e.getHistorySize(); ++h) {
+                    boolean last = h == e.getHistorySize();
+                    long at = last ? timeOf(e) : timeOf(e, h);
+                    for (int i = 0; i < e.getPointerCount(); ++i) {
+                        externalPoint(e, i, last ? -1 : h, fromExternal, viewW, viewH);
+                        externalTouch.move(at, e.getPointerId(i), externalTouchX, externalTouchY,
+                                externalTouchSink);
+                    }
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                int i = e.getActionIndex();
+                externalPoint(e, i, -1, fromExternal, viewW, viewH);
+                externalTouch.up(timeOf(e), e.getPointerId(i), externalTouchX, externalTouchY,
+                        (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0, externalTouchSink);
+                break;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                externalTouch.cancelAll(timeOf(e), externalTouchSink);
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+
+    /** One sample of an external touchscreen in the panel's normalized coordinates. */
+    private void externalPoint(MotionEvent e, int pointer, int history, boolean fromExternal,
+                               int viewW, int viewH) {
+        float px = history < 0 ? e.getX(pointer) : e.getHistoricalX(pointer, history);
+        float py = history < 0 ? e.getY(pointer) : e.getHistoricalY(pointer, history);
+        synchronized (lock) {
+            if (fromExternal && screen.width() > 0 && screen.height() > 0) {
+                externalTouchX = (px - screen.left) / screen.width();
+                externalTouchY = (py - screen.top) / screen.height();
+            } else {
+                externalTouchX = px / viewW;
+                externalTouchY = py / viewH;
+            }
+        }
+    }
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (vision != null) {
@@ -3199,6 +3300,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (key != 0 && showsIos()) tvPress(key);
             return true;
         }
+        if (mac && handleExternalTouch(e, getWidth(), getHeight(), false)) return true;
         if (!watch && !mac && Mouse.motion(e)) return mouseEvent(e, false);
         if (penMouse && !mac && e.getPointerCount() > 0 && isStylus(e, 0)) {  // an iPhone's pen: its button's clicks
             penAsMouse(e);
@@ -3322,6 +3424,25 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     private boolean touch(MotionEvent e) {
         if (link == null) return false;
+        if (handlePowerTouch(e)) return true;
+        if (zoomButton != null && !padDesktop() && zoomTouch(e)) return true;
+        trackScroll(e);
+        if (menuBar != null && touchMode != MacTouchMode.TRACKPAD) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                synchronized (lock) {
+                    if (mouseButtons == 0 && menuBar.begin(e, screen, link)) return true;
+                }
+            } else if (menuBar.follow(e)) return true;
+        }
+        sendDirect(e);
+        return true;
+    }
+
+    /**
+     * Takes the touch that dismisses the splash or wakes this panel, the same way for the phone's
+     * touchscreen and a touchscreen on the presentation display. Returns true if it was consumed.
+     */
+    private boolean handlePowerTouch(MotionEvent e) {
         int action = e.getActionMasked();
         synchronized (lock) {
             if (splashStart != 0) {  // the animation covers the panel: iOS gets no touch it cannot show
@@ -3351,17 +3472,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
-        if (zoomButton != null && !padDesktop() && zoomTouch(e)) return true;
-        trackScroll(e);
-        if (menuBar != null && touchMode != MacTouchMode.TRACKPAD) {
-            if (action == MotionEvent.ACTION_DOWN) {
-                synchronized (lock) {
-                    if (mouseButtons == 0 && menuBar.begin(e, screen, link)) return true;
-                }
-            } else if (menuBar.follow(e)) return true;
-        }
-        sendDirect(e);
-        return true;
+        return false;
     }
 
     private void sendDirect(MotionEvent e) {

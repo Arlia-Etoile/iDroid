@@ -284,6 +284,7 @@
     <string name="settings_mac_resolution_desktop_override">由电脑桌面模式接管</string>
     <string name="settings_mac_touchscreen">原生触屏</string>
     <string name="settings_mac_trackpad">触控板</string>
+    <string name="settings_mac_trackpad_hint">单指移动 · 轻点一下 · 双指右键与滚动</string>
     <string name="settings_mac_touch_external">macOS 显示在外接屏幕上时，本机会作为触控板。</string>
     <string name="settings_mac_keyboard_button">悬浮键盘按钮</string>
     <string name="settings_mac_top_handle">顶部快捷栏下拉条</string>

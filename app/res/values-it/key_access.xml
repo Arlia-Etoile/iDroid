@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Consegna a macOS i tasti di una tastiera fisica prima che Android li prenda per le proprie scorciatoie, solo mentre macOS è in primo piano e «Invia tutti i tasti a macOS» è attivo. Non legge lo schermo e nessun tasto viene registrato o inviato altrove.</string>
+    <string name="key_access_title">Servizio di accessibilità per la tastiera</string>
+    <string name="key_access_on">Attivo: Command-A, -H, -N, -Tab e ogni altra scorciatoia arrivano a macOS.</string>
+    <string name="key_access_off">Disattivo: tocca per attivarlo nelle impostazioni di accessibilità di Android. Non serve Shizuku né root.</string>
+    <string name="key_access_help">Android trattiene alcune scorciatoie di ogni app, come Command-A, che apre il suo assistente. Ogni tasto viene prima offerto a un servizio di accessibilità, e questo lo consegna a macOS.\n\nAgisce solo mentre macOS è in primo piano. Non legge lo schermo e nessun tasto viene registrato.\n\nSe Android dice che l’impostazione è limitata, apri la pagina di questa app nelle impostazioni di Android, tocca il menu in alto a destra, consenti le impostazioni limitate e riprova.</string>
+</resources>

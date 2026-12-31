@@ -267,6 +267,7 @@
     <string name="settings_mac_touch">macOSのタッチ入力</string>
     <string name="settings_mac_touchscreen">ネイティブタッチスクリーン</string>
     <string name="settings_mac_trackpad">トラックパッド</string>
+    <string name="settings_mac_trackpad_hint">1本指で移動 · タップでクリック · 2本指で右クリックとスクロール</string>
     <string name="settings_mac_touch_external">macOSを外部ディスプレイに表示しているときは、この端末がトラックパッドになります。</string>
     <string name="settings_mac_keyboard_button">フローティングキーボードボタン</string>
     <string name="settings_mac_top_handle">上部ショートカットバーのハンドル</string>

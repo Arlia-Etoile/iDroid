@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">Picture-in-picture tidak tersedia. Periksa izin Android untuk iDroid.</string>
     <string name="companion_alarms">Sinkronkan alarm Apple Watch baru</string>
     <string name="companion_alarms_detail">Alarm satu kali yang baru tetap sinkron saat keduanya terhubung. Setelah memulai ulang, buka dulu daftar alarm di masing-masing perangkat. Menghentikan satu alarm pada menit pertama bisa ikut menghentikan alarm lainnya.</string>
+    <string name="nav_home_cores">Peningkatan sentuhan Layar Utama (eksperimental)</string>
+    <string name="nav_home_cores_detail">Saat iOS dimulai berikutnya, inti CPU yang lebih cepat dipakai sebentar untuk Layar Utama saat layar disentuh. Ini juga berlaku untuk sentuhan di aplikasi dan bisa memakai daya lebih banyak.</string>
 </resources>

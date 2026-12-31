@@ -16,4 +16,9 @@
     <string name="settings_dynamic_island_off">Aus</string>
     <string name="settings_dynamic_island_activities">Mit Live-Aktivitäten</string>
     <string name="settings_dynamic_island_always">Immer</string>
+    <string name="phone_immersive">Immersiv</string>
+    <string name="phone_immersive_detail">Füllt Telefone, die höher als 21:9 sind (bis 22.5:9), statt schwarze Balken über und unter dem Bild zu lassen.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt für Apps mit Tastaturüberlappung</string>
+    <string name="settings_lock_screen">Sperrbildschirm</string>
+    <string name="settings_lock_screen_detail">Sperrt iOS, wenn du iDroid verlässt oder Androids Bildschirm ausgeht. Es gibt keinen Code, das ist also kein Schutz; Androids Sperre ist der Schutz.</string>
 </resources>

@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">আগের একটি সেশন থেকে macOS ইতিমধ্যে চলছে। %1$s কার্যকর করতে এখনই রিস্টার্ট করবেন?</string>
     <string name="mac_desktop_restart_now">রিস্টার্ট ও শুরু করুন</string>
     <string name="mac_desktop_open_without_restart">বর্তমান সেশন খুলুন</string>
+    <string name="mac_external_display">এক্সটার্নাল</string>
+    <string name="mac_use_external_display">এক্সটার্নাল ব্যবহার করুন</string>
 </resources>

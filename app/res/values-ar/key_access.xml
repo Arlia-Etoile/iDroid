@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">يمنح macOS مفاتيح لوحة المفاتيح الفعلية قبل أن يأخذها Android لاختصاراته، وذلك فقط عندما يكون macOS في المقدمة و«إرسال كل المفاتيح إلى macOS» مُفعّلًا. لا يقرأ الشاشة، ولا يُسجَّل أي مفتاح ولا يُرسَل إلى أي مكان آخر.</string>
+    <string name="key_access_help">يحتفظ Android ببعض الاختصارات من كل تطبيق، مثل Command-A الذي يفتح مساعده. تُعرض كل ضغطة مفتاح أولًا على خدمة إمكانية الوصول، وهذه الخدمة تسلّم المفاتيح إلى macOS.\n\nتعمل فقط عندما يكون macOS في المقدمة. لا تقرأ الشاشة، ولا يُسجَّل أي مفتاح.\n\nإذا قال Android إن الإعداد مقيّد، فافتح صفحة هذا التطبيق في إعدادات Android، واضغط القائمة في أعلى اليمين، واسمح بالإعدادات المقيّدة، ثم حاول مجددًا.</string>
+    <string name="key_access_off">متوقفة: اضغط لتفعيلها في إعدادات إمكانية الوصول في Android. لا تحتاج Shizuku ولا صلاحيات الجذر.</string>
+    <string name="key_access_on">مفعّلة: Command-A و-H و-N و-Tab وكل اختصار آخر تصل إلى macOS.</string>
+    <string name="key_access_title">خدمة إمكانية الوصول للوحة المفاتيح</string>
+</resources>

@@ -315,6 +315,10 @@ extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t d
 // Return 0 on success, -1 on SIGSEGV/SIGBUS.
 extern "C" int idroid_guest_load_acq(const void* addr, uint64_t* out, unsigned size);
 extern "C" int idroid_guest_store_rel(void* addr, uint64_t val, unsigned size);
+// Fault-contained compare-exchange of 1, 2, 4 or 8 aligned bytes, and of a pair of 4 or 8 bytes each
+// (entry.S). Return 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
+extern "C" int idroid_guest_cas(void* addr, uint64_t* expected, uint64_t desired, unsigned size);
+extern "C" int idroid_guest_cas_pair(void* addr, uint64_t* expected, const uint64_t* desired, unsigned size);
 extern "C" char idroid_guest_word_fault_lo[];
 extern "C" char idroid_guest_word_fault_hi[];
 extern "C" char idroid_guest_word_recover[];

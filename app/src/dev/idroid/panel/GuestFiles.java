@@ -99,9 +99,8 @@ final class GuestFiles {
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
-        // The cache patch mirroring needs is the phone's (tools/fwprep/cache.go).
-        int videoEncoders = device == Device.PHONE
-                ? copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders")) : 0;
+        // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone.
+        int videoEncoders = copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
         if (CarPlay.enabled(c) && videoEncoders == 0) {
             Log.w(TAG, "CarPlay disabled for this boot: the display encoder could not be installed");
             CarPlay.stop();

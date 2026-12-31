@@ -24,6 +24,7 @@ Clauses are numbered so that tests and pull requests can cite them.
   | --- | --- |
   | PAuth | `fwprep` rewrites authenticated branches and loads to plain forms (`Options.NoPauth`); `pacga` is computed in software ([../pacga.md](../pacga.md)) |
   | RCpc (`LDAPR`) | rewritten to `LDAR` (`Options.Ldar`) |
+  | LSE | the cache's atomics become branches to LL/SC loops (`Options.NoLse`, `tools/fwprep/lse.go`); those of other code are trapped and done in software. Experimental: the app still refuses such a processor |
   | LSE2 | `Options.NoLse2` |
   | Others (JSCVT, FP16 and so on) | trapped and done in software by `kernel/isa_compat.cpp`, experimental |
 

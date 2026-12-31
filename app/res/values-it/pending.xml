@@ -9,4 +9,5 @@
     <string name="settings_waiting_detail">Ha effetto al riavvio di iOS</string>
     <string name="settings_waiting_restart">Riavvia</string>
     <string name="settings_waiting_restart_detail">Le app aperte in %1$s verranno chiuse e il lavoro non salvato andrà perso.</string>
+    <string name="phone_points_short">%1$d pt</string>
 </resources>

@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Chuyển các phím của bàn phím vật lý cho macOS trước khi Android lấy chúng làm phím tắt của mình, chỉ khi macOS ở phía trước và “Gửi mọi phím tới macOS” đang bật. Dịch vụ này không đọc màn hình, và không phím nào bị ghi lại hay gửi đi nơi khác.</string>
+    <string name="key_access_title">Dịch vụ trợ năng cho bàn phím</string>
+    <string name="key_access_on">Bật: Command-A, -H, -N, -Tab và mọi phím tắt khác đều đến macOS.</string>
+    <string name="key_access_off">Tắt: chạm để bật trong cài đặt trợ năng của Android. Không cần Shizuku hay root.</string>
+    <string name="key_access_help">Android giữ lại một số phím tắt của mỗi ứng dụng, như Command-A, phím mở trợ lý của nó. Mỗi phím trước tiên được chào cho một dịch vụ trợ năng, và dịch vụ này chuyển các phím cho macOS.\n\nNó chỉ hoạt động khi macOS ở phía trước. Không đọc màn hình, và không phím nào bị ghi lại.\n\nNếu Android báo cài đặt này bị hạn chế, hãy mở trang của ứng dụng này trong cài đặt Android, chạm vào menu ở góc trên bên phải, cho phép cài đặt bị hạn chế rồi thử lại.</string>
+</resources>

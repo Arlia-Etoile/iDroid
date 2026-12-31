@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Przekazuje macOS klawisze fizycznej klawiatury, zanim Android przejmie je dla własnych skrótów, tylko gdy macOS jest na wierzchu i włączone jest „Wysyłaj wszystkie klawisze do macOS”. Nie czyta ekranu i żaden klawisz nie jest zapisywany ani wysyłany gdzie indziej.</string>
+    <string name="key_access_title">Usługa ułatwień dostępu dla klawiatury</string>
+    <string name="key_access_on">Włączone: Command-A, -H, -N, -Tab i każdy inny skrót docierają do macOS.</string>
+    <string name="key_access_off">Wyłączone: dotknij, aby włączyć w ustawieniach ułatwień dostępu Androida. Nie wymaga Shizuku ani root.</string>
+    <string name="key_access_help">Android zatrzymuje niektóre skróty każdej aplikacji, na przykład Command-A, które otwiera jego asystenta. Każdy klawisz jest najpierw oferowany usłudze ułatwień dostępu, a ta przekazuje klawisze do macOS.\n\nDziała tylko wtedy, gdy macOS jest na wierzchu. Nie czyta ekranu i żaden klawisz nie jest zapisywany.\n\nJeśli Android twierdzi, że to ustawienie jest ograniczone, otwórz stronę tej aplikacji w ustawieniach Androida, dotknij menu w prawym górnym rogu, zezwól na ograniczone ustawienia i spróbuj ponownie.</string>
+</resources>

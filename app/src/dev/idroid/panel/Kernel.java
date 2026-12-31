@@ -32,6 +32,7 @@ final class Kernel {
      * (also its idle pill): --dynamic-island's mode.
      */
     static final String DYNAMIC_ISLAND = "dynamic_island_mode";
+    static final String HOME_CORES = "home_cores";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
@@ -41,7 +42,7 @@ final class Kernel {
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
     private static volatile File lastMacPanelFile;
-    private static Process process;  // the first ikernel process (launchd), if this app process started it
+    private static volatile Process process;  // the first ikernel process (launchd), if this app process started it
     private static VideoDecoderLink video;  // owned by this boot, not by an Activity
     private static boolean shuttingDown;  // terminal for this app process, guarded by Kernel.class
     private static volatile int generation;  // one more for each boot, to tell a watcher its boot is gone
@@ -158,7 +159,9 @@ final class Kernel {
         gpuRequired = false;
         visionPrepFailed = false;
         ExitReport.finish();
-        NetworkLink.start(c, home(c));
+        File networkHome = booted.home(c);
+        NetworkLink.start(c, networkHome, booted.ios()
+                && new File(networkHome, "network-dns-bridge-only").isFile());
         AndroidFolder.start(c, Device.current(c));
         if (runsWithoutHandle(c)) {
             Device current = Device.current(c);
@@ -362,6 +365,9 @@ final class Kernel {
                     prefs.edit().putInt("boot-scale", scale).commit();
                 else Log.w(TAG, "could not refresh MobileGestalt scale");
             }
+            // Leave safe mode, custom programs and developer CPU placement alone.
+            if (!safe && program.isEmpty() && !customArgs && panelPrefs.getBoolean(HOME_CORES, false))
+                cmd.add("--home-cores");
             if (display != null && !PhoneDisplay.overrides(extra)) {
                 cmd.add("--phone-display");
                 cmd.add(display.spec());
@@ -590,11 +596,8 @@ final class Kernel {
     static String why(Context c) {
         File log = new File(home(c), "ikernel.log");
         final int tail = 64 * 1024;
-        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(log, "r")) {
-            long from = Math.max(0, f.length() - tail);
-            f.seek(from);
-            byte[] b = new byte[(int) (f.length() - from)];
-            f.readFully(b);
+        try {
+            byte[] b = LogTail.read(log, tail);
             String[] lines = new String(b, java.nio.charset.StandardCharsets.UTF_8).split("\n");
             String recent = null;
             for (int i = lines.length - 1; i >= 0; i--) {

@@ -83,4 +83,20 @@
     <string name="mac_desktop_restart_body_unknown">macOS уже запущена из предыдущего сеанса. Перезапустить её сейчас, чтобы %1$s вступил в силу?</string>
     <string name="mac_desktop_restart_now">Перезапустить и запустить</string>
     <string name="mac_desktop_open_without_restart">Открыть текущий сеанс</string>
+
+    <string name="settings_mac_mouse">Касание как мышь</string>
+    <string name="settings_mac_mouse_detail">В режиме «Касание как мышь» нажмите, чтобы щёлкнуть, или проведите, чтобы перетащить. Нажатие двумя пальцами — правый клик, проведение двумя пальцами — прокрутка. Удерживайте кнопку указателя на панели клавиш, чтобы выбрать режим.</string>
+    <string name="mac_command_key">Command и сочетания Mac</string>
+    <string name="mac_shortcut_undo">Отменить</string>
+    <string name="mac_shortcut_redo">Повторить</string>
+    <string name="mac_shortcut_find">Найти</string>
+    <string name="mac_shortcut_save">Сохранить</string>
+    <string name="mac_shortcut_full_screen">Во весь экран</string>
+    <string name="mac_unicode_input">Вводите через метод ввода Android. На Mac временно используется Unicode Hex Input.</string>
+    <string name="mac_unicode_unavailable">Ввод Unicode недоступен. Войдите в Mac и попробуйте снова.</string>
+    <string name="mac_unicode_modifier">Ничего не отправлено. Отпустите клавиши-модификаторы перед вводом текста.</string>
+    <string name="mac_unicode_unsupported">Ничего не отправлено. В этом тексте есть неподдерживаемые символы. Скопируйте его на Mac через буфер обмена.</string>
+    <string name="mac_unicode_retry">Текст не отправлен. Дождитесь окончания ввода, затем попробуйте не более 256 символов за раз.</string>
+    <string name="mac_external_display">Внешний</string>
+    <string name="mac_use_external_display">Использовать внешний</string>
 </resources>

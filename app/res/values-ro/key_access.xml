@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Dă macOS tastele unei tastaturi fizice înainte ca Android să le ia pentru scurtăturile lui, doar cât timp macOS este în față și „Trimite toate tastele la macOS” este pornit. Nu citește ecranul și nicio tastă nu este înregistrată sau trimisă altundeva.</string>
+    <string name="key_access_title">Serviciu de accesibilitate pentru tastatură</string>
+    <string name="key_access_on">Pornit: Command-A, -H, -N, -Tab și orice altă scurtătură ajung la macOS.</string>
+    <string name="key_access_off">Oprit: atinge pentru a-l porni din setările de accesibilitate ale Android. Nu are nevoie nici de Shizuku, nici de root.</string>
+    <string name="key_access_help">Android păstrează unele scurtături ale fiecărei aplicații, cum ar fi Command-A, care îi deschide asistentul. Fiecare tastă este oferită mai întâi unui serviciu de accesibilitate, iar acesta dă tastele macOS.\n\nAcționează doar cât timp macOS este în față. Nu citește ecranul și nicio tastă nu este înregistrată.\n\nDacă Android spune că setarea este restricționată, deschide pagina acestei aplicații în setările Android, atinge meniul din dreapta sus, permite setările restricționate și încearcă din nou.</string>
+</resources>

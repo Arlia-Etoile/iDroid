@@ -644,6 +644,45 @@ bool is_safe_svc_next(uint32_t next) {
          (next & 0xFF00001Fu) == 0x54000002u;        // b.hs
 }
 
+// The LL/SC loops of the cache's LSE atomics, where fwprep has written some for this cache
+// (tools/fwprep/lse.go): a file for each executable mapping, whose name says where it goes. The
+// cache's code branches there, so one that can't be mapped ends the process. Files of another
+// cache, which was here before, are left alone.
+void map_lse_loops(DIR* d) {
+  int files = 0;
+  uint64_t bytes = 0;
+  rewinddir(d);
+  while (dirent* e = readdir(d)) {
+    unsigned long long at = 0;
+    int end = 0;
+    if (sscanf(e->d_name, "idroid-lse-%llx%n", &at, &end) != 1 || e->d_name[end]) continue;
+    const int fd = openat(dirfd(d), e->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat st;
+    uint8_t hdr[64];
+    if (fd < 0 || fstat(fd, &st) || !pread_all(fd, hdr, sizeof hdr, 0)) fatal("%s: %s", e->d_name, strerror(errno));
+    bool ours = false;
+    for (int i = 0; i < g_nexec_maps && !ours; ++i)
+      ours = g_exec_maps[i].lo == rd<uint64_t>(hdr + 24) && !memcmp(g_exec_sources[i].uuid, hdr + 8, 16);
+    if (memcmp(hdr, "LSE1", 4) || !ours) {
+      close(fd);
+      continue;
+    }
+    const uint64_t len = vm::round_up(static_cast<uint64_t>(st.st_size));
+    if (rd<uint32_t>(hdr + 4) != static_cast<uint64_t>(st.st_size) || (at & (vm::kPage - 1)) ||
+        !vm::range_in_guest(at, len) || !vm::is_free(at, len))
+      fatal("%s does not fit", e->d_name);
+    if (mmap(reinterpret_cast<void*>(at), len, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, 0) == MAP_FAILED)
+      fatal("map %s: %s", e->d_name, strerror(errno));
+    close(fd);
+    vm::mark(at, len, true);
+    if (g_nro_ranges < kMaxRoRanges) g_ro_ranges[g_nro_ranges++] = {at, at + len};
+    else g_cache_overflow = true;
+    ++files;
+    bytes += len;
+  }
+  if (files) ILOG(kLoad, "atomics: %d files of LL/SC loops, %llu KiB", files, (unsigned long long)(bytes >> 10));
+}
+
 // Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
 // of every address in [lo, hi). Fast SVC leaves 8 MiB of headroom by default.
 uint64_t alloc_trampoline_near(uint64_t lo, uint64_t hi, uint64_t len, uint64_t span = 120ull << 20) {
@@ -1252,6 +1291,7 @@ void map_shared_cache(const char* guest_dir) {
     if (plen < 0 || static_cast<size_t>(plen) >= sizeof p) fatal("cache path %s/%s too long", host, e->d_name);
     map_cache_file(p, false);
   }
+  map_lse_loops(d);
   g_cache_metal = needs_metal();
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor

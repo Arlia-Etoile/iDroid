@@ -894,6 +894,18 @@ class Host {
           }
           break;
         }
+        case gpulink::kSurfacePlaneLayout: {
+          using Fn = bool (*)(uint32_t*);
+          static Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "rvg_graphics_linear_plane_layout"));
+          uint32_t vals[4] = {0, 0, 0, 0};
+          if (!fn || !fn(vals)) {
+            rp.result = kIOReturnUnsupported;
+            break;
+          }
+          rp.scalars_out = 4;
+          for (int i = 0; i < 4; ++i) rp.out[i] = vals[i];
+          break;
+        }
         case gpulink::kDisplayColor: {
           if (rq.scalars_in != 9) {
             rp.result = kIOReturnBadArgument;

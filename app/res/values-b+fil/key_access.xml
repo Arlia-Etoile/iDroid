@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Ibinibigay sa macOS ang mga key ng pisikal na keyboard bago kunin ng Android para sa sarili nitong shortcut, habang nasa harap ang macOS at naka-on ang “Ipadala ang lahat ng key sa macOS”. Hindi ito nagbabasa ng screen, at walang key na naitala o ipinapadala sa iba.</string>
+    <string name="key_access_title">Serbisyo ng accessibility para sa keyboard</string>
+    <string name="key_access_on">Naka-on: umaabot sa macOS ang Command-A, -H, -N, -Tab at lahat ng iba pang shortcut.</string>
+    <string name="key_access_off">Naka-off: i-tap para i-on sa accessibility settings ng Android. Hindi nito kailangan ang Shizuku o root.</string>
+    <string name="key_access_help">May mga shortcut na hinahawakan ng Android mula sa bawat app, tulad ng Command-A na nagbubukas ng assistant nito. May serbisyong accessibility na inaalok muna ang bawat key, at ibinibigay ng isang ito ang mga key sa macOS.\n\nGumagana lang ito habang nasa harap ang macOS. Hindi ito nagbabasa ng screen, at walang key na naitala.\n\nKung sinabi ng Android na restricted ang setting, buksan ang page ng app na ito sa settings ng Android, i-tap ang menu sa kanang itaas, payagan ang restricted settings, at subukan muli.</string>
+</resources>

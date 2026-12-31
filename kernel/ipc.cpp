@@ -2945,9 +2945,11 @@ void set_task_comm(int task, const char* path_or_comm) {
 }
 
 uint32_t task_port_name(int t, int32_t pid) {
-  // A send right to task t's task port in this task's space.
+  // A send right to task t's task port in this task's space, for the process the caller
+  // named: a task slot is used again by the next process, so a port for another process is
+  // no port at all.
   IpcHold h;
-  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || (pid >= 0 && g->tasks[t].pid != pid)) return 0;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || pid < 0 || g->tasks[t].pid != pid) return 0;
   uint32_t id = g->tasks[t].task_port;
   g->ports[id].srights++;
   return insert_live(id, R_SEND);

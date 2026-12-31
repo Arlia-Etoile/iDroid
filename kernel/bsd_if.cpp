@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 #include "darwin.h"
@@ -40,6 +41,26 @@ int en0_flags(const NetIfInfo& info) {
   return up ? 0x8863 : 0x8822;
 }
 
+int64_t netlink_monotonic_us() {
+  timespec now{};
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+  return static_cast<int64_t>(now.tv_sec) * 1'000'000LL + now.tv_nsec / 1'000LL;
+}
+
+bool netlink_set_remaining_timeout(int fd, int opt, int64_t deadline) {
+  const int64_t now = netlink_monotonic_us();
+  if (now < 0 || now >= deadline) {
+    errno = EAGAIN;
+    return false;
+  }
+  const int64_t left = deadline - now;
+  const timeval tv{
+      static_cast<time_t>(left / 1'000'000LL),
+      static_cast<suseconds_t>(left % 1'000'000LL),
+  };
+  return setsockopt(fd, SOL_SOCKET, opt, &tv, sizeof tv) == 0;
+}
+
 // Without a panel (shell and local targets), ask Linux for this route's gateway. A
 // direct route, e.g. a cellular or CLAT link, need not have a gateway. Never guess one.
 uint32_t gateway_to(uint32_t dest, uint32_t src) {
@@ -59,12 +80,27 @@ uint32_t gateway_to(uint32_t dest, uint32_t src) {
   req.from = {{sizeof req.from, RTA_SRC}, src};
   sockaddr_nl kernel{};
   kernel.nl_family = AF_NETLINK;
-  timeval timeout{0, 50000};
+  constexpr int64_t kBudgetUs = 50'000LL;
+  const int64_t start = netlink_monotonic_us();
   alignas(nlmsghdr) uint8_t buf[4096];
   ssize_t n = -1;
-  if (!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) &&
-      sendto(fd, &req, sizeof req, 0, reinterpret_cast<sockaddr*>(&kernel), sizeof kernel) == sizeof req)
-    n = recv(fd, buf, sizeof buf, 0);
+  if (start >= 0) {
+    const int64_t deadline = start + kBudgetUs;
+    bool sent = false;
+    while (netlink_set_remaining_timeout(fd, SO_SNDTIMEO, deadline)) {
+      ssize_t w = sendto(fd, &req, sizeof req, 0, reinterpret_cast<sockaddr*>(&kernel), sizeof kernel);
+      if (w < 0 && errno == EINTR) continue;
+      sent = w == static_cast<ssize_t>(sizeof req);
+      break;
+    }
+    if (sent) {
+      while (netlink_set_remaining_timeout(fd, SO_RCVTIMEO, deadline)) {
+        n = recv(fd, buf, sizeof buf, 0);
+        if (n < 0 && errno == EINTR) continue;
+        break;
+      }
+    }
+  }
   close(fd);
   auto* h = reinterpret_cast<nlmsghdr*>(buf);
   if (n < static_cast<ssize_t>(NLMSG_LENGTH(sizeof(rtmsg))) || h->nlmsg_type != RTM_NEWROUTE ||

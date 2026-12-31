@@ -102,4 +102,7 @@
     <string name="mac_desktop_restart_body_unknown">macOS уже працює з попереднього сеансу. Перезапустити зараз, щоб застосувати %1$s?</string>
     <string name="mac_desktop_restart_now">Перезапустити й почати</string>
     <string name="mac_desktop_open_without_restart">Відкрити поточний сеанс</string>
+
+    <string name="mac_external_display">Зовнішній</string>
+    <string name="mac_use_external_display">Використовувати зовнішній</string>
 </resources>

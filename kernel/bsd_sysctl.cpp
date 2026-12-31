@@ -28,6 +28,7 @@
 #include "panel_clients.h"
 #include "loader.h"
 #include "log.h"
+#include "motion_socket.h"
 #include "path.h"
 #include "proc.h"
 #include "sensors.h"
@@ -514,13 +515,13 @@ Sys motion_value(const uint64_t* a) {
   const int len = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "idroid.motion.%u", getuid());
   int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
   if (fd < 0) return Sys::fail(d::EIO_);
-  timeval timeout{0, 100000};
-  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
   ucred peer{};
   socklen_t size = sizeof peer;
-  bool ok = connect(fd, reinterpret_cast<sockaddr*>(&addr), offsetof(sockaddr_un, sun_path) + 1 + len) == 0 &&
+  const int64_t deadline = motion_socket::deadline_us(100);
+  bool ok = deadline >= 0 &&
+            connect(fd, reinterpret_cast<sockaddr*>(&addr), offsetof(sockaddr_un, sun_path) + 1 + len) == 0 &&
             getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == getuid() &&
-            recv(fd, sample, sizeof sample, MSG_WAITALL) == sizeof sample;
+            motion_socket::recv_all(fd, sample, sizeof sample, deadline);
   close(fd);
   if (!ok) return Sys::fail(d::EAGAIN_);
   return copy_out(a[2], sample, sizeof sample) ? Sys::ok() : Sys::fail(d::EFAULT_);

@@ -243,6 +243,7 @@
     <string name="settings_mac_touch">macOS 觸控方式</string>
     <string name="settings_mac_touchscreen">原生觸屏</string>
     <string name="settings_mac_trackpad">觸控板</string>
+    <string name="settings_mac_trackpad_hint">一指移動 · 輕點一下 · 雙指右鍵與捲動</string>
     <string name="settings_mac_touch_external">macOS 顯示在外接螢幕上時，本機會作為觸控板。</string>
     <string name="settings_mac_keyboard_button">懸浮鍵盤按鈕</string>
     <string name="settings_mac_top_handle">頂端快捷列下拉把手</string>

@@ -32,6 +32,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -52,6 +53,7 @@
 #include "pthread_cancel.h"
 #include "threads.h"
 #include "torch.h"
+#include "waiting_call.h"
 #include "wifi.h"
 #include "memobj.h"
 #include "network_route.h"
@@ -3555,16 +3557,19 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
                  : recvmsg(fd, &msg, flags);
     };
     if (!prepare_datagram(fd, iovs.data(), h.count, flags)) return Sys::fail(d::EAGAIN_);
-    r = do_recvmsg();
-    if (r < 0 && errno == EFAULT) {
-      bool prepared = false;
-      for (int32_t i = 0; i < h.count; ++i) {
-        if (iovs[i].iov_len &&
-            memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
-          prepared = true;
+    WaitingCall call(fd);
+    do {
+      r = do_recvmsg();
+      if (r < 0 && errno == EFAULT) {
+        bool prepared = false;
+        for (int32_t i = 0; i < h.count; ++i) {
+          if (iovs[i].iov_len &&
+              memobj::prepare_write(reinterpret_cast<uint64_t>(iovs[i].iov_base), iovs[i].iov_len))
+            prepared = true;
+        }
+        if (prepared) r = do_recvmsg();
       }
-      if (prepared) r = do_recvmsg();
-    }
+    } while (call.again(r));
   }
   if (r < 0) return Sys::fail(d::err(errno));
   if (r >= 8 && icmp6_rx) {
@@ -3792,11 +3797,15 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
       return Sys::fail(d::EFAULT_);
   }
   Address peer;
-  int conn = pthread_cancel::use_cancel_syscall()
-                 ? static_cast<int>(pthread_cancel::raw_or_cancel(
-                       SYS_accept4, fd, reinterpret_cast<long>(peer.ptr()),
-                       reinterpret_cast<long>(&peer.len)))
-                 : accept(fd, peer.ptr(), &peer.len);
+  WaitingCall call(fd);
+  int conn;
+  do {
+    conn = pthread_cancel::use_cancel_syscall()
+               ? static_cast<int>(pthread_cancel::raw_or_cancel(
+                     SYS_accept4, fd, reinterpret_cast<long>(peer.ptr()),
+                     reinterpret_cast<long>(&peer.len)))
+               : accept(fd, peer.ptr(), &peer.len);
+  } while (call.again(conn, ECONNABORTED));
   if (conn < 0) return Sys::fail(d::err(errno));
   // Through the loopback interface everything is the device's own, whatever address it used.
   char dev[16] = {};
@@ -5119,8 +5128,10 @@ bool dns_publisher_alive() {
 // so a network handover before NetworkLink runs cannot expose the previous
 // network's plaintext DNS resolvers. When network-v4 is empty (IPv6-only
 // cellular with a stacked 464XLAT CLAT link), accept only the RFC 7335 CLAT
-// source prefix 192.0.0.0/29.
-bool network_v4_matches_source() {
+// source prefix 192.0.0.0/29. A bridge-only record suppresses direct DNS
+// publication to the guest. The Android resolver's UDP fallback still has
+// the original server list in network-dns.
+bool can_publish_host_dns4() {
   uint32_t src = net_ipv4_source();
   if (src == 0) return false;
   char v4_path[path::kMax + 32];
@@ -5134,7 +5145,7 @@ bool network_v4_matches_source() {
   while (fread(rec, sizeof rec, 1, f) == 1) {
     saw_any = true;
     if (rec[0] == src) {
-      matched = true;
+      matched = !(ntohl(rec[3]) & NetworkRoute::kDnsBridgeOnly);
       break;
     }
   }
@@ -5148,7 +5159,7 @@ bool network_v4_matches_source() {
 // the replaced inode. The kevent timer thread also samples the route in
 // case the panel is absent or has stopped publishing.
 size_t read_host_dns4_list(uint32_t out[4]) {
-  if (!dns_publisher_alive() || !network_v4_matches_source()) return 0;
+  if (!dns_publisher_alive() || !can_publish_host_dns4()) return 0;
   size_t n = 0;
   char dns_path[path::kMax + 32];
   int dlen = snprintf(dns_path, sizeof dns_path, "%s/../network-dns", path::root());
@@ -5683,6 +5694,93 @@ Sys necp_action(const uint64_t* a) {
   state.sync(fd);
   return result;
 }
+namespace {
+int64_t dns_monotonic_us() {
+  timespec now{};
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+  return static_cast<int64_t>(now.tv_sec) * 1'000'000LL + now.tv_nsec / 1'000LL;
+}
+
+struct DnsTimeoutGuard {
+  int fd;
+  int opt;
+  timeval orig{};
+  bool valid = false;
+  bool dirty = false;
+
+  DnsTimeoutGuard(int fd_, int opt_) : fd(fd_), opt(opt_) {
+    socklen_t len = sizeof orig;
+    if (getsockopt(fd, SOL_SOCKET, opt, &orig, &len) == 0 && len == sizeof orig) valid = true;
+  }
+  ~DnsTimeoutGuard() {
+    if (!dirty || !valid) return;
+    const int saved = errno;
+    setsockopt(fd, SOL_SOCKET, opt, &orig, sizeof orig);
+    errno = saved;
+  }
+  int64_t deadline(int64_t now, int64_t fallback_deadline) const {
+    if (!valid || orig.tv_sec < 0 || orig.tv_usec < 0 || (orig.tv_sec == 0 && orig.tv_usec == 0))
+      return fallback_deadline;
+    const int64_t budget_us = fallback_deadline - now;
+    const int64_t sec = static_cast<int64_t>(orig.tv_sec);
+    const int64_t usec = static_cast<int64_t>(orig.tv_usec);
+    if (sec <= budget_us / 1'000'000LL && usec < budget_us - sec * 1'000'000LL)
+      return now + sec * 1'000'000LL + usec;
+    return fallback_deadline;
+  }
+};
+
+bool dns_set_remaining_timeout(int fd, int opt, int64_t deadline, bool* dirty) {
+  const int64_t now = dns_monotonic_us();
+  if (now < 0 || now >= deadline) {
+    errno = EAGAIN;
+    return false;
+  }
+  const int64_t left = deadline - now;
+  const timeval tv{
+      static_cast<time_t>(left / 1'000'000LL),
+      static_cast<suseconds_t>(left % 1'000'000LL),
+  };
+  if (setsockopt(fd, SOL_SOCKET, opt, &tv, sizeof tv) != 0) return false;
+  if (dirty) *dirty = true;
+  return true;
+}
+
+bool dns_send_all(int fd, const void* data, size_t n, int64_t deadline, bool* dirty) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  if (n && !dns_set_remaining_timeout(fd, SO_SNDTIMEO, deadline, dirty)) return false;
+  while (n) {
+    ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
+    if (w < 0 && errno == EINTR) {
+      if (!dns_set_remaining_timeout(fd, SO_SNDTIMEO, deadline, dirty)) return false;
+      continue;
+    }
+    if (w <= 0) return false;
+    p += w;
+    n -= static_cast<size_t>(w);
+    if (n && !dns_set_remaining_timeout(fd, SO_SNDTIMEO, deadline, dirty)) return false;
+  }
+  return true;
+}
+
+bool dns_recv_exact(int fd, void* dst_buf, size_t want, int64_t deadline, bool* dirty) {
+  auto* p = static_cast<uint8_t*>(dst_buf);
+  if (want && !dns_set_remaining_timeout(fd, SO_RCVTIMEO, deadline, dirty)) return false;
+  while (want) {
+    ssize_t r = recv(fd, p, want, 0);
+    if (r < 0 && errno == EINTR) {
+      if (!dns_set_remaining_timeout(fd, SO_RCVTIMEO, deadline, dirty)) return false;
+      continue;
+    }
+    if (r <= 0) return false;
+    p += r;
+    want -= static_cast<size_t>(r);
+    if (want && !dns_set_remaining_timeout(fd, SO_RCVTIMEO, deadline, dirty)) return false;
+  }
+  return true;
+}
+}  // namespace
+
 // Minimal RFC 1035 IPv4 A-record fallback for an unreachable Android resolver socket
 // or a plain Linux host without that socket and without static glibc NSS.
 void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
@@ -5827,14 +5925,28 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
   for (int s = 0; s < nservers && *len == 0; ++s) {
     int fd = socket(servers[s].family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) continue;
-    timeval tv{3, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     uint8_t resp[512];
     ssize_t r = -1;
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&servers[s].addr), servers[s].len) == 0 &&
-        send(fd, pkt, qlen, MSG_NOSIGNAL) == static_cast<ssize_t>(qlen)) {
-      r = recv(fd, resp, sizeof resp, 0);
+    const int64_t now = dns_monotonic_us();
+    if (now >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&servers[s].addr), servers[s].len) == 0) {
+      const int64_t deadline = now + 3'000'000LL;
+      bool snd_dirty = false;
+      bool rcv_dirty = false;
+      // UDP send must stay a single datagram; retry EINTR against the shared deadline.
+      bool sent = false;
+      while (dns_set_remaining_timeout(fd, SO_SNDTIMEO, deadline, &snd_dirty)) {
+        ssize_t w = send(fd, pkt, qlen, MSG_NOSIGNAL);
+        if (w < 0 && errno == EINTR) continue;
+        sent = w == static_cast<ssize_t>(qlen);
+        break;
+      }
+      if (sent) {
+        while (dns_set_remaining_timeout(fd, SO_RCVTIMEO, deadline, &rcv_dirty)) {
+          r = recv(fd, resp, sizeof resp, 0);
+          if (r < 0 && errno == EINTR) continue;
+          break;
+        }
+      }
     }
     close(fd);
     if (r < 12) continue;
@@ -6200,16 +6312,15 @@ bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* 
   char query[320];
   int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", static_cast<int>(name_len), name) + 1;
   if (n <= 0 || static_cast<size_t>(n) > sizeof query) return false;
+  const int64_t now = dns_monotonic_us();
+  if (now < 0) return false;
+  const int64_t fallback_deadline = now + 5'000'000LL;
+  DnsTimeoutGuard snd_guard(fd, SO_SNDTIMEO);
+  DnsTimeoutGuard rcv_guard(fd, SO_RCVTIMEO);
+  const int64_t send_deadline = snd_guard.deadline(now, fallback_deadline);
+  const int64_t recv_deadline = rcv_guard.deadline(now, fallback_deadline);
   auto recv_exact = [&](void* dst_buf, size_t want) -> bool {
-    auto* p = static_cast<uint8_t*>(dst_buf);
-    size_t got = 0;
-    while (got < want) {
-      ssize_t r = recv(fd, p + got, want - got, 0);
-      if (r < 0 && errno == EINTR) continue;
-      if (r <= 0) return false;
-      got += static_cast<size_t>(r);
-    }
-    return true;
+    return dns_recv_exact(fd, dst_buf, want, recv_deadline, &rcv_guard.dirty);
   };
   auto discard_exact = [&](size_t want) -> bool {
     uint8_t scratch[128];
@@ -6221,7 +6332,8 @@ bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* 
     return true;
   };
   char status[4];
-  if (send(fd, query, n, MSG_NOSIGNAL) != n || !recv_exact(status, 4) || memcmp(status, "222", 4) != 0)
+  if (!dns_send_all(fd, query, static_cast<size_t>(n), send_deadline, &snd_guard.dirty) ||
+      !recv_exact(status, 4) || memcmp(status, "222", 4) != 0)
     return false;
   uint32_t present = 0;
   while (recv_exact(&present, sizeof present) && present) {
@@ -6482,8 +6594,11 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
               *out = Sys::fail(d::EAGAIN_);
               return true;
             }
-            r = receive();
-            if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+            WaitingCall call(fd);
+            do {
+              r = receive();
+              if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2])) r = receive();
+            } while (call.again(r));
           }
           if (r >= 8 && a[2] >= 8 && icmp6_rx) {
             uint8_t hdr8[8];

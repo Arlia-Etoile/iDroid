@@ -1266,6 +1266,55 @@ func padTree() []byte {
 	return b
 }
 
+func TestPadSingleDisplayPipe(t *testing.T) {
+	node := func(name string, children ...*dtNode) *dtNode {
+		return &dtNode{props: []dtProp{{name: "name", value: []byte(name + "\x00")}}, children: children}
+	}
+	tree := node("device-tree", node("arm-io", node("disp0"), node("dispext0"), node("dcpext")))
+	tree.props = append(tree.props, dtProp{name: "model", value: []byte("iPad14,1\x00")})
+	reg := buildRegistry(tree, false)
+	if findRegNode(reg, "dispext0") != nil || findRegNode(reg, "dcpext") == nil {
+		t.Fatal("expected only the unbacked external display pipe to be omitted")
+	}
+	display := findRegNode(reg, "disp0")
+	if display == nil || len(display.children) == 0 || display.children[0].class != "IOMobileFramebufferShim" {
+		t.Fatal("missing primary framebuffer")
+	}
+
+	// An unrelated device with the same node must keep it.
+	phone := node("device-tree", node("arm-io", node("disp0"), node("dispext0")))
+	phone.props = append(phone.props, dtProp{name: "model", value: []byte("iPhone14,7\x00")})
+	if findRegNode(buildRegistry(phone, false), "dispext0") == nil {
+		t.Fatal("unexpected change to the phone registry")
+	}
+
+	// A retained device tree should upgrade an existing iPad once.
+	root := t.TempDir()
+	dir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, registryTree), encodeDT(tree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the extra pipe in the simulated old registry.
+	arm := findRegNode(reg, "arm-io")
+	arm.children = append(arm.children, &regNode{name: "dispext0", class: "IOService", planes: 2})
+	if err := writeRegistryAndStamp(dir, nodeValue(reg), "pad-12\n"); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || !made {
+		t.Fatalf("upgrade: made=%v err=%v", made, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, registryFile))
+	if err != nil || bytes.Contains(b, []byte("dispext0")) || !bytes.Contains(b, []byte("IOMobileFramebufferShim")) {
+		t.Fatalf("unexpected rebuilt iPad registry: %v", err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || made {
+		t.Fatalf("second refresh: made=%v err=%v", made, err)
+	}
+}
+
 func TestRefreshPadRegistryAddsCompassMotion(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, registryDir)

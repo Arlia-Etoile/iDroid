@@ -2875,6 +2875,11 @@ void retire_front() {
 // Whether the last swap went to the screen as the GPU's own picture (the host's display link),
 // so the panel link has nothing to read of it.
 std::atomic<bool> g_front_on_host{false};
+// Whether the host's layer may be over the panel link's pictures: until this process has hidden
+// it, it may show the last picture of a compositor that ended.
+std::atomic<bool> g_host_layer_up{true};
+// Whether the panel link took the screen over from the host since the last look at a still picture.
+std::atomic<bool> g_link_took_over{false};
 
 uint64_t frames_now_ns() {
   struct timespec ts;
@@ -3346,11 +3351,19 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
   if (swap && (result == Result::Separate || result == Result::WaitFailed))
     on_host = gpu::present_surface(surface_id, &copied, swap->queued_ns, period_ns, swap_id, not_before_ns, hidden,
                                    pace_hidden);
-  // A picture the panel link carries (one the CPU made: the host holds no texture of it) is
-  // shown only where the host's display lets go of the GPU picture it showed before.
-  if (!swap && g_front_on_host.load()) gpu::present_surface(0);
+  // A picture the panel link carries (one the CPU made, or one the host refused: it holds no
+  // texture of it) is shown only where the host's layer, with the GPU picture before, is hidden.
   g_front_on_host.store(on_host);
   if (on_host && hidden) *hidden = false;
+  if (on_host) {
+    g_host_layer_up.store(true);
+  } else if (g_host_layer_up.exchange(false)) {
+    gpu::present_surface(0);
+    // The link's clients dropped its pictures while the layer was up: the next goes to them
+    // though it is the last one they were sent.
+    hostlink::changed(true);
+    g_link_took_over.store(true);
+  }
   if (!on_host) hostlink::changed();
   // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,
   // nor of those an older host shows.
@@ -3559,6 +3572,9 @@ void* show_swaps(void*) {
           // of the panel link that takes those: a tool's screenshot.)
           settle = false;
           hold.unlock();
+          // The hide and the link's picture go to the app by two sockets: one that came to it
+          // ahead of the hide was dropped, so the picture that stays is sent once more.
+          if (g_link_took_over.exchange(false) && !g_front_on_host.load()) hostlink::changed(true);
           hostlink::changed(g_front_on_host.load());
           hold.lock();
         }

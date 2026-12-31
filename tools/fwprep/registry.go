@@ -459,7 +459,8 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	if watch {
 		deviceFills, deviceAdded = watchFills, watchAdded
 	}
-	if strings.HasPrefix(cstr(m), "iPad") {
+	pad := strings.HasPrefix(cstr(m), "iPad")
+	if pad {
 		deviceFills, deviceAdded = padFills, doubleScaleAdded()
 	}
 	homeView := cstr(m) == "HomeAccessory17,1"
@@ -677,7 +678,10 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	drop(tree, "baseband")
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if tv {
+	// Only disp0 has a framebuffer. On iPad a second display pipe with no
+	// matching framebuffer makes backboardd and SpringBoard each wait 30 s
+	// for IOMobileFramebuffer enumeration before showing the Home Screen.
+	if tv || pad {
 		drop(tree, "dispext0")
 	}
 	disp0 := find(tree, "disp0")
@@ -1232,7 +1236,7 @@ const watchRegistryVersion = "3.9\n"
 const macRegistryVersion = "mac-15\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "pad-12\n"
+const padRegistryVersion = "pad-13\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {

@@ -101,6 +101,12 @@ void idroid_dns_bridge_start(void) {
 int main(void) {
   start_udp(NULL);
   xpc_connection_t listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+  if (!listener) {
+    // The embedded path returns here; the daemon keeps the UDP resolver that is already up
+    // rather than dying on a NULL connection and being restarted into the same failure.
+    fprintf(stderr, "idroid-dns: no DNS-SD service\n");
+    dispatch_main();
+  }
   xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
     if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
     xpc_connection_set_event_handler(peer, ^(xpc_object_t request) {

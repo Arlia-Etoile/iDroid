@@ -34,7 +34,7 @@ is built and is tested: [gpu/README.md](../../gpu/README.md).
   connection when `kOpen` advertises `kOpenOneWay`, optionally upgraded via
   `kAttachShmRpc` [v1] or `kAttachShmRpcWatch` [v2] to a shared-memory SPSC RPC ring in
   `kernel/gpu_shm_rpc.h` when `kOpen` advertises `kOpenShmRpc` / `kOpenShmRpcWatch`),
-  magic `IGLK`, operations 1 to 24 (`kernel/gpu_link.h`). `gpu_link.h` and `gpu_shm_rpc.h`
+  magic `IGLK`, operations 1 to 25 (`kernel/gpu_link.h`). `gpu_link.h` and `gpu_shm_rpc.h`
   include no `ikernel` header, so a host builds against them alone.
 
   When `kOpen` returns `kOpenOneWay` in `out[0]`, the client keeps a dedicated ordered

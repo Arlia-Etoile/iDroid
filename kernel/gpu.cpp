@@ -171,6 +171,7 @@ constexpr size_t kDeviceInfoArchNameAt = 0x458 + 256;  // after name[RGFX_DEVICE
 constexpr size_t kDeviceInfoArchNameMax = 64;
 // From the device info, at adopt (before the first fork).
 uint32_t g_surface_rows = kSurfaceRowsLeast;
+SurfacePlaneLayout g_plane_layout{kSurfaceRowsLeast, kSurfaceRowsLeast, 0, 0};
 uint32_t g_vendor_id = 0, g_device_id = 0;
 
 bool parse_hex_u32(std::string_view s, uint32_t* out) {
@@ -1968,6 +1969,27 @@ bool use_host(const char* socket_path) {
   gpulink::Reply rp{};
   std::vector<uint8_t> bytes;
   const bool ok = exchange(fd, rq, nullptr, rp, bytes) && rp.result == 0 && adopt(socket_path, bytes);
+  if (ok) {
+    gpulink::Request lrq{};
+    lrq.magic = gpulink::kMagic;
+    lrq.op = gpulink::kSurfacePlaneLayout;
+    gpulink::Reply lrp{};
+    std::vector<uint8_t> lbytes;
+    g_plane_layout = {g_surface_rows, g_surface_rows, 0, 0};
+    if (exchange(fd, lrq, nullptr, lrp, lbytes) && lrp.result == 0 && lrp.scalars_out >= 4) {
+      auto valid_pow2 = [](uint64_t v) {
+        return v >= kSurfaceRowsLeast && v <= kSurfaceRowsMost && (v & (v - 1)) == 0;
+      };
+      const uint32_t a = valid_pow2(lrp.out[0]) ? static_cast<uint32_t>(lrp.out[0]) : g_surface_rows;
+      const uint32_t sa = valid_pow2(lrp.out[1]) ? static_cast<uint32_t>(lrp.out[1]) : g_surface_rows;
+      const uint32_t tb = lrp.out[2] <= 4096 ? static_cast<uint32_t>(lrp.out[2]) : 0;
+      const uint32_t hb = lrp.out[3] <= 4096 ? static_cast<uint32_t>(lrp.out[3]) : 0;
+      g_plane_layout = {std::max(a, g_surface_rows), std::max(sa, g_surface_rows), tb, tb ? hb : 0};
+      logf("ikernel: IOSurface plane layout: align=%u size_align=%u rt_tile_bytes=%u rt_header_bytes=%u",
+           g_plane_layout.alignment, g_plane_layout.size_alignment,
+           g_plane_layout.rt_tile_bytes, g_plane_layout.rt_header_bytes);
+    }
+  }
   ucred peer{};
   socklen_t len = sizeof peer;
   if (ok && getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) == 0 && peer.pid > 0) {
@@ -2020,6 +2042,7 @@ bool has_host() {
 }
 
 uint32_t surface_row_alignment() { return g_surface_rows; }
+SurfacePlaneLayout surface_plane_layout() { return g_plane_layout; }
 
 void write_corevideo_alignment() {
   const char* root = path::root();
@@ -2350,18 +2373,15 @@ bool prepare_write(uint64_t addr, uint64_t len) {
       if (pool_page + step > gpulink::kPoolWatchPages) break;
       const uint32_t w = static_cast<uint32_t>(pool_page >> 6);
       const uint64_t bits = step_mask << (pool_page & 63u);
-      bool saw_protected = false;
       for (;;) {
         uint8_t st = g_watch_page_state[pool_page].load(std::memory_order_acquire);
         if (st == kPoolPageNone || st == kPoolPageGuestBlocked) break;
         if (st == kPoolPageRestored) {
-          if (saw_protected) changed = true;
+          // Another thread may have restored the page since the caller's host call failed on it,
+          // before or after this function began: the call is worth one more try either way.
+          changed = true;
           break;
         }
-        // Any protected or in-transition watch state means this caller observed a watched
-        // protection cycle; if another writer finishes restoring RW (even after a lost CAS on
-        // Protected/Protecting), preserve retry eligibility when kPoolPageRestored is reached.
-        saw_protected = true;
         if (st == kPoolPagePublishing || st == kPoolPageRestoring || st == kPoolPageCancel) {
           gpulink::shm_rpc_pause();
           continue;

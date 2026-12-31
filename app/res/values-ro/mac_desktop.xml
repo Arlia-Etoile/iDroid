@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS rulează deja dintr-o sesiune anterioară. Îl repornești acum pentru ca %1$s să intre în vigoare?</string>
     <string name="mac_desktop_restart_now">Repornește și deschide</string>
     <string name="mac_desktop_open_without_restart">Deschide sesiunea curentă</string>
+    <string name="mac_external_display">Extern</string>
+    <string name="mac_use_external_display">Folosește extern</string>
 </resources>

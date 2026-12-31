@@ -67,6 +67,8 @@ void wait_for_signal();
 void reset_after_fork();
 // Invalidates the calling thread's cached TID (used around CLONE_VM|CLONE_VFORK helpers).
 void clear_tid_cache();
+// The calling thread's host TID, from that cache.
+int tid();
 
 // Retains process-local quiescence participation across post-unlock shared-state work
 // (such as flushing deferred IPC futex wakes and handles after releasing ipc::g->lock).

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="phone_points_short">%1$d pt</string>
     <plurals name="settings_waiting">
         <item quantity="other">변경 사항 %1$d개 대기 중</item>
     </plurals>

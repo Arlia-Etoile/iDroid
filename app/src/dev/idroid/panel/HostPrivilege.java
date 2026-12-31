@@ -411,9 +411,26 @@ final class HostPrivilege {
             if (!wifiLinkActive || (currentMode != Mode.ROOT && currentMode != Mode.AUTO)) {
                 return;
             }
-            if (isDirectRootAlive() || rootStarting) {
+            if (rootStarting) {
                 return;
             }
+        }
+        // isDirectRootAlive pings the server, and a binder transaction has no timeout: outside
+        // the lock, which a stop and a device switch also take, so a wedged server cannot hold up
+        // powering iOS off. The state is read again below, under the lock.
+        if (isDirectRootAlive()) {
+            return;
+        }
+        synchronized (directRootLock) {
+            if (!wifiLinkActive || rootStarting
+                    || (currentMode != Mode.ROOT && currentMode != Mode.AUTO)) {
+                return;
+            }
+            // A launch that finished during the ping above has registered its server already,
+            // so there is nothing to start. isBinderAlive reads a local field, not the server:
+            // it costs nothing and stays off the IPC path the ping had to leave the lock for.
+            IBinder existing = directRootBinder;
+            if (existing != null && existing.isBinderAlive()) return;
             mySessionGen = wifiLinkSessionGen;
             myLaunchGen = ++activeLaunchGen;
             token = UUID.randomUUID().toString();
@@ -452,13 +469,20 @@ final class HostPrivilege {
             } catch (Throwable t) {
                 Log.w(TAG, "Direct Root launch failed", t);
             } finally {
+                boolean clearToken = false;
                 synchronized (directRootLock) {
                     if (started != null && directRootProcess == started) {
                         directRootProcess = null;
                     }
                     if (activeLaunchGen == myLaunchGen) {
                         rootStarting = false;
-                        if (!isDirectRootAlive()) {
+                        clearToken = true;
+                    }
+                }
+                // Again outside the lock: the ping is the server's to answer, and it may not.
+                if (clearToken && !isDirectRootAlive()) {
+                    synchronized (directRootLock) {
+                        if (activeLaunchGen == myLaunchGen) {
                             expectedToken = "";
                         }
                     }

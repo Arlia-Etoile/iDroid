@@ -1135,6 +1135,9 @@ final class Gpu {
                 new File(c.getApplicationInfo().sourceDir), from, to, false, GuestFiles::chmod, stamp) > 0;
     }
 
+    private static final int CONVERTER_TIMEOUT_SECONDS = 30;
+    private static final int CONVERTER_REAP_SECONDS = 5;
+
     /** Convert a pristine copy of our Metal client outside the guest's Extensions directory. */
     private static boolean installConvertedBundle(Context c, Device device, File dir, File to)
             throws IOException, InterruptedException {
@@ -1150,8 +1153,10 @@ final class Gpu {
                 .redirectErrorStream(true)
                 .redirectOutput(output)
                 .start();
-        if (BootWait.exited(p, 30) && p.exitValue() == 0) return true;
-        p.destroy();
+        if (BootWait.awaitProcess(p, CONVERTER_TIMEOUT_SECONDS, CONVERTER_REAP_SECONDS,
+                () -> Log.w(TAG, "fwprep Metal bundle converter did not exit after forced termination"))) {
+            return true;
+        }
         Log.w(TAG, "cannot make the " + device.system + " Metal bundle (see " + output + ")");
         return false;
     }

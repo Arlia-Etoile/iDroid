@@ -282,6 +282,7 @@
     <string name="settings_mac_touch">macOS touch input</string>
     <string name="settings_mac_touchscreen">Native touchscreen</string>
     <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_trackpad_hint">1 finger move · Tap click · 2 fingers right-click &amp; scroll</string>
     <string name="settings_mac_touch_external">When macOS is shown on an external screen, this device acts as a trackpad.</string>
     <string name="settings_mac_keyboard_button">Floating keyboard button</string>
     <string name="settings_mac_top_handle">Top shortcut pull-down handle</string>

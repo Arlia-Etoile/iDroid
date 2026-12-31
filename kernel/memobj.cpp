@@ -1229,8 +1229,9 @@ int write_guest_bytes(uint64_t dst, const void* from, uint64_t size) {
     }
     if (got < 0 && errno == ENOMEM) return kKernResourceShortage;
     // Where a guest store would have faulted into on_write_fault or make_shareable's wait:
-    // a CoW guard taken since prepare_write, or a range make_shareable holds read-only.
-    if (retries++ < 3 && (prepare_write(dst + off, size - off) || vm::write_held(dst + off))) continue;
+    // a range make_shareable holds read-only, or a CoW guard taken since prepare_write. The wait
+    // first: prepare_write also says yes for a writable pool page further on.
+    if (retries++ < 3 && (vm::write_held(dst + off) || prepare_write(dst + off, size - off))) continue;
     return write_fault_reason(dst + off);
   }
   return 0;
@@ -1976,6 +1977,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
   if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
   uint64_t hi = addr + len;
   if (hi < addr) return changed;
+  bool unguarded = false;
   LocalGuard lg;
   for (int i = g_local_used - 1; i >= 0; --i) {
     LocalMap& m = g_local[i];
@@ -1985,11 +1987,12 @@ bool prepare_write(uint64_t addr, uint64_t len) {
       if (mprotect(reinterpret_cast<void*>(mlo), mhi - mlo, prot) != 0) continue;
       record_completed_mapping(mlo, mhi, PROT_WRITE);
       erase_slot_locked(i);
-      changed = true;
+      unguarded = true;
     }
   }
-  if (changed) bump_maps_gen();
-  return changed;
+  // The pool's own watch never advances it, and its pages can be writable already.
+  if (unguarded) bump_maps_gen();
+  return changed || unguarded;
 }
 
 void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }

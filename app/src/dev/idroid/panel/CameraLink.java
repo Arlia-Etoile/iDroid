@@ -1623,7 +1623,18 @@ final class CameraLink implements Closeable {
                     for (ImageReader src : new ImageReader[]{reader, still})
                         dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
                     if (client.sentPreview == null) {
-                        client.socket.getOutputStream().write(dimensions.array());
+                        // The guest stream has one writer: the sender every frame and
+                        // metadata packet already goes through. Written from here it could
+                        // land inside a frame still queued from an earlier session.
+                        final byte[] handshake = dimensions.array();
+                        sender.post(() -> {
+                            if (current != client || closed) return;
+                            try {
+                                client.socket.getOutputStream().write(handshake);
+                            } catch (IOException e) {
+                                disconnect(client.socket);
+                            }
+                        });
                         client.sentCameraId = camera.getId();
                         client.sentRotationSwap = swap;
                         client.sentPreview = new Size(reader.getWidth(), reader.getHeight());
@@ -1650,7 +1661,6 @@ final class CameraLink implements Closeable {
                     if (client.selected != null) rejectLens(client, "preview start");
                     else lose();
                 }
-                catch (IOException e) { disconnect(client.socket); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (opened != generation || current != client || closed || paused) return;

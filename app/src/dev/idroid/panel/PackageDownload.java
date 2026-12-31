@@ -296,29 +296,61 @@ final class PackageDownload {
         return () -> {
             Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "tar", dir.getPath()))
                     .redirectError(new File(dir, "fwprep.log")).start();
+            closeQuietly(p.getOutputStream());
             return new FilterInputStream(p.getInputStream()) {
+                private boolean closed;
+                private boolean sawEof;
+
+                @Override public int read() throws IOException {
+                    int b = super.read();
+                    if (b == -1) sawEof = true;
+                    return b;
+                }
+
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    int n = super.read(b, off, len);
+                    if (n == -1) sawEof = true;
+                    return n;
+                }
+
                 @Override public void close() throws IOException {
+                    if (closed) return;
+                    closed = true;
                     IOException closeErr = null;
                     try {
                         super.close();
                     } catch (IOException e) {
                         closeErr = e;
-                        p.destroyForcibly();
                     } finally {
-                        try {
-                            int status = p.waitFor();
-                            if (closeErr == null && status != 0) {
-                                closeErr = new IOException("fwprep bootstrap tar failed (" + dir + "/fwprep.log)");
+                        closeQuietly(p.getOutputStream());
+                        closeQuietly(p.getErrorStream());
+                        if (!sawEof || closeErr != null) {
+                            reap(p);
+                        } else {
+                            try {
+                                int status = p.waitFor();
+                                if (status != 0) {
+                                    closeErr = new IOException("fwprep bootstrap tar failed (" + dir + "/fwprep.log)");
+                                }
+                            } catch (InterruptedException e) {
+                                reap(p);
+                                Thread.currentThread().interrupt();
+                                closeErr = new InterruptedIOException();
                             }
-                        } catch (InterruptedException e) {
-                            p.destroyForcibly();
-                            Thread.currentThread().interrupt();
-                            if (closeErr == null) closeErr = new InterruptedIOException();
                         }
                     }
                     if (closeErr != null) throw closeErr;
                 }
             };
         };
+    }
+
+    private static void closeQuietly(java.io.Closeable c) {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (IOException ignored) {
+            // Closing helper pipes during cleanup must not mask the archive result or error.
+        }
     }
 }

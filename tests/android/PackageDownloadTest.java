@@ -192,6 +192,40 @@ final class PackageDownloadTest {
                     while (in.read(b) != -1) { }
                 }
             }, "non-zero fwprep bootstrap tar exit reported");
+
+            // 5b. Closing archive() before EOF must stop a lingering helper promptly without a spurious error.
+            File slowTar = tmp.resolve("slow-tar.sh").toFile();
+            Files.write(slowTar.toPath(), "#!/bin/sh\nprintf hi\nexec sleep 30\n".getBytes(StandardCharsets.UTF_8));
+            check(slowTar.setExecutable(true), "chmod slow-tar.sh");
+            PackageBootstrap.Archive slowArchive = PackageDownload.archive(slowTar, dir.toFile());
+            check(slowArchive != null, "slow archive created");
+            long t0 = System.nanoTime();
+            InputStream slowIn = slowArchive.open();
+            check(slowIn.read() == 'h', "first byte read before early close");
+            slowIn.close();
+            slowIn.close(); // idempotent double close
+            long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            check(elapsedMs < 5000L, "early close hung for " + elapsedMs + " ms");
+
+            // 5c. Repeated archive() opens/closes must not accumulate pipe descriptors.
+            String[] archiveBeforeFds = fdDir.list();
+            for (int i = 0; i < 16; i++) {
+                expectIOError(() -> {
+                    try (InputStream in = archive.open()) {
+                        byte[] b = new byte[16];
+                        while (in.read(b) != -1) { }
+                    }
+                }, "repeated non-zero archive exit rejected");
+                try (InputStream in = slowArchive.open()) {
+                    check(in.read() == 'h', "early close iteration read");
+                }
+            }
+            String[] archiveAfterFds = fdDir.list();
+            if (archiveBeforeFds != null && archiveAfterFds != null) {
+                check(archiveAfterFds.length - archiveBeforeFds.length <= 2,
+                        "fd count grew after repeated archive closes: "
+                                + archiveBeforeFds.length + " -> " + archiveAfterFds.length);
+            }
         } finally {
             Files.walk(tmp).sorted((a, b) -> b.compareTo(a)).forEach(p -> p.toFile().delete());
         }

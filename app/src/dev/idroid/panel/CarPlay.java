@@ -85,6 +85,9 @@ final class CarPlay {
                 wm.addLocalOnlyConnectionFailureListener(main::post, failureListener);
                 failureListenerRegistered = true;
             } catch (RuntimeException unavailable) {
+                // Without this listener onUnavailable() has no failure reason
+                // and releases instead of running the factory retry ladder.
+                Log.w(TAG, "No local-only Wi-Fi failure reasons", unavailable);
                 failureListenerRegistered = false;
             }
         }
@@ -310,6 +313,7 @@ final class CarPlay {
             req.pending = null;
             try {
                 owner.cm.requestNetwork(pending, req, owner.main, 45000);
+                req.approved();
                 Log.i(TAG, "Requested head unit Wi-Fi");
             } catch (RuntimeException failure) {
                 Log.w(TAG, "Unable to request head unit Wi-Fi");
@@ -511,6 +515,16 @@ final class CarPlay {
         // usable address must not hold an association indefinitely.
         void waitForAddress() {
             if (waiting) return;
+            waiting = true;
+            main.postDelayed(expiry, 45000);
+        }
+
+        // The framework is not asked until the guest approves, and its own
+        // prompt has a 45 s budget from requestNetwork(). Restart the address
+        // deadline there so the approval wait is not spent from the same
+        // timer that bounds the association.
+        void approved() {
+            main.removeCallbacks(expiry);
             waiting = true;
             main.postDelayed(expiry, 45000);
         }

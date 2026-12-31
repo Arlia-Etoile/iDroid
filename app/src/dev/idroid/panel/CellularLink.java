@@ -43,6 +43,8 @@ final class CellularLink {
     private static final long SETTLE_MS = 200;
 
     private static CellularLink running;
+    /** The latest window to want the SIM cards (stopFor): one closing after it must not stop them. */
+    private static java.lang.ref.WeakReference<Context> owner;
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -179,7 +181,14 @@ final class CellularLink {
     }
 
     static void start(Context c) {
-        if (running != null || !optedIn(c)) return;
+        if (!optedIn(c)) {
+            // Not for this window's system (an iPad or Mac switched to from the iPhone, whose
+            // window may still be listening: DesktopWindow.openAs), nor turned on.
+            stop();
+            return;
+        }
+        owner = new java.lang.ref.WeakReference<>(c);
+        if (running != null) return;
         if (!granted(c)) {
             clear(c);  // the permission was taken back
             return;
@@ -200,8 +209,19 @@ final class CellularLink {
         }
     }
 
+    /**
+     * At a window's onStop: stops listening unless a newer window wants the SIM cards (a system
+     * switched to in a desktop window opens before the old window stops: DesktopWindow.openAs).
+     */
+    static void stopFor(Context c) {
+        Context o = owner == null ? null : owner.get();
+        if (o != null && o != c) return;
+        stop();
+    }
+
     /** Stops listening. iOS keeps what it has, for when iDroid is in front again. */
     static void stop() {
+        owner = null;
         CellularLink link = running;
         if (link == null) return;
         running = null;

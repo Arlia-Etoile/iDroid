@@ -28,6 +28,8 @@
     <string name="mac_desktop_launch_external_note">USB-C HDMI/DP 모니터를 연결하거나 DeX / 데스크톱 모드를 켠 뒤 \'시작\'을 탭하세요. macOS가 자동으로 외부 디스플레이로 전환되고 휴대전화 화면은 트랙패드가 됩니다.</string>
     <string name="mac_desktop_copy">복사</string>
     <string name="mac_desktop_copied">복사됨</string>
+    <string name="mac_external_display">외부</string>
+    <string name="mac_use_external_display">외부 화면 사용</string>
     <string name="mac_desktop_share">공유</string>
     <string name="mac_desktop_share_title">scrcpy 명령어 공유</string>
     <string name="mac_desktop_start">시작</string>

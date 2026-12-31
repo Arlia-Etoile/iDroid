@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -409,6 +410,51 @@ int main() {
   // With the slash after it the prefix is the whole path: the root, as XNU resolves it.
   snprintf(want, sizeof want, "%s/", root);
   expect("/.nofollow/", 0, want);
+
+  // A name is found by any of its canonical spellings, as on APFS, and keeps its own.
+  {
+    const char *composed = "/dir/caf\u00e9", *decomposed = "/dir/cafe\u0301";
+    at(composed, p); mkdir(p, 0755);
+    snprintf(want, sizeof want, "%s/file", p);
+    if (FILE* f = fopen(want, "w")) fclose(f);
+    expect("/dir/cafe\u0301/file", 0, want);
+    expect("/dir/caf\u00e9/file", 0, want);
+    expect(decomposed, 0, p);
+    expect(decomposed, 0, p, false);  // lstat, unlink, rename
+    // Two files there by their exact names each stay their own.
+    at(decomposed, want); mkdir(want, 0755);
+    expect(decomposed, 0, want);
+    expect(composed, 0, p);
+    at("/dir/\ud55c\uae00", want); mkdir(want, 0755);  // Hangul syllables, asked for by letters
+    expect("/dir/\u1112\u1161\u11ab\u1100\u1173\u11af", 0, want);
+    at("/dir/\u3099\u304b\u3099", want); mkdir(want, 0755);
+    expect("/dir/\u3099\u304c", 0, want);
+    at("/dir/a\u0323\u0307", want); mkdir(want, 0755);  // marks in the other order
+    expect("/dir/a\u0307\u0323", 0, want);
+    at("/dir/\u095c", want); mkdir(want, 0755);  // Hindi, which NFC leaves in two
+    expect("/dir/\u0921\u093c", 0, want);
+    at("/dir/\u09c7\u09be", want); mkdir(want, 0755);
+    expect("/dir/\u09cb", 0, want);
+    at("/dir/a\u0301", want);  // another name, and one that is not there, stay as asked for
+    expect("/dir/a\u0301", 0, want);
+    at("/dir/cafe", want);
+    expect("/dir/cafe", 0, want);
+    at("/dir/ti\u00ea\u0301ng Vi\u00ea\u0323t", want); mkdir(want, 0755);  // Vietnamese from Windows
+    expect("/dir/tie\u0302\u0301ng Vie\u0323\u0302t", 0, want);
+    at("/dir/\ufa10\u30ac", want); mkdir(want, 0755);  // Foundation takes only the second apart
+    expect("/dir/\ufa10\u30ab\u3099", 0, want);
+    // No UTF-8, so no other spelling: a byte, and "..", "/" and "a" written too long.
+    for (const char* odd : {"/dir/caf\xe9", "/dir/\xe0\x80\xae\xe0\x80\xae", "/dir/\xe0\x80\xaf", "/dir/\xf0\x80\x81\xa1", "/dir/\xed\xa0\x80"}) {
+      at(odd, want);
+      expect(odd, 0, want);
+    }
+    std::string many;  // 80 syllables: letter by letter longer than a host name can be
+    for (int i = 0; i < 80; ++i) many += "\uac00";
+    at(("/dir/" + many).c_str(), want); mkdir(want, 0755);
+    std::string letters;
+    for (int i = 0; i < 80; ++i) letters += "\u1100\u1161";
+    expect(("/dir/" + letters).c_str(), 0, want);
+  }
 
   // The optional single-lookup path must agree with the walk and must not
   // reuse the previous identity of a writable directory.
@@ -1662,7 +1708,8 @@ int main() {
   // Clean up.
   at("/dir/file", p); unlink(p);
   at("/dir/sub", p); rmdir(p);
-  at("/dir", p); rmdir(p);
+  std::error_code gone;
+  at("/dir", p); std::filesystem::remove_all(p, gone);
   at("/link", p); unlink(p);
   at("/other", p); rmdir(p);
   if (rmdir(root) != 0) {

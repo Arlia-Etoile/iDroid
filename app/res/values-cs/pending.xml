@@ -10,4 +10,5 @@
     <string name="settings_waiting_detail">Projeví se po restartu iOS</string>
     <string name="settings_waiting_restart">Restartovat</string>
     <string name="settings_waiting_restart_detail">Aplikace spuštěné v %1$s se zavřou a neuložená práce v nich se ztratí.</string>
+    <string name="phone_points_short">%1$d pt</string>
 </resources>

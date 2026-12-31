@@ -52,6 +52,8 @@ final class LocationLink {
     private static boolean carPlayNavActive;
     private static boolean highAccuracyActive;
     private static long lastPreciseFixNs;
+    /** The latest window to want fixes (stopFor): one closing after it must not stop them. */
+    private static java.lang.ref.WeakReference<Context> owner;
 
     private LocationLink() {}
 
@@ -130,6 +132,7 @@ final class LocationLink {
 
     /** Fixes from now on, where the permission is granted and the guest asks for location. */
     static synchronized void start(Context c) {
+        owner = new java.lang.ref.WeakReference<>(c);
         activeApp = c.getApplicationContext();
         foreground = true;
         reconcileLocked(true, null);
@@ -298,7 +301,18 @@ final class LocationLink {
         if (listener == current) reconcileLocked(false, loc);
     }
 
+    /**
+     * At a window's onStop: stops the fixes unless a newer window wants them (a system switched to
+     * in a desktop window opens before the old window stops: DesktopWindow.openAs).
+     */
+    static synchronized void stopFor(Context c) {
+        Context o = owner == null ? null : owner.get();
+        if (o != null && o != c) return;
+        stop(c);
+    }
+
     static synchronized void stop(Context c) {
+        owner = null;
         foreground = false;
         Context app = activeApp != null ? activeApp : (c != null ? c.getApplicationContext() : null);
         if (app != null) removeUpdatesLocked(app, true);

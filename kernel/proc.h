@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <vector>
 
@@ -128,6 +131,10 @@ int resolve_spawn_path(const char* gpath, uint64_t fa, uint64_t fa_size,
 
 // Reports exit; the parent releases kernel objects after confirming host process death.
 void on_exit(int status);
+// Between on_exit and the host's _exit of a process that ends by itself: lets the parent have its
+// status without waiting for the host to take its memory apart.
+void leave(int32_t pid);
+void wait_for_leaving();  // until the host has unmapped the processes that have left by now
 // Records a suspected culprit tweak .dylib from a SpringBoard crash backtrace (or loaded list)
 // so the safe-mode fallback notice can report which tweak to remove.
 void note_tweak_culprit(const char* dylib_name, bool from_backtrace);
@@ -641,6 +648,14 @@ inline bool in_group(const Cred& cr, uint32_t gid, uint32_t primary) {
   for (uint32_t i = 1; i < n; ++i)
     if (list[i] == gid) return true;
   return false;
+}
+// The R_OK|W_OK|X_OK bits the ids uid and gid of cr (the real or the effective ones) have on
+// a file by its owner, group and mode. st is the guest's (darwin::apply_guest_mode). Root has
+// them all, but X of a regular file only where it has an x bit (XNU).
+inline int granted_access(const Cred& cr, uint32_t uid, uint32_t gid, const struct stat& st) {
+  if (uid == 0) return R_OK | W_OK | (S_ISREG(st.st_mode) && !(st.st_mode & 0111) ? 0 : X_OK);
+  const int shift = st.st_uid == uid ? 6 : in_group(cr, st.st_gid, gid) ? 3 : 0;
+  return (st.st_mode >> shift) & 7;  // Linux's R_OK, W_OK and X_OK are these bits
 }
 // The calling thread's: the process's, unless the thread has assumed another identity
 // (settid, pthread_setugid_np), which then is what it acts as.

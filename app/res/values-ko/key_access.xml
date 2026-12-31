@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="key_access_description">Android가 자체 단축키로 가져가기 전에 실제 키보드의 키를 macOS로 보냅니다. macOS가 앞에 있고 “모든 키를 macOS로 보내기”가 켜져 있을 때만 동작합니다. 화면을 읽지 않으며, 키를 기록하거나 다른 곳으로 보내지 않습니다.</string>
+    <string name="key_access_title">키보드 접근성 서비스</string>
+    <string name="key_access_on">켜짐: Command-A, -H, -N, -Tab을 비롯한 모든 단축키가 macOS에 전달됩니다.</string>
+    <string name="key_access_off">꺼짐: Android 접근성 설정에서 눌러 켜세요. Shizuku나 root가 필요하지 않습니다.</string>
+    <string name="key_access_help">Android는 모든 앱에서 일부 단축키(예: 어시스턴트를 여는 Command-A)를 가져갑니다. 각 키는 먼저 접근성 서비스에 전달되고, 이 서비스가 키를 macOS로 넘깁니다.\n\nmacOS가 앞에 있을 때만 동작합니다. 화면을 읽지 않으며, 키를 기록하지 않습니다.\n\nAndroid에서 이 설정이 제한되었다고 표시되면 Android 설정에서 이 앱의 페이지를 열고 오른쪽 위 메뉴를 눌러 제한된 설정을 허용한 뒤 다시 시도하세요.</string>
+</resources>

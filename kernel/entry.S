@@ -497,6 +497,91 @@ idroid_guest_store_rel:
     ret
     .size idroid_guest_store_rel, .-idroid_guest_store_rel
 
+// int idroid_guest_cas(void* addr, uint64_t* expected, uint64_t desired, unsigned size)
+// Fault-contained compare-exchange of 1, 2, 4 or 8 bytes of naturally aligned guest memory, for
+// software LSE: sequentially consistent, and a full barrier after it. *expected has no bits above
+// the size. Returns 1 on swap, 0 on mismatch (*expected updated), -1 on SIGSEGV/SIGBUS.
+    .globl idroid_guest_cas
+    .type idroid_guest_cas, %function
+idroid_guest_cas:
+    ldr x4, [x1]
+    cmp w3, #2
+    b.lo 1f
+    b.eq 2f
+    cmp w3, #4
+    b.eq 3f
+4:  ldaxr x5, [x0]
+    cmp x5, x4
+    b.ne 6f
+    stlxr w6, x2, [x0]
+    cbnz w6, 4b
+    b 5f
+3:  ldaxr w5, [x0]
+    cmp w5, w4
+    b.ne 6f
+    stlxr w6, w2, [x0]
+    cbnz w6, 3b
+    b 5f
+2:  ldaxrh w5, [x0]
+    cmp w5, w4
+    b.ne 6f
+    stlxrh w6, w2, [x0]
+    cbnz w6, 2b
+    b 5f
+1:  ldaxrb w5, [x0]
+    cmp w5, w4
+    b.ne 6f
+    stlxrb w6, w2, [x0]
+    cbnz w6, 1b
+5:  dmb ish
+    mov w0, #1
+    ret
+6:  clrex
+    dmb ish
+    str x5, [x1]
+    mov w0, #0
+    ret
+    .size idroid_guest_cas, .-idroid_guest_cas
+
+// int idroid_guest_cas_pair(void* addr, uint64_t* expected, const uint64_t* desired, unsigned size)
+// The same for two words of 4 or 8 bytes each. What was read is one value only once a store of
+// it succeeds, so a mismatch writes it back.
+    .globl idroid_guest_cas_pair
+    .type idroid_guest_cas_pair, %function
+idroid_guest_cas_pair:
+    ldp x4, x5, [x1]
+    ldp x6, x7, [x2]
+    cmp w3, #4
+    b.eq 3f
+1:  ldaxp x9, x10, [x0]
+    cmp x9, x4
+    ccmp x10, x5, #0, eq
+    b.ne 2f
+    stlxp w11, x6, x7, [x0]
+    cbnz w11, 1b
+    b 5f
+2:  stlxp w11, x9, x10, [x0]
+    cbnz w11, 1b
+    b 6f
+3:  ldaxp w9, w10, [x0]
+    cmp w9, w4
+    ccmp w10, w5, #0, eq
+    b.ne 4f
+    stlxp w11, w6, w7, [x0]
+    cbnz w11, 3b
+    b 5f
+4:  stlxp w11, w9, w10, [x0]
+    cbnz w11, 3b
+    b 6f
+5:  dmb ish
+    mov w0, #1
+    ret
+6:  dmb ish
+    stp x9, x10, [x1]
+    mov w0, #0
+    ret
+    .size idroid_guest_cas_pair, .-idroid_guest_cas_pair
+
 idroid_guest_word_fault_hi:
 idroid_guest_word_recover:
     clrex

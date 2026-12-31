@@ -303,6 +303,8 @@ Other people's work in the repository and in the app stays under its own license
   sources at the commits `gpu/sources.lock` pins, with these patches.
 - `tools/fwprep/aea/` is blacktop's, under the MIT license
   ([its LICENSE](tools/fwprep/aea/LICENSE)).
+- `kernel/gen/unicode_names.inc` is data of the Unicode Character Database, under the
+  Unicode License V3 ([its text](kernel/gen/UNICODE-LICENSE.txt)).
 
 Contributions are under the license of the files they change, signed off under the
 Developer Certificate of Origin: [CONTRIBUTING.md](CONTRIBUTING.md).

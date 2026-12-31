@@ -103,4 +103,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS पिछले सत्र से पहले से ही चल रहा है। क्या इसे अभी पुनरारंभ करें ताकि %1$s लागू हो जाए?</string>
     <string name="mac_desktop_restart_now">पुनरारंभ करें और शुरू करें</string>
     <string name="mac_desktop_open_without_restart">वर्तमान सत्र खोलें</string>
+    <string name="mac_external_display">बाहरी</string>
+    <string name="mac_use_external_display">बाहरी का उपयोग करें</string>
 </resources>

@@ -131,12 +131,23 @@ void open_after_fork(bool child);
 
 // Serialize close and replacement against file range operations.
 void reset_fd_slots_after_fork();
+// Every descriptor of the process, the kernel's own too: only right before its end. False: some
+// may still be open.
+int open_file_list();  // for close_all_files; -1 also where no other descriptor would be left
+bool close_all_files(int list);
+// A lock of an open file description (flock, F_OFD_SETLK) outlives the last close where the file is
+// mapped, whichever process took it. Whether this one, or the one it was forked from, maps a file
+// that may have such a one.
+void note_description_lock(int fd);  // before it is taken
+void forget_mapped_files();          // exec: the mappings are gone
+bool may_hold_mapped_lock();
 int close_guest_slot(int fd);
 int replace_guest_slot(int from, int to, int flags);
 
 // Shared (fsid, inode) -> guest path cache in shm (bsd_fs.cpp), used by fsgetpath /
 // openbyid_np to resolve file-reference URLs and bookmarks across processes.
 void init_ino_cache();
+void init_locked_files();  // note_description_lock's, before the first fork
 // Optional Mac volume backed by an existing casefold directory. Set once at boot.
 bool set_casefold_volume(const char* guest);
 // Set kern.bootsessionuuid and kern.boottime once before any guest forks.
@@ -319,6 +330,7 @@ Sys freadlink(int fd, uint64_t buf, size_t cap);
 // fsync, fdatasync (data_only) and fcntl's F_FULLFSYNC and F_BARRIERFSYNC: the file is on the
 // host's disk when this returns. SQLite and whoever saves a document count on that order.
 Sys file_sync(int fd, bool data_only);
+Sys make_node(const char* guest_path, int64_t dirfd, uint32_t mode, uint32_t dev);
 Sys named_sem_unlink(const char* name);
 
 // APFS fsctl/ffsctl handlers, path getattrlist, and fd setattrlist (bsd_fs.cpp).

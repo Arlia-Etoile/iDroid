@@ -283,6 +283,7 @@
     <string name="settings_mac_touch">Input sentuh macOS</string>
     <string name="settings_mac_touchscreen">Sentuh langsung</string>
     <string name="settings_mac_trackpad">Trackpad</string>
+    <string name="settings_mac_trackpad_hint">1 jari gerakkan · Ketuk untuk klik · 2 jari klik kanan &amp; gulir</string>
     <string name="settings_mac_touch_external">Saat macOS ditampilkan di layar eksternal, perangkat ini berfungsi sebagai trackpad.</string>
     <string name="settings_mac_keyboard_button">Tombol keyboard mengambang</string>
     <string name="settings_mac_top_handle">Tab tarik pintasan atas</string>

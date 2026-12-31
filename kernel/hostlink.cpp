@@ -666,6 +666,9 @@ void* serve_client(void* arg) {
         pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
+      // The host showed a picture meanwhile: the client dropped the link's last one, so the next
+      // is sent though it is the same.
+      if (!client.host_shown && g_host_changes != seen_host) sent_hash = 0;
       if (!client.host_shown && g_changes - seen == g_host_changes - seen_host) {
         seen = g_changes;
         seen_host = g_host_changes;

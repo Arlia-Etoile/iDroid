@@ -553,6 +553,8 @@ void quiesce_others() {
 
 void clear_tid_cache() { t_tid = 0; }
 
+int tid() { return cached_tid(); }
+
 void reset_after_fork() {
   g_q->quiesce.store(0, std::memory_order_relaxed);
   g_q->stopper_tid.store(0, std::memory_order_relaxed);

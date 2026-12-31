@@ -98,7 +98,8 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr);
 
 // Unprotects any write-protected CoW snapshot range overlapping [addr, addr + len) before
 // host kernel syscalls (read/pread/recv/madvise) write into it. Returns true if any range
-// was unprotected.
+// was unprotected, or the call is worth one more try for another reason (gpu.h prepare_write):
+// a caller must bound its retries.
 bool prepare_write(uint64_t addr, uint64_t len);
 // The first byte of [addr, addr + len) that is write-protected here though the guest may write
 // it (what prepare_write would change), or addr + len. Changes nothing.

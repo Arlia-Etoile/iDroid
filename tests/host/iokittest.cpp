@@ -4,10 +4,12 @@
 // from a small tree answers the registry MIG routines as XNU's IOUserClient does.
 //   scripts/test-host.sh
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -276,7 +278,8 @@ bool color_matrix(const float m[9], uint64_t generation) {
 }
 }  // namespace gpu
 
-static int g_changed_calls = 0;
+static int g_changed_calls = 0;       // the panel link's own pictures
+static int g_host_changed_calls = 0;  // changed(true)
 
 static struct {
   int img_calls = 0;
@@ -338,7 +341,12 @@ void set_scanout(bool (*lock)(Picture*), void (*unlock)()) {
 }
 void share_scanout(bool (*lock)(Picture*), void (*unlock)()) { set_scanout(lock, unlock); }
 static void (*g_changed_hook)() = nullptr;
-void changed(bool) {
+void changed(bool shown_by_host) {
+  // The GPU host's picture, or that the link's clients dropped its last one for that: no picture of the link's.
+  if (shown_by_host) {
+    ++g_host_changed_calls;
+    return;
+  }
   ++g_changed_calls;
   if (g_changed_hook) g_changed_hook();
 }
@@ -2134,6 +2142,159 @@ static void test_package_exchange_eof() {
   } else {
     expect("package timeout socketpair", -1, 0);
   }
+}
+
+static volatile sig_atomic_t g_pkg_alarms;
+static void on_pkg_alarm(int) { g_pkg_alarms = g_pkg_alarms + 1; }
+
+static void test_package_exchange_deadline() {
+  using namespace iokit_package;
+  std::vector<uint64_t> oscal;
+  std::vector<uint8_t> obytes;
+  struct sigaction prev{}, sa{};
+  sa.sa_handler = on_pkg_alarm;
+  if (sigaction(SIGALRM, &sa, &prev) != 0) {
+    expect("package deadline sigaction", -1, 0);
+    return;
+  }
+
+  auto set_alarm = [](int ms) {
+    itimerval it{};
+    it.it_value.tv_usec = ms * 1000;
+    it.it_interval.tv_usec = ms * 1000;
+    setitimer(ITIMER_REAL, &it, nullptr);
+  };
+
+  // 1. Fragmented answer header + payload survives repeated EINTR.
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    const Answer hdr = {kMagic, 0, 0, 4};
+    const uint8_t payload[4] = {'o', 'k', '!', '!'};
+    uint8_t wire[sizeof hdr + sizeof payload];
+    memcpy(wire, &hdr, sizeof hdr);
+    memcpy(wire + sizeof hdr, payload, sizeof payload);
+    std::thread sender([&] {
+      for (size_t i = 0; i < sizeof wire; i += 2) {
+        usleep(15000);
+        ssize_t w = send(sv[1], wire + i, 2, 0);
+        (void)w;
+      }
+    });
+    g_pkg_alarms = 0;
+    set_alarm(10);
+    bool broken = false;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 4, &oscal, &obytes, &broken, 1500);
+    set_alarm(0);
+    sender.join();
+    expect("package fragmented exchange survives EINTR",
+           ret == 0 && !broken && obytes.size() == 4 && memcmp(obytes.data(), payload, 4) == 0 && g_pkg_alarms > 0 ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  }
+
+  // 2. Repeated EINTR on silent peer still returns kTimeout within the shared budget.
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool finished = false;
+    std::thread watchdog([&] {
+      std::unique_lock<std::mutex> lock(mu);
+      if (!cv.wait_for(lock, std::chrono::milliseconds(800), [&] { return finished; }))
+        shutdown(sv[1], SHUT_RDWR);
+    });
+    g_pkg_alarms = 0;
+    const int64_t t0 = monotonic_us();
+    set_alarm(10);
+    bool broken = false;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken, 200);
+    set_alarm(0);
+    const int64_t elapsed_ms = (monotonic_us() - t0) / 1000;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      finished = true;
+    }
+    cv.notify_one();
+    watchdog.join();
+    expect("package EINTR silence honors deadline",
+           ret == kTimeout && broken && g_pkg_alarms > 0 && elapsed_ms >= 150 && elapsed_ms < 800 ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  }
+
+  // 3. Partial answer read followed by silence recomputes remaining timeout.
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool finished = false;
+    std::thread watchdog([&] {
+      std::unique_lock<std::mutex> lock(mu);
+      if (!cv.wait_for(lock, std::chrono::milliseconds(800), [&] { return finished; }))
+        shutdown(sv[1], SHUT_RDWR);
+    });
+    std::thread trickle([&] {
+      usleep(140000);
+      uint8_t byte = 'I';
+      ssize_t w = send(sv[1], &byte, 1, 0);
+      (void)w;
+    });
+    const int64_t t0 = monotonic_us();
+    bool broken = false;
+    const int32_t ret = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken, 260);
+    const int64_t elapsed_ms = (monotonic_us() - t0) / 1000;
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      finished = true;
+    }
+    cv.notify_one();
+    watchdog.join();
+    trickle.join();
+    expect("package trickle read honors deadline",
+           ret == kTimeout && broken && elapsed_ms >= 220 && elapsed_ms < 350 ? 1 : 0, 1);
+    close(sv[0]);
+    close(sv[1]);
+  }
+
+  // 4. Socket timeouts are restored after exchange() so reused connections keep their limits.
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) == 0) {
+    const timeval orig{0, 350000};
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &orig, sizeof orig);
+    setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &orig, sizeof orig);
+    // Read back the kernel-rounded values (Linux rounds timeouts up to jiffies).
+    timeval expected_snd{}, expected_rcv{};
+    socklen_t len_snd = sizeof expected_snd, len_rcv = sizeof expected_rcv;
+    const bool ok_orig_snd = getsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &expected_snd, &len_snd) == 0;
+    const bool ok_orig_rcv = getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &expected_rcv, &len_rcv) == 0;
+    const Answer hdr = {kMagic, 0, 0, 0};
+    std::thread responder([&] {
+      usleep(120000);
+      ssize_t w = send(sv[1], &hdr, sizeof hdr, 0);
+      (void)w;
+      usleep(220000);
+      w = send(sv[1], &hdr, sizeof hdr, 0);
+      (void)w;
+    });
+    bool broken = false;
+    const int32_t ret1 = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken, 200);
+    timeval after_snd{}, after_rcv{};
+    len_snd = sizeof after_snd;
+    len_rcv = sizeof after_rcv;
+    const bool ok_snd = getsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &after_snd, &len_snd) == 0;
+    const bool ok_rcv = getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &after_rcv, &len_rcv) == 0;
+    const int32_t ret2 = exchange(sv[0], kMethod, 1, 1, {}, "", 0, 0, &oscal, &obytes, &broken, 1000);
+    responder.join();
+    expect("package exchange restores socket timeouts on reuse",
+           ret1 == 0 && ok_orig_snd && ok_orig_rcv && ok_snd && ok_rcv &&
+                   after_snd.tv_sec == expected_snd.tv_sec && after_snd.tv_usec == expected_snd.tv_usec &&
+                   after_rcv.tv_sec == expected_rcv.tv_sec && after_rcv.tv_usec == expected_rcv.tv_usec &&
+                   ret2 == 0 && !broken
+               ? 1
+               : 0,
+           1);
+    close(sv[0]);
+    close(sv[1]);
+  }
+
+  sigaction(SIGALRM, &prev, nullptr);
 }
 
 static void test_package_service(const char* root) {
@@ -4084,6 +4245,7 @@ int main() {
   const int32_t zero_dst[4] = {0, 0, 0, 0};
   expect("SwapEnd desktop-only preserves cursor", sendSwap(d_ids, zero_dst, 1), 0);
   expect("desktop swap ran present", g_changed_calls, 1);
+  expect("the first one hides the GPU host's layer, so it is sent again if it is the last", g_host_changed_calls, 1);
   expect("cursor still visible after desktop swap", g_cursor_rec.visible ? 1 : 0, 1);
 
   const uint32_t move_ids[5] = {3, 7, 9, 0, 0};
@@ -4112,6 +4274,7 @@ int main() {
   const uint32_t both_ids[5] = {4, 7, 9, 0, 0};
   expect("SwapEnd desktop and cursor", sendSwap(both_ids, c_dst1, 3), 0);
   expect("combined swap presented desktop", g_changed_calls, 2);
+  expect("with the layer hidden no picture is sent again", g_host_changed_calls, 1);
   expect("combined swap moved cursor", g_cursor_rec.x, 100);
 
   const uint32_t h_ids[5] = {5, 7, 0, 0, 0};
@@ -5838,6 +6001,7 @@ auto test_compass_motion = []() {
 
   test_scaler_host_fallbacks();
   test_package_exchange_eof();
+  test_package_exchange_deadline();
   test_package_service(root);
 
   {

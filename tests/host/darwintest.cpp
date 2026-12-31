@@ -105,6 +105,13 @@ void test_open_flags() {
   check((sym & O_PATH) && (sym & O_NOFOLLOW), "O_SYMLINK maps to O_PATH|O_NOFOLLOW");
   check(d::open_flags_to_linux(d::O_EVTONLY_, "/proc/self/exe") == d::open_flags_to_linux(d::O_RDONLY_),
         "O_EVTONLY opens as O_RDONLY does");
+
+  // O_NOFOLLOW_ANY is O_NOFOLLOW on the host call too, beside the resolver's no_link_anywhere:
+  // a link in the last component is refused, and one put there between the resolve and the
+  // open is not followed either.
+  check(d::open_flags_to_linux(d::O_RDONLY_ | d::O_NOFOLLOW_ANY_) & O_NOFOLLOW,
+        "O_NOFOLLOW_ANY maps to O_NOFOLLOW");
+  check(!(d::open_flags_to_linux(d::O_RDONLY_) & O_NOFOLLOW), "O_NOFOLLOW is not implied");
 }
 
 // The guest's own system tree, /System, /usr, /bin and /sbin below the root, is read-only;

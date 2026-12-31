@@ -2,8 +2,10 @@
 
 #include "path.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <mutex>
 #include <fcntl.h>
@@ -27,6 +29,7 @@
 #include "darwin.h"
 #include "log.h"
 #include "open_guard.h"
+#include "unicode_name.h"
 
 namespace idroid::path {
 namespace {
@@ -66,6 +69,40 @@ bool to_host(const char* guest, char* host) {
   memcpy(host, g_root, g_root_len);
   memcpy(host + g_root_len, guest, n + 1);
   return true;
+}
+
+// APFS finds a file by any spelling of its name that is canonically the same (Apple File
+// System Guide, FAQ: "normalization-insensitive"), and keeps the one it was made with. The
+// host's filesystem takes a name's bytes. Foundation asks for every name decomposed, so a
+// file made with a composed "é" (an app's package, a file from Android) is found only here.
+// The last component of guest (from start on), when it is not there as spelled, becomes the
+// first of its usual spellings that is. Each is looked up, not the directory read: that
+// would cost every new name in a large directory a pass over all of it. A name that mixes
+// them is found by its own bytes alone.
+void find_name_variant(char* guest, size_t* len, size_t start) {
+  const char* name = guest + start;
+  const size_t n = *len - start;
+  if (std::all_of(name, name + n, [](unsigned char c) { return c < 0x80; })) return;
+  constexpr unicode::Form kForms[] = {unicode::Form::kNfc, unicode::Form::kNfd, unicode::Form::kToneMarks,
+                                      unicode::Form::kComposed};
+  char host[kMax], tried[std::size(kForms)][NAME_MAX + 1];
+  struct stat st;
+  if (!to_host(guest, host) || lstat(host, &st) == 0 || (errno != ENOENT && errno != ENAMETOOLONG)) return;
+  const unicode::Name spellings(name, n);
+  char* at = host + strlen(host) - n;
+  size_t count = 0;
+  for (auto form : kForms) {
+    char* other = tried[count];
+    const size_t size = spellings.spell(form, other, sizeof tried[0]);
+    if (!size || start + size >= kMax || at + size >= host + kMax || !strcmp(other, name)) continue;
+    if (std::any_of(tried, tried + count, [&](const char* t) { return !strcmp(t, other); })) continue;
+    ++count;
+    memcpy(at, other, size + 1);
+    if (lstat(host, &st) != 0) continue;
+    memcpy(guest + start, other, size + 1);
+    *len = start + size;
+    return;
+  }
 }
 
 constexpr size_t kSysCacheSlots = 1024;
@@ -471,6 +508,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+    find_name_variant(out, &olen, olen - n);
     pos = end;
     const bool firmlink = is_data_firmlink(out);
     if (last && !follow_last && !firmlink) break;

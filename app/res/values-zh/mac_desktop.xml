@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS 已在之前的会话中运行。是否立即重启以应用 %1$s？</string>
     <string name="mac_desktop_restart_now">重启并启动</string>
     <string name="mac_desktop_open_without_restart">直接打开当前会话</string>
+    <string name="mac_external_display">外接显示器</string>
+    <string name="mac_use_external_display">使用外接显示器</string>
 </resources>

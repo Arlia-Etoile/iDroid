@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.idroid.panel;
 
-import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -24,7 +24,8 @@ import dev.idroid.panel.ui.Floating;
  * Only the button takes touches. The rest of this layer lets them reach the panel. Left alone for
  * a while, it lets more of the picture below it through. Once it was tapped, and the user so knows
  * what it is, it shrinks to a bar at the edge instead, which takes the same touches but for swipes
- * from the edge: those are iOS's and Android's.
+ * from the edge: those are iOS's and Android's. The bar is as dark as the button and has a white line
+ * in it, so that one of the two stands out from whatever is behind it.
  */
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
@@ -74,12 +75,16 @@ final class QuickButton extends FrameLayout {
     private final class Face extends View {
         private final GradientDrawable ground = (GradientDrawable)Floating.shape(getContext(), Floating.GROUND, 0);
         private final Drawable icon = getContext().getDrawable(R.drawable.nav_assist).mutate();
-        private final ArgbEvaluator mix = new ArgbEvaluator();
-        private final int reach = dp(24), gap = dp(3), thick = dp(5), shorter = dp(2);
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int reach = dp(24), thick = dp(14), shorter = dp(2);
 
         Face(Context context) {
             super(context);
+            ground.setStroke(dp(1), 0x33FFFFFF);
             icon.setTint(Floating.INK);
+            line.setColor(Floating.INK);
+            line.setStrokeWidth(dp(3));
+            line.setStrokeCap(Paint.Cap.ROUND);
         }
 
         /** From its place as a button to where only {@link #reach} of it is left in the window. */
@@ -89,14 +94,19 @@ final class QuickButton extends FrameLayout {
 
         @Override protected void onDraw(Canvas canvas) {
             int w = getWidth(), h = getHeight();
-            int bar = right ? reach - gap - thick : w - reach + gap;
-            int l = Math.round(shrunk * bar), r = Math.round(w + shrunk * (bar + thick - w)), t = Math.round(shrunk * shorter);
+            // At the window's edge it is half a shape, the other half being beyond, and a whole one beside
+            // a camera hole or Android's bar.
+            int beyond = (right ? edgeRight : edgeLeft) > 0 ? 0 : thick;
+            int barLeft = right ? reach - thick : w - reach - beyond, barRight = right ? reach + beyond : w - reach + thick;
+            int l = Math.round(shrunk * barLeft), r = Math.round(w + shrunk * (barRight - w)), t = Math.round(shrunk * shorter);
             ground.setBounds(l, t, r, h - t);
             ground.setCornerRadius((r - l) / 2f);
-            // So thin a thing has to be lighter than a black app and darker than a white one.
-            ground.setColor((int)mix.evaluate(shrunk, Floating.GROUND, 0xE6AEAEB2));
-            ground.setStroke(dp(1), (int)mix.evaluate(shrunk, 0x33FFFFFF, 0x40000000));
             ground.draw(canvas);
+            if (shrunk > .5f) {
+                float x = right ? l + thick / 2f : r - thick / 2f, half = dp(8);
+                line.setAlpha(Math.round(255 * (2 * shrunk - 1)));
+                canvas.drawLine(x, h / 2f - half, x, h / 2f + half, line);
+            }
             int alpha = Math.round(255 * (1 - 2 * shrunk));
             if (alpha <= 0) return;
             int iw = icon.getIntrinsicWidth(), ih = icon.getIntrinsicHeight();
