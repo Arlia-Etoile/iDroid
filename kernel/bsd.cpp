@@ -2078,6 +2078,28 @@ struct WatchedFd : FdWatch {
   WatchedFd& operator=(const WatchedFd&) = delete;
 };
 
+// Lock each stripe once. A watched number must still denote its original file.
+template <class Step>
+ssize_t unreplaced(const FdWatch& a, const FdWatch& b, Step step) {
+  Lock* x = &fd_slot(a.fd);
+  Lock* y = &fd_slot(b.fd);
+  if (y < x) std::swap(x, y);
+  Hold first(*x);
+  std::optional<Hold> second;
+  if (y != x) second.emplace(*y);
+  if (a.replaced || b.replaced) {
+    errno = EBADF;
+    return -1;
+  }
+  return step();
+}
+
+ssize_t run_watched_pair(const void* pa, const void* pb, ssize_t (*fn)(void*), void* ctx) {
+  const auto& a = *static_cast<const WatchedFd*>(pa);
+  const auto& b = *static_cast<const WatchedFd*>(pb);
+  return unreplaced(a, b, [&] { return fn(ctx); });
+}
+
 // The calls that wait on a guest's descriptor (waiting_call.h). Their lock is held for moments
 // only, not over a close as fd_slot's is, which can take as long as a socket lingers: a call on
 // a new socket that has the number by then is not to wait for that.
@@ -2437,6 +2459,47 @@ Sys do_fcntl(const uint64_t* a) {
       return Sys::ok(4);  // NSFileProtectionNone... class D
     case 64:   // F_SETPROTECTIONCLASS
       return Sys::ok();
+    case 69: {  // F_MOVEDATAEXTENTS: FileProvider materializes a placeholder from a staged download
+      if (!d::g_ios_fpfs || !dataless::caller_is_manipulator()) return Sys::fail(d::EPERM_);
+      const int dst_fd = static_cast<int>(arg);
+      if (fd < 0 || dst_fd < 0) return Sys::fail(d::EBADF_);
+      if (dst_fd >= fileport::kPrivate && (is_open_receiver(dst_fd) || gpu::is_host_pidfd(dst_fd)))
+        return Sys::fail(d::EBADF_);
+      if (fd == dst_fd) return Sys::fail(d::EINVAL_);
+      WatchedFd in(fd), out(dst_fd);
+      struct ValidateCtx {
+        int src, dst, dst_fl, err;
+        struct stat st_src, st_dst;
+      } vctx{fd, dst_fd, 0, 0, {}, {}};
+      const ssize_t ok = run_watched_pair(
+          &in, &out,
+          [](void* raw) -> ssize_t {
+            auto& c = *static_cast<ValidateCtx*>(raw);
+            const int src_fl = fcntl(c.src, F_GETFL);
+            c.dst_fl = fcntl(c.dst, F_GETFL);
+            if (src_fl < 0 || c.dst_fl < 0) { c.err = d::EBADF_; return -1; }
+            if ((src_fl & O_PATH) || (src_fl & O_ACCMODE) == O_WRONLY) { c.err = d::EBADF_; return -1; }
+            if ((c.dst_fl & O_PATH) || (c.dst_fl & O_ACCMODE) == O_RDONLY) { c.err = d::EBADF_; return -1; }
+            if (sandbox::fd_denied(c.src, false) || sandbox::fd_denied(c.dst, true)) { c.err = d::EPERM_; return -1; }
+            if (d::is_read_only_fd(c.dst)) { c.err = d::EROFS_; return -1; }
+            if (is_log_file(c.dst)) { c.err = d::EPERM_; return -1; }
+            if (fstat(c.src, &c.st_src) != 0 || fstat(c.dst, &c.st_dst) != 0) { c.err = d::err(errno); return -1; }
+            if (!S_ISREG(c.st_src.st_mode) || !S_ISREG(c.st_dst.st_mode) ||
+                fd_is_disk(c.src, &c.st_src) || fd_is_disk(c.dst, &c.st_dst)) {
+              c.err = d::EINVAL_;
+              return -1;
+            }
+            if (c.st_src.st_dev != c.st_dst.st_dev) { c.err = d::EXDEV_; return -1; }
+            if (c.st_src.st_ino == c.st_dst.st_ino) { c.err = d::EINVAL_; return -1; }
+            if (dataless::pending_uncached(c.src)) { c.err = d::EAGAIN_; return -1; }
+            if (!dataless::pending_uncached(c.dst)) { c.err = d::ENOTSUP_; return -1; }
+            return 0;
+          },
+          &vctx);
+      if (ok < 0) return Sys::fail(vctx.err ? vctx.err : d::err(errno));
+      threads::BlockingGuard bg;
+      return fill_placeholder(fd, dst_fd, vctx.dst_fl, vctx.st_src, vctx.st_dst, &in, &out, run_watched_pair);
+    }
     case 53:   // F_FREEZE_FS: writes to the file system wait until F_THAW_FS (a live fsck
     case 54:   // reads the disk meanwhile). Nothing writes to a disk's image, so nothing waits.
       return Sys::ok();
@@ -4379,23 +4442,6 @@ static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, ui
     }
   }
   return result;
-}
-
-// Runs a step that does not block while neither of the two numbers can be closed or
-// replaced, and fails it with EBADF when one already was.
-template <class Step>
-ssize_t unreplaced(const FdWatch& a, const FdWatch& b, Step step) {
-  Lock* x = &fd_slot(a.fd);
-  Lock* y = &fd_slot(b.fd);
-  if (y < x) std::swap(x, y);
-  Hold first(*x);
-  std::optional<Hold> second;
-  if (y != x) second.emplace(*y);
-  if (a.replaced || b.replaced) {
-    errno = EBADF;
-    return -1;
-  }
-  return step();
 }
 
 struct SendFile {
