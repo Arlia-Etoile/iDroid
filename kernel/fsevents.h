@@ -36,9 +36,9 @@ inline constexpr uint32_t kWantCompact = 0x20007365u;
 inline constexpr uint32_t kWantExtended = 0x20007366u;
 inline constexpr uint32_t kGetCurrentId = 0x40087367u;
 
-// The event types made here (FSE_*): changes of a directory's entries. Not made: changes of a
-// file's contents, attributes, owner, mode and document ID, clone pairs, and exchanges.
-inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kCreateDir = 7;
+// Directory changes, provider xattrs and iOS document ID assignments and transfers.
+inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kCreateDir = 7,
+                         kXattrModified = 9, kXattrRemoved = 10, kDocidCreated = 11, kDocidChanged = 12;
 inline constexpr int kTypes = 16;               // FSE_MAX_EVENTS
 inline constexpr int32_t kEventsDropped = 999;  // FSE_EVENTS_DROPPED
 
@@ -72,6 +72,10 @@ void init();
 // Gives the event to every watcher that wants it; to is a rename's destination. Never waits
 // for a watcher.
 void post(int32_t type, int32_t pid, uint64_t time, const File& from, const File* to = nullptr);
+
+// Document events carry device, old inode, new inode and ID, without a path.
+void post_document(int32_t type, int32_t pid, uint64_t time, int32_t dev, uint64_t from, uint64_t to,
+                   uint32_t document);
 
 // A new watcher's descriptor, or -1 with a Darwin errno in *error. list has count dispositions
 // by event type (FSE_REPORT is 1).

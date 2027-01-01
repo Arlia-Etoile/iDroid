@@ -15,6 +15,7 @@ sh tests/host/triagelogtest.sh
 # original execution order, and locktest stays last at run time because callers
 # check its final "done" line.
 PREBUILT_TESTS="
+  attributeeventtest
   bluetoothaudiotest
   bluetoothtest
   bsdlocktest
@@ -216,6 +217,7 @@ HOST_TESTS="
   keventactivetest
   keventvnodetest
   fseventsidtest
+  attributeeventtest
   vmfixedclaimtest
   qosnicetest
   pthreadcanceltest
@@ -316,6 +318,7 @@ if [ -x "$CXX" ]; then
   link_syscall_test disknodeopentest -Wl,--wrap=_ZN6idroid5iokit9disk_nodeEPKcPbPj
   link_test sysvmsgtest    tests/host/sysvmsgtest.cpp "$OBJ/sysv_msg.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_syscall_test openbyidtest
+  link_syscall_test attributeeventtest -Wl,--wrap=fsetxattr,--wrap=removexattr
   link_test sysvsemtest    tests/host/sysvsemtest.cpp "$OBJ/sysv_sem.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test sysvshmtest    tests/host/sysvshmtest.cpp "$OBJ/sysv_shm.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test bsdproctest    tests/host/bsdproctest.cpp "$OBJ/bsd_proc.o"

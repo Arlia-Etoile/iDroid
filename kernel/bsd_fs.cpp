@@ -1736,6 +1736,36 @@ void EventFile::post(const EventFile* to) const {
     fsevents::post(type, proc::self_pid(), commpage::absolute_time(), file, to ? &to->file : nullptr);
 }
 
+// A name or guest fd may denote a different inode by the time the
+// attribute call returns. Never describe that replacement to a watcher.
+struct AttributeEvent {
+  int type;
+  int pin = -1;
+  explicit AttributeEvent(int event) : type(event) {}
+  ~AttributeEvent() { if (pin >= 0) close(pin); }
+  void remember(int fd, const char* host) {
+    if (!d::g_ios_documents || !fsevents::wanted(type)) return;
+    pin = host ? open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC) : hold_file(fd);
+  }
+  void post(int fd, const char* host) const {
+    if (pin < 0) return;
+    char guest[path::kMax], resolved[path::kMax];
+    if (fd >= 0 ? fd_guest_path(fd, guest) != 0 : !path::strip_root(host, guest)) return;
+    constexpr char mobile[] = "/private/var/mobile/Library/Mobile Documents/";
+    constexpr char cloud[] = "/private/var/mobile/Library/CloudStorage/";
+    if (strncmp(guest, mobile, sizeof mobile - 1) && strncmp(guest, cloud, sizeof cloud - 1)) return;
+    if (fd >= 0) {
+      if (path::resolve(guest, false, resolved)) return;
+      host = resolved;
+    }
+    EventFile event(type, host);
+    struct stat pinned{}, named{};
+    if (fstat(pin, &pinned) || lstat(host, &named) || named.st_dev != pinned.st_dev ||
+        named.st_ino != pinned.st_ino || event.file.ino != pinned.st_ino) return;
+    event.post();
+  }
+};
+
 void event_created(const char* host) {
   EventFile made(fsevents::kCreateFile, host);
   if (S_ISDIR(made.file.mode)) made.type = fsevents::kCreateDir;
@@ -1829,6 +1859,10 @@ Sys rename_files(const char* from, const char* to, unsigned flags, EventFile* be
   if (int e = src.stage(dst.id)) return Sys::fail(e);
   int e = dst.stage(swap ? src.id : 0);
   Sys result = e ? Sys::fail(e) : perform();
+  if (!result.err && d::g_document_event) {
+    if (dst.id) d::g_document_event(to, -1, dst.st.st_ino, src.st.st_ino, dst.id);
+    if (swap && src.id) d::g_document_event(from, -1, src.st.st_ino, dst.st.st_ino, src.id);
+  }
   src.finish();
   if (!e) dst.finish();
   return result;
@@ -4376,10 +4410,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // host check existence in the same operation that writes the value.
       if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }
       int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
+      AttributeEvent attr(fsevents::kXattrModified);
       int r;
       if (n == B_fsetxattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
+        attr.remember(static_cast<int>(a[0]), nullptr);
         r = fsetxattr(static_cast<int>(a[0]), nm, gp<void>(a[2]), a[3], flags);
       } else {
         if ((e = copy_in_path(a[0], gpath)) || (e = path::resolve(gpath, !(a[5] & 1), hp))) {
@@ -4388,12 +4424,14 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         }
         if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+        attr.remember(-1, hp);
         r = (a[5] & 1) ? lsetxattr(hp, nm, gp<void>(a[2]), a[3], flags)
                        : setxattr(hp, nm, gp<void>(a[2]), a[3], flags);
       }
       if (r < 0 && errno == ENODATA) *out = Sys::fail(d::ENOATTR_);
       else if (r < 0 && !flags && (errno == ENOTSUP || errno == EOPNOTSUPP)) *out = Sys::ok();
       else *out = host(r);
+      if (!r) attr.post(n == B_fsetxattr ? static_cast<int>(a[0]) : -1, hp);
       return true;
     }
     case B_removexattr: case B_fremovexattr: {
@@ -4402,10 +4440,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(e);
         return true;
       }
+      AttributeEvent attr(fsevents::kXattrRemoved);
       int r;
       if (n == B_fremovexattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
+        attr.remember(static_cast<int>(a[0]), nullptr);
         r = fremovexattr(static_cast<int>(a[0]), nm);
       } else {
         // (path, name, options): XATTR_NOFOLLOW 0x1 asks for the link itself.
@@ -4415,6 +4455,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         }
         if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
         if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+        attr.remember(-1, hp);
         r = (a[2] & 1) ? lremovexattr(hp, nm) : removexattr(hp, nm);
       }
       if (r < 0 && (errno == ENODATA || errno == ENOTSUP || errno == EOPNOTSUPP)) { *out = Sys::fail(d::ENOATTR_); return true; }
@@ -4431,6 +4472,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         errno = saved;
       }
       *out = host(r);
+      if (!r) attr.post(n == B_fremovexattr ? static_cast<int>(a[0]) : -1, hp);
       return true;
     }
     case B_listxattr: case B_flistxattr: {
