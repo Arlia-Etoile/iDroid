@@ -681,7 +681,7 @@ int main(int argc, char **argv) {
   char machine[64] = {0};
   size_t size = sizeof machine - 1;
   MUST(!sysctlbyname("hw.machine", machine, &size, NULL, 0));
-  idle = strncmp(machine, "iPhone", 6) && strncmp(machine, "iPad", 4) &&
+  idle = strncmp(machine, "iPhone", 6) && strncmp(machine, "iPad", 4) && strncmp(machine, "iPod", 4) &&
          access("/System/Library/CoreServices/Finder.app", F_OK) != 0;
   // First, as any clone, even one that then fails, has this process and its children know watchers.
   by_child(receive_message);

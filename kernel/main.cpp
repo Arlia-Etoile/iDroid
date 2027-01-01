@@ -437,15 +437,7 @@ int main(int argc, char** argv) {
   proc::load_tweak_daemons();
   fileport::init();
   fsevents::init();
-  if (darwin::g_ios_documents) {
-    darwin::g_document_event = [](const char* host, int fd, uint64_t from, uint64_t to, uint32_t id) {
-      const int type = from ? fsevents::kDocidChanged : fsevents::kDocidCreated;
-      if (!fsevents::wanted(type)) return;
-      if (host && !strncmp(host, "/proc/self/fd/", 14)) fd = atoi(host + 14);
-      const int32_t dev = fd >= 0 ? trap::volume_dev(fd) : trap::volume_dev(host);
-      if (dev != -1) fsevents::post_document(type, proc::self_pid(), commpage::absolute_time(), dev, from, to, id);
-    };
-  }
+  if (darwin::g_ios_documents) darwin::g_document_event = trap::document_event;
   calendar::watch();  // after fileport::init, whose descriptors have fixed places
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();

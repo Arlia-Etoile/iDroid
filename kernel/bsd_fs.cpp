@@ -41,6 +41,7 @@
 #include "loader.h"
 #include "log.h"
 #include "memobj.h"
+#include "open_guard.h"
 #include "path.h"
 #include "sandbox.h"
 #include "trap.h"
@@ -1742,10 +1743,22 @@ struct AttributeEvent {
   int type;
   int pin = -1;
   explicit AttributeEvent(int event) : type(event) {}
-  ~AttributeEvent() { if (pin >= 0) close(pin); }
+  AttributeEvent(const AttributeEvent&) = delete;
+  AttributeEvent& operator=(const AttributeEvent&) = delete;
+  ~AttributeEvent() {
+    if (pin < 0) return;
+    int saved = errno;
+    Hold hold(g_open_lock);
+    std::erase(g_pending_opens, pin);
+    close(pin);
+    errno = saved;
+  }
   void remember(int fd, const char* host) {
     if (!d::g_ios_documents || !fsevents::wanted(type)) return;
+    // Keep guest close and dup2 away from this slot until the event is done.
+    Hold hold(g_open_lock);
     pin = host ? open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC) : hold_file(fd);
+    if (pin >= 0) g_pending_opens.push_back(pin);
   }
   void post(int fd, const char* host) const {
     if (pin < 0) return;
@@ -1755,7 +1768,7 @@ struct AttributeEvent {
     constexpr char cloud[] = "/private/var/mobile/Library/CloudStorage/";
     if (strncmp(guest, mobile, sizeof mobile - 1) && strncmp(guest, cloud, sizeof cloud - 1)) return;
     if (fd >= 0) {
-      if (path::resolve(guest, false, resolved)) return;
+      if (path::resolve_real(guest, false, resolved)) return;
       host = resolved;
     }
     EventFile event(type, host);
@@ -3140,13 +3153,25 @@ bool identity_matches(int32_t fsid, const char* host_path) {
   return volume_dev(host_path) == joined_dev(fsid);
 }
 
-int32_t volume_dev(int fd) {
+int32_t volume_dev(int fd, uint64_t* root_id) {
   char proc[64], host_path[path::kMax];
   path::format_proc_self_fd(proc, sizeof proc, fd);
   ssize_t n = readlink(proc, host_path, sizeof host_path - 1);
   if (n <= 0) return -1;
   host_path[n] = 0;
-  return volume_dev(host_path);
+  return volume_dev(host_path, root_id);
+}
+
+void document_event(const char* host, int fd, uint64_t from, uint64_t to, uint32_t id) {
+  const int type = from ? fsevents::kDocidChanged : fsevents::kDocidCreated;
+  if (!fsevents::wanted(type)) return;
+  if (host && !strncmp(host, "/proc/self/fd/", 14)) fd = atoi(host + 14);
+  uint64_t root = 0;
+  const int32_t dev = fd >= 0 ? volume_dev(fd, &root) : volume_dev(host, &root);
+  if (dev == -1) return;
+  // A tracked mount root has the same guest inode as in stat and getattrlist.
+  if (!from && root) to = root;
+  fsevents::post_document(type, proc::self_pid(), commpage::absolute_time(), dev, from, to, id);
 }
 
 // chown/lchown/fchown/fchownat ownership rules and set-ID clearing (XNU chown1 / vnode_authattr).

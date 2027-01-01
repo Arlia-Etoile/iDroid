@@ -273,7 +273,8 @@ bool identity_matches(int32_t fsid, const char* host_path);
 // The device a Mac's joined System and Data volumes report (Data's) when fsid is that of "/";
 // fsid itself otherwise.
 int32_t joined_dev(int32_t fsid);
-int32_t volume_dev(int fd);
+int32_t volume_dev(int fd, uint64_t* root_id = nullptr);
+void document_event(const char* host, int fd, uint64_t from, uint64_t to, uint32_t id);
 // What the guest's stat tells of the file at host_path (bsd.cpp), from the host's `st` of it:
 // the guest's owner, mode, flags and times, and the device of its volume. fd: the file opened
 // by this process, or -1.
