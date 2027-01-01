@@ -48,6 +48,8 @@ cp build/guest/fpguard build/guest/fpguard-res
 codesign -f -s - --entitlements tests/guest/fpdir-resolver.entitlements build/guest/fpguard-res
 cp build/guest/fpdownload build/guest/fpdownload-prov
 codesign -f -s - --entitlements tests/guest/fpdir-provider.entitlements build/guest/fpdownload-prov
+cp build/guest/fpevict build/guest/fpevict-prov
+codesign -f -s - --entitlements tests/guest/fpdir-provider.entitlements build/guest/fpevict-prov
 # The ABI tests (tests/abi), each built twice from the one source: for iOS, as abi-NAME beside
 # the others, to run under ikernel; and for this Mac itself (build/abi/xnu), whose XNU says
 # what they have to record (scripts/test-abi.sh).

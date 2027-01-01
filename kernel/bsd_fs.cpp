@@ -1148,6 +1148,10 @@ static bool settled_state(int fd, struct stat& st) {
   return false;
 }
 
+// A provider must have asked for this generation before it can drop its bytes.
+static constexpr char kSeenKey[] = "user.idroid.seen";
+static constexpr char kPinnedKey[] = "user.com.apple.fileprovider.pinned#PX";
+
 // Storage is optional on a query. Never return an uncommitted count.
 // An unreadable record, on the other hand, might be protecting an edit.
 static int write_generation(int fd, uint32_t* out, struct stat& st) {
@@ -1157,6 +1161,7 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
   char proc[40];
   path::format_proc_self_fd(proc, sizeof proc, fd);
   const bool flush = S_ISREG(st.st_mode) && flush_for_generation();
+  const bool provider = flush && d::g_ios_fpfs && dataless::caller_is_manipulator();
   WriteGenRecord r;
   auto read = [&] {
     const int e = read_write_generation(proc, &r);
@@ -1184,9 +1189,18 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
     if (!flush && left && write_tick_left(st)) continue;
     if (int e = read()) return e;
     const bool settled = clean && (!flush || same_state(before, st));
+    if (r.count && dataless::active() && dataless::has_marker(proc)) {
+      *out = r.count;
+      return 0;
+    }
     if (!settled || !r.count || !same_contents(r, st)) {
       if (!++r.count) r.count = 1;
       if (store_write_generation(proc, st, r.count, settled)) return 0;
+    }
+    if (provider && settled && !dataless::has_marker(proc)) {
+      uint32_t seen = 0;
+      if (getxattr(proc, kSeenKey, &seen, sizeof seen) != sizeof seen || seen != r.count)
+        setxattr(proc, kSeenKey, &r.count, sizeof r.count, 0);
     }
     *out = r.count;
     return 0;
@@ -1218,6 +1232,7 @@ static bool read_purgeable(const char* proc, const struct stat& st, PurgeableRec
   PurgeableRecord pr{};
   if (getxattr(proc, kPurgeableKey, &pr, sizeof pr) != sizeof pr || !(pr.flags & kPurgeableMark))
     return false;
+  if (dataless::active() && dataless::has_marker(proc)) return false;
   if (pr.gen_count) {
     WriteGenRecord wg{};
     if (read_write_generation(proc, &wg) || wg.count != pr.gen_count || !same_contents(wg, st))
@@ -1240,6 +1255,48 @@ static bool purgeable_flags(int fd, const struct stat& st) {
   return clean_pages(fd) && !fstat(fd, &now) && read_purgeable(proc, now, nullptr);
 }
 
+// FileProvider stages a decmpfs template before asking to evict a resident
+// file. Keep it private to the process. Publishing it would hide real bytes.
+struct PurgeRecord {
+  dev_t dev;
+  ino_t ino;
+  off_t size;
+  timespec mtime, ctime;
+  size_t length;
+  char bytes[3802];
+};
+static shm::Lock g_purge_lock;
+static PurgeRecord g_purge_records[8];
+static size_t g_purge_next;
+
+// The caller holds the inode's AttrHold. A rejected or superseded template
+// must never let a later purge reuse the previous one.
+static void stage_purge(const struct stat& st, const char* bytes = nullptr, size_t length = 0) {
+  shm::Hold hold(g_purge_lock);
+  PurgeRecord* slot = nullptr;
+  for (auto& r : g_purge_records) {
+    if (r.length && r.dev == st.st_dev && r.ino == st.st_ino) {
+      slot = &r;
+      slot->length = 0;
+      break;
+    }
+  }
+  if (!bytes || !length || length > sizeof PurgeRecord{}.bytes) return;
+  if (!slot) slot = &g_purge_records[g_purge_next++ % std::size(g_purge_records)];
+  *slot = {st.st_dev, st.st_ino, st.st_size, st.st_mtim, st.st_ctim, length, {}};
+  memcpy(slot->bytes, bytes, length);
+}
+
+static bool staged_purge(const struct stat& st, PurgeRecord& out) {
+  shm::Hold hold(g_purge_lock);
+  for (const auto& r : g_purge_records) {
+    if (!r.length || r.dev != st.st_dev || r.ino != st.st_ino) continue;
+    out = r;
+    return true;
+  }
+  return false;
+}
+
 // Writes an unsettled generation before updating times so a kill right after utimensat
 // cannot hide an edit behind a restored mtime. Fails without changing times if storing fails.
 static int set_times_counted(const char* proc, const timespec* ts, const struct stat& before,
@@ -1247,6 +1304,7 @@ static int set_times_counted(const char* proc, const timespec* ts, const struct 
   const bool same = sure && same_contents(r, before);
   const WriteGenRecord old = r;
   if (!same && !++r.count) r.count = 1;
+  if (!same && d::g_ios_fpfs) stage_purge(before);
   if (int e = store_write_generation(proc, before, r.count, false)) return e;
   if (utimensat(AT_FDCWD, proc, ts, 0)) {
     const int e = d::err(errno);
@@ -1975,11 +2033,23 @@ int remove_marker(int pin) {
   path::format_proc_self_fd(proc, sizeof proc, pin);
   struct stat st{};
   if (fstat(pin, &st)) return d::err(errno);
-  if (S_ISLNK(st.st_mode)) return d::ENOATTR_;
   if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return d::ENOATTR_;
-  if (!dataless::has_marker(proc)) return d::ENOATTR_;
-  if (!d::g_ios_fpfs || !dataless::caller_is_manipulator())
-    return S_ISREG(st.st_mode) ? d::EBUSY_ : d::EPERM_;
+  {
+    // Check and remove under the eviction lock. A new marker must never
+    // disappear between publishing it and dropping the resident bytes.
+    AttrHold hold(st);
+    if (!dataless::has_marker(proc)) {
+      if (!d::g_ios_fpfs) return d::ENOATTR_;
+      if (!removexattr(proc, dataless::key)) {
+        dataless::note_marker_removed();
+        return 0;
+      }
+      return errno == ENODATA || errno == ENOTSUP ? d::ENOATTR_ : d::err(errno);
+    }
+    if (!d::g_ios_fpfs || !dataless::caller_is_manipulator())
+      return S_ISREG(st.st_mode) ? d::EBUSY_ : d::EPERM_;
+  }
+  // clear_fault takes the same lock again and verifies the current fill.
   const int rc = clear_fault(proc, st);
   return !rc ? 0 : rc == ENODATA ? d::ENOATTR_ : rc == EIO ? d::EBUSY_ : d::err(rc);
 }
@@ -3859,6 +3929,54 @@ Sys named_sem_unlink(const char* nm) {
   return host(unlink(hp));
 }
 
+static int open_purgeable_target(int fd, uint64_t path_addr, uint64_t options, bool write_access,
+                                 int* out_pin, struct stat* out_st) {
+  *out_pin = -1;
+  if (fd >= 0) {
+    int p = hold_file(fd);
+    if (p < 0) return errno == ENOENT ? d::EBADF_ : d::err(errno);
+    if (sandbox::fd_denied(p, write_access)) { close(p); return d::EPERM_; }
+    if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+    *out_pin = p;
+    return 0;
+  }
+  if (options & kFsoptRestrictedLookup) return d::ENOTSUP_;
+  char name[kDarwinPathMax], hp[path::kMax];
+  if (int e = copy_in_path(path_addr, name)) return e;
+  const bool no_links = (options & kFsoptNoFollowAny) != 0;
+  const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
+  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
+  if (int e = path::resolve(name, follow, hp, nullptr, nullptr, no_links)) return e;
+  if (sandbox::host_path_denied(hp, write_access)) return d::EPERM_;
+  int p = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
+  if (p < 0) return d::err(errno);
+  if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
+  if (dir_only && !S_ISDIR(out_st->st_mode)) { close(p); return d::ENOTDIR_; }
+  *out_pin = p;
+  return 0;
+}
+
+// Serialize Keep Downloaded with the check and truncate in purge_file.
+// The operation stays on a pinned inode for paths, file descriptors and O_PATH.
+static Sys change_pin(int fd, uint64_t path_addr, uint64_t opts, bool remove,
+                      uint64_t value = 0, uint64_t size = 0, int flags = 0) {
+  if (size > 65536) return Sys::fail(d::E2BIG_);
+  std::vector<char> bytes(size);
+  if (size && !copy_in(bytes.data(), value, size)) return Sys::fail(d::EFAULT_);
+  struct Pin { int fd = -1; ~Pin() { if (fd >= 0) close(fd); } } pin;
+  struct stat st{};
+  if (int e = open_purgeable_target(fd, path_addr, opts & 1, true, &pin.fd, &st)) return Sys::fail(e);
+  if (d::is_read_only_fd(pin.fd)) return Sys::fail(d::EROFS_);
+  if (S_ISLNK(st.st_mode)) return Sys::fail(remove ? d::ENOATTR_ : d::EPERM_);
+  char proc[64];
+  path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+  AttrHold hold(st);
+  int rc = remove ? removexattr(proc, kPinnedKey)
+                  : setxattr(proc, kPinnedKey, bytes.data(), bytes.size(), flags);
+  if (rc < 0 && (errno == ENODATA || (remove && errno == ENOTSUP))) return Sys::fail(d::ENOATTR_);
+  return host(rc);
+}
+
 bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   char hp[path::kMax], hp2[path::kMax], gpath[path::kMax];
   int e;
@@ -4859,6 +4977,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(e);
         return true;
       }
+      if (d::g_ios_write_gen &&
+          (!strcmp(nm, kSeenKey) || !strcmp(nm, kWriteGenKey) || !strcmp(nm, kPurgeableKey))) {
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
       // Only a completed transfer can publish the fill record.
       if (d::g_ios_documents && !strcmp(nm, kFillKey)) { *out = Sys::fail(d::EPERM_); return true; }
       // decmpfs's attribute, as on a file system without it (XNU: ENOTSUP): nothing here
@@ -4873,6 +4996,12 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // host check existence in the same operation that writes the value.
       if ((a[5] & 6) == 6) { *out = Sys::fail(d::EINVAL_); return true; }
       int flags = (a[5] & 2) ? XATTR_CREATE : (a[5] & 4) ? XATTR_REPLACE : 0;
+      if (d::g_ios_fpfs && !strcmp(nm, kPinnedKey)) {
+        const int fd = n == B_fsetxattr ? static_cast<int>(a[0]) : -1;
+        *out = n == B_fsetxattr && fd < 0 ? Sys::fail(d::EBADF_)
+                 : change_pin(fd, a[0], a[5], false, a[2], a[3], flags);
+        return true;
+      }
       int r;
       if (n == B_fsetxattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
@@ -4899,8 +5028,19 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::fail(e);
         return true;
       }
+      if (d::g_ios_write_gen &&
+          (!strcmp(nm, kSeenKey) || !strcmp(nm, kWriteGenKey) || !strcmp(nm, kPurgeableKey))) {
+        *out = Sys::fail(d::EPERM_);
+        return true;
+      }
       // Only a completed transfer can publish the fill record.
       if (d::g_ios_documents && !strcmp(nm, kFillKey)) { *out = Sys::fail(d::EPERM_); return true; }
+      if (d::g_ios_fpfs && !strcmp(nm, kPinnedKey)) {
+        const int fd = n == B_fremovexattr ? static_cast<int>(a[0]) : -1;
+        *out = n == B_fremovexattr && fd < 0 ? Sys::fail(d::EBADF_)
+                 : change_pin(fd, a[0], a[2], true);
+        return true;
+      }
       int r;
       if (n == B_fremovexattr) {
         if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
@@ -5211,33 +5351,6 @@ static bool find_document(char* host, size_t hlen, char* guest, size_t glen, int
   return false;
 }
 
-static int open_purgeable_target(int fd, uint64_t path_addr, uint64_t options, bool write_access,
-                                 int* out_pin, struct stat* out_st) {
-  *out_pin = -1;
-  if (fd >= 0) {
-    int p = hold_file(fd);
-    if (p < 0) return errno == ENOENT ? d::EBADF_ : d::err(errno);
-    if (sandbox::fd_denied(p, write_access)) { close(p); return d::EPERM_; }
-    if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
-    *out_pin = p;
-    return 0;
-  }
-  if (options & kFsoptRestrictedLookup) return d::ENOTSUP_;
-  char name[kDarwinPathMax], hp[path::kMax];
-  if (int e = copy_in_path(path_addr, name)) return e;
-  const bool no_links = (options & kFsoptNoFollowAny) != 0;
-  const bool dir_only = name[0] && name[strlen(name) - 1] == '/';
-  const bool follow = dir_only || !(options & (kFsoptNoFollow | kFsoptNoFollowAny));
-  if (int e = path::resolve(name, follow, hp, nullptr, nullptr, no_links)) return e;
-  if (sandbox::host_path_denied(hp, write_access)) return d::EPERM_;
-  int p = open(hp, O_PATH | O_CLOEXEC | O_NOFOLLOW | (dir_only ? O_DIRECTORY : 0));
-  if (p < 0) return d::err(errno);
-  if (fstat(p, out_st)) { int e = d::err(errno); close(p); return e; }
-  if (dir_only && !S_ISDIR(out_st->st_mode)) { close(p); return d::ENOTDIR_; }
-  *out_pin = p;
-  return 0;
-}
-
 static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options) {
   if (!data) return Sys::fail(d::EINVAL_);
   uint64_t in_flags = 0, syncroot = 0;
@@ -5278,6 +5391,7 @@ static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
         (old_pr.flags & kPurgeableFault) && !flush_for_generation())
       return Sys::fail(d::EPERM_);
     if (removexattr(proc, kPurgeableKey) && errno != ENODATA) return Sys::fail(d::err(errno));
+    if (d::g_ios_fpfs) stage_purge(st);
     if (req == 0xc0084a44u) {
       uint64_t zero = 0;
       if (!copy_out(data, &zero, sizeof zero)) return Sys::fail(d::EFAULT_);
@@ -5285,6 +5399,7 @@ static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
     return Sys::ok();
   }
 
+  if (dataless::active() && dataless::has_marker(proc)) return Sys::fail(d::ENOTSUP_);
   if (!(in_flags & kPurgeableMark)) return Sys::fail(d::EINVAL_);
   const bool is_fault = (in_flags & kPurgeableFault) != 0;
   const bool check_gen = (in_flags & kPurgeableCheckGen) != 0;
@@ -5300,6 +5415,7 @@ static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
   AttrHold hold(st);
   struct stat now{};
   if (fstat(pin.fd, &now)) return Sys::fail(d::err(errno));
+  if (dataless::active() && dataless::has_marker(proc)) return Sys::fail(d::ENOTSUP_);
   if (track && S_ISREG(now.st_mode) && !same_state(settled, now))
     return Sys::fail(d::EBUSY_);
 
@@ -5423,14 +5539,19 @@ Sys replace_fault(int fd, uint64_t path_addr, uint64_t value, uint64_t length, u
   if (!S_ISREG(st.st_mode) && !is_dir) return Sys::fail(d::ENOTSUP_);
   d::apply_guest_mode(st, proc, -1, true);
   if (proc::cred().euid && proc::cred().euid != st.st_uid) return Sys::fail(d::EPERM_);
+  struct stat ready{};
+  const bool stable = fd >= 0 && !is_dir && !options && !dataless::has_marker(proc) &&
+                      settled_state(pin.fd, ready);
   AttrHold lock(st);
   if (fstat(pin.fd, &st)) return Sys::fail(d::err(errno));
   const ssize_t existing = getxattr(proc, dataless::key, nullptr, 0);
   if (existing < 0) {
     if (errno != ENODATA) return Sys::fail(d::err(errno));
+    if (!is_dir) stage_purge(st);
     // After clearing the marker a provider sends the file's metadata again.
     // Accept a matching template without marking the resident file as absent.
     if (fd >= 0 && options == 0 && (is_dir || st.st_size == logical)) {
+      if (stable && same_state(ready, st)) stage_purge(st, bytes, length);
       return Sys::ok();
     }
     return Sys::fail(d::ENOTSUP_);
@@ -5447,6 +5568,149 @@ Sys replace_fault(int fd, uint64_t path_addr, uint64_t value, uint64_t length, u
     return Sys::fail(errno == ENODATA ? d::ENOTSUP_ : d::err(errno));
   dataless::note_marker_created(fd, is_dir);
   return Sys::ok();
+}
+
+// FileProvider 24B156, ffsctl 0xc0204a5f. Input flags at 0, bytes freed at 0x18.
+// A private descriptor table keeps the lease and commit on one description.
+// It also avoids closing a guest descriptor and losing the caller's POSIX locks.
+// The parent holds the open and attribute locks while this helper runs.
+struct Purge {
+  int fd;
+  const PurgeRecord& record;
+  uint64_t freed = 0;
+  bool discard = false;
+
+  int run() {
+    char proc[64];
+    path::format_proc_self_fd(proc, sizeof proc, fd);
+    struct stat now{};
+    if (fstat(fd, &now)) return d::err(errno);
+    if (now.st_dev != record.dev || now.st_ino != record.ino) return d::EBADF_;
+    struct Lease {
+      int fd, sig, owner;
+      bool held = false;
+      explicit Lease(int f) : fd(f), sig(fcntl(f, F_GETSIG)), owner(fcntl(f, F_GETOWN)) {}
+      int acquire() {
+        if (sig < 0 || fcntl(fd, F_SETSIG, SIGURG)) return d::ENOTSUP_;
+        if (fcntl(fd, F_SETLEASE, F_WRLCK)) return errno == EAGAIN ? d::EBUSY_ : d::ENOTSUP_;
+        held = true;
+        return fcntl(fd, F_SETOWN, 0) ? d::ENOTSUP_ : 0;
+      }
+      bool end() {
+        if (held && fcntl(fd, F_SETLEASE, F_UNLCK)) return false;
+        if (held) fcntl(fd, F_SETOWN, owner);
+        if (sig >= 0) fcntl(fd, F_SETSIG, sig);
+        held = false;
+        sig = -1;
+        return true;
+      }
+      ~Lease() { end(); }
+    } lease(fd);
+    if (int e = lease.acquire()) return e;
+    if (fstat(fd, &now)) return d::err(errno);
+    auto same = [](const timespec& a, const timespec& b) {
+      return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+    };
+    discard = true;
+    if (now.st_nlink != 1 || now.st_size != record.size ||
+        !same(now.st_mtim, record.mtime) || !same(now.st_ctim, record.ctime)) return d::EBUSY_;
+    WriteGenRecord count{};
+    if (int e = read_write_generation(proc, &count)) return e;
+    PurgeableRecord mark{};
+    uint32_t seen = 0;
+    if (!count.count || !same_contents(count, now) || !read_purgeable(proc, now, &mark) ||
+        !(mark.flags & kPurgeableFault) || mark.gen_count != count.count ||
+        getxattr(proc, kSeenKey, &seen, sizeof seen) != sizeof seen || seen != count.count)
+      return d::EBUSY_;
+
+    // Keep Downloaded. Only absence and explicit false authorize eviction.
+    char pin;
+    const ssize_t n = getxattr(proc, kPinnedKey, &pin, sizeof pin);
+    if (n < 0 ? errno != ENODATA : n != 1 || (pin != 0 && pin != '0')) return d::EBUSY_;
+    if (int e = drop_fill(proc)) return d::err(e);
+    if (setxattr(proc, dataless::key, record.bytes, record.length, XATTR_CREATE))
+      return errno == EEXIST ? d::EBUSY_ : d::err(errno);
+    dataless::note_marker_created(fd);
+    // Persist the marker before dropping any bytes. Recheck a writer sharing
+    // this same description, which the lease alone cannot rule out.
+    struct stat last{};
+    int error = fsync(fd) ? errno : 0;
+    if (!error && (fstat(fd, &last) || !same_state(last, now) || last.st_nlink != 1 ||
+                   fcntl(fd, F_GETLEASE) != F_WRLCK)) error = EBUSY;
+    if (!lease.end()) error = EBUSY;
+    const bool cut = !error;
+    if (cut && truncate(proc, 0)) error = errno;
+    struct stat after{};
+    if (error) {
+      // A failed truncate can already have changed the length. Keep the
+      // marker unless the original contents are still present.
+      if (!cut || (!fstat(fd, &after) && after.st_size == now.st_size)) {
+        dataless::note_marker_removed();
+        removexattr(proc, dataless::key);
+        dataless::note_marker_removed();
+      }
+      return d::err(error);
+    }
+    removexattr(proc, kPurgeableKey);
+    const timespec times[2] = {{0, UTIME_OMIT}, now.st_mtim};
+    utimensat(AT_FDCWD, proc, times, 0);
+    if (!fstat(fd, &after)) store_write_generation(proc, after, count.count);
+    freed = static_cast<uint64_t>(now.st_blocks) * 512;
+    return 0;
+  }
+};
+
+static Sys purge_file(int fd, uint64_t data) {
+  uint32_t args[8];
+  if (!d::g_ios_fpfs || !dataless::active() || !g_open_mode_lock) return Sys::fail(d::ENOTSUP_);
+  if (!copy_in(args, data, sizeof args)) return Sys::fail(d::EFAULT_);
+  if (args[0]) return Sys::fail(d::EINVAL_);
+  if (!dataless::caller_is_manipulator()) return Sys::fail(d::EPERM_);
+  if (!copy_out(data, args, sizeof args)) return Sys::fail(d::EFAULT_);
+  struct Pin { int fd; ~Pin() { if (fd >= 0) close(fd); } } pin{hold_file(fd)};
+  if (pin.fd < 0) return Sys::fail(errno == ENOENT ? d::EBADF_ : d::err(errno));
+  if (sandbox::fd_denied(pin.fd, true)) return Sys::fail(d::EPERM_);
+  if (d::is_read_only_fd(pin.fd)) return Sys::fail(d::EROFS_);
+  char proc[64], guest[path::kMax];
+  path::format_proc_self_fd(proc, sizeof proc, pin.fd);
+  struct stat st{};
+  if (fstat(pin.fd, &st)) return Sys::fail(d::err(errno));
+  if (!S_ISREG(st.st_mode) || fd_guest_path(pin.fd, guest) || strcmp(mount_of(guest).on, "/private/var"))
+    return Sys::fail(d::ENOTSUP_);
+  if (st.st_nlink != 1) return Sys::fail(d::err(EMLINK));
+  // A later boot with the switch off must still see that placeholders exist.
+  if (!dataless::g_stamp_written.load(std::memory_order_acquire) &&
+      !dataless::ensure_stamp(dataless::g_stamp_path)) return Sys::fail(d::err(errno));
+  if (fsync(fd)) return Sys::fail(d::err(errno));
+  uint64_t freed = 0;
+  {
+    // An open may be waiting for our lease, so take the mode lock first.
+    shm::Hold opens(*g_open_mode_lock);
+    AttrHold hold(st);
+    struct stat pinned{};
+    if (fstat(pin.fd, &pinned)) return Sys::fail(d::err(errno));
+    if (st.st_dev != pinned.st_dev || st.st_ino != pinned.st_ino) return Sys::fail(d::EBADF_);
+    struct stat owner = pinned;
+    d::apply_guest_mode(owner, proc, -1, true);
+    if (proc::cred().euid && proc::cred().euid != owner.st_uid) return Sys::fail(d::EPERM_);
+    PurgeRecord record;
+    if (dataless::has_marker(proc) || !staged_purge(st, record)) return Sys::fail(d::ENOTSUP_);
+    Purge request{fd, record};
+    alignas(16) char stack[32768];
+    const int pid = proc::clone_helper([](void* arg) -> int {
+      return static_cast<Purge*>(arg)->run();
+    }, stack + sizeof stack, CLONE_VM | CLONE_VFORK, &request);
+    shm::clear_tid_cache();
+    if (pid < 0) return Sys::fail(d::err(errno));
+    int status, result;
+    do result = proc::wait_helper(pid, &status); while (result < 0 && errno == EINTR);
+    if (request.discard) stage_purge(st);
+    if (result < 0 || !WIFEXITED(status)) return Sys::fail(d::EIO_);
+    if (int e = WEXITSTATUS(status)) return Sys::fail(e);
+    freed = request.freed;
+  }
+  memcpy(args + 6, &freed, sizeof freed);
+  return copy_out(data, args, sizeof args) ? Sys::ok() : Sys::fail(d::EFAULT_);
 }
 
 // APFS fsctl ('J' group) requests used by iOS spaceattributiond during
@@ -5478,13 +5742,14 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
     return true;
   }
   if (d::g_ios_write_gen) {
-    // A successful single-file purge must actually remove the data.
     if (req == 0xc0204a5fu) {
-      const int err = fd < 0 ? control_path(path_addr, options, gpath) : fd_guest_path(fd, gpath);
-      if (err || !strcmp(mount_of(gpath).on, "/private/var")) {
+      if (fd < 0) {
+        const int err = control_path(path_addr, options, gpath);
         *out = Sys::fail(err ? err : d::ENOTSUP_);
-        return true;
+      } else {
+        *out = purge_file(fd, data);
       }
+      return true;
     }
     if (req == 0xc0184a4fu || req == 0xc0084a44u || req == 0xc0304a6fu) {
       *out = set_purgeable_fsctl(fd, path_addr, req, data, options);
@@ -5615,7 +5880,14 @@ bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_
       ssize_t n = getxattr(proc, dataless::key, prior, sizeof prior);
       if (n < 0) return Sys::fail(d::err(errno));
       if (static_cast<uint64_t>(n) != in.length) return Sys::fail(d::EBUSY_);
-      if (memcmp(prior, bytes, in.length)) return Sys::fail(d::EBUSY_);
+      if (memcmp(prior, bytes, in.length)) {
+        // FileProvider repeats the eviction record with a new flags word.
+        memcpy(prior + 16, bytes + 16, 4);
+        if (memcmp(prior, bytes, in.length) || !dataless::caller_is_manipulator())
+          return Sys::fail(d::EBUSY_);
+        if (setxattr(proc, dataless::key, bytes, in.length, XATTR_REPLACE)) return Sys::fail(d::err(errno));
+        dataless::note_marker_created(fd, is_dir);
+      }
       return Sys::ok();
     }();
     return true;

@@ -649,10 +649,6 @@ int open_known(const char* path, int flags, mode_t mode, bool& created) {
   return -1;
 }
 
-// Guest processes must not observe an owner-write window between the
-// host chmod and publication of the narrower guest mode.
-shm::Lock* g_open_mode_lock;
-
 bool needs_write(int flags) {
   return (flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC);
 }

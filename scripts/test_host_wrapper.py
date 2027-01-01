@@ -173,6 +173,7 @@ EXPECTED_HOST_ORDER = [
     "taskporttest",
     "writegentest",
     "purgeabletest",
+    "fpfsevicttest",
     "workqtest",
     "locktest",
 ]

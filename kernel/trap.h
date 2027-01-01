@@ -18,6 +18,7 @@
 #include "fsevents.h"
 
 namespace idroid {
+namespace shm { class Lock; }
 struct ThreadHost;
 namespace darwin {
 struct stat64_;
@@ -112,6 +113,10 @@ struct ResponsibilityCodeInfo {
 bool responsibility_code_info(int32_t pid, ResponsibilityCodeInfo* out);
 void codesign_before_fork();
 void codesign_after_fork(bool child);
+
+// A writer checks the mode and placeholder marker under this same lock
+// before opening a file. Eviction holds it until truncation is complete.
+inline shm::Lock* g_open_mode_lock = nullptr;
 
 // Shared lock for file status flag changes, initialized before the first fork.
 void init_status_lock();
