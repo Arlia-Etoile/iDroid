@@ -41,6 +41,16 @@ using namespace idroid::trap;
 // Coordinate an actual writer with the last stat after writeback.
 static std::atomic<int> stage, flushes;
 static int lag;
+static std::atomic<int> timestamp;
+extern "C" int __real_utimensat(int, const char*, const timespec[2], int);
+extern "C" int __wrap_utimensat(int dir, const char* name, const timespec ts[2], int flags) {
+  if (timestamp == 1) {
+    timestamp = 2;
+    for (int i = 0; i < 500 && timestamp == 2; ++i) usleep(1000);
+    usleep(50000);  // Keep the interim write generation visible to an unlocked reader.
+  }
+  return __real_utimensat(dir, name, ts, flags);
+}
 static ino_t watched;
 extern "C" int __real_sync_file_range(int, off64_t, off64_t, unsigned);
 extern "C" int __wrap_sync_file_range(int fd, off64_t off, off64_t n, unsigned flags) {
@@ -216,7 +226,7 @@ int main() {
   uint64_t no_purge[4]{};
   check(call(B_ffsctl, ro, 0xc0204a5fu, put_guest(2560, no_purge, 32)).err == darwin::ENOTSUP_ &&
         call(B_fsctl, put_text(guest_at(4096), gfile), 0xc0204a5fu, guest_at(2560)).err == darwin::ENOTSUP_,
-        "single file purge is not implemented");
+        "single file purge requires opt-in");
   check(!ffsctl_call(ro, 0xc0184a4fu, ev_args).err && !ffsctl_call(ro, 0x40304a6du, ext).err &&
         ext[3] != 0, "first fault mark creates and binds a generation");
   uint64_t gen = ext[3];
@@ -236,6 +246,14 @@ int main() {
             (ext[0] & 0x8e00ull) == 0x400ull && ext[2] == orig_ns && ext[4] == 0x123456ull,
         "0x400000 update preserves pristine_ns and syncroot");
 
+  for (uint32_t req : {0xc0084a44u, 0xc0304a6fu, 0xc0184a4fu}) {
+    uint64_t args[6] = {0x400000ull | 0x10000ull | 0x800ull | (3ull << 28), 77};
+    check(!ffsctl_call(ro, req, args).err && !ffsctl_call(ro, 0x40304a6du, ext).err &&
+          ext[0] == 0x10904ull && ext[2] == orig_ns && ext[3] == gen && ext[4] == 0x123456ull &&
+          !ffsctl_call(ro, 0x40104a7bu, pinfo).err && (pinfo[0] >> 48) == (1u | (5u << 2)),
+          "urgency alone preserves fault, generation, root, residency and time");
+  }
+
   strcpy(g_exe_path, "/usr/libexec/falseent"); clear = 0;
   check(ffsctl_call(ro, 0xc0084a44u, &clear).err == darwin::EPERM_, "unpriv clear of fault-purgeable denied EPERM");
   strcpy(g_exe_path, "/usr/libexec/fileproviderd"); clear = 0;
@@ -252,6 +270,15 @@ int main() {
   if (map == MAP_FAILED) fatal("mmap");
   auto* bytes = static_cast<volatile char*>(map);
   bytes[0] = 'M';
+  strcpy(g_exe_path, "/usr/libexec/falseent");
+  uint32_t attrs[6] = {5, 0x80000u}, dirty = 0;
+  Sys sampled = call(B_fgetattrlist, ro, put_guest(0, attrs, sizeof attrs), guest_at(64), 16, 0);
+  memcpy(&dirty, g_guest + 68, 4);
+  bytes[1] = 'N';
+  strcpy(g_exe_path, "/usr/libexec/resolver");
+  uint64_t stale[3] = {ev_args[0] | (uint64_t(dirty) << 32) | 0x20000ull, ev_args[1], 0};
+  check(!sampled.err && dirty && ffsctl_call(ro, 0xc0184a4fu, stale).err == darwin::EBUSY_,
+        "CHECK_GEN rejects an ordinary sample between two stores");
   flushes = 0;
   check(!ffsctl_call(ro, 0xc0184a4fu, ev_args).err && flushes > 0 && ext_flags(ro, nullptr) == 8,
         "resolver marks an already dirty mapping after writeback");
@@ -296,6 +323,20 @@ int main() {
   auto restore = [&] {
     return call(B_utimes, put_text(guest_at(4096), gfile), put_guest(2560, tv, sizeof tv)).err;
   };
+  for (bool info : {false, true}) {
+    timestamp = 1;
+    int err = -1;
+    std::thread change([&] { err = restore(); });
+    for (int i = 0; i < 1000 && timestamp == 1; ++i) usleep(1000);
+    const bool reached = timestamp == 2;
+    timestamp = 3;
+    const bool marked = info ? (!ffsctl_call(ro, 0x40104a7bu, pinfo).err && pinfo[0] && pinfo[1])
+                             : ext_flags(ro, nullptr) == 8;
+    change.join();
+    check(reached && !err && marked, info ? "residency survives a concurrent leased time change"
+                                         : "EXT_FLAGS survives a concurrent leased time change");
+    ++tv[1].sec;
+  }
   check(!restore() && ext_flags(ro, nullptr) == 8, "time-only change preserves fault mark");
   check(!ffsctl_call(ro, 0xc0184a4fu, ev_args).err, "mark with fixed timestamp");
   rw = open(hfile.c_str(), O_WRONLY);

@@ -38,12 +38,21 @@ static std::atomic<bool> g_hook_utimensat{false};
 static int g_enter = -1, g_ack = -1;
 static int g_swap_fd = -1, g_swap_to = -1;
 static bool g_swap_ok;
+static std::atomic<int> g_replace;
+static ino_t g_original;
 
 static std::atomic<bool> g_in_utimensat{false};
 static std::atomic<bool> g_release_utimensat{false};
 
 extern "C" ssize_t __real_getxattr(const char*, const char*, void*, size_t);
 extern "C" ssize_t __wrap_getxattr(const char* p, const char* n, void* v, size_t s) {
+  if (g_replace == 1 && !strcmp(n, "user.idroid.flags")) {
+    struct stat st{};
+    if (!stat(p, &st) && st.st_ino == g_original) {
+      g_replace = 2;
+      while (g_replace == 2) sched_yield();
+    }
+  }
   if (g_swap_fd >= 0 && !strcmp(n, "user.idroid.writegen")) {
     g_swap_ok = dup2(g_swap_to, g_swap_fd) == g_swap_fd;
     g_swap_fd = -1;
@@ -264,6 +273,50 @@ int main() {
   Sys ids = call(B_getattrlist, guest_at(4096), put_guest(0, both_ids, sizeof both_ids), guest_at(64), 16, 0);
   memcpy(at_buf, g_guest + 64, sizeof at_buf);
   check(!ids.err && at_buf[1] == g1 && at_buf[2], "document ID and generation share a pin");
+  // Replace an untracked entry between the scan's identity and flag reads.
+  mk("/private/var/mobile");
+  mk("/private/var/mobile/Library");
+  mk("/private/var/mobile/Library/CloudStorage");
+  mk("/private/var/mobile/Library/CloudStorage.old");
+  const std::string slot = std::string(root) + "/private/var/mobile/Library/CloudStorage/slot";
+  const char* outside = "/private/var/mobile/Library/CloudStorage.old/slot";
+  const std::string incoming = std::string(root) + outside;
+  struct stat old{}, tracked{};
+  check(write_bytes(slot, "a", 1) && write_bytes(incoming, "b", 1) &&
+        !stat(slot.c_str(), &old) && !stat(incoming.c_str(), &tracked) &&
+        !call(B_chflags, put_text(guest_at(4096), outside), darwin::UF_TRACKED_).err,
+        "prepare document replacement");
+  auto document = [&] {
+    uint32_t attrs[6] = {5, 0x100000u}, id = 0;
+    Sys r = call(B_getattrlist, put_text(guest_at(4096), outside), put_guest(0, attrs, sizeof attrs),
+                 guest_at(64), 16, 0);
+    if (!r.err) memcpy(&id, g_guest + 68, 4);
+    return id;
+  };
+  struct { uint32_t id, version; uint64_t ino; } q{document(), 1, 0};
+  auto lookup = [&] {
+    Sys r = call(B_fsctl, put_text(guest_at(4096), "/private/var"), 0xc0104a5du, put_guest(512, &q, sizeof q));
+    memcpy(&q, g_guest + 512, sizeof q);
+    return r.err;
+  };
+  g_original = old.st_ino;
+  g_replace = 1;
+  std::thread replace([&] {
+    while (g_replace == 1) sched_yield();
+    if (g_replace == 2 && rename(incoming.c_str(), slot.c_str())) fatal("replace");
+    g_replace = 3;
+  });
+  int lookup_error = lookup();
+  bool replaced = g_replace == 3;
+  g_replace = 4;
+  replace.join();
+  check(replaced && q.id && (lookup_error == darwin::ENOTSUP_ || (!lookup_error && q.ino == tracked.st_ino)),
+        "scan never pairs an incoming ID with the replaced inode");
+  check(!lookup() && q.ino == tracked.st_ino && !lookup() && q.ino == tracked.st_ino,
+        "scan and cache find the incoming document");
+  check(!rename(slot.c_str(), incoming.c_str()) && document() == q.id && lookup() == darwin::ENOTSUP_,
+        "cache rejects a document moved to a sibling with the same prefix");
+
   strcpy(g_exe_path, "/usr/libexec/falseent");
   g_sync_calls = 0;
   check(query_gen(fd, nullptr) == g1 && g_sync_calls == 0, "false entitlement takes fast path");
@@ -274,11 +327,13 @@ int main() {
   static_cast<char*>(m)[0] = 'Z';
   strcpy(g_exe_path, "/usr/libexec/plain");
   g_sync_calls = 0;
-  query_gen(fd, nullptr);
-  check(g_sync_calls == 0, "unentitled does not flush dirty mmap");
+  const uint32_t dirty = query_gen(fd, nullptr);
+  check(dirty && g_sync_calls == 0, "unentitled does not flush dirty mmap");
+  static_cast<char*>(m)[2] = 'R';
   strcpy(g_exe_path, "/usr/libexec/fileproviderd");
   g_sync_calls = 0; g_last_sync_fd = -1;
   uint32_t g2 = query_gen(fd, nullptr);
+  check(g2 && g2 != dirty, "second store after an ordinary query advances the verified generation");
   check(g2 != g1 && g2 != 0 && g_sync_calls > 0 && g_last_sync_fd != fd,
         "entitled flushes via helper fd and advances gen on mmap");
   static_cast<char*>(m)[1] = 'Q';

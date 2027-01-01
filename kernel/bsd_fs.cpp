@@ -1059,8 +1059,12 @@ static bool flush_for_generation() {
          trap::entitlement(g_exe_path, "com.apple.private.vfs.dataless-resolver", value, sizeof value);
 }
 
-static bool same_contents(const WriteGenRecord& r, const struct stat& st) {
-  return r.seconds == st.st_mtim.tv_sec && r.nanos == static_cast<uint32_t>(st.st_mtim.tv_nsec) &&
+// An ordinary query cannot tell whether a shared page is still writable.
+// Keep its fast path, but never let that sample authorize CHECK_GEN or eviction.
+constexpr uint32_t kUnverifiedTime = 1u << 31;
+static bool same_contents(const WriteGenRecord& r, const struct stat& st, bool ordinary = false) {
+  const uint32_t nanos = ordinary ? r.nanos & ~kUnverifiedTime : r.nanos;
+  return r.seconds == st.st_mtim.tv_sec && nanos == static_cast<uint32_t>(st.st_mtim.tv_nsec) &&
          r.size == st.st_size;
 }
 
@@ -1101,14 +1105,17 @@ static int64_t write_tick_left(const struct stat& st) {
 
 // Records pre-store ctime as guest crtime before setxattr moves Linux ctime (caller holds AttrHold).
 // Unsettled or same-tick states use UINT32_MAX nanos so the next query counts again.
-static int store_write_generation(const char* proc, const struct stat& st, uint32_t count, bool settled = true) {
+static int store_write_generation(const char* proc, const struct stat& st, uint32_t count,
+                                  bool settled = true, bool ordinary = false) {
   // Never replace an existing birth time on a transient read error.
   if (getxattr(proc, "user.idroid.crtime", nullptr, 0) < 0) {
     if (errno != ENODATA) return d::err(errno);
     if (int e = d::set_guest_crtime(proc, -1, st.st_ctim.tv_sec, st.st_ctim.tv_nsec, true)) return e;
   }
-  const WriteGenRecord r{st.st_mtim.tv_sec, st.st_size,
-                         !settled || write_tick_left(st) ? UINT32_MAX : static_cast<uint32_t>(st.st_mtim.tv_nsec), count};
+  uint32_t nanos = static_cast<uint32_t>(st.st_mtim.tv_nsec);
+  if (!settled || write_tick_left(st)) nanos = UINT32_MAX;
+  else if (ordinary && S_ISREG(st.st_mode)) nanos |= kUnverifiedTime;
+  const WriteGenRecord r{st.st_mtim.tv_sec, st.st_size, nanos, count};
   return setxattr(proc, kWriteGenKey, &r, sizeof r, 0) ? d::err(errno) : 0;
 }
 
@@ -1170,7 +1177,7 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
   };
   if (!flush) {
     if (int e = read()) return e;
-    if (r.count && same_contents(r, st)) {
+    if (r.count && same_contents(r, st, true)) {
       *out = r.count;
       return 0;
     }
@@ -1193,9 +1200,9 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
       *out = r.count;
       return 0;
     }
-    if (!settled || !r.count || !same_contents(r, st)) {
+    if (!settled || !r.count || !same_contents(r, st, !flush)) {
       if (!++r.count) r.count = 1;
-      if (store_write_generation(proc, st, r.count, settled)) return 0;
+      if (store_write_generation(proc, st, r.count, settled, !flush)) return 0;
     }
     if (provider && settled && !dataless::has_marker(proc)) {
       uint32_t seen = 0;
@@ -1207,6 +1214,11 @@ static int write_generation(int fd, uint32_t* out, struct stat& st) {
   }
 }
 
+// The APFS 'J' setters (68, 79, 111) and their flag masks follow the iOS
+// FileProvider calls in _fpfs_set_evictable, _fpfs_set_purgeable_non_evictable
+// and _fpfs_update_purgency. The getter layouts (71, 109, 123) follow the words
+// read by _fpfs_eviction_properties, _fpfs_get_purgeable_info and
+// _fpfs_t_fget_pristine_time. The on-disk record below is private to iDroid.
 static constexpr char kPurgeableKey[] = "user.idroid.purgeable";
 constexpr uint64_t kPurgeableFault = 0x100ull;
 constexpr uint64_t kPurgeableMark = 0x10000ull;
@@ -1244,15 +1256,32 @@ static bool read_purgeable(const char* proc, const struct stat& st, PurgeableRec
   return true;
 }
 
-static bool purgeable_flags(int fd, const struct stat& st) {
-  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return false;
+// A leased timestamp change temporarily invalidates the stored timestamp.
+// Read the stat and both records under the same lock, but never flush under it.
+static int query_purgeable(int fd, const struct stat& st, PurgeableRecord* out) {
+  *out = {};
   char proc[40];
   path::format_proc_self_fd(proc, sizeof proc, fd);
+  for (bool flushed = false;; flushed = true) {
+    {
+      AttrHold hold(st);
+      struct stat now;
+      if (fstat(fd, &now)) return d::err(errno);
+      PurgeableRecord pr{};
+      if (!read_purgeable(proc, now, &pr)) return 0;
+      if (flushed || !S_ISREG(now.st_mode) || !pr.gen_count) {
+        *out = pr;
+        return 0;
+      }
+    }
+    if (!clean_pages(fd)) return d::EIO_;
+  }
+}
+
+static bool purgeable_flags(int fd, const struct stat& st) {
+  if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) return false;
   PurgeableRecord pr{};
-  if (!read_purgeable(proc, st, &pr)) return false;
-  if (!S_ISREG(st.st_mode) || !pr.gen_count) return true;
-  struct stat now;
-  return clean_pages(fd) && !fstat(fd, &now) && read_purgeable(proc, now, nullptr);
+  return !query_purgeable(fd, st, &pr) && (pr.flags & kPurgeableMark);
 }
 
 // FileProvider stages a decmpfs template before asking to evict a resident
@@ -5279,47 +5308,60 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
   }
 }
 
-// The file below the folder host/guest (both end in '/') that has the document ID.
-static bool find_document(char* host, size_t hlen, char* guest, size_t glen, int32_t fsid, uint32_t id,
+static constexpr const char* kProviderRoots[] = {
+    "/private/var/mobile/Library/Mobile Documents/", "/private/var/mobile/Library/CloudStorage/"};
+
+// The general inode cache also follows moves out of provider folders.
+// Validate the actual name of the pin before accepting either kind of hit.
+static bool document_candidate(int fd, int32_t fsid, char* guest, struct stat& st, uint32_t& document) {
+  if (fd < 0 || fstat(fd, &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) return false;
+  AttrHold hold(st);
+  if (fd_guest_path(fd, guest) || mount_of(guest).fsid != fsid) return false;
+  for (const char* folder : kProviderRoots) {
+    if (strncmp(guest, folder, strlen(folder))) continue;
+    uint32_t flags = 0;
+    // Do not assign new IDs during a scan.
+    if (d::read_guest_flags(nullptr, fd, true, &flags, &document)) document = 0;
+    return true;
+  }
+  return false;
+}
+
+// Walk relative to each open directory. Never follow a replacement symlink.
+static bool find_document(int parent, const char* name, char* guest, int32_t fsid, uint32_t id,
                           int depth, int* budget, uint64_t* ino) {
-  host[hlen] = guest[glen] = 0;
-  if (!identity_matches(fsid, host)) return false;
-  DIR* dir = opendir(host);
-  if (!dir) return false;
+  int dir_fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (dir_fd < 0) return false;
+  DIR* dir = fdopendir(dir_fd);
+  if (!dir) { close(dir_fd); return false; }
   bool found = false;
   while (dirent* de = readdir(dir)) {
     if (--*budget <= 0) break;
     if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
     if (de->d_type != DT_REG && de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) continue;
-    const size_t n = strlen(de->d_name);
-    if (hlen + n + 2 > path::kMax || glen + n + 2 > path::kMax) continue;
-    memcpy(host + hlen, de->d_name, n + 1);
-    memcpy(guest + glen, de->d_name, n + 1);
+    struct Pin { int fd; ~Pin() { if (fd >= 0) close(fd); } }
+        pin{openat(dir_fd, de->d_name, O_PATH | O_NOFOLLOW | O_CLOEXEC)};
     struct stat st;
-    if (lstat(host, &st) || (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode))) continue;
-    uint32_t flags = 0, document = 0;
-    if (!d::read_guest_flags(host, -1, false, &flags, &document) && document) {
-      if (g_documents) {
-        shm::Hold h(g_documents->lock);
-        g_documents->slots[document % Documents::kSlots] = {document, st.st_ino};
-      }
-      if (document == id) {
-        record_inode_path(fsid, st.st_ino, guest);
-        *ino = st.st_ino;
-        found = true;
-        break;
-      }
+    uint32_t document = 0;
+    if (!document_candidate(pin.fd, fsid, guest, st, document)) continue;
+    if (document && g_documents) {
+      shm::Hold h(g_documents->lock);
+      g_documents->slots[document % Documents::kSlots] = {document, st.st_ino};
     }
-    if (!S_ISDIR(st.st_mode) || depth >= 32) continue;
-    host[hlen + n] = guest[glen + n] = '/';
-    if ((found = find_document(host, hlen + n + 1, guest, glen + n + 1, fsid, id, depth + 1, budget, ino))) break;
+    if (document == id) {
+      record_inode_path(fsid, st.st_ino, guest);
+      *ino = st.st_ino;
+      found = true;
+      break;
+    }
+    if (S_ISDIR(st.st_mode) && depth < 32 &&
+        (found = find_document(pin.fd, ".", guest, fsid, id, depth + 1, budget, ino))) break;
+    if (*budget <= 0) break;
   }
   closedir(dir);
   return found;
 }
 
-// The inode of the file in a file provider's folder that has the document ID. Apart from
-// apfs_fsctl for its paths, which would be in the frame of each of that function's calls.
 [[gnu::noinline]] static bool document_inode(int32_t fsid, uint32_t id, uint64_t* ino) {
   if (!id) return false;
   char host[path::kMax], guest[path::kMax];
@@ -5329,24 +5371,22 @@ static bool find_document(char* host, size_t hlen, char* guest, size_t glen, int
     const auto& slot = g_documents->slots[id % Documents::kSlots];
     if (slot.id == id) seen = slot.ino;
   }
-  struct stat st;
-  uint32_t flags = 0, document = 0;
-  if (seen && lookup_inode_path(fsid, seen, guest, sizeof guest) && !path::resolve(guest, false, host) &&
-      !lstat(host, &st) && st.st_ino == seen && identity_matches(fsid, host) &&
-      !d::read_guest_flags(host, -1, false, &flags, &document) && document == id) {
-    *ino = seen;
-    return true;
+  if (seen && lookup_inode_path(fsid, seen, guest, sizeof guest) && !path::resolve(guest, false, host)) {
+    int fd = open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    uint32_t document = 0;
+    bool match = document_candidate(fd, fsid, guest, st, document) && st.st_ino == seen && document == id;
+    if (fd >= 0) close(fd);
+    if (match) {
+      *ino = seen;
+      return true;
+    }
   }
-  int budget = 1 << 16;  // entries looked at, for both folders
-  for (const char* folder : {"/private/var/mobile/Library/Mobile Documents/",
-                             "/private/var/mobile/Library/CloudStorage/"}) {
-    if (path::resolve(folder, true, host)) continue;
-    size_t hlen = strlen(host);
-    if (!hlen || hlen + 2 > sizeof host) continue;
-    if (host[hlen - 1] != '/') host[hlen++] = '/';
-    const size_t glen = strlen(folder);
-    memcpy(guest, folder, glen + 1);
-    if (find_document(host, hlen, guest, glen, fsid, id, 0, &budget, ino)) return true;
+  int budget = 1 << 16;
+  for (const char* folder : kProviderRoots) {
+    if (budget <= 0) break;
+    if (path::resolve(folder, true, host) || !identity_matches(fsid, host)) continue;
+    if (find_document(AT_FDCWD, host, guest, fsid, id, 0, &budget, ino)) return true;
   }
   return false;
 }
@@ -5407,7 +5447,7 @@ static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
   const uint32_t want_gen = static_cast<uint32_t>(in_flags >> 32);
 
   // Wait outside the inode lock. A writer can still race the acquisition.
-  const bool track = check_gen || (is_fault && S_ISREG(st.st_mode));
+  const bool track = check_gen || ((is_fault || is_update) && S_ISREG(st.st_mode));
   struct stat settled{};
   if (track && S_ISREG(st.st_mode) && !settled_state(pin.fd, settled))
     return Sys::fail(d::EBUSY_);
@@ -5440,25 +5480,23 @@ static Sys set_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
     rec_gen = wg.count;
   }
 
-  uint8_t residency = static_cast<uint8_t>((in_flags >> 28) & 0xfu);
-  timespec ts{};
-  clock_gettime(CLOCK_REALTIME, &ts);
-  uint64_t pristine_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ull + static_cast<uint64_t>(ts.tv_nsec);
-  if (is_update) {
-    if (!residency) residency = old_pr.residency;
-    if (old_pr.pristine_ns) pristine_ns = old_pr.pristine_ns;
-    if (!syncroot) syncroot = old_pr.syncroot;
-  }
-
   PurgeableRecord rec{};
-  rec.flags = in_flags & kPurgeableStoredMask;
-  rec.syncroot = (req == 0xc0184a4fu) ? syncroot : 0;
-  rec.pristine_ns = pristine_ns;
-  rec.content_sec = now.st_mtim.tv_sec;
-  rec.content_size = now.st_size;
-  rec.content_nsec = static_cast<uint32_t>(now.st_mtim.tv_nsec);
-  rec.gen_count = rec_gen;
-  rec.residency = residency;
+  if (is_update) {
+    constexpr uint64_t urgency = 0x8e00ull;
+    rec = old_pr;
+    rec.flags = (rec.flags & ~urgency) | (in_flags & urgency);
+  } else {
+    timespec ts{};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    rec.flags = in_flags & kPurgeableStoredMask;
+    rec.syncroot = syncroot;
+    rec.pristine_ns = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ull + ts.tv_nsec;
+    rec.content_sec = now.st_mtim.tv_sec;
+    rec.content_size = now.st_size;
+    rec.content_nsec = static_cast<uint32_t>(now.st_mtim.tv_nsec);
+    rec.gen_count = rec_gen;
+    rec.residency = static_cast<uint8_t>((in_flags >> 28) & 0xfu);
+  }
   if (setxattr(proc, kPurgeableKey, &rec, sizeof rec, 0)) return Sys::fail(d::err(errno));
   if (req == 0xc0084a44u && !copy_out(data, &rec.flags, sizeof rec.flags)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
@@ -5474,16 +5512,8 @@ static Sys get_purgeable_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_
   char guest[path::kMax];
   if ((S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) &&
       !fd_guest_path(pin.fd, guest) && !strcmp(mount_of(guest).on, "/private/var")) {
-    char proc[64];
-    path::format_proc_self_fd(proc, sizeof proc, pin.fd);
-    if (S_ISREG(st.st_mode)) {
-      PurgeableRecord peek{};
-      if (getxattr(proc, kPurgeableKey, &peek, sizeof peek) == sizeof peek && peek.gen_count) {
-        if (!clean_pages(pin.fd)) return Sys::fail(d::EIO_);
-        if (fstat(pin.fd, &st)) return Sys::fail(d::err(errno));
-      }
-    }
-    valid = read_purgeable(proc, st, &pr);
+    if (int e = query_purgeable(pin.fd, st, &pr)) return Sys::fail(e);
+    valid = (pr.flags & kPurgeableMark) != 0;
   }
   if (req == 0x40084a47u) {
     uint64_t out_flags = valid ? pr.flags : 0;
