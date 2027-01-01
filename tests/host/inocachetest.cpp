@@ -51,6 +51,19 @@ void logf(const char* fmt, ...) {
 using namespace idroid;
 
 static int failures;
+static int flag_reads, target_stats;
+static const char* target_name;
+
+extern "C" ssize_t __real_lgetxattr(const char*, const char*, void*, size_t);
+extern "C" ssize_t __wrap_lgetxattr(const char* path, const char* key, void* data, size_t size) {
+  if (target_name && !strcmp(key, "user.idroid.flags")) ++flag_reads;
+  return __real_lgetxattr(path, key, data, size);
+}
+extern "C" int __real_lstat(const char*, struct stat*);
+extern "C" int __wrap_lstat(const char* path, struct stat* st) {
+  if (target_name && !strcmp(path, target_name)) ++target_stats;
+  return __real_lstat(path, st);
+}
 
 static void check(bool ok, const char* what) {
   if (!ok) {
@@ -274,6 +287,27 @@ static void save_checks(const std::string& dir) {
           "concurrent unlink and recreation cannot substitute the staged file");
   }
   darwin::g_macos_ssv = false;
+  darwin::g_ios_documents = true;
+  std::atomic<uint32_t> mask_events{(1u << fsevents::kRename) | (1u << fsevents::kDelete)};
+  fsevents::g_wanted = &mask_events;
+  const auto item = dir + "/plain", renamed = dir + "/plain2";
+  int file = open(item.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+  struct stat plain{};
+  check(file >= 0 && !fstat(file, &plain), "prepare an ordinary file for the watcher");
+  trap::EventFile before(fsevents::kRename), after(fsevents::kRename), gone(fsevents::kDelete);
+  target_name = renamed.c_str();
+  check(!trap::rename_files(item.c_str(), target_name, 0, &before, &after).err &&
+            before.file.info && before.file.ino == plain.st_ino && !before.file.document &&
+            after.known && !after.file.info && flag_reads == 1 && target_stats == 1,
+        "a watcher reuses both negative lookups for an ordinary move");
+  flag_reads = 0;
+  check(!trap::unlink_file(target_name, &gone).err && gone.file.info &&
+            gone.file.ino == plain.st_ino && flag_reads == 1,
+        "a watcher reuses the negative flags lookup for unlink");
+  target_name = nullptr;
+  close(file);
+  fsevents::g_wanted = nullptr;
+  darwin::g_ios_documents = false;
   int ios = open(a.c_str(), O_RDWR);
   char proc[32];
   path::format_proc_self_fd(proc, sizeof proc, ios);

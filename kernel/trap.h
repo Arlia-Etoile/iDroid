@@ -279,8 +279,9 @@ int32_t volume_dev(int fd);
 // by this process, or -1.
 darwin::stat64_ stat_of_file(const char* host_path, struct stat st, int fd = -1, bool follow = true);
 Sys quarantine_file(uint32_t call, uint64_t arg);
-Sys unlink_file(const char* name);
-Sys rename_files(const char* from, const char* to, unsigned flags);
+struct EventFile;
+Sys unlink_file(const char* name, EventFile* gone = nullptr);
+Sys rename_files(const char* from, const char* to, unsigned flags, EventFile* source = nullptr, EventFile* target = nullptr);
 // The object number of the volume root at a guest path (0: it is none), and the path of the root
 // with that number on the volume fsid names (nullptr: none).
 uint64_t volume_root_id(const char* guest);
@@ -295,7 +296,10 @@ struct EventFile {
   int32_t type;
   bool known = false;
   fsevents::File file;
-  EventFile(int32_t event, const char* host);
+  explicit EventFile(int32_t event) : type(event) {}
+  EventFile(int32_t event, const char* host) : type(event) { look(host); }
+  enum class Hint { None, NoFlags, Missing };
+  void look(const char* host, Hint hint = Hint::None);
   void post(const EventFile* to = nullptr) const;  // to: a rename's destination, before it
 };
 // After a file or directory was made at host.

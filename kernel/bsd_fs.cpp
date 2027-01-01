@@ -1644,7 +1644,7 @@ int clone_tree(char (&src)[path::kMax], char (&dst)[path::kMax], bool own) {
 // Unlink must not let a new inode take a name between staging and rename.
 // Finish interrupted saves first while the original name is still visible
 // through /proc/self/fd, including when another process keeps the file open.
-Sys unlink_file(const char* name) {
+Sys unlink_file(const char* name, EventFile* gone) {
   auto unlink_untracked = [&] {
     struct stat st;
     bool was_lnk = g_symlink_modes && g_symlink_modes->count.load(std::memory_order_acquire) != 0 &&
@@ -1653,11 +1653,16 @@ Sys unlink_file(const char* name) {
     if (!r.err && was_lnk) forget_symlink_mode(st.st_dev, st.st_ino);
     return r;
   };
-  if (!d::tracks_documents()) return unlink_untracked();
+  if (!d::tracks_documents()) {
+    if (gone) gone->look(name);
+    return unlink_untracked();
+  }
   AttrHold order(name, name);
   // A new staged replacement needs this same name lock. With no flags
   // there is nothing to recover, even if an open fd outlives the name.
-  if (d::g_ios_documents && d::absent_guest_flags(name)) return unlink_untracked();
+  const bool plain = d::g_ios_documents && d::absent_guest_flags(name);
+  if (gone) gone->look(name, plain ? EventFile::Hint::NoFlags : EventFile::Hint::None);
+  if (plain) return unlink_untracked();
   int fd = open(name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return Sys::fail(d::err(errno));
   struct stat st;
@@ -1694,7 +1699,7 @@ bool crosses_fold_mount(const char* from, const char* to) {
   return (volume_dev(from) == dev) != (volume_dev(to) == dev);
 }
 
-EventFile::EventFile(int32_t event, const char* host) : type(event) {
+void EventFile::look(const char* host, Hint hint) {
   // A new file is looked at to tell which of the two types it is.
   if (!fsevents::wanted(type) && (type != fsevents::kCreateFile || !fsevents::wanted(fsevents::kCreateDir))) return;
   char guest[path::kMax], full[path::kMax + sizeof "/System/Volumes/Data"];
@@ -1709,6 +1714,7 @@ EventFile::EventFile(int32_t event, const char* host) : type(event) {
   }
   strcpy(file.path, full);
   known = true;
+  if (hint == Hint::Missing) return;
 
   struct stat st;
   if (lstat(host, &st) != 0) return;
@@ -1719,6 +1725,7 @@ EventFile::EventFile(int32_t event, const char* host) : type(event) {
   file.mode = st.st_mode;
   if (st.st_nlink > 1 && !S_ISDIR(st.st_mode)) file.mode |= fsevents::kModeHardLink;
   file.uid = st.st_uid;
+  if (hint == Hint::NoFlags) return;
   if (type == fsevents::kCreateFile && !(file.mode & fsevents::kModeHardLink)) return;  // new: none yet
   uint32_t flags, document;
   if (d::tracks_documents() && d::read_guest_flags(host, -1, false, &flags, &document) == 0) file.document = document;
@@ -1738,7 +1745,7 @@ void event_created(const char* host) {
 // A document ID follows an ordinary move. A safe save instead replaces
 // the contents behind an existing name: NSData uses rename, NSFileVersion
 // swaps a temporary file with the document. Keep the ID at that name.
-Sys rename_files(const char* from, const char* to, unsigned flags) {
+Sys rename_files(const char* from, const char* to, unsigned flags, EventFile* before, EventFile* after) {
   if (holds_fold_mount(from) || holds_fold_mount(to)) return Sys::fail(d::EBUSY_);
   if (crosses_fold_mount(from, to)) return Sys::fail(d::EXDEV_);
   auto perform = [&] {
@@ -1751,16 +1758,27 @@ Sys rename_files(const char* from, const char* to, unsigned flags) {
     return res;
   };
   const bool swap = flags & 2u;  // RENAME_EXCHANGE
-  if (!d::tracks_documents()) return perform();
+  if (!d::tracks_documents()) {
+    if (before) before->look(from);
+    if (after) after->look(to);
+    return perform();
+  }
   // A second save to the same name must pin the new target, not the
   // previous one. The inode locks alone cannot serialize that lookup.
   AttrHold order(from, to);
   // An ordinary move to an absent name has no target ID to transfer.
   // Leave exchanges, replacements and any uncertain lookup on the full path.
-  if (d::g_ios_documents && !swap && d::absent_guest_flags(from)) {
+  // Reuse the two negative lookups for the event under the same name locks.
+  const bool plain = d::g_ios_documents && !swap && d::absent_guest_flags(from);
+  if (before) before->look(from, plain ? EventFile::Hint::NoFlags : EventFile::Hint::None);
+  if (plain) {
     struct stat target;
-    if (lstat(to, &target) && errno == ENOENT) return perform();
+    if (lstat(to, &target) && errno == ENOENT) {
+      if (after) after->look(to, EventFile::Hint::Missing);
+      return perform();
+    }
   }
+  if (after) after->look(to);
   // Pin both objects: a second rename must not transfer a document ID to
   // an unrelated replacement. O_PATH also leaves guest record locks alone.
   struct File {
@@ -3521,8 +3539,9 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       bool rmd = isat && (a[2] & (d::AT_REMOVEDIR_ | d::AT_REMOVEDIR_DATALESS_));
       if (rmd) ILOG(kLoad, "rmdir %s by pid %d", hp, proc::self_pid());
       if (holds_fold_mount(hp)) { *out = Sys::fail(d::EBUSY_); return true; }
-      const EventFile gone(fsevents::kDelete, hp);
-      *out = rmd ? host(rmdir(hp)) : unlink_file(hp);
+      EventFile gone(fsevents::kDelete);
+      if (rmd) gone.look(hp);
+      *out = rmd ? host(rmdir(hp)) : unlink_file(hp, &gone);
       if (!out->err) {
         path::maybe_invalidate_sys_cache_host(hp);
         gone.post();
@@ -3556,8 +3575,8 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       // RENAME_SWAP 0x2 / RENAME_EXCL 0x4 -> Linux RENAME_EXCHANGE / RENAME_NOREPLACE
       unsigned lf = (fl & 0x2 ? 2u : 0u) | (fl & 0x4 ? 1u : 0u);
       if (fl & ~(0x6u | 0x10u)) ILOG(kMissing, "renameatx_np flags %#x", fl);
-      const EventFile from(fsevents::kRename, hp), to(fsevents::kRename, hp2);  // to: what it replaces
-      *out = rename_files(hp, hp2, lf);
+      EventFile from(fsevents::kRename), to(fsevents::kRename);
+      *out = rename_files(hp, hp2, lf, &from, &to);
       if (!out->err) {
         path::maybe_invalidate_sys_cache_host(hp);
         path::maybe_invalidate_sys_cache_host(hp2);
