@@ -28,6 +28,7 @@
 #include "cellular.h"
 #include "cpu_topo.h"
 #include "darwin.h"
+#include "dataless.h"
 #include "device_id.h"
 #include "diskimage.h"
 #include "fileport.h"
@@ -291,6 +292,7 @@ int main(int argc, char** argv) {
   }
   const char* program = argv[i];
   snprintf(g_exe_path, sizeof g_exe_path, "%s", program);
+  trap::reset_dataless_manipulator();
 
   rlimit was, files;
   bool have_limits = fileport::raise_open_files(was, files);
@@ -333,6 +335,12 @@ int main(int argc, char** argv) {
   darwin::g_macos_ssv = identity::mac();
   darwin::g_ios_documents = identity::ios();
   darwin::g_ios_write_gen = identity::ios();
+  {
+    char on[path::kMax];
+    darwin::g_ios_fpfs = identity::ios() &&
+                         path::resolve("/private/var/idroid/fpfs", true, on) == 0 && access(on, F_OK) == 0;
+    if (darwin::g_ios_fpfs) logf("ikernel: file provider volume on");
+  }
   if (fold_volume && !trap::set_casefold_volume(fold_volume)) {
     logf("ikernel: --casefold-volume requires a casefold directory under /Users/darwin/");
     return 2;
@@ -385,6 +393,28 @@ int main(int argc, char** argv) {
   }
   cpu_topo::init();
   shm::init();
+  {
+    char ever[path::kMax]{};
+    const bool ever_ok = identity::ios() &&
+                         path::resolve("/private/var/idroid/.dataless_ever", true, ever) == 0;
+    const bool present = ever_ok && access(ever, F_OK) == 0;
+    const bool unknown = identity::ios() && (!ever_ok || (!present && errno != ENOENT));
+    bool has_ever = present;
+    const bool fpfs_requested = darwin::g_ios_fpfs;
+    if (darwin::g_ios_fpfs && !has_ever) {
+      if (ever_ok && dataless::ensure_stamp(ever)) {
+        has_ever = true;
+      } else {
+        logf("ikernel: cannot persist %s (errno %d); disabling fpfs volume (keeping dataless protection active)",
+             ever_ok ? ever : "/private/var/idroid/.dataless_ever", errno);
+        darwin::g_ios_fpfs = false;
+      }
+    }
+    dataless::init(shm::make<dataless::Shared>(), fpfs_requested || has_ever || unknown,
+                   ever_ok ? ever : nullptr,
+                   trap::is_dataless_manipulator, trap::dataless_dir_enum_error);
+    if (has_ever) dataless::g_stamp_written.store(1, std::memory_order_release);
+  }
   path::init_root_cache_gen(shm::make<std::atomic<uint32_t>>());
   if (home_placement && cpu_topo::info().heterogeneous && cpu_topo::info().p_cpus >= 2)
     home_cores::until = shm::make<std::atomic<uint32_t>>();

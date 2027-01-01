@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "darwin.h"
+#include "dataless.h"
 #include "log.h"
 #include "open_guard.h"
 #include "unicode_name.h"
@@ -439,7 +440,12 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
   if (plen == 0) return darwin::ENOENT_;
   memcpy(pending, guest, plen);
   pending[plen] = 0;
+  auto is_var_guest = [](const char* p) {
+    return !strncmp(p, "/private/var/", 13) || !strcmp(p, "/private/var");
+  };
+  const bool check_dataless_dir = dataless::active() && !dataless::caller_is_manipulator();
   if (g_direct_lookup && !no_link_anywhere && !croot &&
+      !(check_dataless_dir && is_var_guest(pending)) &&
       direct_lookup(pending, plen, follow_last, tmp, st_out, have_st)) {
     if (guest_out) memcpy(guest_out, pending, plen + 1);
     memcpy(host_out, tmp, g_root_len + plen + 1);
@@ -472,6 +478,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     memcpy(pending, tmp, name);
   }
   size_t olen;
+  bool parent_is_dir = true, parent_unknown = false;
   const auto start_at_root = [&] {
     olen = croot ? croot->size() : 1;
     memcpy(out, croot ? croot->c_str() : "/", olen + 1);
@@ -482,6 +489,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     const char* b = base ? base : cwd();
     olen = strlen(b);
     memcpy(out, b, olen + 1);
+    parent_unknown = true;
   }
   int links = 0;
   size_t pos = 0;
@@ -503,8 +511,27 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       if (!S_ISDIR(st.st_mode)) return darwin::ENOTDIR_;
       // ".." of the chroot root is the root itself.
       if (n == 2 && !(croot && *croot == std::string_view(out, olen))) pop(out, &olen);
+      parent_is_dir = true;
+      parent_unknown = false;
       pos = end;
       continue;
+    }
+    // A placeholder directory must not return ENOENT
+    // or expose partial contents while the parent carries com.apple.decmpfs.
+    // Reuse parent_is_dir from the previous component's lstat to avoid a second lstat.
+    if (check_dataless_dir && is_var_guest(out) && (parent_unknown || parent_is_dir)) {
+      if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
+      if (parent_unknown) {
+        if (dataless::pending_dir_path(tmp)) return dataless::dir_enum_error();
+      } else if (lgetxattr(tmp, dataless::key, nullptr, 0) >= 0) {
+        return dataless::dir_enum_error();
+      } else if (errno == ENOENT || errno == ENOTDIR) {
+        // Removed since the walk looked at it: gone, not a placeholder. Answer now, so
+        // that a placeholder put here meanwhile cannot make its child read as missing.
+        return darwin::err(errno);
+      } else if (errno != ENODATA && errno != ENOTSUP) {
+        return dataless::dir_enum_error();
+      }
     }
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
@@ -526,7 +553,11 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
       uint8_t ckind = 0;
       size_t clen = 0;
       if (sys_cache_lookup(out, olen, ch, cgen, &ckind, link, &clen)) {
-        if (ckind == 1 && (!last || !st_out)) continue;
+        if (ckind == 1 && (!last || !st_out)) {
+          parent_is_dir = true;
+          parent_unknown = false;
+          continue;
+        }
         gone = ckind == 3;
         if (ckind == 2) {
           ln = static_cast<ssize_t>(clen);
@@ -578,6 +609,8 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
           break;
         }
       }
+      parent_is_dir = false;
+      parent_unknown = false;
       continue;
     }
     if (!S_ISLNK(st.st_mode)) {
@@ -587,6 +620,8 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
         *st_out = st;
         *have_st = true;
       }
+      parent_is_dir = S_ISDIR(st.st_mode);
+      parent_unknown = false;
       continue;
     }
     // A lookup that may not pass through a link at all stops at the first one it meets in
@@ -609,6 +644,8 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     memmove(pending + ln, pending + pos, rest + 1);
     memcpy(pending, link, ln);
     pos = 0;
+    parent_is_dir = true;
+    parent_unknown = false;
     if (link[0] == '/') {
       start_at_root();
     } else {

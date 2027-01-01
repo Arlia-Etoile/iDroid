@@ -89,6 +89,7 @@ namespace mig { enum class Kobj { kFileport }; }
 namespace ipc { mig::Kobj kobject_of(uint32_t, uint64_t* key) { *key = 1; return mig::Kobj::kFileport; } }
 namespace fileport { int copy(uint64_t, bool*, int) { return open("/dev/null", O_RDONLY | O_CLOEXEC); } }
 namespace fsevents { void fd_received(int) {} }
+namespace dataless { void fd_invalidate(int) {} }
 namespace darwin { int err(int error) { return error; } }
 namespace wifi { bool is_internal_fd(int) { return false; } }
 namespace path {

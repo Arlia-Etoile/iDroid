@@ -52,6 +52,7 @@
 #include "cred.h"
 #include "cpu_topo.h"
 #include "darwin.h"
+#include "dataless.h"
 #include "ipc.h"
 #include "kevent.h"
 #include "loader.h"
@@ -1701,6 +1702,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
   start_order::end();
   exec_affinity(resolved);
   snprintf(g_exe_path, 1024, "%s", resolved);
+  trap::reset_dataless_manipulator();
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
   // daemons tweaks name (load_tweak_daemons). Disabled by default. Both --packages and --tweaks must be enabled; a guest process
   // setting DYLD_INSERT_LIBRARIES itself does not activate managed injection.
@@ -3848,6 +3850,7 @@ static int spawn_fileport_dup2(uint64_t key, int target, bool setexec) {
   if (fd < 0) return d::err(errno);
   if (!duplicated) trap::net_fd_received(fd);
   fsevents::fd_received(fd);
+  dataless::fd_invalidate(fd);
   if (fd == target) return fcntl(fd, F_SETFD, 0) < 0 ? d::err(errno) : 0;
   int error = spawn_dup2(fd, target, setexec);
   kevent::fd_gone(fd);

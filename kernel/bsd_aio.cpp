@@ -24,6 +24,8 @@
 
 #include "darwin.h"
 #include "pthread_cancel.h"
+#include "dataless.h"
+#include "log.h"
 #include "shm.h"
 #include "signals.h"
 #include "gen/trap_names.inc"
@@ -199,6 +201,12 @@ int execute_validated(uint64_t uaiocbp, const DarwinAiocb& cb, Kind kind, const 
     // as an I/O EFAULT completion without touching host memory, matching unmapped guest pages.
     r = -1;
     errno = EFAULT;
+  } else if (nbytes && (kind == Kind::kRead || kind == Kind::kWrite) &&
+             dataless::pending(cb.fildes)) {
+    if (kind == Kind::kWrite && dataless::caller_is_manipulator())
+      logf("ikernel: dataless regular-file aio_write refused EBUSY for entitled process");
+    r = -1;
+    errno = kind == Kind::kRead ? EAGAIN : EBUSY;
   } else if (kind == Kind::kRead) {
     const iovec iov{reinterpret_cast<void*>(cb.buf), nbytes};
     const off_t offset = static_cast<off_t>(cb.offset);

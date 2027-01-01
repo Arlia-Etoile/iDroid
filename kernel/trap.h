@@ -335,6 +335,7 @@ Sys named_sem_unlink(const char* name);
 
 // APFS fsctl/ffsctl handlers, path getattrlist, and fd setattrlist (bsd_fs.cpp).
 bool apfs_fsctl(int fd, uint64_t path_addr, uint32_t req, uint64_t data, uint64_t options, Sys* out);
+Sys replace_fault(int fd, uint64_t path_addr, uint64_t value, uint64_t length, uint64_t options);
 Sys getattrlist_path(const char* guest_path, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
 Sys fsetattrlist_fd(int fd, uint64_t alist, uint64_t buf, size_t size, uint64_t options);
 
@@ -342,5 +343,11 @@ const char* bsd_name(int num);
 const char* mach_name(int num);
 bool is_internal_exec_fd(int fd);
 void reset_darwin_proc_prio();
+// Dataless materialization policy (XNU bsd/vfs/vfs_syscalls.c):
+// 0 = default, 1 = IOPOL_MATERIALIZE_DATALESS_FILES_OFF, 2 = ON.
+int iopol_materialize_dataless();
+bool is_dataless_manipulator();
+void reset_dataless_manipulator();
+int dataless_dir_enum_error();
 
 }  // namespace idroid::trap
