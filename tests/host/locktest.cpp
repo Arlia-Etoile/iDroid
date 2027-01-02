@@ -989,6 +989,25 @@ int main() {
         printf("swap_pressure_policy(calm): FAILED\n");
         failures++;
       }
+      // Pre-boot host ZRAM baseline: 12 GB RAM + 12 GB ZRAM with 5.2 GB already in ZRAM before
+      // iDroid started and ~6.4 GB total used (~50% SwapFree headroom, 23% MemAvailable) must not
+      // trigger daemon shedding in foreground or background. Once physical ZRAM drops below 25%
+      // free, raw swap pressure still engages to protect against Android LMK.
+      {
+        constexpr long kBaseline = 5227712;
+        const auto fg_host_zram =
+            proc::swap_pressure_policy(11274928, 2572144, 12582908, 6175000, 0, false, 145, kBaseline);
+        const auto bg_host_zram = proc::swap_pressure_policy(11274928, 2572144, 12582908, 6175000,
+                                                             60 * kSec, false, 145, kBaseline);
+        const auto low_zram_free =
+            proc::swap_pressure_policy(11274928, 2572144, 12582908, 2500000, 0, false, 145, kBaseline);
+        if (fg_host_zram.shed_idle_daemons || fg_host_zram.elevated_pressure ||
+            bg_host_zram.shed_idle_daemons ||
+            !low_zram_free.shed_idle_daemons || !low_zram_free.elevated_pressure) {
+          printf("swap_pressure_policy(host ZRAM baseline): FAILED\n");
+          failures++;
+        }
+      }
       // Small swap: tighten the idle window before the general swap policy can run.
       auto tight = [](long free, long avail, int live, bool mac = false, int64_t hidden = 0) {
         return proc::swap_pressure_policy(7504588, avail, 3752288, free, hidden, mac, live);

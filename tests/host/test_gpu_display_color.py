@@ -28,6 +28,7 @@ def extract_method(source: str, signature: str) -> str:
 
 HOST_SETUP = r"""
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -73,10 +74,19 @@ struct FakeWarm {
   void on_visibility(bool s) { visible = s; }
 };
 
+struct FakeFrameHint {
+  bool visible = true;
+  void set_showing(bool s) { visible = s; }
+};
+
+static bool g_frame_hint = false;
+
 struct Host {
   FakeDisplayOut out;
   FakeDisplayOut* display_out_ = &out;
   FakeWarm warm_;
+  FakeFrameHint frame_hint_;
+  std::atomic<bool> display_showing_{true};
   uint64_t taken_ = RGFX_FEATURE_DISPLAY_COLOR;
   std::mutex present_lock_;
   bool device_ready_ = true;

@@ -154,6 +154,17 @@ static void spin_wait_tests(std::atomic<uint32_t>* word) {
   took = now() - t0;
   check(!r && left == 0 && took >= 0.002 && took < 0.1, "a watch ends at the timeout");
 
+  // While g_spin_suppressed is true (panel hidden), spin_for_change returns immediately without spinning.
+  std::atomic<bool> suppressed{true};
+  shm::g_spin_suppressed = &suppressed;
+  int64_t sup_left = 50 * 1000 * 1000;
+  t0 = now();
+  r = shm::spin_for_change(shm::SpinSite::kMachRcv, 4, word, 1, &sup_left);
+  took = now() - t0;
+  shm::g_spin_suppressed = nullptr;
+  check(!r && sup_left == 50 * 1000 * 1000 && took < 0.005,
+        "g_spin_suppressed skips busy-wait immediately");
+
   // A watch without a timeout ends at the cap and leaves the sleep to the caller.
   shm::g_spin_cap_us = 5000;
   t0 = now();

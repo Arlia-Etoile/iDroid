@@ -100,6 +100,12 @@ bool wait_raw(std::atomic<uint32_t>* word, uint32_t expect, int64_t timeout_ns,
 // sleeping thread on another, often idle and slowly clocked, CPU, and the waiter no switch out
 // and back in. The most a wait is watched, in microseconds; 0: never (nor with one online CPU).
 extern uint32_t g_spin_cap_us;
+// Shared flag pointing into proc::Table::panel_hidden: while true (app backgrounded),
+// spin_for_change and gpu shm_rpc skip busy-waiting and sleep directly in futex to save power.
+inline const std::atomic<bool>* g_spin_suppressed = nullptr;
+inline bool spin_suppressed() {
+  return g_spin_suppressed && g_spin_suppressed->load(std::memory_order_relaxed);
+}
 // The cap for an iPhone, whose host is a phone too and pays for a watch in heat: about what the
 // wake it saves costs. On a Galaxy Z Fold7 (Snapdragon 8 Elite, 120 Hz) half of backboardd's watches
 // found their work, two thirds of those within 40 us, and the other half took over 80% of the time

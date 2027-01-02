@@ -49,10 +49,12 @@ bool wait(std::atomic<uint32_t>*, uint32_t, int64_t, bool*) { return false; }
 }  // namespace shm
 
 namespace commpage {
+static std::atomic<uint64_t> g_test_suspend_ns{0};
 uint64_t absolute_time() {
   struct timespec ts {};
   clock_gettime(CLOCK_MONOTONIC, &ts);
-  uint64_t ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
+  uint64_t ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec) +
+                g_test_suspend_ns.load(std::memory_order_acquire);
   return ns * kTimebaseDenom / kTimebaseNumer;
 }
 }  // namespace commpage
@@ -1401,6 +1403,85 @@ void test_exec_clears_machport_hooks() {
   }
 }
 
+void test_timerfd_relocation_and_partial_suspend() {
+  trap::Sys kr = kqueue_create();
+  check(!kr.err, "timerfd-ops: kqueue_create");
+  int kq_fd = static_cast<int>(kr.v0);
+
+  // 1. Arm a long (> 1 s) timer so timer_main lazily creates g_timer_fd & g_timer_wake_fd
+  // and enters poll() on CLOCK_BOOTTIME.
+  Event64 long_t{601, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 30000, 0, {}};
+  check(kevent64_call(kq_fd, &long_t, 1, nullptr, 0, 0) == 0, "timerfd-ops: arm 30 s timer");
+  int old_tfd = -1, old_efd = -1;
+  for (int i = 0; i < 100; ++i) {
+    {
+      KevHold h;
+      old_tfd = g_timer_fd;
+      old_efd = g_timer_wake_fd.load(std::memory_order_acquire);
+    }
+    if (old_tfd >= kEdgeFdMin && old_efd >= kEdgeFdMin &&
+        g_timer_in_poll.load(std::memory_order_acquire))
+      break;
+    usleep(5000);
+  }
+  check(old_tfd >= kEdgeFdMin && old_efd >= kEdgeFdMin,
+        "timerfd-ops: lazy CLOCK_BOOTTIME descriptors allocated above kEdgeFdMin");
+
+  // 2. Guest replaces both timer descriptors via dup2 while the 30 s timer is active in poll().
+  int pipe_fds[2] = {-1, -1};
+  check(pipe(pipe_fds) == 0, "timerfd-ops: create pipe for dup2");
+  check(fd_closed(old_efd) == 0 && dup2(pipe_fds[0], old_efd) == old_efd,
+        "timerfd-ops: guest replaces g_timer_wake_fd via dup2");
+  check(fd_closed(old_tfd) == 0 && dup2(pipe_fds[1], old_tfd) == old_tfd,
+        "timerfd-ops: guest replaces g_timer_fd via dup2");
+  int new_tfd = -1, new_efd = -1;
+  {
+    KevHold h;
+    new_tfd = g_timer_fd;
+    new_efd = g_timer_wake_fd.load(std::memory_order_acquire);
+  }
+  check(new_tfd >= kEdgeFdMin && new_tfd != old_tfd &&
+            new_efd >= kEdgeFdMin && new_efd != old_efd,
+        "timerfd-ops: both timer descriptors relocated to fresh high slots");
+
+  // Arm a short timer after relocation: timer_main must still wake promptly.
+  Event64 short_t{602, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 30, 0, {}};
+  Event64 ev{};
+  check(kevent64_call(kq_fd, &short_t, 1, &ev, 1, 500) == 1 && ev.ident == 602,
+        "timerfd-ops: short timer still wakes timer_main after descriptor replacement");
+
+  Event64 del_long{601, EVFILT_TIMER, EV_DELETE, 0, 0, 0, {}};
+  check(kevent64_call(kq_fd, &del_long, 1, nullptr, 0, 0) == 0, "timerfd-ops: delete 30 s timer");
+  close(old_efd);
+  close(old_tfd);
+  close(pipe_fds[0]);
+  close(pipe_fds[1]);
+
+  // 3. Partial suspend during a short (<= 1 s) futex sleep after timerfd is initialized:
+  // Arm a 900 ms timer, let timer_main enter futex wait, simulate an 800 ms suspend jump in
+  // commpage::absolute_time(), then arm a 150 ms timer (later absolute deadline, earlier
+  // monotonic wake). The 900 ms timer (now 100 ms left) must wake promptly rather than waiting
+  // ~900 ms on stale monotonic futex timeout.
+  Event64 t900{603, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 900, 0, {}};
+  check(kevent64_call(kq_fd, &t900, 1, nullptr, 0, 0) == 0, "timerfd-ops: arm 900 ms timer");
+  usleep(30000);  // let timer_main enter 900 ms futex sleep
+  commpage::g_test_suspend_ns.fetch_add(800000000ull, std::memory_order_acq_rel);
+  Event64 t150{604, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 150, 0, {}};
+  struct timespec s0{}, s1{};
+  clock_gettime(CLOCK_MONOTONIC, &s0);
+  int got = kevent64_call(kq_fd, &t150, 1, &ev, 1, 500);
+  clock_gettime(CLOCK_MONOTONIC, &s1);
+  const long elapsed_ms = (s1.tv_sec - s0.tv_sec) * 1000L + (s1.tv_nsec - s0.tv_nsec) / 1000000L;
+  check(got == 1 && ev.ident == 603 && elapsed_ms < 350,
+        "timerfd-ops: partial suspend during short futex sleep wakes promptly on new timer");
+  Event64 del150{604, EVFILT_TIMER, EV_DELETE, 0, 0, 0, {}};
+  kevent64_call(kq_fd, &del150, 1, nullptr, 0, 0);
+  commpage::g_test_suspend_ns.store(0, std::memory_order_release);
+
+  fd_closed(kq_fd);
+  close(kq_fd);
+}
+
 }  // namespace
 }  // namespace kevent
 }  // namespace idroid
@@ -1420,6 +1501,7 @@ int main() {
   idroid::kevent::test_lazy_eventfd_and_persistent_epoll();
   idroid::kevent::test_machport_readd_resamples_enabled();
   idroid::kevent::test_exec_clears_machport_hooks();
+  idroid::kevent::test_timerfd_relocation_and_partial_suspend();
   if (idroid::kevent::g_failures) return 1;
   puts("keventactivetest: all ok");
   return 0;

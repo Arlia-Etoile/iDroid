@@ -304,6 +304,7 @@ struct Table {
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
   std::atomic<int64_t> panel_hidden_since_ns;  // steady_clock ns when last panel client disconnected (0 if visible)
   std::atomic<bool> panel_hidden;              // shared cancel flag for shell resume-warm threads
+  std::atomic<long> boot_swap_used_kb;         // host ZRAM baseline observed before guest daemons start
   std::atomic<uint32_t> panel_resume_gen;      // bumped and futex-woken on qualifying panel resume
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
@@ -1080,6 +1081,19 @@ void init_first(int32_t pid) {
   // Keep orphaned host children in this guest system, so its first process can reap
   // them and release their tasks even when their original parent has already exited.
   g = shm::make<Table>();
+  shm::g_spin_suppressed = &g->panel_hidden;
+  // Snapshot host ZRAM usage before iOS daemons start so pre-existing Android swap does not
+  // falsely trigger guest daemon shedding while ample ZRAM headroom remains.
+  if (FILE* f = fopen("/proc/meminfo", "re")) {
+    long st = 0, sf = -1;
+    char line[128];
+    while ((st == 0 || sf < 0) && fgets(line, sizeof line, f)) {
+      if (sscanf(line, "SwapTotal: %ld", &st) == 1) continue;
+      if (sscanf(line, "SwapFree: %ld", &sf) == 1) continue;
+    }
+    fclose(f);
+    if (st > 0 && sf >= 0 && st > sf) g->boot_swap_used_kb.store(st - sf, std::memory_order_relaxed);
+  }
   g->subreaper = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0;
   if (!g->subreaper)
     logf("ikernel: child subreaper unavailable: %s", strerror(errno));
@@ -2578,14 +2592,22 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
 
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs) {
+                                        int live_procs, long host_baseline_swap_kb) {
   SwapPressurePolicy p{};
   if (total_kb <= 0 || avail_kb < 0 || avail_kb > total_kb) return p;
   constexpr int64_t kSec = 1000000000LL;
   const long pct = avail_kb * 100 / total_kb;
-  const long swap_used = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
-                             ? (swap_total_kb - swap_free_kb)
-                             : 0;
+  const long raw_swap_used = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
+                                 ? (swap_total_kb - swap_free_kb)
+                                 : 0;
+  // On Android hosts with large ZRAM where the host OS already occupies 40-50% of ZRAM before
+  // iDroid boots, subtract the pre-boot host baseline while ample ZRAM headroom remains
+  // (>= 25% of SwapTotal free). Once physical ZRAM itself runs low (< 25% free), evaluate raw
+  // swap usage so Android LMK protection still engages.
+  const bool swap_headroom =
+      swap_total_kb <= 0 || swap_free_kb < 0 || (swap_free_kb * 4 >= swap_total_kb);
+  const long baseline = (host_baseline_swap_kb > 0 && swap_headroom) ? host_baseline_swap_kb : 0;
+  const long swap_used = raw_swap_used > baseline ? (raw_swap_used - baseline) : 0;
   const long swap_used_pct = swap_used * 100 / total_kb;
   const ShedLevels levels = shed_levels(total_kb);
   const bool hidden_long = hidden_for_ns >= 30 * kSec;
@@ -3092,9 +3114,17 @@ void shed_under_pressure() {
       if (pct >= levels.ondemand_pct && pct < 35 && is_early_shed_appex(p.path)) ++early_appex;
     }
   }
+  long host_baseline_swap_kb = g->boot_swap_used_kb.load(std::memory_order_relaxed);
+  const long cur_swap_used_kb =
+      (swap_total_kb > swap_free_kb && swap_free_kb >= 0) ? (swap_total_kb - swap_free_kb) : 0;
+  if (host_baseline_swap_kb > 0 && cur_swap_used_kb < host_baseline_swap_kb) {
+    g->boot_swap_used_kb.store(cur_swap_used_kb, std::memory_order_relaxed);
+    host_baseline_swap_kb = cur_swap_used_kb;
+  }
   SwapPressurePolicy sp = past_boot_grace
                               ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb,
-                                                     hidden_for, is_mac, live_procs)
+                                                     hidden_for, is_mac, live_procs,
+                                                     host_baseline_swap_kb)
                               : SwapPressurePolicy{};
   const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
   // sp is empty for the first minute. Keep normal ages for app extensions.

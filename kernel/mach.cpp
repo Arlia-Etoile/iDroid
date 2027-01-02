@@ -267,8 +267,11 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M_mk_timer_create_trap: return ipc::mk_timer_create();
     case M_mk_timer_destroy_trap: return static_cast<uint64_t>(ipc::mk_timer_destroy(static_cast<uint32_t>(a[0])));
     case M_mk_timer_arm_trap: return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[1]));
-    case M_mk_timer_arm_leeway_trap:  // (name, flags, deadline, leeway)
-      return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[2]));
+    case M_mk_timer_arm_leeway_trap: {  // (name, flags, deadline, leeway)
+      constexpr uint64_t kMkTimerCritical = 1;
+      const uint64_t leeway = (a[1] & kMkTimerCritical) ? 0 : a[3];
+      return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[2], leeway));
+    }
     case M_mk_timer_cancel_trap: {
       uint64_t t = 0;
       uint64_t kr = static_cast<uint64_t>(ipc::mk_timer_cancel(static_cast<uint32_t>(a[0]), &t));

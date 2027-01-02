@@ -1458,7 +1458,8 @@ bool drain_ordered(bool require_open) {
   rq.scalars_out = 3;
   gpulink::Reply rp{};
   std::vector<uint8_t> none;
-  const bool ok = rpc ? gpulink::shm_rpc_exchange(rpc, rq, nullptr, rp, none, nullptr, thread_ending, fd)
+  const bool ok = rpc ? gpulink::shm_rpc_exchange(rpc, rq, nullptr, rp, none, nullptr, thread_ending, fd,
+                                                  !shm::spin_suppressed())
                       : exchange(fd, rq, nullptr, rp, none);
   if (ok) g_ordered_dirty.store(false, std::memory_order_release);
   give_ordered(fd, rpc, generation, ok);
@@ -1749,7 +1750,7 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
       return sent ? 0 : kIOReturnAborted;
     }
     answered = rpc ? gpulink::shm_rpc_exchange(rpc, rq, struct_in.data(), rp, struct_out, &submitted,
-                                               thread_ending, fd)
+                                               thread_ending, fd, !shm::spin_suppressed())
                    : exchange(fd, rq, struct_in.data(), rp, struct_out, nullptr, &submitted);
     if (answered) g_ordered_dirty.store(false, std::memory_order_release);
     if (unconfirmed && submitted && (!answered || rp.result == kIOReturnAborted))
