@@ -294,6 +294,8 @@
     <string name="about_releases">Все релизы</string>
     <string name="about_firmware">Прошивка iOS — это ПО Apple, загружаемое с серверов Apple и используемое по её лицензии; iDroid её не содержит. iDroid не связан с Apple или Google.</string>
     <string name="about_trademark">Название iDroid и его логотип принадлежат проекту: лицензия кода не даёт прав на них (TRADEMARKS.md в исходном коде).</string>
+    <string name="about_friends">Дружественные проекты</string>
+    <string name="about_pocketnt">Запуск программ Windows на Android</string>
     <string name="licenses_body">iDroid — свободное ПО: вы можете распространять и изменять его по лицензии GNU General Public License версии 3 или (по вашему выбору) более поздней. Оно поставляется без гарантий.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Уведомления о частях</string>

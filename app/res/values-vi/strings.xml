@@ -313,6 +313,8 @@
     <string name="about_releases">Tất cả bản phát hành</string>
     <string name="about_firmware">Firmware iOS là phần mềm của Apple, được tải từ máy chủ Apple và dùng theo giấy phép của Apple; iDroid không chứa firmware này. iDroid không liên kết với Apple hay Google.</string>
     <string name="about_trademark">Tên iDroid và biểu tượng thuộc về dự án: giấy phép mã nguồn không cấp quyền sử dụng chúng (xem TRADEMARKS.md).</string>
+    <string name="about_friends">Dự án liên quan</string>
+    <string name="about_pocketnt">Chạy chương trình Windows trên Android</string>
     <string name="licenses_body">iDroid là phần mềm tự do: bạn có thể phân phối lại và sửa đổi theo giấy phép GNU General Public License phiên bản 3 hoặc mới hơn. Phần mềm không đi kèm bảo hành.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Thông báo các thành phần</string>

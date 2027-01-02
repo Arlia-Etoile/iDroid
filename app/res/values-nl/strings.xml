@@ -305,6 +305,8 @@
     <string name="about_releases">Alle releases</string>
     <string name="about_firmware">De iOS-firmware is software van Apple, gedownload van de servers van Apple en gebruikt onder de licentie van Apple; iDroid bevat niets daarvan. iDroid is niet gelieerd aan Apple of Google.</string>
     <string name="about_trademark">De naam iDroid en de afbeelding zijn van het project: de licentie van de code verleent er geen rechten op (TRADEMARKS.md in de broncode).</string>
+    <string name="about_friends">Verwante projecten</string>
+    <string name="about_pocketnt">Windows-programma’s uitvoeren op Android</string>
     <string name="licenses_body">iDroid is vrije software: je kunt deze verspreiden en wijzigen onder de GNU General Public License, versie 3 of (naar keuze) een latere versie. Het wordt geleverd zonder enige garantie.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Kennisgevingen van de onderdelen</string>

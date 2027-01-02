@@ -313,6 +313,8 @@
     <string name="about_releases">すべてのリリース</string>
     <string name="about_firmware">iOSファームウェアはAppleのソフトウェアであり、AppleのサーバーからダウンロードされAppleのライセンスのもとで使用されます。iDroid自体には一切含まれていません。iDroidはAppleおよびGoogleとは無関係です。</string>
     <string name="about_trademark">iDroidの名称とロゴは本プロジェクトに帰属します。コードのライセンスはこれらに対する権利を付与しません（ソース内のTRADEMARKS.mdを参照）。</string>
+    <string name="about_friends">関連プロジェクト</string>
+    <string name="about_pocketnt">AndroidでWindowsプログラムを実行</string>
     <string name="licenses_body">iDroidはフリーソフトウェアです。GNU一般公衆利用許諾書（GPL）バージョン3または（任意で）それ以降のバージョンの条件のもとで再配布・改変できます。無保証で提供されます。</string>
     <string name="licenses_gpl">GNU一般公衆利用許諾書</string>
     <string name="licenses_notices">各コンポーネントの権利表記</string>

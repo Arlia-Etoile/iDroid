@@ -23,7 +23,7 @@ A setting that iOS takes only as it boots also goes into `BootedSettings.now`.
 | Hardware and permissions (`hardware`) | Camera, microphone, system sound effects, background playback, location permission, mobile signal, local network, local network TCP ports, battery optimization | All devices (battery optimization on all devices; camera, sound effects and mobile signal only on iPhone; microphone on iPhone and Mac; background playback and location on iPhone and iPad; local network TCP ports on Mac; local network on Android 17+) |
 | Language (`language`) | App language, guest system language | All devices. Guest language only on iPhone and iPad |
 | Feedback and diagnostics (`support`) | Feedback, share logs, network check, rebuild app icons, repair permissions, developer diagnostics | All devices. Network check, rebuild app icons, repair permissions and app crash reports only on iPhone and iPad |
-| About and updates (`about`) | Version, updates, beta builds, project links, licenses | All devices |
+| About and updates (`about`) | Version, updates, beta builds, project links, licenses, related projects | All devices |
 
 **Desktop on a computer** (Mac) and **Shut down all instances** stay on the first page.
 A page with nothing to show for the running device says so in `available`. It is then left

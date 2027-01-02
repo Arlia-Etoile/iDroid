@@ -301,6 +301,8 @@
     <string name="about_releases">Tüm sürümler</string>
     <string name="about_firmware">iOS aygıt yazılımı Apple\'ın yazılımıdır; Apple\'ın sunucularından indirilir ve Apple\'ın lisansı kapsamında kullanılır; iDroid bunun hiçbirini içermez. iDroid, Apple veya Google ile bağlantılı değildir.</string>
     <string name="about_trademark">iDroid adı ve simgesi projeye aittir: kodun lisansı bunlar üzerinde hiçbir hak vermez (kaynakta TRADEMARKS.md).</string>
+    <string name="about_friends">İlgili projeler</string>
+    <string name="about_pocketnt">Android’de Windows programlarını çalıştırın</string>
     <string name="licenses_body">iDroid özgür yazılımdır: GNU Genel Kamu Lisansı\'nın 3. sürümü veya (isteğinize bağlı olarak) daha yeni bir sürümü altında dağıtabilir ve değiştirebilirsiniz. Hiçbir garanti vermez.</string>
     <string name="licenses_gpl">GNU Genel Kamu Lisansı</string>
     <string name="licenses_notices">Bileşen bildirimleri</string>

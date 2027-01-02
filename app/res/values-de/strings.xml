@@ -303,6 +303,8 @@
     <string name="about_releases">Alle Releases</string>
     <string name="about_firmware">Die iOS-Firmware ist Apples Software, heruntergeladen von Apples Servern und unter Apples Lizenz verwendet; iDroid enthält nichts davon. iDroid ist weder mit Apple noch mit Google verbunden.</string>
     <string name="about_trademark">Der Name iDroid und sein Bild gehören dem Projekt: Die Lizenz des Codes gewährt keine Rechte daran (TRADEMARKS.md im Quellcode).</string>
+    <string name="about_friends">Verwandte Projekte</string>
+    <string name="about_pocketnt">Windows-Programme auf Android ausführen</string>
     <string name="licenses_body">iDroid ist freie Software: Du darfst es unter der GNU General Public License, Version 3 oder (nach deiner Wahl) jeder späteren Version, weitergeben und ändern. Es kommt ohne Gewährleistung.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Hinweise zu den Bestandteilen</string>
