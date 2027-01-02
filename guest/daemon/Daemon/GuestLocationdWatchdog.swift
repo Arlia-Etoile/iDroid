@@ -29,7 +29,7 @@ final class GuestLocationdWatchdog: @unchecked Sendable {
     private static let timeout: DispatchTimeInterval = .seconds(10)
     /// Often while locationd is most likely to be starting, then rarely.
     private static let startupInterval: DispatchTimeInterval = .seconds(15)
-    private static let startupPeriod: TimeInterval = 300
+    private static let startupPeriod: DispatchTimeInterval = .seconds(300)
     private static let interval: DispatchTimeInterval = .seconds(60)
     /// A locationd that deadlocks on every start is not helped by more restarts.
     private static let maxRestarts = 20
@@ -38,7 +38,7 @@ final class GuestLocationdWatchdog: @unchecked Sendable {
     private let queue = DispatchQueue(label: "vphoned.locationd-watchdog", qos: .utility)
     /// Runs the request, which blocks for as long as locationd does not answer.
     private let probeQueue = DispatchQueue(label: "vphoned.locationd-probe", qos: .utility)
-    private let started = Date()
+    private let startupUntil = DispatchTime.now() + GuestLocationdWatchdog.startupPeriod
     private var restarts = 0
 
     func startOnStartup() {
@@ -60,7 +60,7 @@ final class GuestLocationdWatchdog: @unchecked Sendable {
         }
         let next: DispatchTimeInterval = if restarted {
             .seconds(1)
-        } else if Date().timeIntervalSince(started) < Self.startupPeriod {
+        } else if DispatchTime.now() < startupUntil {
             Self.startupInterval
         } else {
             Self.interval
