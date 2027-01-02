@@ -1,0 +1,5 @@
+a class with an instance: 0 iterator 1 object 1
+no such class: 0 iterator 0 object 0
+no such name: 0 iterator 0 object 0
+the class but not the name: 0 iterator 0 object 0
+end: reached

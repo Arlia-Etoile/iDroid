@@ -48,7 +48,11 @@ codesign -f -s - --entitlements tests/guest/location-reader.entitlements build/g
 mkdir -p build/abi/xnu
 for src in tests/abi/*.c; do
   name=$(basename "${src%.c}")
-  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g "$src" -o "build/guest/abi-$name"
-  xcrun -sdk macosx clang -arch arm64 -O1 -g "$src" -o "build/abi/xnu/$name"
+  extra=
+  case "$name" in
+    iomatch) extra="-framework IOKit -framework CoreFoundation" ;;
+  esac
+  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g $extra "$src" -o "build/guest/abi-$name"
+  xcrun -sdk macosx clang -arch arm64 -O1 -g $extra "$src" -o "build/abi/xnu/$name"
 done
 ls build/guest
