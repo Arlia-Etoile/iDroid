@@ -21,7 +21,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v47\n"
+const launchdPruneVersion = "p1-2-v48\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -861,6 +861,21 @@ func keepHealthRestoreTasks(job map[string]any) {
 	job["LaunchEvents"] = map[string]any{systemTasks: keep}
 }
 
+// In 24B156 the Mach services let clients contact the agent. The firmware also asks
+// it to register for changes to the bookmark zone. Keep that one request
+// with its network and data-protection conditions.
+func keepBookmarkSubscription(job map[string]any) {
+	const family = "com.apple.xpc.activity"
+	const id = "com.apple.SafariBookmarksSyncAgent.XPC.ZoneSubscriptionRegistration"
+	events, _ := job["LaunchEvents"].(map[string]any)
+	activities, _ := events[family].(map[string]any)
+	request, _ := activities[id].(map[string]any)
+	delete(job, "LaunchEvents")
+	if request["Repeating"] == false {
+		job["LaunchEvents"] = map[string]any{family: map[string]any{id: request}}
+	}
+}
+
 func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
 		disabled := map[string]bool{}
@@ -899,6 +914,8 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
 			// when LaunchEvents is stripped).
 			if !watch && !tv && !vision && label == "com.apple.healthd" {
 				keepHealthRestoreTasks(job)
+			} else if !watch && !tv && !vision && appCryptex && label == "com.apple.SafariBookmarksSyncAgent" {
+				keepBookmarkSubscription(job)
 			} else if watch || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
 				delete(job, "LaunchEvents")
 			}

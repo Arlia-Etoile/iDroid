@@ -162,6 +162,44 @@ func TestDNSJob(t *testing.T) {
 	}
 }
 
+func TestSafariBookmarkActivity(t *testing.T) {
+	const label = "com.apple.SafariBookmarksSyncAgent"
+	const id = label + ".XPC.ZoneSubscriptionRegistration"
+	const family = "com.apple.xpc.activity"
+	once := map[string]any{"Repeating": false, "RequireNetworkConnectivity": true, "RequiresClassC": true, "Delay": uint64(0)}
+	for _, tt := range []struct {
+		name                    string
+		request                 any
+		watch, tv, vision, keep bool
+	}{
+		{"phone", once, false, false, false, true},
+		{"repeating", map[string]any{"Repeating": true}, false, false, false, false},
+		{"unspecified", map[string]any{}, false, false, false, false},
+		{"malformed", "bad", false, false, false, false},
+		{"watch", once, true, false, false, false},
+		{"tv", once, false, true, false, false},
+		{"vision", once, false, false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			services := map[string]any{label + ".Push": true}
+			job := map[string]any{"Label": label, "KeepAlive": true, "RunAtLoad": true,
+				"MachServices": services, "LaunchEvents": map[string]any{
+					family:                       map[string]any{id: tt.request, "unrelated": once},
+					"com.apple.notifyd.matching": map[string]any{"unrelated": map[string]any{}},
+				}}
+			jobs := map[string]any{label: job}
+			pruneSystemJobs(map[string]any{"LaunchDaemons": jobs}, tt.watch, true, tt.tv, tt.vision)
+			want := map[string]any{"Label": label, "MachServices": services}
+			if tt.keep {
+				want["LaunchEvents"] = map[string]any{family: map[string]any{id: once}}
+			}
+			if !reflect.DeepEqual(jobs[label], want) {
+				t.Fatalf("got %#v, want %#v", jobs[label], want)
+			}
+		})
+	}
+}
+
 // `fwprep job` restores previously pruned jobs and extensions without a firmware install.
 // v7 predates eager chronod, v10 still disabled photoanalysisd, v11 siriactionsd and linkd,
 // v12 intelligentroutingd and generativeexperiencesd, v13 kept the iPad's fairplayd.A2, v14
@@ -179,8 +217,9 @@ func TestDNSJob(t *testing.T) {
 // v43 disabled callservicesd, including its CallKit services (#2609).
 // v45 still stripped the tasks for Health's first cloud restore (#5875).
 // v46 kept the FastPass pair but pruned its processing task.
+// v47 removed the one-time Safari bookmark zone subscription request.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", "p1-2-v43\n", "p1-2-v43-noapp\n", "p1-2-v45\n", "p1-2-v45-noapp\n", "p1-2-v46\n", "p1-2-v46-noapp\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", "p1-2-v43\n", "p1-2-v43-noapp\n", "p1-2-v45\n", "p1-2-v45-noapp\n", "p1-2-v46\n", "p1-2-v46-noapp\n", "p1-2-v47\n", "p1-2-v47-noapp\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -356,7 +395,16 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			"com.apple.xpc.activity": map[string]any{"com.apple.osanalytics.submissions": map[string]any{"Delay": uint64(60)}},
 		},
 	}
+	const safari = "com.apple.SafariBookmarksSyncAgent"
+	bookmarks := map[string]any{
+		"Label": safari, "Program": appCryptexPrefix + "usr/libexec/SafariBookmarksSyncAgent",
+		"MachServices": map[string]any{safari: true},
+		"LaunchEvents": map[string]any{"com.apple.xpc.activity": map[string]any{
+			safari + ".XPC.ZoneSubscriptionRegistration": map[string]any{"Repeating": false, "RequiresClassC": true},
+		}},
+	}
 	original := map[string]any{
+		jobKey(safari):                                    bookmarks,
 		jobKey("com.apple.weatherd"):                      weather,
 		jobKey("com.apple.osanalytics.osanalyticshelper"): osanalytics,
 		chronodKey: map[string]any{
@@ -483,6 +531,13 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	}
 	if !ok || job["RunAtLoad"] != true || job["MachServices"] == nil {
 		t.Errorf("chronod job = %#v, want its RunAtLoad kept and its Mach service", job)
+	}
+	if got, ok := jobs[jobKey(safari)]; hasAppCryptex(root) {
+		if !reflect.DeepEqual(got, bookmarks) {
+			t.Errorf("Safari bookmark job = %#v, want original one-shot registration", got)
+		}
+	} else if ok {
+		t.Error("kept Safari bookmark job without the App cryptex")
 	}
 	if got := jobs[jobKey("com.apple.weatherd")]; !reflect.DeepEqual(got, weather) {
 		t.Errorf("weatherd job = %#v, want original events and Mach services", got)
