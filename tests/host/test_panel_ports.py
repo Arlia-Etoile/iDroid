@@ -11,8 +11,19 @@ import panel
 
 
 class PanelPortsTest(unittest.TestCase):
+    def test_listen_needs_a_port_after_the_panel_port(self):
+        with patch.dict(os.environ, {"IDROID_PANEL_PORT": "65535"}), \
+                patch.object(panel.socket, "create_connection", side_effect=ConnectionRefusedError) as connect:
+            with self.assertRaisesRegex(SystemExit, "IDROID_PANEL_PORT=65535"):
+                panel.main(["listen", "out.wav"])
+            connect.assert_not_called()
+            with self.assertRaises(ConnectionRefusedError):
+                panel.main([])
+            connect.assert_called_once_with(("127.0.0.1", 65535))
+
     def test_panel_and_audio_ports(self):
-        for env, base in (({}, 27042), ({"IDROID_PANEL_PORT": "27142"}, 27142)):
+        for env, base in (({}, 27042), ({"IDROID_PANEL_PORT": "27142"}, 27142),
+                          ({"IDROID_PANEL_PORT": "65534"}, 65534)):
             for argv, port in (([], base), (["listen", "out.wav"], base + 1)):
                 with self.subTest(env=env, argv=argv), patch.dict(os.environ, env, clear=True), \
                         patch.object(panel.socket, "create_connection", side_effect=ConnectionRefusedError) as connect:

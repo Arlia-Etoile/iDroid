@@ -228,7 +228,10 @@ def _optional_duration(argv, i, default):
 def listen(path, seconds):
     """Writes what the speaker plays in the next `seconds` to a WAV file (silence where
     nothing plays, as the link sends samples only while there is sound)."""
-    s = socket.create_connection(("127.0.0.1", panel_port() + 1))
+    base = panel_port()
+    if base == 65535:
+        sys.exit(f"IDROID_PANEL_PORT={base}: listen needs the next port for audio")
+    s = socket.create_connection(("127.0.0.1", base + 1))
     try:
         _listen(s, path, seconds)
     finally:
