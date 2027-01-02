@@ -75,6 +75,28 @@ helper lane, where the slower sampled path would read the correct texel. A plain
 `[[color(n)]]` fetch that does not feed a derivative is unaffected; the fault needs that
 narrow shader shape and a triangle edge in the same pixel.
 
+## Phones people have reported on
+
+Which phones run iDroid is not a list the project keeps; what exists is the reports people
+wrote. These are the ones that named a problem on a particular phone, with the version they
+were made on. Each issue says what happened, and its later comments say whether a later
+version changed it: a closed issue is not by itself a fix.
+
+| Phone | Processor, GPU | Android | Reported on | What was reported |
+| --- | --- | --- | --- | --- |
+| Samsung Galaxy S21 FE 5G (`SM-G990E`) | Exynos 2100, Mali-G78 MC14 | | v0.11.0 | PanVK does not boot at all; the driver is refused ([#4145](https://github.com/tiann/iDroid/issues/4145)) |
+| Redmi K50 Pro | Dimensity 9000 | 14 | v0.5 | iOS does not boot: 25 guest processes hit a guest breakpoint ([#885](https://github.com/tiann/iDroid/issues/885)) |
+| HUAWEI Pura 80 | Kirin 9010s, Maleoon 920C | 12 | v0.11.0 | the launch fails ([#3794](https://github.com/tiann/iDroid/issues/3794)) |
+| Xiaomi POCO X6 Pro (`duchamp`) | Dimensity 8300 Ultra, Mali-G615 MC6 | | v0.10-193 | high memory use ([#3457](https://github.com/tiann/iDroid/issues/3457)) |
+| Redmi Note 15 5G | Snapdragon 6 Gen 3 (`SM6475`), Adreno 710 | | v0.9 | stalls of one to two seconds at 2 to 5 FPS, and black bars ([#2263](https://github.com/tiann/iDroid/issues/2263)) |
+| Samsung Galaxy S25 FE (`SM-S731B`) | Exynos 2400, Xclipse 940 | | v0.9 | GPU-bound below 120 Hz ([#2518](https://github.com/tiann/iDroid/issues/2518)) |
+| HONOR Magic5 Pro (`PGT-AN20`) | Snapdragon 8 Gen 2, Adreno 740 | | v0.9-238 | camera preview turns black and video plays with no image ([#2866](https://github.com/tiann/iDroid/issues/2866)) |
+
+A phone that is not here is a phone nobody has written down yet, not a phone that fails. New
+reports are in the [issue search](https://github.com/tiann/iDroid/issues?q=is%3Aissue+device),
+which is the live list; the table is only a quick look at what it has held. To add yours, open
+a bug report with the logs and fill in the template's phone, processor and Android version.
+
 ## A start that stays on the Apple logo
 
 On the test phone (Adreno 840), preparing the firmware takes about two minutes after the download,
