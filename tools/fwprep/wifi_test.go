@@ -231,6 +231,116 @@ func TestSyncWifiServiceAddIdempotentAndRemove(t *testing.T) {
 	}
 }
 
+func TestSyncWifiServiceGivesTheServiceItsOwnIPv4(t *testing.T) {
+	// A service with no IPv4 entity of its own is one IPMonitor never configures (#210), and
+	// its DHCP client cannot run here, so the address is written by hand the way macOS's en0
+	// is: from network-v4, with the Router IPMonitor needs to call the service routable.
+	home := t.TempDir()
+	root := filepath.Join(home, "root")
+	path := filepath.Join(root, scPrefsRelPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const existingID = "3C0F2A5B-9D1E-4B77-8E1A-2B7F5C4D9E60"
+	const setID = "5B2E7C41-0A6D-4F18-9C3B-7D2E6A1F8B45"
+	initial := map[string]any{
+		"CurrentSet": "/Sets/" + setID,
+		"NetworkServices": map[string]any{
+			existingID: map[string]any{
+				"IPv4":            map[string]any{"ConfigMethod": "DHCP"},
+				"Interface":       map[string]any{"DeviceName": "en0", "Hardware": "AirPort", "Type": "Ethernet"},
+				"UserDefinedName": "Wi-Fi",
+			},
+		},
+		"Sets": map[string]any{
+			setID: map[string]any{
+				"Network": map[string]any{
+					"Global":  map[string]any{"IPv4": map[string]any{"ServiceOrder": []any{existingID}}},
+					"Service": map[string]any{existingID: map[string]any{"__LINK__": "/NetworkServices/" + existingID}},
+				},
+			},
+		},
+	}
+	if err := writePlist(path, initial); err != nil {
+		t.Fatal(err)
+	}
+	record := []byte{192, 168, 1, 105, 255, 255, 255, 0, 192, 168, 1, 1, 0, 0, 0, 1}
+	if err := os.WriteFile(filepath.Join(home, "network-v4"), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svcIPv4 := func() map[string]any {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := map[string]any{}
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		svc := doc["NetworkServices"].(map[string]any)[wifiServiceID].(map[string]any)
+		ipv4, _ := svc["IPv4"].(map[string]any)
+		return ipv4
+	}
+	if err := syncWifiService(root, true); err != nil {
+		t.Fatalf("enable failed: %v", err)
+	}
+	want := map[string]any{
+		"ConfigMethod": "Manual",
+		"Addresses":    []any{"192.168.1.105"},
+		"SubnetMasks":  []any{"255.255.255.0"},
+		"Router":       "192.168.1.1",
+		macAutoIPv4Key: true,
+	}
+	if got := svcIPv4(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("service IPv4 = %#v, want %#v", got, want)
+	}
+
+	// A later boot follows the network it is given, and one without a network keeps the last.
+	next := []byte{10, 0, 0, 7, 255, 255, 255, 0, 10, 0, 0, 1, 0, 0, 0, 1}
+	if err := os.WriteFile(filepath.Join(home, "network-v4"), next, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWifiService(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := svcIPv4(); got["Addresses"].([]any)[0] != "10.0.0.7" || got["Router"] != "10.0.0.1" {
+		t.Fatalf("the service did not follow the new network: %#v", got)
+	}
+	if err := os.Remove(filepath.Join(home, "network-v4")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWifiService(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := svcIPv4(); got["Addresses"].([]any)[0] != "10.0.0.7" {
+		t.Fatalf("a boot without a network changed the service: %#v", got)
+	}
+
+	// What iOS or the user wrote is left alone.
+	byHand := map[string]any{"ConfigMethod": "Manual", "Addresses": []any{"172.16.5.2"}}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{}
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["NetworkServices"].(map[string]any)[wifiServiceID].(map[string]any)["IPv4"] = byHand
+	if err := writePlist(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "network-v4"), record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncWifiService(root, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := svcIPv4(); !reflect.DeepEqual(got, byHand) {
+		t.Fatalf("a hand-written service IPv4 was overwritten: %#v", got)
+	}
+}
+
 func TestSyncWifiServiceMirrorsPrimaryProxy(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, scPrefsRelPath)
