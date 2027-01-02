@@ -9,7 +9,9 @@
 namespace idroid::start_order {
 namespace {
 
+std::atomic<Part> g_part{Part::kUsual};
 std::atomic<pid_t> g_waiter{0};  // the process that end_main runs in
+cpu_set_t g_few;                 // what this process is confined to; set before g_confined
 // Whether a thread may still be confined. It outlives g_part until every thread was released: a
 // fork during the release takes the confinement along.
 std::atomic<bool> g_confined{false};
@@ -31,6 +33,7 @@ struct Ending {
 // `last`: no thread is confined after it.
 void end_part(bool last) {
   Ending hold;
+  ipc_cpus.disable();
   const Part was = g_part.exchange(Part::kUsual, std::memory_order_acq_rel);
   if (was == Part::kFirst || was == Part::kLast) threads::qos_nice_apply_again();
   // (the two CPUs are among these, for a thread that was not eased)
@@ -48,6 +51,7 @@ void ease() {
   Ending hold;
   Part later = Part::kLater;
   if (!g_part.compare_exchange_strong(later, Part::kLast, std::memory_order_acq_rel)) return;
+  ipc_cpus.disable();
   threads::qos_nice_apply_again();
   move_all(g_few, cpu_topo::info().e_mask);
 }
@@ -107,6 +111,7 @@ bool goes_last() { return g_part.load(std::memory_order_acquire) == Part::kLast;
 void end() { end_part(true); }
 
 void after_fork() {
+  ipc_cpus.after_fork();
   g_part.store(Part::kUsual, std::memory_order_release);  // (the child's niceness is reset after this)
   g_ending.store(false, std::memory_order_release);  // its holder is a thread of the parent
   if (g_confined.exchange(false, std::memory_order_acq_rel)) release_thread(cpu_topo::info(), cpu_topo::info().e_mask, 0);
@@ -120,8 +125,11 @@ void begin(const char* path) {
     Ending hold;
     if (!confine(cpu_topo::info(), &g_few)) return;
     g_confined.store(true, std::memory_order_release);
+    g_part.store(part, std::memory_order_release);
+    ipc_cpus.enable(g_few, cpu_topo::info().e_mask);
+  } else {
+    g_part.store(part, std::memory_order_release);
   }
-  g_part.store(part, std::memory_order_release);
   if (part == Part::kFirst) threads::qos_nice_apply_again();
   // Without the thread that ends it, it must not begin. One that was about to end as this began
   // has seen no part, or ends this one: at worst it is over early.

@@ -390,8 +390,8 @@ thread_local GoneHandles* g_gone_handles = nullptr;
 struct IpcHold {
   WakeBatch batch;
   GoneHandles handles;
-  const bool extra_cpus = start_order::enter_ipc();
-  IpcHold() {
+  const uint64_t image;
+  explicit IpcHold(bool widen = true) : image(widen ? start_order::ipc_cpus.enter() : 0) {
     g->lock.lock();
     g_wakes = &batch;
     g_gone_handles = &handles;
@@ -402,7 +402,7 @@ struct IpcHold {
     g_gone_handles = nullptr;
     g->lock.unlock();
     batch.flush();
-    if (extra_cpus) start_order::leave_ipc();
+    start_order::ipc_cpus.leave(image);
     handles.flush();
   }
   IpcHold(const IpcHold&) = delete;
@@ -2662,7 +2662,8 @@ void* watch_main(void*) {
 
 bool start_watch() {
   if (g_watch_started) return true;
-  IpcHold h;
+  // The watcher inherits this mask and may in turn create guest workers.
+  IpcHold h(/*widen=*/false);
   if (g_watch_started) return true;
   pthread_t th;
   if (create_host_thread(&th, nullptr, watch_main, nullptr)) return false;

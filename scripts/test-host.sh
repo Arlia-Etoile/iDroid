@@ -395,7 +395,7 @@ if [ -x "$CXX" ]; then
   link_test cputopotest    tests/host/cputopotest.cpp
   link_test startordertest tests/host/startordertest.cpp
   link_syscall_test startorderexectest -Wl,--wrap=_ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequestE \
-    -Wl,--wrap=sched_getaffinity,--wrap=sched_setaffinity,--wrap=nanosleep
+    -Wl,--wrap=sched_getaffinity,--wrap=sched_setaffinity,--wrap=nanosleep,--wrap=pthread_create
   link_test iosurfacetest  tests/host/iosurfacetest.cpp "$OBJ/iosurface.o"
   link_test surfaceexittest -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/surfaceexittest.cpp "$OBJ/iosurface.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_msg.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
   link_test avcseektest     tests/host/avcseektest.cpp
