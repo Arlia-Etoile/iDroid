@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"math"
@@ -1034,6 +1035,90 @@ func TestCachePatchesAreRefreshedOnce(t *testing.T) {
 		}
 		if got := stamp(root); got != want {
 			t.Errorf("macOS cache=%v: stamp %q, want %q", hasCache, got, want)
+		}
+	}
+}
+
+// iOS 18.6.2's cache, prepared by an fwprep that had the window server's patches alone, gets the
+// two that are made with a GPU as well: on the stamp of its own, once, and with nothing of them in
+// the files ikernel puts words back from.
+func TestPhone18PatchesMadeWithAGPU(t *testing.T) {
+	old := activePatches
+	defer func() {
+		activePatches = old
+		replaced.Lock()
+		replaced.uuid, replaced.words = "", map[uint64]uint32{}
+		replaced.Unlock()
+	}()
+
+	// A page for each patch, with the firmware's words where the list names them.
+	b := make([]byte, 0x1000*(1+len(phone18CodePatches)))
+	copy(b, "dyld_v1  arm64e")
+	id, err := hex.DecodeString(phone18CacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(b[0x58:], id)
+	le.PutUint32(b[0x10:], 0x100)
+	le.PutUint32(b[0x14:], uint32(len(phone18CodePatches)))
+	at := map[uint64]int{}
+	for i, p := range phone18CodePatches {
+		le.PutUint64(b[0x100+32*i:], p.addr&^0xFFF)
+		le.PutUint64(b[0x108+32*i:], 0x1000)
+		le.PutUint64(b[0x110+32*i:], uint64(0x1000*(i+1)))
+		off := 0x1000*(i+1) + int(p.addr&0xFFF)
+		for j := range p.words {
+			at[p.addr+4*uint64(j)] = off + 4*j
+			le.PutUint32(b[off+4*j:], 0xD503201F)
+		}
+		for j, w := range p.expect {
+			le.PutUint32(b[off+4*j:], w)
+		}
+		if i < windowServerPatches { // already made
+			if p.withGPU {
+				t.Errorf("the window server's patch at %#x would stay with a GPU", p.addr)
+			}
+			for j, w := range p.words {
+				le.PutUint32(b[off+4*j:], w)
+			}
+		}
+	}
+
+	root := t.TempDir()
+	dir := filepath.Join(root, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld")
+	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+	cache := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	kept := "uuid " + phone18CacheUUID + "\n18476b7c4 d503237f\n18488cfe4 00000001\n18488cfe8 00000002\n"
+	apps := "uuid " + phone18CacheUUID + "\n"
+	for path, text := range map[string]string{cache: string(b), stamp: phoneCachePatchVersion,
+		filepath.Join(dir, restoreFile): kept, filepath.Join(dir, appsRestoreFile): apps} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := refreshCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range phone18CodePatches {
+			for j, w := range p.words {
+				if have := le.Uint32(got[at[p.addr+4*uint64(j)]:]); have != w {
+					t.Errorf("%#x+%d: %#08x, want %#08x", p.addr, 4*j, have, w)
+				}
+			}
+		}
+		for path, want := range map[string]string{stamp: phone18PatchVersion,
+			filepath.Join(dir, restoreFile): kept, filepath.Join(dir, appsRestoreFile): apps} {
+			if text, _ := os.ReadFile(path); string(text) != want {
+				t.Errorf("%s: %q, want %q", filepath.Base(path), text, want)
+			}
 		}
 	}
 }

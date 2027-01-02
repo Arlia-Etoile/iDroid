@@ -197,8 +197,9 @@ iPhone. It skips activation by the fuse state in the device tree, as 27.2.1 does
 MobileGestalt finds that state through `IORegistryEntryPropertyKeys`. The root's identity
 file gives `ikernel` the version, and `identity::older()` selects what differs:
 `kern.grade_cputype`, and HID reports with one header and 16.16 numbers (`hid_report_ios18`
-in `kernel/iokit.cpp`). Of the shared cache's code patches, only the two for a boot without
-a GPU are ported.
+in `kernel/iokit.cpp`). Its shared cache has code patches of its own (`phone18CodePatches`):
+the two for a boot without a GPU, which are the only ones ported from 27.2.1, and two that are
+made with a GPU as well (`withGPU`), for crashes of `backboardd` and of Camera.
 
 In the app it is a `Device` of its own, `PHONE_18` (`files/phone18/`), beside the iPhone with
 27.2.1 and its data. Both have the same model, so `files/device` and kept settings name it by

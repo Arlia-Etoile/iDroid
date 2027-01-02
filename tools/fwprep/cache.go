@@ -57,6 +57,7 @@ type codePatch struct {
 	always      bool   // apply privately on iOS with or without a GPU (alwaysFile), with cpuSubcache
 	phone       bool   // only on the known phone cache, plus the known pad if alsoPad
 	alsoPad     bool   // the same target verified in padCacheUUID
+	withGPU     bool   // made with a GPU as well: not kept in restoreFile, so ikernel leaves it
 	addr        uint64
 	expect      []uint32
 	words       []uint32
@@ -926,12 +927,25 @@ var watchCodePatches = []codePatch{
 }
 
 // iOS 18.6.2 (22G100, iPhone14,7): the window server's two, for a boot without a GPU, as the
-// watch's above. None of codePatches' others has been looked for in this cache.
+// watch's above, and two that are made with a GPU as well. None of codePatches' others has been
+// looked for in this cache.
 const phone18CacheUUID = "e8c275c2b8ac307592b611fa15d0b5c3"
 
 var phone18CodePatches = []codePatch{
 	{addr: 0x18476B7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
 	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
+	// CoreBrightness: no second light sensor on the back (CBU_DeviceHasGrimaldi answers false).
+	// backboardd reads that sensor through the camera's daemon, which is not run here (there is
+	// no ISP), and this version's client then ends its XPC connection on one queue while it
+	// sends on it from another: backboardd crashes now and then. iOS 27.2.1's client leaves the
+	// connection to the sender.
+	{addr: 0x1BA699294, withGPU: true, expect: []uint32{0xD503237F}, words: []uint32{0x52800000, 0xD65F03C0}},
+	// CameraUI: the shutter button's renderer puts the binary archive it just opened in an array
+	// of one without asking whether there is one, and Camera ends on the exception. The archive
+	// holds the code of Apple's GPU, and the Metal device here answers nil for it. An array of
+	// none (the count, mov w3, #0) has the pipeline made from the library, as the code after it
+	// does where the archive lacks it.
+	{addr: 0x1E512DA30, withGPU: true, expect: []uint32{0x52800023}, words: []uint32{0x52800003}},
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
@@ -1047,11 +1061,26 @@ var patchesByCache = map[string][]codePatch{
 	phone18CacheUUID:                   phone18CodePatches,
 }
 
-// Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
-// present (via idroid-restore / idroid-restore-apps).
+// Caches whose own patches, but those marked withGPU, are CPU-only GPU disables that ikernel
+// restores when a GPU is present (via idroid-restore / idroid-restore-apps).
 var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
 	phone18CacheUUID:                   true,
+}
+
+// cacheUUID is the UUID, in hex, in the main file's header of the cache in dir; "" where there is
+// no cache.
+func cacheUUID(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var uuid [16]byte
+	if _, err := f.ReadAt(uuid[:], 0x58); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(uuid[:])
 }
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
@@ -1067,16 +1096,10 @@ func selectCodePatches(dir string) {
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.pending = nil
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
-	if err != nil {
+	id := cacheUUID(dir)
+	if id == "" {
 		return
 	}
-	defer f.Close()
-	uuid := make([]byte, 16)
-	if _, err := f.ReadAt(uuid, 0x58); err != nil {
-		return
-	}
-	id := fmt.Sprintf("%x", uuid)
 	if id == phoneCacheUUID {
 		activePatches = codePatches
 	} else if id == padCacheUUID {
@@ -1090,7 +1113,7 @@ func selectCodePatches(dir string) {
 		activePatches = p
 		if id == macCacheUUID {
 			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
-			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
+			if addrs, err := imageAddresses(filepath.Join(dir, "dyld_shared_cache_arm64e"), []string{audio}); err == nil && len(addrs) == 1 {
 				macBluetoothAudio = addrs[0]
 			}
 		}
@@ -1461,7 +1484,7 @@ func applyCodePatches(b []byte) (int, error) {
 	replaced.Lock()
 	for _, l := range todo {
 		for i, w := range l.p.words {
-			if replaced.uuid != "" {
+			if replaced.uuid != "" && !l.p.withGPU {
 				replaced.words[l.p.addr+uint64(i)*4] = le.Uint32(b[l.off+uint64(i)*4:])
 			}
 			le.PutUint32(b[l.off+uint64(i)*4:], w)
@@ -1775,6 +1798,7 @@ var syncCache = func(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
+	phone18PatchVersion    = "ios18-1\n"  // 1: no rear light sensor; Camera without its binary archive (an older fwprep wrote phoneCachePatchVersion here)
 	phoneCachePatchVersion = "phone-16\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off
 )
 
@@ -1803,6 +1827,9 @@ func refreshCachePatches(root string) error {
 	}
 	if dir == "" {
 		return nil // no cache yet: an install prepares it with this list
+	}
+	if cacheUUID(dir) == phone18CacheUUID {
+		version = phone18PatchVersion
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
