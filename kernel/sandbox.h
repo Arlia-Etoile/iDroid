@@ -389,6 +389,54 @@ inline bool is_protected_keychain_path(const char* canonical_guest_path) {
          path_within(canonical_guest_path, "/private/var/keybags");
 }
 
+// Extracts the root of a shared container: one that belongs to no single app.
+//   iOS: /private/var/mobile/Containers/Shared/AppGroup/<ID>
+//        /private/var/mobile/Containers/Shared/SystemGroup/<ID>
+//        (and the same under /private/var/containers/Shared/...)
+// False for the Shared/ directory itself or any other path.
+inline bool extract_shared_container_root(const char* guest_path, char* out, size_t cap) {
+  if (!guest_path || !guest_path[0] || !out || cap < 2) return false;
+  char norm[kMaxSubjectLen];
+  if (!normalize_guest_path(guest_path, norm, sizeof norm)) return false;
+  static constexpr char kMobileAppGroup[] = "/private/var/mobile/Containers/Shared/AppGroup/";
+  static constexpr char kMobileSystemGroup[] = "/private/var/mobile/Containers/Shared/SystemGroup/";
+  static constexpr char kVarAppGroup[] = "/private/var/containers/Shared/AppGroup/";
+  static constexpr char kVarSystemGroup[] = "/private/var/containers/Shared/SystemGroup/";
+  return app_id_under(norm, kMobileAppGroup, sizeof kMobileAppGroup - 1, out, cap) ||
+         app_id_under(norm, kMobileSystemGroup, sizeof kMobileSystemGroup - 1, out, cap) ||
+         app_id_under(norm, kVarAppGroup, sizeof kVarAppGroup - 1, out, cap) ||
+         app_id_under(norm, kVarSystemGroup, sizeof kVarSystemGroup - 1, out, cap);
+}
+
+// User data that iOS keeps outside every container. No app reaches these by path; the services
+// that own them (the message store, Contacts, Photos, cfprefsd) answer on its behalf.
+inline const char* const* protected_user_data_paths(size_t& count) {
+  static constexpr const char* kPaths[] = {
+      "/private/var/mobile/Library/SMS",
+      "/private/var/mobile/Library/AddressBook",
+      "/private/var/mobile/Library/CallHistoryDB",
+      "/private/var/mobile/Library/Calendar",
+      "/private/var/mobile/Library/Notes",
+      "/private/var/mobile/Library/Mail",
+      "/private/var/mobile/Library/Safari",
+      "/private/var/mobile/Library/Accounts",
+      "/private/var/mobile/Library/Preferences",
+      "/private/var/mobile/Media/DCIM",
+  };
+  count = sizeof kPaths / sizeof kPaths[0];
+  return kPaths;
+}
+
+inline bool is_protected_user_data_path(const char* canonical_guest_path) {
+  if (!canonical_guest_path) return false;
+  size_t count = 0;
+  const char* const* paths = protected_user_data_paths(count);
+  for (size_t i = 0; i < count; ++i) {
+    if (path_within(canonical_guest_path, paths[i])) return true;
+  }
+  return false;
+}
+
 // An iOS app sandbox does not expose /Applications (installed app bundles) to a containerized
 // app. Only raw "file-test-existence" probes use this restriction; other file operations keep
 // their existing result-word policy semantics.
@@ -418,6 +466,10 @@ inline bool is_potentially_protected_path(const char* p, bool test_existence = f
   if (strncmp(p, "/Users/", 7) == 0) return true;
   if (strncmp(p, "/private/var/Keychains", 22) == 0) return true;
   if (strncmp(p, "/private/var/keybags", 20) == 0) return true;
+  if (strncmp(p, "/private/var/mobile/Containers/Shared/", 38) == 0) return true;
+  if (strncmp(p, "/private/var/containers/Shared/", 31) == 0) return true;
+  if (strncmp(p, "/private/var/mobile/Library/", 28) == 0) return true;
+  if (strncmp(p, "/private/var/mobile/Media/", 26) == 0) return true;
   if (strncmp(p, "/var/", 5) == 0) return true;
   if (test_existence && strncmp(p, "/Applications", 13) == 0 &&
       (p[13] == '\0' || p[13] == '/'))
@@ -557,10 +609,11 @@ struct PolicyContext {
 };
 
 // Returns true when `guest_path` is a protected target (another app's Data container or bundle,
-// /private/var/{Keychains,keybags}, or /Applications for "file-test-existence" probes)
-// relative to `self_container` and `self_bundle`, writing the normalized target path into
-// `norm_out`. Returns false when the path is unrestricted (including own container, own
-// bundle, AppGroups, SystemGroups, and system paths).
+// /private/var/{Keychains,keybags}, the user-data trees listed in protected_user_data_paths, a
+// system group container, or /Applications for "file-test-existence" probes) relative to
+// `self_container` and `self_bundle`, writing the normalized target path into `norm_out`.
+// Returns false when the path is unrestricted (own container, own bundle, an app group, and
+// system paths).
 inline bool target_requires_extension(const char* self_container, const char* guest_path,
                                       char* norm_out, size_t norm_cap,
                                       bool test_existence = false,
@@ -575,6 +628,24 @@ inline bool target_requires_extension(const char* self_container, const char* gu
   }
   // An app's bundle holds its executable and the frameworks it loads: another app's is not the
   // caller's to write, though a bundle is not a Data container.
+  // A system group container belongs to no app: the system's own daemons write it and an app
+  // reaches it through the service that owns it, never by path. An app group is different: it
+  // belongs to the apps whose entitlements name it, and this does not yet map an entitlement to
+  // the group's container, so an app group is left as it was.
+  static constexpr char kMobileSystemGroup[] = "/private/var/mobile/Containers/Shared/SystemGroup/";
+  static constexpr char kVarSystemGroup[] = "/private/var/containers/Shared/SystemGroup/";
+  char shared_root[kMaxPathLen];
+  if (extract_shared_container_root(norm_out, shared_root, sizeof shared_root)) {
+    const size_t n = strlen(shared_root);
+    return (n >= sizeof kMobileSystemGroup - 1 &&
+            strncmp(shared_root, kMobileSystemGroup, sizeof kMobileSystemGroup - 1) == 0) ||
+           (n >= sizeof kVarSystemGroup - 1 &&
+            strncmp(shared_root, kVarSystemGroup, sizeof kVarSystemGroup - 1) == 0);
+  }
+  // The user's own data: messages, contacts, call history, calendars, notes, mail, browser data,
+  // accounts, the photo library and the shared preferences domain.
+  if (is_protected_user_data_path(norm_out)) return true;
+
   char target_bundle[kMaxPathLen];
   if (extract_app_bundle_root(norm_out, target_bundle, sizeof target_bundle)) {
     return !self_bundle || strcmp(target_bundle, self_bundle) != 0;
@@ -585,9 +656,11 @@ inline bool target_requires_extension(const char* self_container, const char* gu
 
 // Evaluates whether a containerized non-root process should be denied access to `guest_path`.
 // Root, uncontainerized daemons/tools, and processes with container-bypass entitlements are
-// never denied here. Containerized apps may freely access their own container, AppGroups,
-// SystemGroups, and system paths, but are denied direct access to another app's Data container
-// or /private/var/{Keychains,keybags} unless covered by a consumed sandbox extension.
+// never denied here. Containerized apps may freely access their own container, an app group,
+// and system paths, but are denied direct access to another app's Data container, a system group
+// container, the user's own data (messages, contacts, photos and the rest of
+// protected_user_data_paths), or /private/var/{Keychains,keybags} unless covered by a consumed
+// sandbox extension.
 // "file-test-existence" probes additionally treat /Applications as restricted.
 inline bool should_deny_path(const PolicyContext& ctx, const char* guest_path, bool need_write,
                              bool test_existence = false) {
