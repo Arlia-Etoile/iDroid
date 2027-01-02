@@ -478,12 +478,16 @@ def tidy(notes):
     return notes.replace('href="/', 'href="https://github.com/').strip()
 
 
-def sha256_of(url):
+def sha256_of(url, expected_size):
+    received = 0
     h = hashlib.sha256()
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "idroid-site-build"}),
                                 timeout=300) as r:
         for chunk in iter(lambda: r.read(1 << 20), b""):
+            received += len(chunk)
             h.update(chunk)
+    if received != expected_size:
+        fail(f"APK download: expected {expected_size} bytes, got {received}")
     return h.hexdigest()
 
 
@@ -643,7 +647,7 @@ def main():
         "apk_url": apk["browser_download_url"],
         "apk_name": apk["name"],
         "apk_mb": f"{apk['size'] / 1e6:.0f}",
-        "apk_sha256": digest[7:] if digest.startswith("sha256:") else sha256_of(apk["browser_download_url"]),
+        "apk_sha256": digest[7:] if digest.startswith("sha256:") else sha256_of(apk["browser_download_url"], apk["size"]),
     }
 
     for name in ("nav", "footer", "docs"):
