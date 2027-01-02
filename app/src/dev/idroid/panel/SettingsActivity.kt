@@ -65,6 +65,9 @@ class SettingsActivity : ScreenActivity() {
         if (!page.available) finish()
         if (savedInstanceState == null) focus = intent.getStringExtra(EXTRA_FOCUS)
         WindowBrightness.apply(this)
+        // Recents opens the task with the intent it began with: that asks nothing again.
+        val fromRecents = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && intent.action == ACTION_SHUT_DOWN && !fromRecents) shutDownAll()
     }
 
     override fun onStart() {
@@ -260,6 +263,8 @@ class SettingsActivity : ScreenActivity() {
     }
 
     companion object {
+        /** Opens the first page with the question of Shut down all instances (BackgroundService). */
+        const val ACTION_SHUT_DOWN = "dev.idroid.panel.SHUT_DOWN"
         private const val EXTRA_PAGE = "page"
         private const val EXTRA_FOCUS = "focus"
     }

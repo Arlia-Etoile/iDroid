@@ -153,7 +153,7 @@ The in-app setup guide checks your device automatically. See
 
 ### Getting back to Android
 
-Leave iDroid the way you leave any app, with the Android home gesture or the recents button, then long press the iDroid icon on your home screen, open Settings, and scroll to the bottom of the first page. **Shut down all instances** stops the running systems, the GPU host and the background service, then closes the app, and you are back on Android. Apps and data stay where they are.
+Leave iDroid the way you leave any app, with the Android home gesture or the recents button, then long press the iDroid icon on your home screen, open Settings, and scroll to the bottom of the first page. **Shut down all instances** stops the running systems, the GPU host and the background service, then closes the app, and you are back on Android. Apps and data stay where they are. **Shut down** in iDroid's notification, once you expand it, is a shortcut to it. On Android 13 and later it is not there while Android shows media controls for iOS (**Play in the background**).
 
 The Android back button will not do it. On iPhone it sends the iOS home command, which keeps you inside.
 
