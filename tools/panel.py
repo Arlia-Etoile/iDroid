@@ -34,6 +34,7 @@ import zlib
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 WHEEL = 0x52434449
+CROWN_STEPS = 20
 SENSOR_RATE = 0x52534449
 KEYBOARD_LEDS, GAMEPAD_LIGHTS, GAMEPAD_MOTOR = 0x4C4B4449, 0x4C474449, 0x56474449
 GAMEPAD_COLOR, GAMEPAD_ENABLE = 0x43474449, 0x45474449
@@ -321,6 +322,12 @@ def parse(argv):
             i += 2
         elif cmd == "crown":
             total, = numbers(argv, i, 1)
+            if not math.isfinite(total):
+                sys.exit(__doc__)
+            try:
+                struct.pack("<f", total / CROWN_STEPS)
+            except OverflowError:
+                sys.exit(__doc__)
             actions.append(("crown", total))
             i += 2
         elif cmd == "watch":
@@ -447,9 +454,8 @@ def _run_panel(s, actions):
             last_input = time.monotonic()
         elif cmd == "crown":  # a watch's Digital Crown, turned: so far in all, in small steps
             total = action[1]
-            steps = 20
-            for _ in range(steps):
-                s.sendall(struct.pack("<If3I", WHEEL, total / steps, 0, 0, 0))
+            for _ in range(CROWN_STEPS):
+                s.sendall(struct.pack("<If3I", WHEEL, total / CROWN_STEPS, 0, 0, 0))
                 time.sleep(0.02)
             last_input = time.monotonic()
         elif cmd == "watch":
