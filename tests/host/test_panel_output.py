@@ -50,6 +50,22 @@ class OutputDirectoryTest(unittest.TestCase):
             self.assertIsNone(exit_)
 
 
+    def test_wake_stops_when_the_link_closes_after_the_key(self):
+        frames = panel.Frames(None)
+        frames.start = Mock()
+        frames.on = False
+
+        def disconnect(timeout):
+            self.assertFalse(frames.closed, "waited again after disconnect")
+            frames.closed = True
+            frames.close_reason = "panel link closed"
+
+        with patch.object(panel, "Frames", return_value=frames), patch.object(panel.time, "sleep"), \
+                patch.object(frames.cond, "wait", side_effect=disconnect) as wait:
+            with self.assertRaisesRegex(SystemExit, "panel link closed"):
+                panel._run_panel(Mock(), [("wake",)])
+            wait.assert_called_once()
+
     def test_wake_says_when_the_panel_stays_off(self):
         with patch.object(panel.socket, "create_connection"), patch.object(panel, "Frames") as frames, \
              patch.object(panel.time, "sleep"):

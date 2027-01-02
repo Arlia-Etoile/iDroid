@@ -432,7 +432,9 @@ def _run_panel(s, actions):
                     time.sleep(0.08)
                 last_input = time.monotonic()
                 with frames.cond:
-                    frames.cond.wait_for(lambda: frames.on, 5)
+                    frames.cond.wait_for(lambda: frames.on or frames.closed, 5)
+                    if frames.closed and not frames.on:
+                        sys.exit(frames.close_reason or "panel link closed")
                     on = frames.on
                 if not on:
                     sys.exit("the panel is still off: the side button did not wake it")
