@@ -296,7 +296,7 @@ typedef struct Command {
     VkPipeline bound_real;  // the variant bound last, or 0
     State state;
     uint32_t changed;  // D_* set since the last successful variant lookup
-    VkResult failed;   // first deferred pipeline failure in this recording
+    VkResult failed;   // first deferred failure in this recording
     int rendering;
     struct PassEntry* begun;  // the render pass the current rendering began, or 0
     VkFramebuffer* framebuffers;
@@ -807,7 +807,7 @@ typedef struct {
     } ds;
 } PassKey;
 
-static PassEntry* pass_for(Device* d, const PassKey* k) {
+static PassEntry* pass_for(Device* d, const PassKey* k, VkResult* failure) {
     pthread_mutex_lock(&d->lock);
     for (PassEntry* e = d->pass_list; e; e = e->next)
         if (!memcmp(e->key, k, sizeof *k)) {
@@ -893,6 +893,7 @@ static PassEntry* pass_for(Device* d, const PassKey* k) {
     VkResult r = d->CreateRenderPass2(d->handle, &info, NULL, &pass);
     if (r != VK_SUCCESS) {
         say("a render pass for dynamic rendering: vkCreateRenderPass2 %d", r);
+        if (failure) *failure = r;
     } else {
         e = malloc(sizeof *e);
         e->key = malloc(sizeof *k);
@@ -931,7 +932,7 @@ static VkRenderPass compat_pass(Device* d, const VkPipelineRenderingCreateInfo* 
         k.ds.store = k.ds.sstore = VK_ATTACHMENT_STORE_OP_STORE;
         k.ds.layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     }
-    PassEntry* e = pass_for(d, &k);
+    PassEntry* e = pass_for(d, &k, NULL);
     return e ? e->pass : VK_NULL_HANDLE;
 }
 
@@ -951,6 +952,7 @@ static void drop_framebuffers(Command* c) {
 
 static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo* ri) {
     Command* c = command_of(cb);
+    if (c->failed != VK_SUCCESS) return;
     Device* d = c->device;
     if (ri->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT))
         ONCE("a rendering suspends or resumes: begun as a render pass of its own");
@@ -1010,7 +1012,9 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
             fb[n++] = ds->resolveImageView;
         }
     }
-    PassEntry* e = pass_for(d, &k);
+    // The Vulkan begin command cannot return errors. Keep failures for EndCommandBuffer
+    // and prevent the intercepted draws from recording outside a render pass.
+    PassEntry* e = pass_for(d, &k, &c->failed);
     if (!e) return;
     VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                   NULL,
@@ -1025,6 +1029,7 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
     VkResult r = d->CreateFramebuffer(d->handle, &fi, NULL, &framebuffer);
     if (r != VK_SUCCESS) {
         say("a framebuffer for dynamic rendering: vkCreateFramebuffer %d", r);
+        c->failed = r;
         return;
     }
     keep_framebuffer(c, framebuffer);
