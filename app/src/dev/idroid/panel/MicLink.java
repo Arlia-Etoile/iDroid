@@ -192,10 +192,27 @@ final class MicLink {
     }
 
     private static int read(FileDescriptor fd, byte[] demand) throws Exception {
-        try { return Os.read(fd, demand, 0, demand.length); }
-        catch (ErrnoException e) {
-            if (e.errno != OsConstants.EAGAIN) throw e;
-            return 0;
+        while (true) {
+            try { return Os.read(fd, demand, 0, demand.length); }
+            catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) continue;
+                if (e.errno == OsConstants.EAGAIN) return 0;
+                throw e;
+            }
+        }
+    }
+
+    private void poll(StructPollfd[] wait) throws ErrnoException {
+        while (true) {
+            wait[0].revents = 0;
+            wait[1].revents = 0;
+            try {
+                Os.poll(wait, -1);
+                return;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+                if (worker != Thread.currentThread()) return;
+            }
         }
     }
 
@@ -262,7 +279,7 @@ final class MicLink {
             while (worker == Thread.currentThread()) {
                 if (last == 0) {
                     // 空闲时只等待请求或失焦。
-                    Os.poll(wait, -1);
+                    poll(wait);
                     if (worker != Thread.currentThread() || wait[1].revents != 0) return;
                     if ((wait[0].revents & OsConstants.POLLIN) == 0) throw new IOException("Mic poll failed");
                 }
@@ -331,7 +348,9 @@ final class MicLink {
                         Os.write(pcm, data, lead - prefix, prefix + n * 4);
                         fade = Math.min(48, fade + n);
                     }
-                    catch (ErrnoException e) { if (e.errno != OsConstants.EAGAIN) throw e; }
+                    catch (ErrnoException e) {
+                        if (e.errno != OsConstants.EAGAIN && e.errno != OsConstants.EINTR) throw e;
+                    }
                 }
             }
         } finally {
