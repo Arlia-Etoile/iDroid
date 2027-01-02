@@ -16,13 +16,17 @@ LOCALE = re.compile(r'values-(?!car$)(?:[a-z]{2,3}(?:-r(?:[A-Z]{2}|[0-9]{3}))?'
 FORMAT = re.compile(r'%%|%n|%(?:([1-9][0-9]*)\$)?([bBhHsScCdoxXeEfgGaA])')
 
 
-def arguments(node, *, expect_format=False):
+def decode(node):
     text = ''.join(node.itertext())
     # Android removes unescaped double quotes used to preserve whitespace.
     # Decode in one pass so \" and \u0022 stay visible and \\u0025 stays literal.
     escapes = {r'\\': '\\', r'\n': '\n', r'\t': '\t', r'\"': '"', '"': ''}
-    text = re.sub(r'\\(?:[\\"nt]|u([0-9a-fA-F]{4}))|"',
+    return re.sub(r'\\(?:[\\"nt]|u([0-9a-fA-F]{4}))|"',
                   lambda m: chr(int(m[1], 16)) if m[1] else escapes[m[0]], text)
+
+
+def arguments(node, *, expect_format=False):
+    text = decode(node)
     if not text.strip():
         raise ValueError('empty text (omit an untranslated resource to allow fallback)')
     if not expect_format and node.get('formatted') == 'false':
@@ -64,7 +68,7 @@ def plural_arguments(node, *, expect_format=False):
     return forms
 
 
-def read(folder, formatted_plurals=()):
+def read(folder, formatted_plurals=(), formatted_strings=()):
     entries = {}
     for path in sorted(folder.glob('*.xml')):
         try:
@@ -86,10 +90,14 @@ def read(folder, formatted_plurals=()):
                 else:
                     # An array is indexed by code: check each item's arguments at its own index.
                     items = [node] if node.tag == 'string' else node.findall('item')
-                    signature = [arguments(item) for item in items]
+                    signature = [arguments(item, expect_format=node.tag == 'string'
+                                           and name in formatted_strings) for item in items]
             except ValueError as e:
                 raise ValueError(f'{path}: {name}: {e}') from e
-            entries[key] = (path, signature, node.get('translatable') != 'false')
+            # A string is formatted when its text writes an argument or an escaped percent: the
+            # caller passes arguments, so Android reads every `%` in it, its translation too.
+            formatted = node.tag == 'string' and ('%%' in decode(node) or bool(signature[0]))
+            entries[key] = (path, signature, node.get('translatable') != 'false', formatted)
     return entries
 
 
@@ -97,10 +105,14 @@ def check(res, missing, required):
     defaults = read(res / 'values')
     if not defaults:
         raise ValueError(f'{res}/values: no default strings')
-    keys = {key for key, (_, _, translate) in defaults.items() if translate}
+    keys = {key for key, (_, _, translate, _) in defaults.items() if translate}
     # A translated quantity may omit all arguments, but the caller still formats its text.
-    formatted_plurals = {name for (kind, name), (_, forms, _) in defaults.items()
+    formatted_plurals = {name for (kind, name), (_, forms, _, _) in defaults.items()
                         if kind == 'plurals' and any(forms.values())}
+    # Likewise a translated string may omit its arguments or its escaped percent, but the caller
+    # still formats the text it chose, so a translation of a formatted string is read as one.
+    formatted_strings = {name for (kind, name), (_, _, _, formatted) in defaults.items()
+                         if kind == 'string' and formatted}
     folders = {p for p in res.iterdir() if p.is_dir() and LOCALE.fullmatch(p.name)}
     for language in required + ([missing] if missing else []):
         if not LOCALE.fullmatch(language):
@@ -108,8 +120,8 @@ def check(res, missing, required):
         folders.add(res / language)
     errors = []
     for folder in sorted(folders):
-        translated = read(folder, formatted_plurals)
-        for key, (path, signature, _) in translated.items():
+        translated = read(folder, formatted_plurals, formatted_strings)
+        for key, (path, signature, _, _) in translated.items():
             _, name = key
             if key not in defaults:
                 errors.append(f'{path}: {name}: no default resource')

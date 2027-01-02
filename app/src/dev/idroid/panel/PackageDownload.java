@@ -152,21 +152,30 @@ final class PackageDownload {
         }
     }
 
-    private static void reap(Process p) {
+    static void reap(Process p) {
         if (!p.isAlive()) return;
-        p.destroy();
+        boolean[] interrupted = { Thread.interrupted() };
         try {
-            if (p.waitFor(500, TimeUnit.MILLISECONDS)) return;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            p.destroy();
+            if (awaitExit(p, 500, interrupted)) return;
             p.destroyForcibly();
-            return;
+            awaitExit(p, 500, interrupted);
+        } finally {
+            if (interrupted[0]) Thread.currentThread().interrupt();
         }
-        p.destroyForcibly();
-        try {
-            p.waitFor(500, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+    }
+
+    private static boolean awaitExit(Process p, long timeoutMs, boolean[] interrupted) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        while (true) {
+            if (!p.isAlive()) return true;
+            long left = deadline - System.nanoTime();
+            if (left <= 0) return !p.isAlive();
+            try {
+                return p.waitFor(left, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                interrupted[0] = true;
+            }
         }
     }
 

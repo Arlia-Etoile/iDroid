@@ -20,6 +20,7 @@
     <string name="welcome_choose">Wybierz, co uruchomić. Pozostałe systemy możesz dodać później w Ustawieniach.</string>
     <string name="welcome_download">%1$s do pobrania</string>
     <string name="welcome_installed">zainstalowano</string>
+    <string name="welcome_heavy">Na tym telefonie może działać wolno i się zacinać</string>
 
     <string name="device_title">To urządzenie</string>
     <string name="device_body">iOS działa bezpośrednio na procesorze tego urządzenia. Wymaga:</string>
@@ -309,6 +310,8 @@
     <string name="about_releases">Wszystkie wydania</string>
     <string name="about_firmware">Oprogramowanie układowe iOS jest oprogramowaniem Apple, pobieranym z serwerów Apple i używanym na licencji Apple; iDroid nie zawiera żadnej jego części. iDroid nie jest powiązany z Apple ani Google.</string>
     <string name="about_trademark">Nazwa iDroid i jej grafika należą do projektu: licencja kodu nie przyznaje do nich żadnych praw (TRADEMARKS.md w źródłach).</string>
+    <string name="about_friends">Powiązane projekty</string>
+    <string name="about_pocketnt">Uruchamianie programów Windows na Androidzie</string>
     <string name="licenses_body">iDroid jest wolnym oprogramowaniem: możesz je rozpowszechniać i modyfikować na warunkach licencji GNU General Public License w wersji 3 lub (według własnego wyboru) dowolnej późniejszej. Nie obejmuje go żadna gwarancja.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Noty o komponentach</string>

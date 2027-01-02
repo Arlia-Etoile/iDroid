@@ -8,4 +8,5 @@
     <string name="settings_waiting_detail">Gilt nach dem Neustart von iOS</string>
     <string name="settings_waiting_restart">Neu starten</string>
     <string name="settings_waiting_restart_detail">In %1$s geöffnete Apps werden geschlossen, nicht gesicherte Arbeit darin geht verloren.</string>
+    <string name="phone_points_short">%1$d pt</string>
 </resources>

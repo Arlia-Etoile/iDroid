@@ -16,4 +16,9 @@
     <string name="settings_dynamic_island_off">Désactivé</string>
     <string name="settings_dynamic_island_activities">Avec les activités en direct</string>
     <string name="settings_dynamic_island_always">Toujours</string>
+    <string name="phone_immersive">Immersif</string>
+    <string name="phone_immersive_detail">Remplit les téléphones plus hauts que 21:9 (jusqu’à 22.5:9) au lieu de laisser des bandes noires au-dessus et au-dessous de l’image.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt pour les apps recouvertes par le clavier</string>
+    <string name="settings_lock_screen">Écran verrouillé</string>
+    <string name="settings_lock_screen_detail">Verrouille iOS quand tu quittes iDroid ou que l’écran d’Android s’éteint. Il n’y a pas de code, ce n’est donc pas une protection ; le verrouillage d’Android l’est.</string>
 </resources>

@@ -16,4 +16,9 @@
     <string name="settings_dynamic_island_off">Kapalı</string>
     <string name="settings_dynamic_island_activities">Canlı Etkinlikler sırasında</string>
     <string name="settings_dynamic_island_always">Her zaman</string>
+    <string name="phone_immersive">Tam ekran</string>
+    <string name="phone_immersive_detail">Görüntünün üstünde ve altında siyah çubuk bırakmak yerine 21:9\'dan (22.5:9\'a kadar) daha uzun telefonları doldurur.</string>
+    <string name="phone_points_iphone14">iPhone 14 · klavye çakışması olan uygulamalar için 390 × 844 pt</string>
+    <string name="settings_lock_screen">Kilit Ekranı</string>
+    <string name="settings_lock_screen_detail">iDroid\'den çıktığınızda veya Android\'in ekranı kapandığında iOS\'u kilitler. Parola yok, yani bu bir koruma değildir; koruma Android\'in kilididir.</string>
 </resources>

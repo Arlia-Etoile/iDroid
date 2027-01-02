@@ -50,6 +50,22 @@ class OutputDirectoryTest(unittest.TestCase):
             self.assertIsNone(exit_)
 
 
+    def test_wake_stops_when_the_link_closes_after_the_key(self):
+        frames = panel.Frames(None)
+        frames.start = Mock()
+        frames.on = False
+
+        def disconnect(timeout):
+            self.assertFalse(frames.closed, "waited again after disconnect")
+            frames.closed = True
+            frames.close_reason = "panel link closed"
+
+        with patch.object(panel, "Frames", return_value=frames), patch.object(panel.time, "sleep"), \
+                patch.object(frames.cond, "wait", side_effect=disconnect) as wait:
+            with self.assertRaisesRegex(SystemExit, "panel link closed"):
+                panel._run_panel(Mock(), [("wake",)])
+            wait.assert_called_once()
+
     def test_wake_says_when_the_panel_stays_off(self):
         with patch.object(panel.socket, "create_connection"), patch.object(panel, "Frames") as frames, \
              patch.object(panel.time, "sleep"):
@@ -109,18 +125,11 @@ class OutputDirectoryTest(unittest.TestCase):
     def test_listen_rejects_zero_rate_or_channels(self):
         import struct
 
-        class FakeSock:
-            def __init__(self, data):
-                self.data = bytearray(data)
-
-            def recv(self, n):
-                out = bytes(self.data[:n])
-                del self.data[:n]
-                return out
-
         for rate, channels in ((0, 2), (48000, 0)):
+            sock = Mock()
+            sock.recv.return_value = struct.pack("<4I", panel.AUDIO, rate, channels, 16)
             with self.assertRaises(SystemExit):
-                panel._listen(FakeSock(struct.pack("<4I", panel.AUDIO, rate, channels, 16)), "out.wav", 0.1)
+                panel._listen(sock, "out.wav", 0.1)
 
 
 class ShotTest(unittest.TestCase):

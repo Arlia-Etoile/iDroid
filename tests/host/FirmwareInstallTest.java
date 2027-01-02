@@ -16,9 +16,9 @@ import java.nio.file.Path;
  */
 public final class FirmwareInstallTest {
     private static final String[] IMAGES = {"app.dmg", "os.dmg.aea", "system.dmg.aea", "system.dmg.aea.key"};
-    private static final String FWPREP = "#!/bin/sh\nkeep=\nwhile [ $# -gt 0 ]; do case \"$1\" in\n"
-            + "-firmware) f=$2; shift ;; -root) r=$2; shift ;; -keep) keep=1 ;; esac; shift; done\n"
-            + "echo step system; mkdir -p \"$r/sbin\"; echo x > \"$r/sbin/launchd\"\n"
+    private static final String FWPREP = "#!/bin/sh\nkeep= v=\nwhile [ $# -gt 0 ]; do case \"$1\" in\n"
+            + "-firmware) f=$2; shift ;; -root) r=$2; shift ;; -keep) keep=1 ;; -version) v=$2; shift ;; esac; shift; done\n"
+            + "echo step system; mkdir -p \"$r/sbin\"; echo \"$v\" > \"$r/sbin/launchd\"\n"
             + "[ -n \"$keep\" ] || rm -f \"$f\"/*.dmg \"$f\"/*.aea \"$f\"/*.key\necho step done\n";
 
     private static void check(boolean ok, String what) {
@@ -87,6 +87,16 @@ public final class FirmwareInstallTest {
             Context fresh = fresh(dir, "download");
             FirmwareInstall.finishCleanup(Device.PHONE, firmware(fresh));
             check(images(fresh.files.toPath(), true), "a download went without an install");
+
+            // The older of two systems for one device is asked for by its version, the other by none.
+            check(Files.readAllLines(home.resolve("root/sbin/launchd")).get(0).isEmpty(), "a version for the phone");
+            Context older = fresh(dir, "older");
+            fresh(dir, "older/ipad");
+            AndroidFolder.before = () -> { };
+            Device.current = Device.PHONE_18;
+            check(new FirmwareInstall(older).run(), "install: " + FirmwareInstall.status.error);
+            Device.current = Device.PHONE;
+            check(Files.readAllLines(older.files.toPath().resolve("ipad/root/sbin/launchd")).get(0).equals("18.6.2"), "no version");
 
             // The finished root cannot take its place: the next attempt still has the download.
             Context failing = fresh(dir, "failed");

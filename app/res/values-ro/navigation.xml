@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">Imaginea în imagine nu este disponibilă. Verifică permisiunea Android pentru iDroid.</string>
     <string name="companion_alarms">Sincronizează alarmele noi Apple Watch</string>
     <string name="companion_alarms_detail">Alarmele noi de o singură dată rămân sincronizate cât timp ambele sunt conectate. După o repornire, deschide mai întâi lista de alarme pe fiecare. Oprirea unei alarme în primul ei minut le poate opri pe ambele.</string>
+    <string name="nav_home_cores">Accelerare la atingere pe ecranul principal (experimental)</string>
+    <string name="nav_home_cores_detail">De la următoarea pornire a iOS, la atingerea ecranului, nucleele CPU mai rapide sunt preferate pentru scurt timp pentru ecranul principal. Se aplică și atingerilor din aplicații și poate consuma mai multă energie.</string>
 </resources>

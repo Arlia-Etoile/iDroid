@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">Beeld-in-beeld is niet beschikbaar. Controleer de Android-machtiging voor iDroid.</string>
     <string name="companion_alarms">Nieuwe Apple Watch-alarmen synchroniseren</string>
     <string name="companion_alarms_detail">Nieuwe eenmalige alarmen blijven gelijk zolang beide verbonden zijn. Open na een herstart eerst de alarmlijst op elk van beide. Een alarm in de eerste minuut stoppen kan ze beide stoppen.</string>
+    <string name="nav_home_cores">Aanraakversnelling op het beginscherm (experimenteel)</string>
+    <string name="nav_home_cores_detail">Vanaf de volgende iOS-start worden bij een aanraking van het scherm kort snellere CPU-kernen voor het beginscherm gebruikt. Dit geldt ook voor aanrakingen in apps en kan meer stroom kosten.</string>
 </resources>

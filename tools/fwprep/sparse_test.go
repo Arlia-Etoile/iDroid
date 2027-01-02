@@ -5,8 +5,14 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/blacktop/go-plist"
 )
 
 func sparseHeaderBytes(bandSectors, diskSectors uint32, ids ...uint32) []byte {
@@ -61,5 +67,45 @@ func TestSparseImageFullSingleHeader(t *testing.T) {
 	copy(twoHdr[len(data):], "sprs")
 	if _, err := openSparseImage(bytes.NewReader(twoHdr), int64(len(twoHdr))); err == nil || !strings.Contains(err.Error(), "more than one header") {
 		t.Fatalf("multi-header sparse image accepted: %v", err)
+	}
+}
+
+func TestSparseBundleCloseIdempotentAndRejectsReadAfterClose(t *testing.T) {
+	dir := t.TempDir()
+	info, err := plist.Marshal(map[string]any{
+		"diskimage-bundle-type": "com.apple.diskimage.sparsebundle",
+		"band-size":             int64(512),
+		"size":                  int64(1024),
+	}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Info.plist"), info, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "bands"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	band0 := bytes.Repeat([]byte{0x42}, 512)
+	if err := os.WriteFile(filepath.Join(dir, "bands", "0"), band0, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := openSparseBundle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 512)
+	if n, err := b.ReadAt(buf, 0); err != nil || n != 512 || !bytes.Equal(buf, band0) {
+		t.Fatalf("initial ReadAt failed: n=%d err=%v", n, err)
+	}
+
+	b.Close()
+	b.Close() // must be idempotent and clear cached handles
+	if len(b.open) != 0 {
+		t.Fatalf("expected open band map cleared after Close, got %d entries", len(b.open))
+	}
+	if _, err := b.ReadAt(buf, 0); !errors.Is(err, fs.ErrClosed) {
+		t.Fatalf("ReadAt after Close: got err=%v, want fs.ErrClosed", err)
 	}
 }

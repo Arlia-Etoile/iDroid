@@ -157,6 +157,44 @@ func TestWriteIdentitySystemVersion(t *testing.T) {
 	}
 }
 
+// A phone's root has an identity only for a system older than the one ikernel reports.
+func TestWriteIdentityOlderPhone(t *testing.T) {
+	for build, version := range map[string]string{"22G100": "18.6.2", "24B156": "27.2.1"} {
+		root := t.TempDir()
+		dir := filepath.Join(root, registryDir)
+		coreServices := filepath.Join(root, "System/Library/CoreServices")
+		for _, d := range []string{dir, coreServices} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProductVersion</key><string>` + version + `</string><key>ProductBuildVersion</key><string>` + build + `</string></dict></plist>`
+		if err := os.WriteFile(filepath.Join(coreServices, "SystemVersion.plist"), []byte(plist), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dt := identityTree(map[string]string{"model": phoneModel, "compatible": phoneModel, "target-type": phoneModel})
+		if err := writeIdentity(dir, dt); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, identityFile))
+		if build == "24B156" {
+			if !os.IsNotExist(err) {
+				t.Errorf("%s: identity %q (%v), want none", build, b, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"os_version=18.6.2", "os_build=22G100", "kern_version=" + kernelVersions[build]} {
+			if !strings.Contains(string(b), line+"\n") {
+				t.Errorf("%s: identity %q lacks %q", build, b, line)
+			}
+		}
+	}
+}
+
 func TestWriteIdentityPropertyStrings(t *testing.T) {
 	// compatible is a list of NUL-separated strings; the board is the first.
 	// Bytes after a property's first NUL are not part of its value.

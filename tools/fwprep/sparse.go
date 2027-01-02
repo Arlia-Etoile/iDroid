@@ -34,6 +34,7 @@ type sparseBundle struct {
 	size     int64
 	bandSize int64
 	mu       sync.Mutex
+	closed   bool
 	open     map[int64]*os.File // nil: no such band
 }
 
@@ -72,11 +73,13 @@ func (b *sparseBundle) Size() int64 { return b.size }
 func (b *sparseBundle) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.closed = true
 	for _, f := range b.open {
 		if f != nil {
 			f.Close()
 		}
 	}
+	clear(b.open)
 }
 
 // sparseOpenBands is how many band files a bundle keeps open at once.
@@ -86,6 +89,9 @@ const sparseOpenBands = 64
 // error other than the file's absence is the read's error: zeros would be wrong data. The
 // caller holds b.mu while it uses the file (another band's open may close it).
 func (b *sparseBundle) band(i int64) (*os.File, error) {
+	if b.closed {
+		return nil, fs.ErrClosed
+	}
 	if f, ok := b.open[i]; ok {
 		return f, nil
 	}

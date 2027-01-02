@@ -37,6 +37,7 @@ STUBS = {
             }
             return s;
         }
+        public java.io.InputStream getInputStream() { return null; }
         public void setSoTimeout(int ms) { timeoutMs = ms; }
         public void close() throws java.io.IOException { ++closeCount; }
     """,

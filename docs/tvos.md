@@ -56,7 +56,7 @@ so tvOS drives native 3D parallax, smooth focus movement, and inertial scrolling
 **Typing in Search.** Drag one finger until the letter you want is highlighted,
 lift your finger, then tap anywhere to enter it. Repeat for each letter. To
 enter a number, highlight **123** and tap to switch keyboards. Tapping a letter
-directly sends Select (Enter) to whatever is already highlighted.
+directly sends Select to whatever is already highlighted.
 
 For small text, spread two fingers to magnify the entire TV picture up to 4×.
 Drag with both fingers to pan the enlarged picture. Pinch inward to fit and

@@ -273,14 +273,16 @@ bool identity_matches(int32_t fsid, const char* host_path);
 // The device a Mac's joined System and Data volumes report (Data's) when fsid is that of "/";
 // fsid itself otherwise.
 int32_t joined_dev(int32_t fsid);
-int32_t volume_dev(int fd);
+int32_t volume_dev(int fd, uint64_t* root_id = nullptr);
+void document_event(const char* host, int fd, uint64_t from, uint64_t to, uint32_t id);
 // What the guest's stat tells of the file at host_path (bsd.cpp), from the host's `st` of it:
 // the guest's owner, mode, flags and times, and the device of its volume. fd: the file opened
 // by this process, or -1.
 darwin::stat64_ stat_of_file(const char* host_path, struct stat st, int fd = -1, bool follow = true);
 Sys quarantine_file(uint32_t call, uint64_t arg);
-Sys unlink_file(const char* name);
-Sys rename_files(const char* from, const char* to, unsigned flags);
+struct EventFile;
+Sys unlink_file(const char* name, EventFile* gone = nullptr);
+Sys rename_files(const char* from, const char* to, unsigned flags, EventFile* source = nullptr, EventFile* target = nullptr);
 // The object number of the volume root at a guest path (0: it is none), and the path of the root
 // with that number on the volume fsid names (nullptr: none).
 uint64_t volume_root_id(const char* guest);
@@ -295,7 +297,10 @@ struct EventFile {
   int32_t type;
   bool known = false;
   fsevents::File file;
-  EventFile(int32_t event, const char* host);
+  explicit EventFile(int32_t event) : type(event) {}
+  EventFile(int32_t event, const char* host) : type(event) { look(host); }
+  enum class Hint { None, NoFlags, Missing };
+  void look(const char* host, Hint hint = Hint::None);
   void post(const EventFile* to = nullptr) const;  // to: a rename's destination, before it
 };
 // After a file or directory was made at host.

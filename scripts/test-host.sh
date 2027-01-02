@@ -15,6 +15,7 @@ sh tests/host/triagelogtest.sh
 # original execution order, and locktest stays last at run time because callers
 # check its final "done" line.
 PREBUILT_TESTS="
+  attributeeventtest
   bluetoothaudiotest
   bluetoothtest
   bsdlocktest
@@ -97,6 +98,7 @@ HOST_TESTS="
   bluetoothtest
   bluetoothaudiotest
   audiolinktest
+  panelresendtest
   torchtest
   wifitest
   wifibandtest
@@ -215,6 +217,7 @@ HOST_TESTS="
   keventactivetest
   keventvnodetest
   fseventsidtest
+  attributeeventtest
   vmfixedclaimtest
   qosnicetest
   pthreadcanceltest
@@ -222,6 +225,7 @@ HOST_TESTS="
   writenofollowtest
   disknodeopentest
   openbyidtest
+  taskporttest
 "
 
 have_prebuilt_tests() {
@@ -248,7 +252,7 @@ push_host_tests() {
 
 export ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-5554}"
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
-NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
+NDK="${ANDROID_NDK:-$SDK/ndk/30.0.16248370}"
 CXX="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -1)/clang++"
 TARGET="${IDROID_TARGET:-shell}"
 case "$TARGET" in
@@ -314,6 +318,7 @@ if [ -x "$CXX" ]; then
   link_syscall_test disknodeopentest -Wl,--wrap=_ZN6idroid5iokit9disk_nodeEPKcPbPj
   link_test sysvmsgtest    tests/host/sysvmsgtest.cpp "$OBJ/sysv_msg.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_syscall_test openbyidtest
+  link_syscall_test attributeeventtest -Wl,--wrap=fsetxattr,--wrap=removexattr
   link_test sysvsemtest    tests/host/sysvsemtest.cpp "$OBJ/sysv_sem.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test sysvshmtest    tests/host/sysvshmtest.cpp "$OBJ/sysv_shm.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test bsdproctest    tests/host/bsdproctest.cpp "$OBJ/bsd_proc.o"
@@ -330,7 +335,7 @@ if [ -x "$CXX" ]; then
                           -Wl,--wrap=_ZN6idroid3shm4Lock4lockEv \
                           tests/host/proccredtest.cpp "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test fdtest         tests/host/fdtest.cpp "$OBJ/bsd_fd.o" "$OBJ/darwin.o" "$OBJ/path.o"
-  link_test socktest       -Wl,--wrap=unlink,--wrap=fopen,--wrap=sendmsg,--wrap=getifaddrs,--wrap=setsockopt tests/host/socktest.cpp "$OBJ/bsd_net.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
+  link_test socktest       -Wl,--wrap=unlink,--wrap=fopen,--wrap=sendmsg,--wrap=getifaddrs,--wrap=setsockopt,--wrap=connect tests/host/socktest.cpp "$OBJ/bsd_net.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test netiftest      -Wl,--wrap=getifaddrs,--wrap=freeifaddrs,--wrap=socket tests/host/netiftest.cpp kernel/bsd_if.cpp "$OBJ/device_id.o" "$OBJ/darwin.o"
   link_test bsdifmibtest   tests/host/bsdifmibtest.cpp kernel/bsd_if.cpp "$OBJ/device_id.o" "$OBJ/darwin.o"
   link_test stattest       tests/host/stattest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
@@ -339,6 +344,7 @@ if [ -x "$CXX" ]; then
   link_test bundletest     tests/host/bundletest.cpp "$OBJ/darwin.o" "$OBJ/path.o" "$OBJ/log.o"
   link_test fileporttest   -Wl,-z,separate-code -Wl,--wrap=open,--wrap=getpid tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test audiolinktest  tests/host/audiolinktest.cpp "$OBJ/hostlink.o"
+  link_test panelresendtest tests/host/panelresendtest.cpp "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test torchtest      -Wl,-z,separate-code tests/host/torchtest.cpp "$OBJ/torch.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test wifitest       -Wl,-z,separate-code tests/host/wifitest.cpp "$OBJ/wifi.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test sensorstest    tests/host/sensorstest.cpp "$OBJ/sensors.o" "$OBJ/shm.o" "$OBJ/counter.o"
@@ -347,6 +353,7 @@ if [ -x "$CXX" ]; then
   link_test machotest      tests/host/machotest.cpp
   link_test loaderheadertest tests/host/loaderheadertest.cpp
   link_test msgtest        tests/host/msgtest.cpp "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
+  link_test taskporttest   tests/host/taskporttest.cpp "$OBJ/mach.o" "$OBJ/ipc.o" "$OBJ/mig.o" "$OBJ/cred.o" "$OBJ/vm.o" "$OBJ/memobj.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test psettest       tests/host/psettest.cpp "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test kcdatatest     tests/host/kcdatatest.cpp "$OBJ/kcdata.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test memobjtest     -DIDROID_MEMOBJ_REAL_VM -Wl,--wrap=mmap,--wrap=fallocate,--wrap=process_vm_readv,--wrap=_ZN6idroid2vm10write_heldEm tests/host/memobjtest.cpp "$OBJ/memobj.o" "$OBJ/vm.o" "$OBJ/shm.o" "$OBJ/counter.o"
@@ -400,6 +407,7 @@ if [ -x "$CXX" ]; then
   link_test videosurfacetest tests/host/videosurfacetest.cpp kernel/bsd.cpp "$OBJ/log.o"
   link_test plainformtest  tests/host/plainformtest.cpp
   link_test isacompattest  -Wl,--wrap=getauxval tests/host/isacompattest.cpp kernel/isa_compat.cpp kernel/entry.S kernel/pacga.cpp
+  link_test lsetest        tests/host/lsetest.cpp  # run by hand, with the loops of a cache
   link_test rcpc2test      -Wl,--wrap=getauxval tests/host/rcpc2test.cpp kernel/isa_compat.cpp kernel/entry.S kernel/pacga.cpp
   link_test panelreadtest  tests/host/panelreadtest.cpp
   link_test panelclientstest tests/host/panelclientstest.cpp
@@ -422,7 +430,7 @@ if [ -x "$CXX" ]; then
   link_syscall_test specialporttest
   link_test threadinfotest tests/host/threadinfotest.cpp "$OBJ/mig.o" "$OBJ/signals.o"
   link_test shmtest        tests/host/shmtest.cpp "$OBJ/shm.o" "$OBJ/counter.o"
-  link_test inocachetest   -Wl,--wrap=setxattr -Wl,--wrap=getxattr tests/host/inocachetest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o"
+  link_test inocachetest   -Wl,--wrap=lgetxattr,--wrap=lstat "$OBJ/fsevents.o" -Wl,--wrap=setxattr -Wl,--wrap=getxattr tests/host/inocachetest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test procpathtest   tests/host/procpathtest.cpp "$OBJ/proc.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/commpage.o"
   link_test fchmodexttest  tests/host/fchmodexttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test clonecuttest   -Wl,--wrap=lseek,--wrap=ioctl tests/host/clonecuttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
@@ -495,7 +503,7 @@ fi
 # socktest needs nothing of Android either.
 if [ "$TARGET" = local ] && [ ! -x build/host/socktest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
-    -Wl,--wrap=unlink,--wrap=fopen,--wrap=sendmsg,--wrap=getifaddrs,--wrap=setsockopt tests/host/socktest.cpp kernel/bsd_net.cpp kernel/shm.cpp kernel/counter.cpp kernel/darwin.cpp -o build/host/socktest
+    -Wl,--wrap=unlink,--wrap=fopen,--wrap=sendmsg,--wrap=getifaddrs,--wrap=setsockopt,--wrap=connect tests/host/socktest.cpp kernel/bsd_net.cpp kernel/shm.cpp kernel/counter.cpp kernel/darwin.cpp -o build/host/socktest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/memobjsparsetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
@@ -761,6 +769,11 @@ if [ "$TARGET" = local ] && [ ! -x build/host/audiolinktest ]; then
       -ffunction-sections -fdata-sections -Wl,--gc-sections \
       tests/host/audiolinktest.cpp kernel/hostlink.cpp -o build/host/audiolinktest
 fi
+if [ "$TARGET" = local ] && [ ! -x build/host/panelresendtest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/panelresendtest.cpp kernel/hostlink.cpp kernel/shm.cpp kernel/counter.cpp -o build/host/panelresendtest
+fi
 if [ "$TARGET" = local ] && [ ! -x build/host/wifitest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -829,8 +842,8 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/inocachetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    tests/host/inocachetest.cpp kernel/bsd_fs.cpp kernel/path.cpp kernel/darwin.cpp kernel/shm.cpp kernel/counter.cpp \
-    -Wl,--wrap=setxattr -Wl,--wrap=getxattr -o build/host/inocachetest
+    tests/host/inocachetest.cpp kernel/fsevents.cpp kernel/bsd_fs.cpp kernel/path.cpp kernel/darwin.cpp kernel/shm.cpp kernel/counter.cpp \
+    -Wl,--wrap=setxattr -Wl,--wrap=getxattr,--wrap=lgetxattr,--wrap=lstat -o build/host/inocachetest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/procpathtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
@@ -986,6 +999,13 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/procstatparsetest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/procstatparsetest.cpp -o build/host/procstatparsetest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/taskporttest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    tests/host/taskporttest.cpp kernel/mach.cpp kernel/ipc.cpp kernel/mig.cpp kernel/cred.cpp \
+    kernel/vm.cpp kernel/memobj.cpp kernel/shm.cpp kernel/counter.cpp \
+    -o build/host/taskporttest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/bsdlocktest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \

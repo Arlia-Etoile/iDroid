@@ -31,7 +31,7 @@ class Haptics implements HapticDetector.Sink {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
 
     private final Vibrator vibrator;
-    private final boolean amplitude, primitives;
+    private final boolean available, amplitude, primitives;
     private final int[] tapSupport;
     private long until;      // when the vibration under way ends by itself; 0: none
     private int amplitudeNow;
@@ -39,7 +39,7 @@ class Haptics implements HapticDetector.Sink {
     /** Try the vendor effects when Android cannot compose a tap at the requested strength. */
     static Haptics of(Context c) {
         Haptics h = new Haptics(c);
-        if (h.vibrator.hasVibrator() && !h.primitives) {
+        if (h.available && !h.primitives) {
             Haptics makers = LinearMotorHaptics.create(c);
             if (makers == null) makers = RichTapHaptics.create(c);
             if (makers != null) h = makers;
@@ -50,14 +50,16 @@ class Haptics implements HapticDetector.Sink {
 
     Haptics(Context c) {
         vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);
-        amplitude = vibrator.hasAmplitudeControl();
-        primitives = Build.VERSION.SDK_INT >= 30 && vibrator.areAllPrimitivesSupported(
+        available = vibrator != null && vibrator.hasVibrator();
+        amplitude = available && vibrator.hasAmplitudeControl();
+        primitives = available && Build.VERSION.SDK_INT >= 30 && vibrator.areAllPrimitivesSupported(
                 VibrationEffect.Composition.PRIMITIVE_CLICK, VibrationEffect.Composition.PRIMITIVE_TICK);
-        tapSupport = Build.VERSION.SDK_INT >= 30 && amplitude && !primitives
+        tapSupport = available && Build.VERSION.SDK_INT >= 30 && amplitude && !primitives
                 ? vibrator.areEffectsSupported(TAP_EFFECTS) : null;
     }
 
     private void play(VibrationEffect e) {
+        if (!available) return;
         try {
             vibrator.vibrate(e, ATTRIBUTES);
         } catch (RuntimeException x) {
@@ -76,35 +78,38 @@ class Haptics implements HapticDetector.Sink {
      * and a square root keep the order of strengths and make the lightest one felt.
      */
     static float felt(float strength) {
-        float s = Math.max(0, Math.min(1, strength));
+        float s = Float.isNaN(strength) ? 0f : Math.max(0f, Math.min(1f, strength));
         return 0.3f + 0.7f * (float) Math.sqrt(s);
     }
 
     @Override
     public void tap(float strength, float hz) {
+        if (!available) return;
+        float clamped = Float.isNaN(strength) ? 0f : Math.max(0f, Math.min(1f, strength));
         boolean sharp = hz >= SHARP_HZ;
         if (primitives) {
-            play(VibrationEffect.startComposition().addPrimitive(sharp && strength < 0.5f
+            play(VibrationEffect.startComposition().addPrimitive(sharp && clamped < 0.5f
                     ? VibrationEffect.Composition.PRIMITIVE_TICK : VibrationEffect.Composition.PRIMITIVE_CLICK,
-                    felt(strength)).compose());
+                    felt(clamped)).compose());
             return;
         }
         if (Build.VERSION.SDK_INT >= 29) {
-            int tap = strength < 0.45f ? 0 : strength < 0.85f ? 1 : 2;
+            int tap = clamped < 0.45f ? 0 : clamped < 0.85f ? 1 : 2;
             if (!amplitude || (tapSupport != null && tapSupport[tap] == Vibrator.VIBRATION_EFFECT_SUPPORT_YES)) {
                 play(VibrationEffect.createPredefined(TAP_EFFECTS[tap]));
                 return;
             }
         }
         if (amplitude) {
-            play(VibrationEffect.createOneShot(sharp ? 8 : 12, amplitude(strength)));
+            play(VibrationEffect.createOneShot(sharp ? 8 : 12, amplitude(clamped)));
         } else {
-            play(VibrationEffect.createOneShot(Math.round(8 + 14 * strength), VibrationEffect.DEFAULT_AMPLITUDE));
+            play(VibrationEffect.createOneShot(Math.round(8 + 14 * clamped), VibrationEffect.DEFAULT_AMPLITUDE));
         }
     }
 
     @Override
     public void sustain(float strength, float hz) {
+        if (!available) return;
         long now = SystemClock.uptimeMillis();
         int a = amplitude ? amplitude(strength) : VibrationEffect.DEFAULT_AMPLITUDE;
         // What plays already, and until after the detector's next word, is left alone: each pulse
@@ -117,7 +122,14 @@ class Haptics implements HapticDetector.Sink {
 
     @Override
     public void sustainEnd() {
-        if (until != 0) vibrator.cancel();
+        if (until != 0 && available) {
+            try {
+                vibrator.cancel();
+            } catch (RuntimeException x) {
+                Log.w(TAG, "cancel", x);
+            }
+        }
         until = 0;
+        amplitudeNow = 0;
     }
 }

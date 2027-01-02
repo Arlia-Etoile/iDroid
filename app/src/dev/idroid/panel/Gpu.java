@@ -227,16 +227,29 @@ final class Gpu {
     }
 
     /**
+     * Resolves the macOS gpu-host {@code --mode} ("WxH") from the effective panel spec
+     * (including any {@code --panel} override in {@code ikernel.args}), falling back to
+     * {@code fallbackGeom} only when the spec is null or invalid.
+     */
+    static String macHostMode(String macPanelSpec, java.util.function.Supplier<int[]> fallbackGeom) {
+        String mode = BootStats.macPanelMode(macPanelSpec);
+        if (mode != null) return mode;
+        int[] geom = fallbackGeom.get();
+        return geom[0] + "x" + geom[1];
+    }
+
+    /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
      * where there is no host to start. See attempts() for driver and compositor selection.
      * `lighter`: the iPhone's picture where the CPU draws it (Probe.cpuRendering) or where an
      * Auto-quality boot settles on a small-floor/adapter GPU attempt.
+     * `macPanelSpec`: effective macOS panel spec ("WxH@PPI") including any `--panel` override.
      * Runs beforeOptions (if non-null) before selecting the panel mode when it comes from the guest identity file
      * (iPad), and otherwise after gpu-host is listening and before inspecting root state
      * (wallpaper cache and camera provider) so guest preparation can overlap Vulkan startup.
      */
     static Launch start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter,
-            boolean autoQuality, boolean enableCamera, Runnable beforeOptions) {
+            boolean autoQuality, boolean enableCamera, String macPanelSpec, Runnable beforeOptions) {
         if (!supportsHost()) return Launch.NONE;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
@@ -281,8 +294,7 @@ final class Gpu {
                 // them, and the identity says what the guest was told to draw. A watch's stay the
                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
                 if (device == Device.MAC) {
-                    int[] geom = Device.macPanelGeometry(c);
-                    Collections.addAll(cmd, "--mode", geom[0] + "x" + geom[1]);
+                    Collections.addAll(cmd, "--mode", macHostMode(macPanelSpec, () -> Device.macPanelGeometry(c)));
                 } else if (drawn != null) {
                     Collections.addAll(cmd, "--mode", drawn.mode());
                 } else if (device != Device.WATCH) {
@@ -304,10 +316,10 @@ final class Gpu {
                         beforeOptions.run();
                         prepDone = true;
                     }
-                    if (device == Device.PHONE || device == Device.PAD) {
+                    if (device.iphone() || device == Device.PAD) {
                         try {
                             File root = new File(home, "root");
-                            if (device == Device.PHONE && (probe == Probe.SERVICES || probe == Probe.APPS))
+                            if (device.iphone() && (probe == Probe.SERVICES || probe == Probe.APPS))
                                 PosterCache.refresh(root);
                             else PosterCache.refreshEmpty(root);
                         } catch (IOException e) {
@@ -316,7 +328,7 @@ final class Gpu {
                     }
                     if (a.probe == Probe.SERVICES)
                         return new Launch(null, serviceOptions(home, socket, true,
-                                device == Device.PHONE && enableCamera), drawn);
+                                device.iphone() && enableCamera), drawn);
                     List<String> o = options(c, home, socket, device, a, enableCamera);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return new Launch(probe == Probe.APPS ? null : p, o, drawn);
@@ -418,6 +430,7 @@ final class Gpu {
                 boolean up = listens(p, log, from, socket);
                 if (!up && p.isAlive()) timedOut = true;
                 boolean ended = end(p);
+                record(log, a, ended, p);
                 if (up) {
                     remember(c, home, a, policy.driver, !timedOut);
                     return a.effectiveProbe(policy.device, policy.appsOnly, log, from);
@@ -431,6 +444,21 @@ final class Gpu {
             return Probe.FAILED;
         }
         return allRefused ? Probe.REFUSED : Probe.FAILED;
+    }
+
+    /**
+     * One line per probe attempt in the log a report carries: the driver it used and how it
+     * ended, so that a host which found no device can be told from one that crashed or one
+     * the runtime floor refused. Writes nothing else, and changes no decision.
+     */
+    private static void record(File log, Attempt a, boolean ended, Process p) {
+        String how = ended ? "exit status " + p.exitValue() : "still running when the check moved on";
+        String line = "gpu-probe: " + a.name() + " with " + a.driver.id + ": " + how + "\n";
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(log, true)) {
+            out.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException ignored) {
+            // A log line must never fail the check.
+        }
     }
 
     private static final String FLOOR = "the device is below the runtime floor: it lacks";
@@ -456,7 +484,7 @@ final class Gpu {
         // A phone's adapter that bridges ordered attachment access gives the iOS
         // compositor its blends: backboardd draws with the GPU too.
         Probe effectiveProbe(Device device, boolean appsOnly, File log, long from) {
-            boolean full = probe == Probe.APPS && adapt && device == Device.PHONE
+            boolean full = probe == Probe.APPS && adapt && device.iphone()
                     && !appsOnly
                     && says(log, from, "ordered attachment access bridged");
             return full ? Probe.YES : probe;
@@ -534,7 +562,7 @@ final class Gpu {
                 && drivers.indexOf(Driver.PANVK) < drivers.indexOf(Driver.SYSTEM);
         if (device != Device.WATCH) {
             for (Driver driver : drivers) {
-                if (driver == Driver.SYSTEM && (device == Device.PHONE || device == Device.PAD || device == Device.VISION))
+                if (driver == Driver.SYSTEM && (device.iphone() || device == Device.PAD || device == Device.VISION))
                     order.add(new Attempt(Driver.SYSTEM, true, false, appsOnly ? Probe.APPS : Probe.YES));
                 else if (driver == Driver.PANVK && panvkBeforeSystem)
                     order.add(new Attempt(driver, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
@@ -543,7 +571,7 @@ final class Gpu {
         // Try the system driver with the 1.3 adapter for Vulkan 1.1/1.2 devices before
         // settling for lower-tier fallbacks. Start with apps only; the probe log says
         // whether the adapter can bridge ordered attachment access for the compositor.
-        if (shim && device == Device.PHONE)
+        if (shim && device.iphone())
             order.add(new Attempt(Driver.SYSTEM, true, true, Probe.APPS));
         for (Driver driver : drivers) {
             if (device == Device.WATCH)
@@ -551,10 +579,10 @@ final class Gpu {
             else if (driver == Driver.PANVK) {
                 if (!panvkBeforeSystem)
                     order.add(new Attempt(driver, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
-            } else if (device == Device.PHONE && driver != Driver.SYSTEM)
+            } else if (device.iphone() && driver != Driver.SYSTEM)
                 order.add(new Attempt(driver, true, false, Probe.SERVICES));
         }
-        if (shim && device != Device.PHONE)
+        if (shim && !device.iphone())
             order.add(new Attempt(Driver.SYSTEM, true, true, device == Device.MAC ? Probe.YES : Probe.APPS));
         return order;
     }
@@ -912,7 +940,7 @@ final class Gpu {
 
     static boolean capsAutoRefreshTo60(Device device, Attempt a, long totalMemoryBytes,
                                        int shortSidePx, boolean midLowCpu) {
-        if (device != Device.PHONE) {
+        if (!device.iphone()) {
             return DeviceTier.preferLightDisplay(totalMemoryBytes, 0, a != null && a.small, false);
         }
         return DeviceTier.preferLightDisplay(totalMemoryBytes, shortSidePx,
@@ -921,10 +949,10 @@ final class Gpu {
 
     /** Only on phones can an explicit choice override the light tier's Auto default. */
     static boolean autoCapsTo60(Device device, int limit, boolean lightTier) {
-        return lightTier && (device != Device.PHONE || limit <= 0);
+        return lightTier && (!device.iphone() || limit <= 0);
     }
 
-    private static int defaultDisplayShortSide(Context c) {
+    static int defaultDisplayShortSide(Context c) {
         DisplayManager dm = c.getSystemService(DisplayManager.class);
         Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
         Display.Mode mode = d != null ? d.getMode() : null;
@@ -946,12 +974,12 @@ final class Gpu {
         // saver is on the guest may pace above the 60 Hz panel until saver turns off.
         // Settings' refresh rate lowers that rate, for this boot, the same way: the guest then
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
-        // Keep 60 Hz on mid/low-tier phones (small-floor GPUs, <= 6.5 GiB RAM, <= 720p panels,
+        // Auto keeps 60 Hz on mid/low-tier phones (small-floor GPUs, <= 6.5 GiB RAM, <= 720p panels,
         // or mid/low-tier CPUs) and on low-RAM/small-floor non-phone guests so high-refresh
         // panels do not saturate GPU bandwidth or swap.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
         int limit = device == Device.VISION ? 60 : RefreshMode.forRenderer(c, device, false).hz;
-        boolean light = device == Device.PHONE
+        boolean light = device.iphone()
                 ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
                         defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
                 : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);

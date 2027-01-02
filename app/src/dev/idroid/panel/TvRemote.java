@@ -23,7 +23,9 @@ import java.util.Map;
  * send discrete HID keys.
  */
 final class TvRemote {
-    static final int BACK = 0x70029, HOME = 0xc0060, SELECT = 0x70028;
+    // Consumer Menu Pick (0x0C/0x41) routes through the paired Siri Remote service as
+    // UIPressTypeSelect without triggering hardware-keyboard Return submission on tvOS keyboards.
+    static final int BACK = 0x70029, HOME = 0xc0060, SELECT = 0xc0041;
     private static final int RIGHT = 0x7004f, LEFT = 0x70050,
             DOWN = 0x70051, UP = 0x70052, PLAY_PAUSE = 0xc00cd;
     /** Touch phases matching PanelLink.DOWN/MOVE/UP/CANCEL. */

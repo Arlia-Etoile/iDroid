@@ -155,7 +155,7 @@ final class CellularLink {
     }
 
     static boolean supported(Context c) {
-        return Device.current(c) == Device.PHONE
+        return Device.current(c).iphone()
                 && c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY);
     }
 

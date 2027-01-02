@@ -34,4 +34,6 @@
     <string name="companion_switch">Chuyển hệ thống sẽ tắt cả iPhone và Apple Watch. Hãy lưu công việc trên cả hai thiết bị trước. Hệ thống chưa có firmware sẽ tự tải về.</string>
     <string name="companion_unavailable">Chưa kết nối. Hãy mở cả hai hệ thống trước.</string>
     <string name="companion_unconfirmed">Chưa xác nhận được lệnh bấm nút. Hãy kiểm tra thiết bị kia trước khi thử lại.</string>
+    <string name="nav_home_cores">Tăng tốc chạm trên Màn hình chính (thử nghiệm)</string>
+    <string name="nav_home_cores_detail">Từ lần khởi động iOS tiếp theo, khi chạm vào màn hình, các lõi CPU nhanh hơn sẽ được ưu tiên trong chốc lát cho Màn hình chính. Điều này cũng áp dụng cho các lần chạm trong ứng dụng và có thể tốn nhiều điện hơn.</string>
 </resources>

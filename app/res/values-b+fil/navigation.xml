@@ -35,4 +35,6 @@
     <string name="companion_pip_failed">Hindi magagamit ang picture-in-picture. Tingnan ang pahintulot ng Android para sa iDroid.</string>
     <string name="companion_alarms">I-sync ang mga bagong alarm ng Apple Watch</string>
     <string name="companion_alarms_detail">Mananatiling sabay ang mga bagong one-time na alarm habang nakakonekta ang dalawa. Pagkatapos ng restart, buksan muna ang listahan ng alarm sa bawat isa. Kapag hininto ang isa sa unang minuto, maaaring huminto rin ang dalawa.</string>
+    <string name="nav_home_cores">Touch boost ng Home Screen (eksperimental)</string>
+    <string name="nav_home_cores_detail">Mula sa susunod na pag-start ng iOS, panandaliang gagamitin ang mas mabilis na CPU core para sa Home Screen kapag tinapik ang screen. Nalalapat din ito sa mga tapik sa loob ng app at maaaring gumamit ng mas maraming power.</string>
 </resources>

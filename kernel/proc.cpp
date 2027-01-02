@@ -304,6 +304,10 @@ struct Table {
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
   std::atomic<int64_t> panel_hidden_since_ns;  // steady_clock ns when last panel client disconnected (0 if visible)
   std::atomic<bool> panel_hidden;              // shared cancel flag for shell resume-warm threads
+  // Packed (generation << 1) | visible (starts at gen=1, visible=true; never gen=0).
+  std::atomic<uint32_t> panel_vis_state;
+  std::atomic<uint32_t> panel_vis_wake;        // futex wake counter for wait_panel_visible()
+  std::atomic<long> boot_swap_used_kb;         // host ZRAM baseline observed before guest daemons start
   std::atomic<uint32_t> panel_resume_gen;      // bumped and futex-woken on qualifying panel resume
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
@@ -835,8 +839,9 @@ int guest_env(const char* gpath, const char** out) {
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-map-snapshot.dylib";
   }
   // AirDrop's window in the share sheet: its adapter hands what is shared to Android's Quick
-  // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m).
-  if (identity::phone() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
+  // Share, since there is no AWDL here to find anyone with (guest/airdrop/AirDrop.m). It is made
+  // for iOS 27's window, and the app takes nothing from an older iOS.
+  if (identity::phone() && !identity::older() && std::string_view(gpath).ends_with("/Sharing.framework/PlugIns/AirDrop.appex/AirDrop")) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
     char host[path::kMax];
@@ -1079,6 +1084,20 @@ void init_first(int32_t pid) {
   // Keep orphaned host children in this guest system, so its first process can reap
   // them and release their tasks even when their original parent has already exited.
   g = shm::make<Table>();
+  g->panel_vis_state.store((1u << 1) | 1u, std::memory_order_relaxed);
+  shm::g_spin_suppressed = &g->panel_hidden;
+  // Snapshot host ZRAM usage before iOS daemons start so pre-existing Android swap does not
+  // falsely trigger guest daemon shedding while ample ZRAM headroom remains.
+  if (FILE* f = fopen("/proc/meminfo", "re")) {
+    long st = 0, sf = -1;
+    char line[128];
+    while ((st == 0 || sf < 0) && fgets(line, sizeof line, f)) {
+      if (sscanf(line, "SwapTotal: %ld", &st) == 1) continue;
+      if (sscanf(line, "SwapFree: %ld", &sf) == 1) continue;
+    }
+    fclose(f);
+    if (st > 0 && sf >= 0 && st > sf) g->boot_swap_used_kb.store(st - sf, std::memory_order_relaxed);
+  }
   g->subreaper = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0;
   if (!g->subreaper)
     logf("ikernel: child subreaper unavailable: %s", strerror(errno));
@@ -2421,7 +2440,7 @@ bool is_protected_daemon(const char* path) {
       "/usr/libexec/idroid-dns",
       "/usr/libexec/idroid-location",
       "/usr/libexec/idroid-cellular",
-      "/usr/libexec/idroid-anisette",
+      "/usr/libexec/idroid-anisetted",
       "/usr/libexec/idroid-nacd",
       "/usr/libexec/cameracaptured",
   };
@@ -2452,7 +2471,7 @@ bool is_protected_daemon(const char* path) {
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
       "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
-      "idroid-anisette",      "idroid-nacd",         "cameracaptured",
+      "idroid-anisetted",     "idroid-nacd",         "cameracaptured",
       // tvOS core shell, home screen, and system UI daemons.
       "PineBoard",            "HeadBoard",           "BreadBoard",       "TVSystemUIService",
       // macOS core session, input, display, directory, and sandbox daemons.
@@ -2577,14 +2596,22 @@ int shed_budget(long total_kb, long avail_kb, long swap_total_kb, long swap_free
 
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs) {
+                                        int live_procs, long host_baseline_swap_kb) {
   SwapPressurePolicy p{};
   if (total_kb <= 0 || avail_kb < 0 || avail_kb > total_kb) return p;
   constexpr int64_t kSec = 1000000000LL;
   const long pct = avail_kb * 100 / total_kb;
-  const long swap_used = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
-                             ? (swap_total_kb - swap_free_kb)
-                             : 0;
+  const long raw_swap_used = (swap_total_kb > swap_free_kb && swap_free_kb >= 0)
+                                 ? (swap_total_kb - swap_free_kb)
+                                 : 0;
+  // On Android hosts with large ZRAM where the host OS already occupies 40-50% of ZRAM before
+  // iDroid boots, subtract the pre-boot host baseline while ample ZRAM headroom remains
+  // (>= 25% of SwapTotal free). Once physical ZRAM itself runs low (< 25% free), evaluate raw
+  // swap usage so Android LMK protection still engages.
+  const bool swap_headroom =
+      swap_total_kb <= 0 || swap_free_kb < 0 || (swap_free_kb * 4 >= swap_total_kb);
+  const long baseline = (host_baseline_swap_kb > 0 && swap_headroom) ? host_baseline_swap_kb : 0;
+  const long swap_used = raw_swap_used > baseline ? (raw_swap_used - baseline) : 0;
   const long swap_used_pct = swap_used * 100 / total_kb;
   const ShedLevels levels = shed_levels(total_kb);
   const bool hidden_long = hidden_for_ns >= 30 * kSec;
@@ -2886,6 +2913,14 @@ bool is_sheddable_suspended_helper_app(const char* path, bool held, int64_t held
                                           /*want_helper=*/true);
 }
 
+namespace {
+int64_t panel_boottime_ns() {
+  timespec ts{};
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  return int64_t{ts.tv_sec} * 1000000000LL + ts.tv_nsec;
+}
+}  // namespace
+
 void set_panel_visible(bool visible) {
   if (!g) return;
   if (visible) {
@@ -2898,6 +2933,61 @@ void set_panel_visible(bool visible) {
                             .count();
     g->panel_hidden_since_ns.store(now > 0 ? now : 1, std::memory_order_release);
   }
+  uint32_t cur = g->panel_vis_state.load(std::memory_order_acquire);
+  for (;;) {
+    if (((cur & 1u) != 0) == visible) break;
+    uint32_t next_gen = (cur >> 1) + 1u;
+    if (next_gen == 0 || (next_gen & 0x80000000u)) next_gen = 1u;
+    const uint32_t next = (next_gen << 1) | (visible ? 1u : 0u);
+    if (g->panel_vis_state.compare_exchange_weak(cur, next, std::memory_order_acq_rel)) {
+      g->panel_vis_wake.fetch_add(1, std::memory_order_acq_rel);
+      shm::futex_wake_all(&g->panel_vis_wake);
+      break;
+    }
+  }
+}
+
+bool panel_visible(uint32_t* generation) {
+  if (!g) {
+    if (generation) *generation = 1u;
+    return true;
+  }
+  const uint32_t state = g->panel_vis_state.load(std::memory_order_acquire);
+  const uint32_t gen = state >> 1;
+  if (generation) *generation = gen ? gen : 1u;
+  return (state & 1u) != 0;
+}
+
+bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
+                        uint32_t* generation, std::atomic<uint32_t>** wait_word_slot,
+                        bool (*has_signal)(void*), void* sig_ctx) {
+  if (!g) {
+    if (seen_generation == 1u) return false;
+    if (visible) *visible = true;
+    if (generation) *generation = 1u;
+    return true;
+  }
+  if (timeout_ms != 0) {
+    auto* word = &g->panel_vis_wake;
+    if (wait_word_slot) __atomic_store_n(wait_word_slot, word, __ATOMIC_RELEASE);
+    const int64_t deadline = timeout_ms < 0 ? -1 : panel_boottime_ns() + int64_t{timeout_ms} * 1000000LL;
+    for (;;) {
+      const uint32_t seq = word->load(std::memory_order_acquire);
+      const uint32_t cur_gen = g->panel_vis_state.load(std::memory_order_acquire) >> 1;
+      if (cur_gen != seen_generation || (has_signal && has_signal(sig_ctx))) break;
+      const int64_t left = deadline < 0 ? -1 : deadline - panel_boottime_ns();
+      if (deadline >= 0 && left <= 0) break;
+      bool interrupted = false;
+      if (!shm::wait(word, seq, left, &interrupted) || interrupted) break;
+    }
+    if (wait_word_slot) __atomic_store_n(wait_word_slot, nullptr, __ATOMIC_RELEASE);
+  }
+  const uint32_t state = g->panel_vis_state.load(std::memory_order_acquire);
+  const uint32_t gen = state >> 1;
+  if (gen == seen_generation) return false;
+  if (visible) *visible = (state & 1u) != 0;
+  if (generation) *generation = gen;
+  return true;
 }
 
 void notify_panel_resume(pid_t skip_host_pid) {
@@ -2961,6 +3051,15 @@ void ShedHistory::shed(const char* path, int64_t now_ns) {
 
 namespace {
 
+// RunningBoard can still hold an assertion for a widget when pressure first
+// reaches the on-demand extensions. Give an asserted extension the interactive
+// threshold, both when picking it and again just before the kill.
+int process_shed_tier(const Proc& p, long pct, const ShedLevels& levels, int64_t now) {
+  const int tier = shed_tier(p.path, pct, levels, p.dirty.busy(now));
+  if (tier == 0 && pct >= levels.interactive_pct && p.memstat.has_assertion()) return -1;
+  return tier;
+}
+
 // Kills a process jetsam picked for `tier`, if it may still go there: since then it may have
 // taken a request, exited or become another program. A process needs g->lock to say that it is
 // at work (dirty_control), and this looks and kills in one hold of it, so one that has said so
@@ -2970,7 +3069,7 @@ bool shed_picked(int32_t pid, pid_t host, int tier, long pct, const ShedLevels& 
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   if (!p || p->exited || p->host_pid != host) return false;
-  int still = shed_tier(p->path, pct, levels, p->dirty.busy(now));
+  int still = process_shed_tier(*p, pct, levels, now);
   if (still < 0 && allow_idle_daemon &&
       is_early_shed_idle_daemon(p->path, p->dirty, now, p->memstat)) {
     still = 1;
@@ -3082,9 +3181,17 @@ void shed_under_pressure() {
       if (pct >= levels.ondemand_pct && pct < 35 && is_early_shed_appex(p.path)) ++early_appex;
     }
   }
+  long host_baseline_swap_kb = g->boot_swap_used_kb.load(std::memory_order_relaxed);
+  const long cur_swap_used_kb =
+      (swap_total_kb > swap_free_kb && swap_free_kb >= 0) ? (swap_total_kb - swap_free_kb) : 0;
+  if (host_baseline_swap_kb > 0 && cur_swap_used_kb < host_baseline_swap_kb) {
+    g->boot_swap_used_kb.store(cur_swap_used_kb, std::memory_order_relaxed);
+    host_baseline_swap_kb = cur_swap_used_kb;
+  }
   SwapPressurePolicy sp = past_boot_grace
                               ? swap_pressure_policy(total_kb, avail_kb, swap_total_kb, swap_free_kb,
-                                                     hidden_for, is_mac, live_procs)
+                                                     hidden_for, is_mac, live_procs,
+                                                     host_baseline_swap_kb)
                               : SwapPressurePolicy{};
   const IdleExitPolicy iep = idle_exit_policy(uptime_ns, hidden_for, live_procs, is_mac, total_kb);
   // sp is empty for the first minute. Keep normal ages for app extensions.
@@ -3143,7 +3250,7 @@ void shed_under_pressure() {
         ++nsusp;
         continue;
       }
-      int tier = shed_tier(p.path, pct, levels, p.dirty.busy(now));
+      int tier = process_shed_tier(p, pct, levels, now);
       bool from_swap_policy = false;
       if (tier < 0 && sp.shed_idle_daemons &&
           is_early_shed_idle_daemon(p.path, p.dirty, now, p.memstat)) {
@@ -4442,7 +4549,18 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
         int lflags = d::open_flags_to_linux(oflag, hp);
         if (path::has_nofollow_prefix(gpth)) lflags |= O_NOFOLLOW;
         int nfd = trap::spawn_open(hp, lflags, mode);
-        if (nfd < 0) fail_setup(d::err(errno));
+        if (nfd < 0) {
+          // The host's console is root's alone, and a container has none. launchd names it for its
+          // jobs' standard descriptors, and restarts the system when a boot task does not start.
+          // So the child keeps what the parent has there, launchd's own output, unless exec closes it.
+          const int e = errno;
+          const bool no_console = e == EACCES || e == EPERM || e == ENOENT || e == ENXIO || e == ENODEV || e == EIO;
+          if (!no_console || strcmp(hp, "/dev/console") != 0) fail_setup(d::err(e));
+          const int parents = fcntl(fd, F_GETFD);
+          if (parents >= 0 && !(parents & FD_CLOEXEC)) break;
+          nfd = trap::spawn_open("/dev/null", lflags, mode);
+          if (nfd < 0) fail_setup(d::err(errno));
+        }
         if (nfd != fd) {
           if (trap::replace_guest_slot(nfd, fd, 0) >= 0) {
             if (setexec) kevent::fd_gone(fd);

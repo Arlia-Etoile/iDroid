@@ -189,20 +189,39 @@ extension GuestAPI {
         let drainBoth = drain ?? { stdout, stderr in
             drainSpawnPipe(stdout, into: &output); drainSpawnPipe(stderr, into: &errorOutput)
         }
-        let deadline = Date().addingTimeInterval(timeout)
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let deadlineNs: UInt64
+        if timeout.isFinite && timeout > 0 {
+            if timeout >= 1_000_000_000 {
+                deadlineNs = UInt64.max
+            } else {
+                let budgetNs = UInt64(timeout * 1_000_000_000)
+                deadlineNs = startNs > UInt64.max - budgetNs ? UInt64.max : startNs + budgetNs
+            }
+        } else if timeout > 0 {
+            deadlineNs = UInt64.max
+        } else {
+            deadlineNs = startNs
+        }
         var exited = false
-        while Date() < deadline {
+        var waitFailed = false
+        while DispatchTime.now().uptimeNanoseconds < deadlineNs {
             drainBoth(stdoutPipe.readEnd, stderrPipe.readEnd)
-            if waitpid(pid, &status, WNOHANG) == pid { exited = true; break }
+            let waited = waitpid(pid, &status, WNOHANG)
+            if waited == pid { exited = true; break }
+            if waited < 0 && errno != EINTR { waitFailed = true; break }
             usleep(10_000)
         }
-        if !exited {
+        if !exited && !waitFailed {
             kill(pid, SIGKILL)
-            _ = waitpid(pid, &status, 0)
+            var reaped: pid_t
+            repeat {
+                reaped = waitpid(pid, &status, 0)
+            } while reaped < 0 && errno == EINTR
         }
         drainBoth(stdoutPipe.readEnd, stderrPipe.readEnd)
         return ProgramRun(
-            pid: pid, timedOut: !exited,
+            pid: pid, timedOut: !exited && !waitFailed,
             exitCode: exited && (status & 0x7f) == 0 ? Int((status >> 8) & 0xff) : nil,
             signal: exited && (status & 0x7f) != 0 ? Int(status & 0x7f) : nil,
             stdout: String(decoding: output, as: UTF8.self), stderr: String(decoding: errorOutput, as: UTF8.self),

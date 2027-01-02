@@ -24,13 +24,14 @@ Clauses are numbered so that tests and pull requests can cite them.
   | --- | --- |
   | PAuth | `fwprep` rewrites authenticated branches and loads to plain forms (`Options.NoPauth`); `pacga` is computed in software ([../pacga.md](../pacga.md)) |
   | RCpc (`LDAPR`) | rewritten to `LDAR` (`Options.Ldar`) |
+  | LSE | the cache's atomics become branches to LL/SC loops (`Options.NoLse`, `tools/fwprep/lse.go`); those of other code are trapped and done in software. Experimental: the app still refuses such a processor |
   | LSE2 | `Options.NoLse2` |
   | Others (JSCVT, FP16 and so on) | trapped and done in software by `kernel/isa_compat.cpp`, experimental |
 
 - **S3. PAuth keys can be switched off.** Where the processor has PAuth,
   `prctl(PR_PAC_SET_ENABLED_KEYS)` must work, so that `arm64e` code's signed pointers behave
   as plain pointers. This is Linux 5.13, or an older kernel with it backported (Android's
-  5.10 GKI). Without PAuth the floor is Linux 4.19.
+  5.10 GKI). Without PAuth the floor is Linux 4.14.
 - **S4. Top-byte-ignore** for data addresses, as arm64 Linux enables for user space.
 - **S5. A counter readable from user space** (`CNTVCT_EL0`) that advances with
   `CLOCK_MONOTONIC`. Guest code reads it directly for its time base (`kernel/commpage.cpp`,
@@ -82,7 +83,9 @@ Clauses are numbered so that tests and pull requests can cite them.
   flag), for waits across processes.
 - **S15. Memory calls**: `MAP_FIXED`, `MAP_FIXED_NOREPLACE`, `MAP_NORESERVE`, `mremap`,
   `mprotect`, and `madvise` with `MADV_DONTNEED`, `MADV_FREE`, `MADV_REMOVE`,
-  `MADV_WIPEONFORK`.
+  `MADV_WIPEONFORK`. A range must be reservable at an exact address. A kernel
+  older than `MAP_FIXED_NOREPLACE` (Linux 4.17) may take the flag for a hint:
+  `reserve_exact()` (`kernel/vm.cpp`) checks the address it got.
 - **S16. `/proc/self` and `/proc/PID`** for the process's own maps, and those of its
   children; `process_vm_readv` between processes of the same user.
 - **S17. Process control**: `PR_SET_CHILD_SUBREAPER`, `PR_SET_PDEATHSIG`, `tgkill`.
@@ -117,7 +120,7 @@ Clauses are numbered so that tests and pull requests can cite them.
 | --- | --- |
 | Android kernel, app process | The product. Android's app seccomp filter and SELinux apply; binaries run only from `lib/arm64/` (or `files/dev/` under `run-as`). |
 | Android kernel, adb shell | Development boots (`IDROID_TARGET=shell`). |
-| Native arm64 Linux | `IDROID_TARGET=local`. Linux 5.13 or later with PAuth, 4.19 without. |
+| Native arm64 Linux | `IDROID_TARGET=local`. Linux 5.13 or later with PAuth, 4.14 without. |
 | Docker on arm64 Linux or an Apple Silicon Mac | S10: `seccomp=unconfined`. |
 | Linux in a microVM (libkrun on Apple's Hypervisor framework) | [carryseed](https://github.com/everettjf/carryseed). `ikernel` runs unchanged in the VM. S13 is met with the root on a disk image. Host links cross the boundary over vsock. |
 | unkernel + kwemu (WebAssembly) | Experimental, branch `browser-unkernel`. Built against musl. S2 to S5 are the emulator's to meet; S13 needs the root as a block device. |

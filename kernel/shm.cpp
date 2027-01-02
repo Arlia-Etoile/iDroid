@@ -553,6 +553,8 @@ void quiesce_others() {
 
 void clear_tid_cache() { t_tid = 0; }
 
+int tid() { return cached_tid(); }
+
 void reset_after_fork() {
   g_q->quiesce.store(0, std::memory_order_relaxed);
   g_q->stopper_tid.store(0, std::memory_order_relaxed);
@@ -626,7 +628,9 @@ bool spin_for_change(SpinSite site, uint32_t key, std::atomic<uint32_t>* w, uint
                      int64_t* timeout_ns, const std::atomic<uint32_t>* last, uint32_t mine) {
   const uint32_t cap = g_spin_cap_us;
   // Never with an shm::Lock held (or inside a QuiesceGuard): an exiting sibling waits for those.
-  if (!cap || t_lock_depth || (timeout_ns && *timeout_ns == 0)) return false;
+  // Also skip busy-spinning while the Android panel is hidden in the background.
+  if (!cap || t_lock_depth || (timeout_ns && *timeout_ns == 0) || spin_suppressed())
+    return false;
   const auto behind = [&] { return last && last->load(std::memory_order_relaxed) != mine; };
   if (behind()) return false;
   const uint64_t tag = static_cast<uint64_t>(site) << 32 | key;

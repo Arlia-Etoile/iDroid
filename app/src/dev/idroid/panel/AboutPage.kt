@@ -57,6 +57,12 @@ internal class AboutPage(a: SettingsActivity) : SettingsPage(a) {
             ),
             footer = text(R.string.about_firmware) + "\n\n" + text(R.string.about_trademark),
         ),
+        Section(
+            listOf(RowItem(
+                "PocketNT", text(R.string.about_pocketnt), mark = Mark.NEXT, keywords = "windows exe friends 友链",
+            ) { UpdateCheck.open(a, "https://pocketnt.com") }),
+            header = text(R.string.about_friends),
+        ),
     )
 
     private fun update(): RowItem {

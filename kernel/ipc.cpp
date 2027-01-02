@@ -198,6 +198,7 @@ struct Port {
   uint64_t context;
   ReadyWatch hook;            // inline primary kevent watch (hook.task == -1: none); hook.next chains extras
   uint64_t deadline;
+  uint64_t leeway;
   bool armed;
   // An eventlink's end (kobj_data: its count): the other end; how a thread is associated
   // with this one (kEventlink*: ipc.h), and the association's generation, which each
@@ -2510,9 +2511,9 @@ uint64_t abs_to_ns(uint64_t ticks) {
 uint64_t saturating_add(uint64_t a, uint64_t b) {
   return b > UINT64_MAX - a ? UINT64_MAX : a + b;
 }
-// Whether port `id` is still a timer of this task; fires it, or lowers `next` to its
-// deadline, if it is armed.
-bool timer_look(uint32_t id, uint64_t now, uint64_t* next) {
+// Whether port `id` is still a timer of this task; fires it if due, or lowers `next_latest`
+// to its expiry ceiling (`deadline + leeway`) if it is still armed in the future.
+bool timer_look(uint32_t id, uint64_t now, uint64_t* next_latest) {
   Port& p = g->ports[id];
   if (!p.used || p.kind != Kind::kTimer || p.recv_task != g_task) return false;
   if (!p.armed) return true;
@@ -2525,8 +2526,9 @@ bool timer_look(uint32_t id, uint64_t now, uint64_t* next) {
     m->init_body(24);
     m->dest_right = R_SEND;
     enqueue(id, m);
-  } else if (p.deadline < *next) {
-    *next = p.deadline;
+  } else {
+    const uint64_t latest = std::min(saturating_add(p.deadline, p.leeway), UINT64_MAX - 1);
+    if (latest < *next_latest) *next_latest = latest;
   }
   return true;
 }
@@ -2547,13 +2549,17 @@ void* timer_main(void*) {
       if (rebuild) g_timers_by_id = true;
       const uint32_t count = rebuild ? g->port_hi - 1 : g_ntimers;
       uint32_t kept = 0;
+      uint64_t next_latest = UINT64_MAX;
       for (uint32_t k = 0; k < count; ++k) {
         const uint32_t id = rebuild ? k + 1 : g_timers[k];
-        if (!timer_look(id, now, &next)) continue;
+        if (!timer_look(id, now, &next_latest)) continue;
         if (kept < kTimerList) g_timers[kept] = id;
         ++kept;
       }
       g_ntimers = kept > kTimerList ? kRebuildTimers : kept;
+      // Coalesce overlapping leeway timers by waking at the tightest expiry ceiling
+      // (`min(deadline + leeway)`): every timer whose `deadline <= now` fires together on that wake.
+      next = next_latest;
       g_timer_next_deadline = next;
       if (next != UINT64_MAX) {
         has_next = true;
@@ -2945,9 +2951,11 @@ void set_task_comm(int task, const char* path_or_comm) {
 }
 
 uint32_t task_port_name(int t, int32_t pid) {
-  // A send right to task t's task port in this task's space.
+  // A send right to task t's task port in this task's space, for the process the caller
+  // named: a task slot is used again by the next process, so a port for another process is
+  // no port at all.
   IpcHold h;
-  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || (pid >= 0 && g->tasks[t].pid != pid)) return 0;
+  if (t < 0 || t >= kMaxTasks || !g->tasks[t].used || pid < 0 || g->tasks[t].pid != pid) return 0;
   uint32_t id = g->tasks[t].task_port;
   g->ports[id].srights++;
   return insert_live(id, R_SEND);
@@ -5455,7 +5463,7 @@ int mk_timer_destroy(uint32_t name) {
   return port_destroy_locked(g_task, name, -1);
 }
 
-int mk_timer_arm(uint32_t name, uint64_t deadline) {
+int mk_timer_arm(uint32_t name, uint64_t deadline, uint64_t leeway) {
   bool need_kick = false;
   {
     IpcHold h;
@@ -5469,15 +5477,17 @@ int mk_timer_arm(uint32_t name, uint64_t deadline) {
       if (!listed) track_timer(e->port);
     }
     g->ports[e->port].deadline = deadline;
+    g->ports[e->port].leeway = leeway;
     g->ports[e->port].armed = true;
     const uint64_t now_abs = commpage::absolute_time();
     const uint64_t now_mono = mono_now_ns();
-    const uint64_t want_ns = deadline > now_abs ? abs_to_ns(deadline - now_abs) : 0;
+    const uint64_t latest = std::min(saturating_add(deadline, leeway), UINT64_MAX - 1);
+    const uint64_t want_ns = latest > now_abs ? abs_to_ns(latest - now_abs) : 0;
     const uint64_t want_mono = saturating_add(now_mono, want_ns);
-    if (!g_timer_started || deadline < g_timer_next_deadline ||
-        g_timer_next_deadline <= now_abs || want_mono < g_timer_wake_mono_ns ||
-        g_timer_wake_mono_ns <= now_mono) {
-      g_timer_next_deadline = deadline;
+    if (!g_timer_started || g_timer_next_deadline == UINT64_MAX ||
+        latest < g_timer_next_deadline || g_timer_next_deadline <= now_abs ||
+        want_mono < g_timer_wake_mono_ns || g_timer_wake_mono_ns <= now_mono) {
+      g_timer_next_deadline = latest;
       g_timer_wake_mono_ns = want_mono;
       need_kick = true;
     }
@@ -5493,6 +5503,7 @@ int mk_timer_cancel(uint32_t name, uint64_t* result_time) {
   Port& p = g->ports[e->port];
   if (result_time) *result_time = p.armed ? p.deadline : 0;
   p.armed = false;
+  p.leeway = 0;
   return 0;
 }
 

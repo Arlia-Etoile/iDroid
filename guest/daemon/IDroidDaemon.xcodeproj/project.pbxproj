@@ -251,6 +251,8 @@
 				ONLY_ACTIVE_ARCH = NO;
 				TVOS_DEPLOYMENT_TARGET = 15.0;
 				OTHER_LDFLAGS = (
+					"-weak_library",
+					"$(DT_TOOLCHAIN_DIR)/usr/lib/swift-6.2/$(PLATFORM_NAME)/libswiftCompatibilitySpan.dylib",
 					"-framework",
 					SystemConfiguration,
 					"-weak_framework",
@@ -279,6 +281,8 @@
 				ONLY_ACTIVE_ARCH = NO;
 				TVOS_DEPLOYMENT_TARGET = 15.0;
 				OTHER_LDFLAGS = (
+					"-weak_library",
+					"$(DT_TOOLCHAIN_DIR)/usr/lib/swift-6.2/$(PLATFORM_NAME)/libswiftCompatibilitySpan.dylib",
 					"-framework",
 					SystemConfiguration,
 					"-weak_framework",
@@ -374,7 +378,7 @@
 			repositoryURL = "https://github.com/apple/swift-nio.git";
 			requirement = {
 				kind = exactVersion;
-				version = 2.83.0;
+				version = 2.106.1;
 			};
 		};
 		C10000000000000000000074 /* XCRemoteSwiftPackageReference "swift-collections" */ = {

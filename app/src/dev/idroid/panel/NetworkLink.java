@@ -39,12 +39,15 @@ import java.util.List;
  * Linux's routing tables. Keeps one subscription across panel reconnections and activity recreation.
  */
 final class NetworkLink extends ConnectivityManager.NetworkCallback {
+    // Bit 7 of network-v4, below the interface index. See kernel/network_route.h.
+    private static final int DNS_BRIDGE_ONLY = 0x80;
     private static NetworkLink current;
     private final ConnectivityManager cm;
     private final File file;
     private final File lockFile;
     private RandomAccessFile lockRaf;
     private FileLock publisherLock;
+    private boolean bridgeOnIpv4;
     private Network defaultNetwork;
     private LinkProperties defaultProperties;
     private final LinkedHashSet<Network> vpnNetworks = new LinkedHashSet<>();
@@ -122,9 +125,16 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         }
     }
 
-    static synchronized void start(Context context, File home) {
+    static synchronized void start(Context context, File home, boolean bridgeOnIpv4) {
         ConnectivityManager cm = context.getApplicationContext().getSystemService(ConnectivityManager.class);
-        if (cm == null || (current != null && current.file.getParentFile().equals(home))) return;
+        if (cm == null) return;
+        if (current != null && current.file.getParentFile().equals(home)) {
+            if (current.bridgeOnIpv4 != bridgeOnIpv4) {
+                current.bridgeOnIpv4 = bridgeOnIpv4;
+                current.refreshAll();
+            }
+            return;
+        }
         try {
             if (current != null) {
                 try { cm.unregisterNetworkCallback(current); } catch (RuntimeException ignored) { }
@@ -132,6 +142,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 current.releaseLock();
             }
             current = new NetworkLink(cm, home);
+            current.bridgeOnIpv4 = bridgeOnIpv4;
             cm.registerDefaultNetworkCallback(current);
             NetworkRequest vpnReq = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -345,6 +356,40 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         }
     }
 
+    // A direct resolver can return global AAAA records on an IPv4-only LAN. Some
+    // clients wait for a callback even when connect fails synchronously. With the
+    // workaround enabled, advertise the guest's IPv4 bridge on that LAN only.
+    private boolean useDnsBridge(LinkSnapshot link, boolean hasDefault) {
+        if (!bridgeOnIpv4 || !hasDefault || defaultNetwork == null || !vpnNetworks.isEmpty())
+            return false;
+        // flags() reports the transport only for known non-VPN networks.
+        int transport = link.flags & (2 | 8 | 16);
+        if (transport != 2 && transport != 16) return false;
+        LinkProperties lp = link.properties;
+        if (privateDnsActive(lp)) return false;
+        boolean ipv4 = false;
+        for (LinkAddress address : lp.getLinkAddresses()) {
+            InetAddress ip = address.getAddress();
+            if (ip.isAnyLocalAddress() || ip.isLoopbackAddress() || ip.isLinkLocalAddress()
+                    || ip.isMulticastAddress()) continue;
+            if (!(ip instanceof Inet4Address)) return false;
+            byte[] b = ip.getAddress();
+            // Leave stacked 464XLAT links (192.0.0.0/29) alone.
+            if ((b[0] & 255) == 192 && b[1] == 0 && b[2] == 0 && (b[3] & 248) == 0) return false;
+            ipv4 = true;
+        }
+        if (!ipv4) return false;
+        for (RouteInfo route : lp.getRoutes()) {
+            if (!isUsableRoute(route)) continue;
+            InetAddress dst = route.getDestination().getAddress();
+            if (!(dst instanceof Inet4Address) && !dst.isLinkLocalAddress()
+                    && !dst.isLoopbackAddress() && !dst.isMulticastAddress()) return false;
+        }
+        for (InetAddress server : lp.getDnsServers())
+            if (!(server instanceof Inet4Address)) return false;
+        return true;
+    }
+
     // 16-byte IPv4 records: address, mask, gateway, flags (bit 0: default), all network order.
     private void refreshAll() {
         List<LinkSnapshot> snapshots = collectOrderedLinkProperties();
@@ -359,6 +404,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 for (LinkSnapshot snapshot : snapshots) {
                     LinkProperties properties = snapshot.properties;
                     boolean hasDefault = hasFullV4Default(properties);
+                    int routeFlags = snapshot.flags | (hasDefault ? 1 : 0);
+                    if (useDnsBridge(snapshot, hasDefault)) routeFlags |= DNS_BRIDGE_ONLY;
                     byte[] gateway = hasDefault ? selectDefaultGateway(properties.getRoutes()) : new byte[4];
                     for (LinkAddress a : properties.getLinkAddresses()) {
                         if (!(a.getAddress() instanceof Inet4Address)) continue;
@@ -371,7 +418,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                         out.write(addrBytes);
                         out.writeInt(mask);
                         out.write(gateway);
-                        out.writeInt(snapshot.flags | (hasDefault ? 1 : 0));
+                        out.writeInt(routeFlags);
                     }
                 }
             }

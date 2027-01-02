@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // /dev/fsevents as fseventsd uses it: what each call that changes a directory's entries says of
 // itself, to whom, and what a watcher is told when it was too slow. The changes are made by a
-// child, as every other process's are. ikernel makes events for a macOS guest alone: on iOS this
-// tests who may watch, what is refused, the descriptors, and that a watcher hears nothing.
-// The macOS part is written to XNU's behavior, to be run on a Mac too (as root).
+// child, as every other process's are. Run the same delivery checks on iOS and macOS guests.
+// The test can also run on a Mac as root.
 // "bench DIR" instead times the calls that make events, in a new directory of its own in DIR,
 // and "bench DIR watched" with a watcher that keeps up.
 #include <errno.h>
@@ -25,8 +24,10 @@
 #include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -508,7 +509,7 @@ static int bench_main(const char *where, int watched) {
   return failed;
 }
 
-// An iOS guest: the watchers there are idle.
+// Other firmware families keep idle watchers.
 static int check_idle(void) {
   int fd = watch_all(0), n = 0, many[16];
   MUST(fd >= 0);
@@ -519,7 +520,7 @@ static int check_idle(void) {
   int copy = dup(fd);
   close(fd);
   by_child(two);
-  CHECK(!readable(copy, 500), "a watcher hears of changes, which this test is then to check on iOS too");
+  CHECK(!readable(copy, 500), "a watcher heard changes on an unsupported guest");
   CHECK(!ioctl(copy, GET_CURRENT_ID, &id) && !id, "the id with no event: %llu", id);
   while (n < 16 && (many[n] = watch_all(0)) >= 0) ++n;
   CHECK(n < 16 && errno == ENOSPC, "watchers end: %d", n);
@@ -531,12 +532,113 @@ static int check_idle(void) {
   close(copy);
   MUST(!rmdir(dir));
   if (failures) { printf("%d failed\n", failures); return 1; }
-  puts("idle watchers (iOS): ok");
+  puts("idle watchers: ok");
   puts("done");
   return 0;
 }
 
+static int next_docid_event(int fd, int32_t type, int32_t dev, uint64_t from, uint64_t to, uint64_t* id, uint64_t back) {
+  struct pollfd pf = { fd, POLLIN, 0 };
+  uint8_t b[2048];
+  if (poll(&pf, 1, 1000) != 1) return 0;
+  ssize_t n = read(fd, b, sizeof b);
+  struct __attribute__((packed)) {
+    int32_t type, pid;
+    uint16_t t0, l0; int32_t dev;
+    uint16_t t1, l1; uint64_t from;
+    uint16_t t2, l2; uint64_t to;
+    uint16_t t3, l3; uint64_t id;
+    uint16_t done;
+  } r;
+  if (n != (ssize_t)sizeof r * (back ? 2 : 1)) return 0;
+  for (int i = 0; i <= !!back; ++i) {
+    memcpy(&r, b + i * sizeof r, sizeof r);
+    if (r.type != type || r.pid != getpid() || r.t0 != 9 || r.l0 != 4 || r.dev != dev ||
+        r.t1 != 7 || r.l1 != 8 || r.from != (i ? to : from) ||
+        r.t2 != 7 || r.l2 != 8 || r.to != (i ? from : to) ||
+        r.t3 != 5 || r.l3 != 8 || r.done != 0xb33f) return 0;
+    if (!i) *id = r.id;
+    else if (r.id != back) return 0;
+  }
+  return 1;
+}
+
+// Run only with a scratch provider directory in an isolated iOS guest.
+static int metadata(const char *scratch) {
+  char name[PATH_MAX], tmp[PATH_MAX], away[] = "/private/var/tmp/other.XXXXXX";
+  MUST(snprintf(name, sizeof name, "%s/item.XXXXXX", scratch) < (int)sizeof name);
+  MUST(snprintf(tmp, sizeof tmp, "%s/replacement.XXXXXX", scratch) < (int)sizeof tmp);
+  int f = mkstemp(name), replacement = mkstemp(tmp), other = mkstemp(away);
+  MUST(f >= 0 && replacement >= 0 && other >= 0);
+  struct stat a, b;
+  MUST(!fstat(f, &a) && !fstat(replacement, &b));
+  int8_t list[TYPES] = {0};
+  list[9] = list[10] = list[11] = list[12] = 1;
+  device = open("/dev/fsevents", O_RDONLY);
+  int fd = make_watcher(list, TYPES, 64);
+  MUST(fd >= 0);
+  const char *key = "com.example.mark";
+  MUST(!fsetxattr(other, key, "a", 1, 0, 0) && !fremovexattr(other, key, 0));
+  CHECK(!readable(fd, 100), "ordinary temporary files are outside provider roots");
+  for (int i = 0; i < 4; ++i) {
+    if (!i) MUST(!fsetxattr(f, key, "b", 1, 0, 0));
+    if (i == 1) MUST(!fremovexattr(f, key, 0));
+    if (i == 2) MUST(!setxattr(name, key, "c", 1, 0, 0));
+    if (i == 3) MUST(!removexattr(name, key, 0));
+    uint8_t buf[4096];
+    struct event e;
+    ssize_t n = readable(fd, 500) ? read(fd, buf, sizeof buf) : 0;
+    CHECK(n > 0 && parse(buf, n, &e) == (size_t)n && e.type == 9 + i % 2 && e.time &&
+          e.pid == getpid() && e.files == 1 && e.f[0].ino == a.st_ino && !strcmp(e.f[0].path, name),
+          "attribute event %d on provider file", i);
+  }
+  MUST(!ioctl(fd, WANT_COMPACT));
+  char sub[PATH_MAX];
+  MUST(snprintf(sub, sizeof sub, "%s/sub.XXXXXX", scratch) < (int)sizeof sub && mkdtemp(sub));
+  int folder = open(sub, O_RDONLY | O_DIRECTORY);
+  MUST(folder >= 0 && !fsetxattr(folder, key, "a", 1, 0, 0));
+  uint8_t bytes[4096];
+  struct event entry;
+  ssize_t size = readable(fd, 500) ? read(fd, bytes, sizeof bytes) : 0;
+  CHECK(size > 0 && parse(bytes, size, &entry) == (size_t)size && entry.type == 9 &&
+        entry.f[0].info == 1 && S_ISDIR(entry.f[0].mode) && !strcmp(entry.f[0].path, sub),
+        "compact directory attribute");
+  MUST(!close(folder) && !rmdir(sub));
+  MUST(removexattr(name, key, 0) < 0);
+  CHECK(!readable(fd, 100), "failed removal is silent");
+  uint64_t id = 0, moved = 0;
+  MUST(!fchflags(f, 0x40));  // UF_TRACKED
+  CHECK(next_docid_event(fd, 11, a.st_dev, 0, a.st_ino, &id, 0) && id, "document ID assigned");
+  MUST(!fchflags(f, 0x40));
+  CHECK(!readable(fd, 100), "tracking twice is silent");
+  MUST(!rename(tmp, name));
+  CHECK(next_docid_event(fd, 12, a.st_dev, a.st_ino, b.st_ino, &moved, 0) && moved == id, "ID transferred on save");
+  MUST(!rename(name, tmp));
+  CHECK(!readable(fd, 100), "ordinary move is silent");
+  int swap = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+  struct stat c;
+  uint64_t second = 0;
+  MUST(swap >= 0 && !fstat(swap, &c) && !fchflags(swap, 0x40));
+  CHECK(next_docid_event(fd, 11, c.st_dev, 0, c.st_ino, &second, 0) && second && second != id,
+        "distinct ID for second file");
+  MUST(!renamex_np(name, tmp, RENAME_SWAP));
+  CHECK(next_docid_event(fd, 12, b.st_dev, b.st_ino, c.st_ino, &moved, second) && moved == id,
+        "exchange transfers both IDs in order");
+  MUST(!close(swap) && !unlink(name));
+  MUST(!fsetxattr(f, key, "d", 1, 0, 0));
+  CHECK(!readable(fd, 100), "no event for an unlinked descriptor");
+  close(fd);
+  close(device);
+  close(other);
+  close(f);
+  close(replacement);
+  MUST(!unlink(away) && !unlink(tmp));
+  if (!failures) puts("metadata: ok");
+  return failures != 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "metadata")) return metadata(argv[2]);
   if (argc >= 2 && !strcmp(argv[1], "bench")) {
     int watched = argc == 4 && !strcmp(argv[3], "watched");
     if (argc != 3 && !watched) { puts("usage: fsevents bench DIR [watched]"); return 1; }
@@ -576,7 +678,11 @@ int main(int argc, char **argv) {
   device = open("/dev/fsevents", O_RDONLY);
   MUST(device >= 0);
   // Told by the system, not by the SDK this was built with.
-  idle = access("/System/Library/CoreServices/Finder.app", F_OK) != 0;
+  char machine[64] = {0};
+  size_t size = sizeof machine - 1;
+  MUST(!sysctlbyname("hw.machine", machine, &size, NULL, 0));
+  idle = strncmp(machine, "iPhone", 6) && strncmp(machine, "iPad", 4) && strncmp(machine, "iPod", 4) &&
+         access("/System/Library/CoreServices/Finder.app", F_OK) != 0;
   // First, as any clone, even one that then fails, has this process and its children know watchers.
   by_child(receive_message);
   by_child(receive_port);

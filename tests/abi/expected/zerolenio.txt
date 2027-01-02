@@ -1,0 +1,26 @@
+write 0: r=0 errno=0
+pwrite 0: r=0 errno=0
+read 0: r=0 errno=0
+pread 0: r=0 errno=0
+writev 0: r=0 errno=0
+readv 0: r=0 errno=0
+pwritev 0: r=0 errno=0
+preadv 0: r=0 errno=0
+write 0 far: r=0 errno=0
+pwrite 0 far: r=0 errno=0
+read 0 far: r=0 errno=0
+pread 0 far: r=0 errno=0
+writev 0 far: r=0 errno=0
+readv 0 far: r=0 errno=0
+pwritev 0 far: r=0 errno=0
+preadv 0 far: r=0 errno=0
+write 0 bad fd: r=-1 errno=9
+read 0 bad fd: r=-1 errno=9
+write 1: r=-1 errno=14
+read 1: r=-1 errno=14
+write 1 far: r=-1 errno=14
+read 1 far: r=-1 errno=14
+file: r=2 errno=0
+content: ab
+offset: 0
+end: reached

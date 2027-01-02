@@ -459,7 +459,8 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	if watch {
 		deviceFills, deviceAdded = watchFills, watchAdded
 	}
-	if strings.HasPrefix(cstr(m), "iPad") {
+	pad := strings.HasPrefix(cstr(m), "iPad")
+	if pad {
 		deviceFills, deviceAdded = padFills, doubleScaleAdded()
 	}
 	homeView := cstr(m) == "HomeAccessory17,1"
@@ -677,7 +678,10 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 	drop(tree, "baseband")
 	// Display: the framebuffer service sits on the DeviceTree's display pipe (disp0), where
 	// IOMobileFramebuffer.framework looks for device_type and the panel properties.
-	if tv {
+	// Only disp0 has a framebuffer. On iPad a second display pipe with no
+	// matching framebuffer makes backboardd and SpringBoard each wait 30 s
+	// for IOMobileFramebuffer enumeration before showing the Home Screen.
+	if tv || pad {
 		drop(tree, "dispext0")
 	}
 	disp0 := find(tree, "disp0")
@@ -759,12 +763,23 @@ func buildRegistryWithIdentity(dt *dtNode, camera bool, devID *deviceIdentity) *
 		}
 	}
 	if node := find(tree, "backlight"); node != nil {
+		// No Apple Exclaves or hardware Secure Indicator Light exist on Android.
+		node.props.del("sil-enabled")
 		clampBacklightEDRHeadroom(&node.props)
 		// On the OLED phone the same interface is a virtual control, not a claim
 		// about the physical panel. Without it CoreBrightness ignores slider changes.
 		// Only where the tree's backlight node has its marketing table (backlightTable).
 		if lcd(dt) || strings.HasPrefix(cstr(m), "iPhone") && backlightTable(dt) {
 			node.children = append(node.children, backlightService(node, id))
+		}
+	}
+	// No Apple Exclaves or hardware Secure Indicator Light exist on Android
+	// (kernel/bsd_sysctl.cpp reports kern.exclaves_status = 0xFF).
+	if prod := find(tree, "product"); prod != nil {
+		prod.props.del("has-exclaves")
+		prod.props.del("exclaves-enabled")
+		if audio := find(prod, "audio"); audio != nil {
+			audio.props.del("supports-secure-microphone")
 		}
 	}
 	// The platform expert is named after the board and carries the device tree root's model
@@ -956,7 +971,11 @@ func backlightService(node *regNode, id *ids) *regNode {
 			{"BrightnessMicroAmps", level(0, milli(fixed("calibratedMaxCurrent")), milli(fixed("calibratedMidCurrent")))}}},
 		{"backlight-calibration-parameters", vDict{{"lMaxProduct", vNum(most)}, {"lMidProduct", vNum(mid)},
 			{"lMinProduct", vNum(least)}, {"lMaxPanel", vNum(most)}, {"lMidPanel", vNum(mid)},
-			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)}}}}, id)
+			{"lMinPanel", vNum(least)}, {"milliAmps2NitsScaleFactor", vNum(1 << 16)},
+			// iOS 18's CoreBrightness takes these three without looking whether they are there.
+			{"current-for-max-backlight", vNum(fixed("calibratedMaxCurrent"))},
+			{"current-for-mid-backlight", vNum(fixed("calibratedMidCurrent"))},
+			{"hardware-max-current-limit", vNum(fixed("calibratedMaxCurrent"))}}}}, id)
 }
 
 func batteryService(id *ids) *regNode {
@@ -1232,7 +1251,7 @@ const watchRegistryVersion = "3.9\n"
 const macRegistryVersion = "mac-15\n"
 
 // And of an iPad's tree.
-const padRegistryVersion = "pad-12\n"
+const padRegistryVersion = "pad-14\n"
 
 // stampFor is the version a registry made from this tree is stamped with.
 func stampFor(dt *dtNode) string {

@@ -498,7 +498,7 @@ void restore_metal_compositor() {
 // this process's copy of the pages. Nothing of the firmware is in ikernel for it. The file
 // must be this cache's, by the UUID in the cache's header; a root without one (prepared
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
-// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
+// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), a watch's words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
 // With software compositing, idroid-cpu supplies this cache's fallbacks;
 // for a phone process without Metal, idroid-cpu-apps supplies app fallbacks. idroid-always is
@@ -642,6 +642,45 @@ bool is_safe_svc_next(uint32_t next) {
          next == 0xD65F0BFFu ||                      // retaa
          (next & 0xFF00001Fu) == 0x54000003u ||      // b.lo
          (next & 0xFF00001Fu) == 0x54000002u;        // b.hs
+}
+
+// The LL/SC loops of the cache's LSE atomics, where fwprep has written some for this cache
+// (tools/fwprep/lse.go): a file for each executable mapping, whose name says where it goes. The
+// cache's code branches there, so one that can't be mapped ends the process. Files of another
+// cache, which was here before, are left alone.
+void map_lse_loops(DIR* d) {
+  int files = 0;
+  uint64_t bytes = 0;
+  rewinddir(d);
+  while (dirent* e = readdir(d)) {
+    unsigned long long at = 0;
+    int end = 0;
+    if (sscanf(e->d_name, "idroid-lse-%llx%n", &at, &end) != 1 || e->d_name[end]) continue;
+    const int fd = openat(dirfd(d), e->d_name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    struct stat st;
+    uint8_t hdr[64];
+    if (fd < 0 || fstat(fd, &st) || !pread_all(fd, hdr, sizeof hdr, 0)) fatal("%s: %s", e->d_name, strerror(errno));
+    bool ours = false;
+    for (int i = 0; i < g_nexec_maps && !ours; ++i)
+      ours = g_exec_maps[i].lo == rd<uint64_t>(hdr + 24) && !memcmp(g_exec_sources[i].uuid, hdr + 8, 16);
+    if (memcmp(hdr, "LSE1", 4) || !ours) {
+      close(fd);
+      continue;
+    }
+    const uint64_t len = vm::round_up(static_cast<uint64_t>(st.st_size));
+    if (rd<uint32_t>(hdr + 4) != static_cast<uint64_t>(st.st_size) || (at & (vm::kPage - 1)) ||
+        !vm::range_in_guest(at, len) || !vm::is_free(at, len))
+      fatal("%s does not fit", e->d_name);
+    if (mmap(reinterpret_cast<void*>(at), len, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, 0) == MAP_FAILED)
+      fatal("map %s: %s", e->d_name, strerror(errno));
+    close(fd);
+    vm::mark(at, len, true);
+    if (g_nro_ranges < kMaxRoRanges) g_ro_ranges[g_nro_ranges++] = {at, at + len};
+    else g_cache_overflow = true;
+    ++files;
+    bytes += len;
+  }
+  if (files) ILOG(kLoad, "atomics: %d files of LL/SC loops, %llu KiB", files, (unsigned long long)(bytes >> 10));
 }
 
 // Finds a free guest range of `len` bytes in the shared region within ARM64 `b` range
@@ -1252,13 +1291,17 @@ void map_shared_cache(const char* guest_dir) {
     if (plen < 0 || static_cast<size_t>(plen) >= sizeof p) fatal("cache path %s/%s too long", host, e->d_name);
     map_cache_file(p, false);
   }
+  map_lse_loops(d);
   g_cache_metal = needs_metal();
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
+    if (identity::ios() && !identity::older()) restore_metal_compositor();
+    // needs_metal() leaves iOS's own window server out where it is kept from the GPU; the
+    // programs that are not need CAMetalContextCreate back, one of its two patches.
     else if (!identity::mac())
-      apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+      apply_cache_words(host, gpu::kept_from("backboardd") && !identity::ios() ? "idroid-restore-apps"
+                                                                               : "idroid-restore");
   }
   // Even GPU-backed extensions send their snapshots to the CPU window server.
   if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {

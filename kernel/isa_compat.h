@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <signal.h>
 #include <sys/ucontext.h>
 
 #include <cstdint>
@@ -17,7 +18,9 @@ const uint64_t* generic_key();
 void set_pacga_stubs(bool on);
 void set_soft_pacga(bool on);
 bool pacga_stubs();
-bool emulate(ucontext_t* uc);
+// Does the instruction that trapped in software. When its access to memory is what fails, fault
+// says how, as the processor's own would have (si_signo 0 otherwise).
+bool emulate(ucontext_t* uc, siginfo_t* fault);
 
 // Code outside the shared cache: an image whose header was mapped at `header` with the `len` bytes
 // of its file after it, executable and private to this process. Its pages lose the instructions

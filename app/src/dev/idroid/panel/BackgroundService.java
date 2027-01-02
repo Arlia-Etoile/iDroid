@@ -30,6 +30,8 @@ import android.util.Log;
  * With BACKGROUND_AUDIO on, it also holds the panel's speaker link while no panel is on the
  * screen, so that iOS is still heard, and once something plays there the notification has the
  * media controls. Without it, MainActivity ends the link as it leaves.
+ *
+ * Shut down, in the expanded notification, is Settings' Shut down all instances, which asks first.
  */
 public class BackgroundService extends Service {
     static final String STOP_ON_REMOVE = "stopPhoneOnTaskRemoval";
@@ -187,6 +189,14 @@ public class BackgroundService extends Service {
                         PendingIntent.FLAG_IMMUTABLE)).build();
     }
 
+    /** Opens Settings afresh, as the launcher's shortcut does, with its question. */
+    private PendingIntent shutDown() {
+        return PendingIntent.getActivity(this, 0, new Intent(this, SettingsActivity.class)
+                        .setAction(SettingsActivity.ACTION_SHUT_DOWN)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(AppLanguage.wrap(base));
@@ -237,6 +247,11 @@ public class BackgroundService extends Service {
             n.setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken())
                     .setShowActionsInCompactView(0, 1, 2));
         }
+        // Android 13 and later show the session's own controls instead, without this one.
+        // Not on a companion watch's notification: it would end the iPhone too.
+        if (!WatchActivity.companion) n.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, android.R.drawable.ic_lock_power_off),
+                getString(R.string.settings_shutdown_all_action), shutDown()).build());
         return n.build();
     }
 
@@ -244,14 +259,14 @@ public class BackgroundService extends Service {
     public void onTaskRemoved(Intent rootIntent) {
         // Settings has its own task. Removing it must never end the guest.
         if (rootIntent == null || !new android.content.ComponentName(this, MainActivity.class)
-                .equals(rootIntent.getComponent()) || Device.current(this) != Device.PHONE
+                .equals(rootIntent.getComponent()) || !Device.current(this).iphone()
                 || !getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STOP_ON_REMOVE, false)) return;
         int removed = Kernel.generation();
         Context app = getApplicationContext();
         new Thread(() -> {
             synchronized (Kernel.class) {
                 if (running != this || Kernel.generation() != removed
-                        || Device.current(app) != Device.PHONE || DownloadService.running() || Installer.busy()
+                        || !Device.current(app).iphone() || DownloadService.running() || Installer.busy()
                         || !app.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STOP_ON_REMOVE, false)) return;
                 // The callback can arrive after the user already reopened the panel.
                 try {
@@ -265,7 +280,7 @@ public class BackgroundService extends Service {
                 }
                 // A reattached guest has no BootStats. Verify its live panel under the boot lock.
                 if (Kernel.stats == null && !Kernel.panelAnswers(app)) return;
-                if (new InstallJobs(Device.PHONE.home(app)).guestBusy()) return;
+                if (new InstallJobs(Device.current(app).home(app)).guestBusy()) return;
                 Kernel.restart(app);  // stops and waits for disconnect, the next launch boots
             }
         }, "removed-panel").start();

@@ -11,7 +11,11 @@
 //   scripts/test-host.sh
 #include <dirent.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cstdarg>
@@ -81,6 +85,14 @@ static int64_t getdents(int fd, uint8_t* buf, size_t cap, int64_t* base, int* er
   return bsd_fd::getdirentries64(fd, buf, cap, base, err);
 }
 
+static void ignore_alarm(int) {}
+
+static int64_t monotonic_ms() {
+  struct timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<int64_t>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1'000'000LL;
+}
+
 // Reproduce the handoff without depending on which process runs first.
 static void download_snapshot(const char* root) {
   const char* web = "/com.apple.WebKit.Networking";
@@ -118,6 +130,68 @@ static void download_snapshot(const char* root) {
   check(write(tail, "b", 1) == 1, "append last block");
   close(tail);
   check(download::snapshot(in, st) == 0 && st.st_size == 2, "snapshot includes last block after close");
+
+  // Under repeated 1 ms SIGALRM interruptions (without SA_RESTART), snapshot() must
+  // still honor its full ~1 s monotonic wait window instead of exhausting a sleep counter.
+  struct sigaction sa{}, old_sa{};
+  sa.sa_handler = ignore_alarm;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  check(sigaction(SIGALRM, &sa, &old_sa) == 0, "install SIGALRM handler");
+  struct itimerval it{}, old_it{};
+  it.it_value.tv_usec = 1000;
+  it.it_interval.tv_usec = 1000;
+  check(setitimer(ITIMER_REAL, &it, &old_it) == 0, "arm 1 ms SIGALRM timer");
+
+  // Case A: writer holds lock throughout; snapshot must wait >= 900 ms before ETIMEDOUT.
+  int held_out = open(file, flags, 0600);
+  int held_in = open(file, O_RDONLY);
+  check(held_out >= 0 && held_in >= 0 && download::lock_writer(held_out, file) == 0,
+        "lock staging file for SIGALRM timeout test");
+  int64_t t0 = monotonic_ms();
+  int rc = download::snapshot(held_in, st);
+  int64_t elapsed = monotonic_ms() - t0;
+  char msg[128];
+  snprintf(msg, sizeof msg, "snapshot waits >= 900 ms under SIGALRM (rc=%d elapsed=%lld ms)",
+           rc, static_cast<long long>(elapsed));
+  check(rc == ETIMEDOUT && elapsed >= 900, msg);
+  close(held_out);
+  close(held_in);
+  unlink(file);
+
+  // Case B: writer releases lock at ~450 ms under 1 ms SIGALRM; snapshot must succeed.
+  int delayed_out = open(file, flags, 0600);
+  int delayed_in = open(file, O_RDONLY);
+  check(delayed_out >= 0 && delayed_in >= 0 && download::lock_writer(delayed_out, file) == 0,
+        "lock staging file for SIGALRM recovery test");
+  check(write(delayed_out, "ab", 2) == 2, "write initial bytes before delayed close");
+  pid_t child = fork();
+  check(child >= 0, "fork delayed lock holder");
+  if (child == 0) {
+    struct itimerval zero{};
+    setitimer(ITIMER_REAL, &zero, nullptr);
+    close(delayed_in);
+    struct timespec pause{0, 450 * 1000 * 1000L};
+    while (nanosleep(&pause, &pause) < 0 && errno == EINTR) {}
+    (void)write(delayed_out, "c", 1);
+    close(delayed_out);
+    _exit(0);
+  }
+  close(delayed_out);
+  t0 = monotonic_ms();
+  rc = download::snapshot(delayed_in, st);
+  elapsed = monotonic_ms() - t0;
+  snprintf(msg, sizeof msg,
+           "snapshot succeeds after 450 ms release under SIGALRM (rc=%d size=%lld elapsed=%lld ms)",
+           rc, static_cast<long long>(st.st_size), static_cast<long long>(elapsed));
+  check(rc == 0 && st.st_size == 3, msg);
+  int wst = 0;
+  while (waitpid(child, &wst, 0) < 0 && errno == EINTR) {}
+  close(delayed_in);
+  unlink(file);
+
+  setitimer(ITIMER_REAL, &old_it, nullptr);
+  sigaction(SIGALRM, &old_sa, nullptr);
   close(in);
 }
 

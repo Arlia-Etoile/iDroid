@@ -90,6 +90,7 @@ PANEL_STUBS = {
         public static Device current(android.content.Context c) { return PHONE; }
         public boolean installed(android.content.Context c) { return false; }
         public boolean ios() { return true; }
+        public boolean iphone() { return this == PHONE; }
         public boolean tvos() { return false; }
         public String appCryptex() { return null; }
         public String deviceTree() { return "dt"; }
@@ -107,6 +108,7 @@ PANEL_STUBS = {
     "FirmwareInstall": "public static boolean deleteTree(java.io.File f) { return true; }",
     "MicLink": """
         public static void prepare(android.content.Context c, java.io.File home) {}
+        public static void prepare(android.content.Context c, Device d, java.io.File home) {}
         public static boolean available(android.content.Context c) { return false; }
     """,
     "Pin": """

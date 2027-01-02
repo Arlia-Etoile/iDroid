@@ -34,19 +34,27 @@ import zlib
 
 FRAME, POWER, TOUCH, KEY = 0x42464449, 0x57504449, 0x43544449, 0x594B4449
 WHEEL = 0x52434449
+CROWN_STEPS = 20
 SENSOR_RATE = 0x52534449
 KEYBOARD_LEDS, GAMEPAD_LIGHTS, GAMEPAD_MOTOR = 0x4C4B4449, 0x4C474449, 0x56474449
 GAMEPAD_COLOR, GAMEPAD_ENABLE = 0x43474449, 0x45474449
 AUDIO = 0x55414449
 
 
-def recv_exact(s, n):
+def recv_exact(s, n, *, deadline=None):
     buf = bytearray()
     while len(buf) < n:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout
+            s.settimeout(remaining)
         chunk = s.recv(min(1 << 20, n - len(buf)))
         if not chunk:
             raise EOFError("panel link closed")
         buf += chunk
+    if deadline is not None and time.monotonic() >= deadline:
+        raise socket.timeout
     return bytes(buf)
 
 
@@ -220,7 +228,10 @@ def _optional_duration(argv, i, default):
 def listen(path, seconds):
     """Writes what the speaker plays in the next `seconds` to a WAV file (silence where
     nothing plays, as the link sends samples only while there is sound)."""
-    s = socket.create_connection(("127.0.0.1", panel_port() + 1))
+    base = panel_port()
+    if base == 65535:
+        sys.exit(f"IDROID_PANEL_PORT={base}: listen needs the next port for audio")
+    s = socket.create_connection(("127.0.0.1", base + 1))
     try:
         _listen(s, path, seconds)
     finally:
@@ -230,7 +241,12 @@ def listen(path, seconds):
 def _listen(s, path, seconds):
     import wave
 
-    magic, rate, channels, bits = struct.unpack("<4I", recv_exact(s, 16))
+    # The driver sends its format on open. Allow startup time separately from the recording.
+    try:
+        header = recv_exact(s, 16, deadline=time.monotonic() + 5)
+    except socket.timeout:
+        sys.exit("timed out waiting for the audio format")
+    magic, rate, channels, bits = struct.unpack("<4I", header)
     if magic != AUDIO or bits not in (16, 32) or rate == 0 or channels == 0:
         sys.exit("not the audio link")
     frame = channels * bits // 8
@@ -321,6 +337,12 @@ def parse(argv):
             i += 2
         elif cmd == "crown":
             total, = numbers(argv, i, 1)
+            if not math.isfinite(total):
+                sys.exit(__doc__)
+            try:
+                struct.pack("<f", total / CROWN_STEPS)
+            except OverflowError:
+                sys.exit(__doc__)
             actions.append(("crown", total))
             i += 2
         elif cmd == "watch":
@@ -432,7 +454,9 @@ def _run_panel(s, actions):
                     time.sleep(0.08)
                 last_input = time.monotonic()
                 with frames.cond:
-                    frames.cond.wait_for(lambda: frames.on, 5)
+                    frames.cond.wait_for(lambda: frames.on or frames.closed, 5)
+                    if frames.closed and not frames.on:
+                        sys.exit(frames.close_reason or "panel link closed")
                     on = frames.on
                 if not on:
                     sys.exit("the panel is still off: the side button did not wake it")
@@ -445,9 +469,8 @@ def _run_panel(s, actions):
             last_input = time.monotonic()
         elif cmd == "crown":  # a watch's Digital Crown, turned: so far in all, in small steps
             total = action[1]
-            steps = 20
-            for _ in range(steps):
-                s.sendall(struct.pack("<If3I", WHEEL, total / steps, 0, 0, 0))
+            for _ in range(CROWN_STEPS):
+                s.sendall(struct.pack("<If3I", WHEEL, total / CROWN_STEPS, 0, 0, 0))
                 time.sleep(0.02)
             last_input = time.monotonic()
         elif cmd == "watch":

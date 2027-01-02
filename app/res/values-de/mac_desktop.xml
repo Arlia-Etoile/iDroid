@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS läuft bereits aus einer früheren Sitzung. Jetzt neu starten, damit %1$s wirkt?</string>
     <string name="mac_desktop_restart_now">Neu starten &amp; starten</string>
     <string name="mac_desktop_open_without_restart">Aktuelle Sitzung öffnen</string>
+    <string name="mac_external_display">Extern</string>
+    <string name="mac_use_external_display">Extern verwenden</string>
 </resources>

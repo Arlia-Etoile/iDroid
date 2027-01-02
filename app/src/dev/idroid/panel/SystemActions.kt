@@ -51,10 +51,10 @@ internal fun <T> SettingsActivity.work(name: String, dialog: Dialogs.Builder?, w
  */
 internal fun SettingsActivity.switchTo(d: Device) {
     if (DownloadService.running()) return say(R.string.settings_device_busy)
-    Dialogs.builder(this).setTitle(getString(R.string.settings_device_switch, d.name))
+    Dialogs.builder(this).setTitle(getString(R.string.settings_device_switch, d.title()))
         .setMessage(
             if (Kernel.companionRunning(this)) getString(R.string.companion_switch)
-            else getString(R.string.settings_device_switch_detail, Device.current(this).name),
+            else getString(R.string.settings_device_switch_detail, Device.current(this).title()),
         )
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -232,10 +232,10 @@ internal fun SettingsActivity.deleteSystem() {
 
 private fun SettingsActivity.confirmDeletion(d: Device) {
     val now = d == Device.current(this)
-    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, d.name) else ""
+    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, d.title()) else ""
     Dialogs.danger(Dialogs.builder(this)
-        .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-        .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name) + after)
+        .setTitle(getString(R.string.settings_delete_system_confirm, "${d.system} ${d.version}", d.name))
+        .setMessage(getString(R.string.settings_delete_system_confirm_detail, "${d.system} ${d.version}") + after)
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(R.string.settings_delete_system_delete) { _, _ ->
             if (SystemDeletion.running || busy()) return@setPositiveButton  // begun while this was asked

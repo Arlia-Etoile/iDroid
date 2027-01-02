@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test for guest/panel/mac_input_io.h clipboard receive loop."""
+"""Host test for guest/panel/mac_input_io.h clipboard receive and send loops."""
 
 import os
 from pathlib import Path
@@ -16,6 +16,7 @@ TEST_C = r"""
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <assert.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -82,7 +83,50 @@ static void *trickle_then_stall_sender(void *arg) {
   return NULL;
 }
 
+static void fill_socket_nonblocking(int fd) {
+  int fl = fcntl(fd, F_GETFL, 0);
+  assert(fl >= 0);
+  assert(fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0);
+  uint8_t chunk[4096];
+  memset(chunk, 0x77, sizeof(chunk));
+  while (send(fd, chunk, sizeof(chunk), 0) > 0) {}
+  assert(errno == EAGAIN || errno == EWOULDBLOCK);
+  assert(fcntl(fd, F_SETFL, fl) == 0);
+}
+
+struct DrainArgs {
+  int fd;
+  int rounds;
+  int delay_ms;
+  size_t chunk;
+};
+
+static void *fragmented_reader(void *arg) {
+  struct DrainArgs *d = (struct DrainArgs *)arg;
+  uint8_t scratch[8192];
+  size_t step = d->chunk <= sizeof(scratch) ? d->chunk : sizeof(scratch);
+  for (int i = 0; i < d->rounds; ++i) {
+    usleep((useconds_t)(d->delay_ms * 1000));
+    ssize_t r = recv(d->fd, scratch, step, 0);
+    if (r <= 0) break;
+  }
+  return NULL;
+}
+
+static void *collect_all(void *arg) {
+  struct SenderArgs *s = (struct SenderArgs *)arg;
+  size_t got = 0;
+  uint8_t *out = (uint8_t *)(uintptr_t)s->buf;
+  while (got < s->len) {
+    ssize_t r = recv(s->fd, out + got, s->len - got, 0);
+    if (r <= 0) break;
+    got += (size_t)r;
+  }
+  return NULL;
+}
+
 int main(void) {
+  signal(SIGPIPE, SIG_IGN);
   install_alarm_handler();
 
   // 1. Fragmented header + payload survives repeated EINTR signals.
@@ -155,6 +199,123 @@ int main(void) {
   assert(elapsed_ms >= 220 && elapsed_ms < 350);
   close(sv[0]);
   close(sv[1]);
+
+  // 6. Normal send completes end-to-end.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  uint8_t collected[sizeof(frame)];
+  memset(collected, 0, sizeof(collected));
+  struct SenderArgs collector = {sv[1], collected, sizeof(collected)};
+  assert(pthread_create(&th, NULL, collect_all, &collector) == 0);
+  assert(mac_input_send_all(sv[0], frame, sizeof(frame), mac_input_deadline_us(500)));
+  assert(pthread_join(th, NULL) == 0);
+  assert(memcmp(collected, frame, sizeof(frame)) == 0);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 7. Stalled send with NO signals times out within budget.
+  uint8_t payload[65536];
+  memset(payload, 0x33, sizeof(payload));
+  int sndbuf = 4096;
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+  fill_socket_nonblocking(sv[0]);
+  t0 = mac_input_monotonic_us();
+  errno = 0;
+  ok = mac_input_send_all(sv[0], payload, 4096, mac_input_deadline_us(150));
+  int send_err = errno;
+  elapsed_ms = (mac_input_monotonic_us() - t0) / 1000;
+  assert(!ok);
+  assert(send_err == ETIMEDOUT);
+  assert(elapsed_ms >= 120 && elapsed_ms < 400);
+  printf("send_stall_ms=%lld errno=%d\n", (long long)elapsed_ms, send_err);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 8. Repeated EINTR does not reset the shared send deadline on a full socket.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+  fill_socket_nonblocking(sv[0]);
+  g_alarms = 0;
+  t0 = mac_input_monotonic_us();
+  set_alarm_every_ms(15);
+  ok = mac_input_send_all(sv[0], payload, 4096, mac_input_deadline_us(150));
+  stop_alarm();
+  elapsed_ms = (mac_input_monotonic_us() - t0) / 1000;
+  assert(!ok);
+  assert(g_alarms > 0);
+  assert(elapsed_ms >= 120 && elapsed_ms < 400);
+  printf("send_eintr_ms=%lld alarms=%d\n", (long long)elapsed_ms, (int)g_alarms);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 9. Slow partial drains respect the shared monotonic deadline via non-blocking poll().
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+  fill_socket_nonblocking(sv[0]);
+  struct DrainArgs dr = {sv[1], 8, 60, 4096};
+  t0 = mac_input_monotonic_us();
+  assert(pthread_create(&th, NULL, fragmented_reader, &dr) == 0);
+  ok = mac_input_send_all(sv[0], payload, sizeof(payload), mac_input_deadline_us(150));
+  elapsed_ms = (mac_input_monotonic_us() - t0) / 1000;
+  assert(!ok);
+  assert(elapsed_ms >= 120 && elapsed_ms < 350);
+  printf("send_frag_ms=%lld\n", (long long)elapsed_ms);
+  close(sv[0]);
+  assert(pthread_join(th, NULL) == 0);
+  close(sv[1]);
+
+  // 10. Expired send deadline fails immediately with ETIMEDOUT; closed peer fails cleanly.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  errno = 0;
+  assert(!mac_input_send_all(sv[0], frame, sizeof(frame), mac_input_monotonic_us() - 1000));
+  assert(errno == ETIMEDOUT);
+  close(sv[1]);
+  assert(!mac_input_send_all(sv[0], frame, sizeof(frame), mac_input_deadline_us(500)));
+  close(sv[0]);
+
+  // 11. Receive preserves caller-configured SO_RCVTIMEO and restores O_NONBLOCK.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  struct timeval preset = {.tv_sec = 5, .tv_usec = 0};
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &preset, sizeof(preset)) == 0);
+  int fl_before = fcntl(sv[0], F_GETFL, 0);
+  assert(fl_before >= 0 && (fl_before & O_NONBLOCK) == 0);
+  errno = 0;
+  ok = mac_input_recv_all(sv[0], b, sizeof(b), mac_input_deadline_us(120));
+  int recv_err = errno;
+  struct timeval rcv_after;
+  memset(&rcv_after, 0, sizeof(rcv_after));
+  socklen_t tv_len = sizeof(rcv_after);
+  assert(getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &rcv_after, &tv_len) == 0);
+  int fl_after = fcntl(sv[0], F_GETFL, 0);
+  assert(!ok && recv_err == ETIMEDOUT);
+  assert(rcv_after.tv_sec == 5 && rcv_after.tv_usec == 0);
+  assert(fl_after >= 0 && (fl_after & O_NONBLOCK) == 0);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 12. Receive polls cleanly on an already O_NONBLOCK socket and leaves O_NONBLOCK set.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  int fl_nb = fcntl(sv[0], F_GETFL, 0);
+  assert(fl_nb >= 0 && fcntl(sv[0], F_SETFL, fl_nb | O_NONBLOCK) == 0);
+  struct SenderArgs nb_sa = {sv[1], frame, sizeof(frame)};
+  assert(pthread_create(&th, NULL, fragmented_sender, &nb_sa) == 0);
+  memset(got, 0, sizeof(got));
+  ok = mac_input_recv_all(sv[0], got, sizeof(got), mac_input_deadline_us(1500));
+  assert(pthread_join(th, NULL) == 0);
+  fl_after = fcntl(sv[0], F_GETFL, 0);
+  assert(ok);
+  assert(memcmp(got, frame, sizeof(frame)) == 0);
+  assert(fl_after >= 0 && (fl_after & O_NONBLOCK) != 0);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 13. Clean EOF during recv leaves errno == 0.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  close(sv[1]);
+  errno = EAGAIN;
+  assert(!mac_input_recv_all(sv[0], b, sizeof(b), mac_input_deadline_us(500)));
+  assert(errno == 0);
+  close(sv[0]);
 
   puts("mac_input_io: ok");
   return 0;

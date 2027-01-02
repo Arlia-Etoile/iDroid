@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="net_lan">Local network</string>
+    <string name="net_lan_ports">Local network TCP ports</string>
+    <string name="net_lan_ports_detail">Only listed TCP ports accept connections from devices on the same local network (such as SSH on 2222 or WeChat verification on 8050). Every other listener remains loopback-only. Exposed services are reachable by other devices on your Wi-Fi network.</string>
+    <string name="net_lan_ports_dialog">Enter comma-separated TCP ports from 1024 to 65535 (up to 16), or leave empty to keep all listeners loopback-only.</string>
+    <string name="net_lan_ports_invalid">Enter up to 16 valid TCP ports from 1024 to 65535, separated by commas or spaces.</string>
     <string name="net_check">Network diagnostics</string>
     <string name="net_host">Android · %s</string>
     <string name="net_validated">Internet verified</string>

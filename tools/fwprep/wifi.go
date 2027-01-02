@@ -90,6 +90,11 @@ func syncWifiService(root string, enable bool) error {
 	}
 
 	if enable {
+		// The address this boot has, the way syncMacEthernet reads it: no file, no address.
+		v, err := readMacIPv4(filepath.Dir(root), defaultMacIPv4Source)
+		if err != nil {
+			return err
+		}
 		// iOS can add settings to this service between boots. Update the
 		// interface identity in place and keep the other settings and names.
 		svc, _ := services[wifiServiceID].(map[string]any)
@@ -97,6 +102,34 @@ func syncWifiService(root string, enable bool) error {
 			svc = map[string]any{}
 			services[wifiServiceID] = svc
 			changed = true
+		}
+		// A service with no IPv4 entity of its own is a service IPMonitor never configures,
+		// whatever the State keys beside it say (#210), and its DHCP client cannot run here
+		// (an Android app may not bind port 68, syncMacEthernet): so the address Android's
+		// default network gives is written by hand, as macOS's en0 is, with a Router because
+		// IPMonitor needs one to call the service routable. A service the user or iOS set up
+		// is left alone; one this function wrote follows this boot's network.
+		ownIPv4, _ := svc["IPv4"].(map[string]any)
+		method, _ := ownIPv4["ConfigMethod"].(string)
+		managed := method == "Manual" && ownIPv4[macAutoIPv4Key] == true
+		if ownIPv4 == nil || managed {
+			if v != nil {
+				router := v.router
+				if router == nil {
+					router = v.addr
+				}
+				wantIPv4 := map[string]any{
+					"ConfigMethod": "Manual",
+					"Addresses":    []any{v.addr.String()},
+					"SubnetMasks":  []any{v.mask.String()},
+					"Router":       router.String(),
+					macAutoIPv4Key: true,
+				}
+				if !reflect.DeepEqual(ownIPv4, wantIPv4) {
+					svc["IPv4"] = wantIPv4
+					changed = true
+				}
+			}
 		}
 		iface, _ := svc["Interface"].(map[string]any)
 		if iface == nil {

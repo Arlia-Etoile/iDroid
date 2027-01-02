@@ -22,40 +22,67 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 
 final class MicLink {
-    private static final String KEY = "guestMicrophone";
+    private static final String KEY_PHONE = "guestMicrophone";
+    private static final String KEY_MAC = "guestMicrophoneMac";
     static final int REQUEST = 396;
     private static final String PCM = "mic-pcm.fifo";
     private static final String DEMAND = "mic-demand.fifo";
     private final MainActivity panel;
+    private final Device device;
+    private final File home;  // the device's whose pipes this serves, whichever is chosen later
     private volatile Thread worker;
     private final Object gate = new Object();
     private FileDescriptor wakeWriter;  // guarded by gate
 
-    static boolean optedIn(Context c) {
-        return c.getSharedPreferences("panel", 0).getBoolean(KEY, false);
+    static boolean supported(Device d) {
+        return d.iphone() || d == Device.MAC;
     }
 
-    static boolean enabled(Context c) {
-        return optedIn(c) &&
+    private static String key(Device d) {
+        return d == Device.MAC ? KEY_MAC : KEY_PHONE;
+    }
+
+    private static File home(Context c, Device d) {
+        return d.home(c);
+    }
+
+    static boolean optedIn(Context c, Device d) {
+        return supported(d) && c.getSharedPreferences("panel", 0).getBoolean(key(d), false);
+    }
+
+    static boolean optedIn(Context c) {
+        return optedIn(c, Device.current(c));
+    }
+
+    static boolean enabled(Context c, Device d) {
+        return optedIn(c, d) &&
                 c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
+    static boolean enabled(Context c) {
+        return enabled(c, Device.current(c));
+    }
+
     static void toggle(Activity a, boolean on) {
+        Device d = Device.current(a);
+        if (!supported(d)) return;
         if (on && a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
             return;
         }
-        a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on).apply();
-        if (Device.current(a) == Device.PHONE) {
-            prepare(a, a.getFilesDir());
-        }
+        a.getSharedPreferences("panel", 0).edit().putBoolean(key(d), on).apply();
+        prepare(a, d, d.home(a));
     }
 
-    MicLink(MainActivity panel) { this.panel = panel; }
+    MicLink(MainActivity panel) {
+        this.panel = panel;
+        this.device = Device.current(panel);
+        this.home = device.home(panel);
+    }
 
     // Create or remove the host FIFOs for both cold boot and live hot-plug/hot-unplug.
-    static synchronized void prepare(Context c, File home) {
-        if (!enabled(c)) {
+    static synchronized void prepare(Context c, Device d, File home) {
+        if (!enabled(c, d)) {
             removePipes(home);
             return;
         }
@@ -73,8 +100,12 @@ final class MicLink {
         if (!prepared(home)) removePipes(home);
     }
 
-    private static synchronized void removePipesIfDisabled(Context c) {
-        if (!enabled(c)) removePipes(c.getFilesDir());
+    static synchronized void prepare(Context c, File home) {
+        prepare(c, Device.current(c), home);
+    }
+
+    private static synchronized void removePipesIfDisabled(Context c, Device d, File home) {
+        if (!enabled(c, d)) removePipes(home);
     }
 
     private static synchronized void removePipes(File home) {
@@ -104,20 +135,23 @@ final class MicLink {
     }
 
     static synchronized boolean available(Context c) {
-        if (Device.current(c) != Device.PHONE) return false;
-        if (!enabled(c)) {
-            removePipes(c.getFilesDir());
+        Device d = Device.current(c);
+        if (!supported(d)) return false;
+        File dir = home(c, d);
+        if (!enabled(c, d)) {
+            removePipes(dir);
             return false;
         }
-        if (!prepared(c.getFilesDir())) {
-            prepare(c, c.getFilesDir());
+        if (!prepared(dir)) {
+            prepare(c, d, dir);
         }
-        return prepared(c.getFilesDir());
+        return prepared(dir);
     }
 
     void focus(boolean focused) {
         synchronized (gate) {
-            if (!focused || !enabled(panel) || Device.current(panel) != Device.PHONE) {
+            Device d = Device.current(panel);
+            if (!focused || !enabled(panel, d)) {
                 Thread old = worker;
                 worker = null;
                 if (old != null) old.interrupt();
@@ -137,7 +171,7 @@ final class MicLink {
 
     private FileDescriptor pipe(String name) throws Exception {
         // 宿主侧不进入客体文件系统。保持读写端以便在音频服务重启时继续等待。
-        File file = new File(panel.getFilesDir(), name);
+        File file = new File(home, name);
         FileDescriptor fd = Os.open(file.getPath(), OsConstants.O_RDWR | OsConstants.O_CLOEXEC |
                 OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
         try {
@@ -158,10 +192,27 @@ final class MicLink {
     }
 
     private static int read(FileDescriptor fd, byte[] demand) throws Exception {
-        try { return Os.read(fd, demand, 0, demand.length); }
-        catch (ErrnoException e) {
-            if (e.errno != OsConstants.EAGAIN) throw e;
-            return 0;
+        while (true) {
+            try { return Os.read(fd, demand, 0, demand.length); }
+            catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) continue;
+                if (e.errno == OsConstants.EAGAIN) return 0;
+                throw e;
+            }
+        }
+    }
+
+    private void poll(StructPollfd[] wait) throws ErrnoException {
+        while (true) {
+            wait[0].revents = 0;
+            wait[1].revents = 0;
+            try {
+                Os.poll(wait, -1);
+                return;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+                if (worker != Thread.currentThread()) return;
+            }
         }
     }
 
@@ -214,6 +265,7 @@ final class MicLink {
             wake = Os.pipe();
             wakeWriter = wake[1];
         }
+        final boolean isMac = this.device == Device.MAC;
         try {
             demand = pipe(DEMAND);
             StructPollfd[] wait = {readable(demand), readable(wake[0])};
@@ -227,7 +279,7 @@ final class MicLink {
             while (worker == Thread.currentThread()) {
                 if (last == 0) {
                     // 空闲时只等待请求或失焦。
-                    Os.poll(wait, -1);
+                    poll(wait);
                     if (worker != Thread.currentThread() || wait[1].revents != 0) return;
                     if ((wait[0].revents & OsConstants.POLLIN) == 0) throw new IOException("Mic poll failed");
                 }
@@ -248,7 +300,7 @@ final class MicLink {
                     continue;
                 }
                 if (recorder == null) {
-                    if (!enabled(panel)) return;
+                    if (!enabled(panel, this.device)) return;
                     pcm = pipe(PCM);
                     // 上一段录音结束时宿主可能已多送了几帧，不能带入下一段。
                     read(pcm, requests);
@@ -257,7 +309,7 @@ final class MicLink {
                             AudioFormat.ENCODING_PCM_16BIT);
                     recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48000,
                             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 7680));
-                    if (worker != Thread.currentThread() || !enabled(panel)) return;
+                    if (worker != Thread.currentThread() || !enabled(panel, this.device)) return;
                     nextCheck = SystemClock.elapsedRealtime() + 100;
                     recorder.startRecording();
                     if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
@@ -270,7 +322,7 @@ final class MicLink {
                 // 失焦由 focus 立即处理。录音期间定期复核系统授权，避免逐帧查询。
                 now = SystemClock.elapsedRealtime();
                 if (now >= nextCheck) {
-                    if (!enabled(panel)) return;
+                    if (!enabled(panel, this.device)) return;
                     nextCheck = now + 100;
                 }
                 if (n < 0) throw new IOException("AudioRecord read failed: " + n);
@@ -280,9 +332,9 @@ final class MicLink {
                 }
                 // 首批有效数据与 10 ms 静音一起写入，避免设备预热时提前耗尽缓冲。
                 // 前 48 帧淡入。前半段始终留空，后半段只写本次采集到的帧。
+                // iOS digital microphone input passes through audiomxd gain processing; reserve headroom there.
                 for (int i = 0; i < n; i++) {
-                    // 数字麦克风输入会再经过客体的增益处理，预留余量。
-                    int v = samples[i] / 8;
+                    int v = isMac ? samples[i] : samples[i] / 8;
                     if (fade + i < 48) v = v * (fade + i) / 48;
                     int offset = lead + 4 * i;
                     data[offset] = data[offset + 2] = (byte)v;
@@ -296,7 +348,9 @@ final class MicLink {
                         Os.write(pcm, data, lead - prefix, prefix + n * 4);
                         fade = Math.min(48, fade + n);
                     }
-                    catch (ErrnoException e) { if (e.errno != OsConstants.EAGAIN) throw e; }
+                    catch (ErrnoException e) {
+                        if (e.errno != OsConstants.EAGAIN && e.errno != OsConstants.EINTR) throw e;
+                    }
                 }
             }
         } finally {
@@ -310,7 +364,7 @@ final class MicLink {
             close(demand);
             if (echo != null) echo.release();
             if (recorder != null) recorder.release();
-            removePipesIfDisabled(panel);
+            removePipesIfDisabled(panel, this.device, home);
         }
     }
 }

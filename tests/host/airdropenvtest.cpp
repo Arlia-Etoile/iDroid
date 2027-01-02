@@ -16,6 +16,7 @@
 #include <string_view>
 
 static bool g_is_phone = true;
+static bool g_is_older = false;
 static char g_dylib_host[idroid::path::kMax];
 
 namespace idroid {
@@ -39,6 +40,7 @@ void logf(const char* fmt, ...) {
 }
 namespace identity {
 bool phone() { return g_is_phone; }
+bool older() { return g_is_older; }
 }  // namespace identity
 namespace path {
 int resolve(const char* gpath, bool, char* host_out, char*, const char*, bool) {
@@ -117,8 +119,14 @@ int main() {
   n = idroid::proc::guest_env(kAirDrop, env);
   check("non-phone AirDrop is not injected", count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 0);
 
-  // Phone + other executables: not injected.
+  // An iPhone before iOS 27, which the adapter is not made for: not injected.
   g_is_phone = true;
+  g_is_older = true;
+  n = idroid::proc::guest_env(kAirDrop, env);
+  check("AirDrop of an older iOS is not injected", count_prefix(env, n, "DYLD_INSERT_LIBRARIES=") == 0);
+  g_is_older = false;
+
+  // Phone + other executables: not injected.
   const char* others[] = {
       "/System/Library/PrivateFrameworks/Sharing.framework/PlugIns/AirDrop.appex/AirDrop2",
       "/usr/bin/AirDrop",

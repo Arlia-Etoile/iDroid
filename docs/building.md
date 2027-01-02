@@ -7,7 +7,7 @@ How to build iDroid from source, package the Android APK, deploy from a computer
 
 - **macOS with Xcode:** the iOS SDK builds the components that run inside iOS
   (`guest/airdrop`, `guest/airplay`, `guest/audio`, `guest/camera`, `guest/cellular`, `guest/clipboard`, `guest/dns`, `guest/gamepad`, `guest/installer`, `guest/location`, `guest/maps`, `guest/panel`, `guest/share`, `guest/stopwatch`, `tests/guest`, and the Metal bundle).
-- **Android SDK & NDK:** Android SDK (platform 37, build-tools) and NDK 29.
+- **Android SDK & NDK:** Android SDK (platform 37, build-tools) and NDK 30.
 - **Build tools:** CMake, Ninja, a JDK (17 or newer), Go (see `tools/fwprep/go.mod`), and Python 3
   ([`uv`](https://github.com/astral-sh/uv) for `fw/isa_census.py`).
 - **Firmware preparation:** `patch` and zlib headers (`patch zlib1g-dev` on Debian
@@ -22,7 +22,7 @@ Environment variables used by the scripts:
 | Variable | Purpose |
 | --- | --- |
 | `ANDROID_HOME` | Path to the Android SDK |
-| `ANDROID_NDK` | Path to Android NDK 29 |
+| `ANDROID_NDK` | Path to Android NDK 30 |
 | `ANDROID_SERIAL` | Target `adb` device serial (default: `emulator-5554`) |
 
 ## Checking out on Windows

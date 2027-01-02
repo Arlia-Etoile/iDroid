@@ -5,18 +5,23 @@ public final class PhoneDisplayTest {
     public static void main(String[] args) throws Exception {
         cameraHole();
         PhoneDisplay wide = new PhoneDisplay(390, 3, false, 1080, 2400);
-        if (!Integer.valueOf(PhoneDisplay.AUTO).equals(wide.pixelPerfectWidth(false))
-                || !Integer.valueOf(390).equals(wide.pixelPerfectWidth(true)))
+        if (!Integer.valueOf(PhoneDisplay.AUTO).equals(wide.pixelPerfectWidth(false, true))
+                || !Integer.valueOf(390).equals(wide.pixelPerfectWidth(true, true)))
             throw new AssertionError("only 3x needs Auto width");
         PhoneDisplay small = new PhoneDisplay(390, 3, false, 720, 1600);
-        if (small.pixelPerfectWidth(false) != null
-                || !Integer.valueOf(PhoneDisplay.AUTO).equals(small.pixelPerfectWidth(true))
+        if (small.pixelPerfectWidth(false, true) != null
+                || !Integer.valueOf(PhoneDisplay.AUTO).equals(small.pixelPerfectWidth(true, true))
                 || !Integer.valueOf(PhoneDisplay.AUTO).equals(
-                        new PhoneDisplay(390, PhoneDisplay.AUTO, true, 720, 1600).pixelPerfectWidth(false)))
+                        new PhoneDisplay(390, PhoneDisplay.AUTO, true, 720, 1600).pixelPerfectWidth(false, true)))
             throw new AssertionError("720p needs both 2x and Auto width");
-        if (new PhoneDisplay(390, 3, false, 1100, 2400).pixelPerfectWidth(false) != null
-                || new PhoneDisplay(390, 3).pixelPerfectWidth(false) != null)
+        if (new PhoneDisplay(390, 3, false, 1100, 2400).pixelPerfectWidth(false, true) != null
+                || new PhoneDisplay(390, 3).pixelPerfectWidth(false, true) != null)
             throw new AssertionError("Auto must match exactly to change the width");
+        PhoneDisplay legacy = new PhoneDisplay(PhoneDisplay.IPHONE_14, 3, false, 1080, 2340);
+        if (legacy.pixelPerfectWidth(false, false) != null
+                || !Integer.valueOf(PhoneDisplay.AUTO).equals(legacy.pixelPerfectWidth(false, true))
+                || !Integer.valueOf(PhoneDisplay.IPHONE_14).equals(legacy.pixelPerfectWidth(true, false)))
+            throw new AssertionError("legacy iPhone 14 cannot switch to Auto width");
         navigationBar();
         // A 1488 x 2266 panel fitted in a 2400 x 1080 view spans x = 378..2022.
         // With a portrait surface those edges must both fit inside its 1080 pixels.
@@ -388,6 +393,20 @@ public final class PhoneDisplayTest {
                         2780, 1264, 2640, 574, 2780, 690, true))
                 || !edge.equals(PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 503.5f, 0, 576, 102, true)))
             throw new AssertionError("a drop drawn square " + square);
+        // Galaxy S24 (#6012): Android draws a 58 x 103 px rectangle up to the top edge.
+        // Use the lower end of the cutout, giving a centre at 74 px for the 390 pt picture.
+        String s24 = PhoneDisplay.cameraHole(1170, 2538, 3, 0, 0, 1080, 2340, 511, 0, 569, 103, true);
+        if (!"26.75,20.97,20.97".equals(s24)
+                || !s24.equals(PhoneDisplay.cameraHole(1170, 2538, 3, 0, 1,
+                        2340, 1080, 0, 511, 103, 569, true))
+                || !s24.equals(PhoneDisplay.cameraHole(780, 1692, 2, 0, 0,
+                        1080, 2340, 511, 0, 569, 103, true)))
+            throw new AssertionError("Galaxy S24 camera hole " + s24);
+        // A deeper 80 x 150 px rectangle at 3x would put the lower reading at 36.67 pt,
+        // beyond the 36 pt limit in StatusBar.m. Keep the usable window centre at 25 pt.
+        String tall = PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 500, 0, 580, 150, true);
+        if (!"25.00,26.67,26.67".equals(tall))
+            throw new AssertionError("window with a bottom camera beyond the status bar " + tall);
         // An outline that is a wide notch in the edge is not a window, and one whose window is too
         // deep for the island to cover stays stock.
         if (PhoneDisplay.cameraHole(1170, 2544, 3, 0, 0, 1200, 2608, 480, 0, 720, 120, true) != null

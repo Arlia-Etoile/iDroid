@@ -69,6 +69,7 @@ using namespace idroid;
 namespace idroid {
 char g_exe_path[1024];
 bool g_carplay = false;
+extern void add_lan_listen_ports(const char* spec);
 }
 
 namespace {
@@ -77,7 +78,7 @@ void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
           "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--packages] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
-          "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
+          "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--lan-listen-ports PORTS] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
           "[--p-cores PROGRAMS] [--e-cores PROGRAMS] "
@@ -217,6 +218,7 @@ int main(int argc, char** argv) {
     }
     else if (!strcmp(argv[i], "--bluetooth-socket") && i + 1 < argc) bluetooth::socket_path = argv[++i];
     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
+    else if (!strcmp(argv[i], "--lan-listen-ports") && i + 1 < argc) add_lan_listen_ports(argv[++i]);
     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
     else if (!strcmp(argv[i], "--battery-socket") && i + 1 < argc) battery_socket = argv[++i];
     else if (!strcmp(argv[i], "--touch-rotate") && i + 1 < argc) {
@@ -437,6 +439,7 @@ int main(int argc, char** argv) {
   proc::load_tweak_daemons();
   fileport::init();
   fsevents::init();
+  if (darwin::g_ios_documents) darwin::g_document_event = trap::document_event;
   calendar::watch();  // after fileport::init, whose descriptors have fixed places
   if (darwin::g_macos_ssv) tcp_endpoints::init();
   memobj::init();

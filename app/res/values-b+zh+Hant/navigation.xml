@@ -34,4 +34,6 @@
     <string name="nav_pin">釘選畫面</string>
     <string name="nav_pin_unavailable">請先在 Android 安全性設定中啟用應用程式釘選</string>
     <string name="nav_unpin">取消釘選畫面</string>
+    <string name="nav_home_cores">主螢幕觸控加速（實驗性）</string>
+    <string name="nav_home_cores_detail">從下次啟動 iOS 起，觸控螢幕時會短暫優先使用較快的 CPU 核心來處理主螢幕。App 內的觸控也適用，且可能更耗電。</string>
 </resources>

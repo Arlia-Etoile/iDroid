@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">ピクチャ・イン・ピクチャを利用できません。AndroidでiDroidの権限を確認してください。</string>
     <string name="companion_alarms">新しいApple Watchのアラームを同期</string>
     <string name="companion_alarms_detail">両方が接続されている間、新しい単発アラームが同期されます。再起動後は、まずそれぞれでアラーム一覧を開いてください。鳴り始めて1分以内に片方を止めると、両方が止まることがあります。</string>
+    <string name="nav_home_cores">ホーム画面のタッチブースト（試験的）</string>
+    <string name="nav_home_cores_detail">次回のiOS起動から、画面に触れたときにホーム画面用として高速なCPUコアを一時的に優先します。アプリ内のタッチにも適用され、消費電力が増えることがあります。</string>
 </resources>

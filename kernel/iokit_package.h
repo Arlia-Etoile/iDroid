@@ -22,15 +22,18 @@
 // most as many scalars and bytes as wanted. Asynchronous methods, notifications, mapped
 // memory and traps are not passed on.
 #pragma once
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
-#include <fcntl.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -62,6 +65,48 @@ struct Answer {
   uint32_t scalars, bytes;
 };
 
+inline int64_t monotonic_us() {
+  timespec now{};
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+  return static_cast<int64_t>(now.tv_sec) * 1'000'000LL + now.tv_nsec / 1'000LL;
+}
+
+inline int64_t deadline_after(int64_t now, int64_t timeout_us) {
+  if (now < 0) return -1;
+  if (timeout_us <= 0) return now;
+  if (now > INT64_MAX - timeout_us) return INT64_MAX;
+  return now + timeout_us;
+}
+
+inline int remaining_ms(int64_t deadline) {
+  const int64_t now = monotonic_us();
+  if (now < 0 || now >= deadline) return 0;
+  const int64_t left_us = deadline - now;
+  const int64_t ms = (left_us > INT64_MAX - 999) ? (INT64_MAX / 1000) : (left_us + 999) / 1000;
+  return ms > INT_MAX ? INT_MAX : static_cast<int>(ms);
+}
+
+inline int64_t shorter_socket_deadline(int fd, int opt, int64_t now, int64_t fallback_deadline) {
+  timeval orig{};
+  socklen_t len = sizeof orig;
+  if (getsockopt(fd, SOL_SOCKET, opt, &orig, &len) != 0 || len != sizeof orig || orig.tv_sec < 0 ||
+      orig.tv_usec < 0 || (orig.tv_sec == 0 && orig.tv_usec == 0)) {
+    return fallback_deadline;
+  }
+  const int64_t budget_us = fallback_deadline - now;
+  const int64_t sec = static_cast<int64_t>(orig.tv_sec);
+  const int64_t usec = static_cast<int64_t>(orig.tv_usec);
+  if (sec <= budget_us / 1'000'000LL && usec < budget_us - sec * 1'000'000LL) {
+    return now + sec * 1'000'000LL + usec;
+  }
+  return fallback_deadline;
+}
+
+inline bool is_nonblocking_fd(int fd) {
+  const int fl = fcntl(fd, F_GETFL, 0);
+  return fl >= 0 && (fl & O_NONBLOCK) != 0;
+}
+
 inline bool send_all(int fd, const void* data, size_t n) {
   const char* p = static_cast<const char*>(data);
   while (n) {
@@ -74,6 +119,55 @@ inline bool send_all(int fd, const void* data, size_t n) {
     if (w < 0) return false;
     p += w;
     n -= static_cast<size_t>(w);
+  }
+  return true;
+}
+
+// Sends all n bytes within one shared CLOCK_MONOTONIC deadline without mutating
+// SO_SNDTIMEO. Uses MSG_DONTWAIT + poll(POLLOUT) on blocking sockets so EINTR,
+// short writes, and slow readers cannot reset or extend the budget inside the
+// kernel's blocking send loop.
+inline bool send_all(int fd, const void* data, size_t n, int64_t deadline, bool* timeout_dirty = nullptr) {
+  (void)timeout_dirty;
+  if (n == 0) return true;
+  if (deadline < 0) {
+    errno = EAGAIN;
+    return false;
+  }
+  const bool nonblock = is_nonblocking_fd(fd);
+  const char* p = static_cast<const char*>(data);
+  while (n) {
+    if (remaining_ms(deadline) <= 0) {
+      errno = EAGAIN;
+      return false;
+    }
+    ssize_t w = ::send(fd, p, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (w > 0) {
+      p += w;
+      n -= static_cast<size_t>(w);
+      continue;
+    }
+    if (w == 0) {
+      errno = 0;
+      return false;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (nonblock) return false;
+    } else if (errno != EINTR) {
+      return false;
+    }
+    const int wait_ms = remaining_ms(deadline);
+    if (wait_ms <= 0) {
+      errno = EAGAIN;
+      return false;
+    }
+    pollfd pf{fd, POLLOUT, 0};
+    const int pr = poll(&pf, 1, wait_ms);
+    if (pr < 0 && errno != EINTR) return false;
+    if (pr == 0) {
+      errno = EAGAIN;
+      return false;
+    }
   }
   return true;
 }
@@ -94,11 +188,59 @@ inline bool recv_all(int fd, void* data, size_t n) {
   return true;
 }
 
+// Receives all n bytes within one shared CLOCK_MONOTONIC deadline without
+// mutating SO_RCVTIMEO, using MSG_DONTWAIT + poll(POLLIN) on blocking sockets.
+inline bool recv_all(int fd, void* data, size_t n, int64_t deadline, bool* timeout_dirty = nullptr) {
+  (void)timeout_dirty;
+  if (n == 0) return true;
+  if (deadline < 0) {
+    errno = EAGAIN;
+    return false;
+  }
+  const bool nonblock = is_nonblocking_fd(fd);
+  char* p = static_cast<char*>(data);
+  while (n) {
+    if (remaining_ms(deadline) <= 0) {
+      errno = EAGAIN;
+      return false;
+    }
+    ssize_t r = ::recv(fd, p, n, MSG_DONTWAIT);
+    if (r > 0) {
+      p += r;
+      n -= static_cast<size_t>(r);
+      continue;
+    }
+    if (r == 0) {
+      errno = 0;
+      return false;
+    }
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (nonblock) return false;
+    } else if (errno != EINTR) {
+      return false;
+    }
+    const int wait_ms = remaining_ms(deadline);
+    if (wait_ms <= 0) {
+      errno = EAGAIN;
+      return false;
+    }
+    pollfd pf{fd, POLLIN, 0};
+    const int pr = poll(&pf, 1, wait_ms);
+    if (pr < 0 && errno != EINTR) return false;
+    if (pr == 0) {
+      errno = EAGAIN;
+      return false;
+    }
+  }
+  return true;
+}
+
 // One request and its answer. A daemon that is gone, slow or wrong gives a result, never a
 // wait without end; the connection is of no use after any result but the daemon's own.
 inline int32_t exchange(int fd, uint32_t kind, uint32_t pid, uint32_t code, const std::vector<uint64_t>& scalars,
                         const std::string& bytes, uint32_t scalars_wanted, uint32_t bytes_wanted,
-                        std::vector<uint64_t>* out_scalars, std::vector<uint8_t>* out_bytes, bool* broken) {
+                        std::vector<uint64_t>* out_scalars, std::vector<uint8_t>* out_bytes, bool* broken,
+                        int64_t timeout_ms = kTimeoutSeconds * 1000LL) {
   *broken = true;
   if (scalars.size() > kMaxScalars || bytes.size() > kMaxBytes) {
     *broken = false;
@@ -106,17 +248,26 @@ inline int32_t exchange(int fd, uint32_t kind, uint32_t pid, uint32_t code, cons
   }
   if (scalars_wanted > kMaxScalars) scalars_wanted = kMaxScalars;
   if (bytes_wanted > kMaxBytes) bytes_wanted = kMaxBytes;
+  const int64_t now = monotonic_us();
+  if (now < 0 || timeout_ms <= 0) return kTimeout;
+  const int64_t timeout_us = timeout_ms > INT64_MAX / 1'000LL ? INT64_MAX : timeout_ms * 1'000LL;
+  const int64_t exchange_deadline = deadline_after(now, timeout_us);
+  const int64_t send_deadline = shorter_socket_deadline(fd, SO_SNDTIMEO, now, exchange_deadline);
+  const int64_t recv_deadline = shorter_socket_deadline(fd, SO_RCVTIMEO, now, exchange_deadline);
   const Header h = {kMagic, kind, pid, code, static_cast<uint32_t>(scalars.size()),
                     static_cast<uint32_t>(bytes.size()), scalars_wanted, bytes_wanted};
-  if (!send_all(fd, &h, sizeof h) || !send_all(fd, scalars.data(), 8 * scalars.size()) ||
-      !send_all(fd, bytes.data(), bytes.size()))
+  if (!send_all(fd, &h, sizeof h, send_deadline) ||
+      !send_all(fd, scalars.data(), 8 * scalars.size(), send_deadline) ||
+      !send_all(fd, bytes.data(), bytes.size(), send_deadline))
     return errno == EAGAIN || errno == EWOULDBLOCK ? kTimeout : kNotAttached;
   Answer a;
-  if (!recv_all(fd, &a, sizeof a)) return errno == EAGAIN || errno == EWOULDBLOCK ? kTimeout : kNotAttached;
+  if (!recv_all(fd, &a, sizeof a, recv_deadline))
+    return errno == EAGAIN || errno == EWOULDBLOCK ? kTimeout : kNotAttached;
   if (a.magic != kMagic || a.scalars > scalars_wanted || a.bytes > bytes_wanted) return kIPCError;
   out_scalars->assign(a.scalars, 0);
   out_bytes->assign(a.bytes, 0);
-  if (!recv_all(fd, out_scalars->data(), 8 * size_t{a.scalars}) || !recv_all(fd, out_bytes->data(), a.bytes))
+  if (!recv_all(fd, out_scalars->data(), 8 * size_t{a.scalars}, recv_deadline) ||
+      !recv_all(fd, out_bytes->data(), a.bytes, recv_deadline))
     return errno == EAGAIN || errno == EWOULDBLOCK ? kTimeout : kNotAttached;
   *broken = false;
   return a.result;

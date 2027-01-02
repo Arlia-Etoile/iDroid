@@ -61,7 +61,7 @@ const char* root() { return ""; }
 const char* shm_dir() { return "/tmp"; }
 }  // namespace path
 namespace vm {
-uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
+uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool, bool) {
   void* p = mmap(nullptr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   return p == MAP_FAILED ? 0 : reinterpret_cast<uint64_t>(p);
 }

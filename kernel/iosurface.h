@@ -38,6 +38,10 @@ struct Props {
   // The matrix its Y'CbCr was made with, as hold() found it: a code of the CICP video standard
   // (ITU-T H.273, table 4), 0 where the surface does not say.
   uint8_t matrix = 0;
+  // Snapshot of the shared state page taken by hold() (0 when unpopulated): seed increments on
+  // each writer unlock or cpu_writes(); on_gpu is true once the GPU works on the surface in place.
+  uint32_t seed = 0;
+  bool on_gpu = false;
 };
 
 // Derives missing stride/size fields and checks that explicit strides and sizes hold every row's elements.

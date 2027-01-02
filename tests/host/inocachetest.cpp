@@ -51,6 +51,19 @@ void logf(const char* fmt, ...) {
 using namespace idroid;
 
 static int failures;
+static int flag_reads, target_stats;
+static const char* target_name;
+
+extern "C" ssize_t __real_lgetxattr(const char*, const char*, void*, size_t);
+extern "C" ssize_t __wrap_lgetxattr(const char* path, const char* key, void* data, size_t size) {
+  if (target_name && !strcmp(key, "user.idroid.flags")) ++flag_reads;
+  return __real_lgetxattr(path, key, data, size);
+}
+extern "C" int __real_lstat(const char*, struct stat*);
+extern "C" int __wrap_lstat(const char* path, struct stat* st) {
+  if (target_name && !strcmp(path, target_name)) ++target_stats;
+  return __real_lstat(path, st);
+}
 
 static void check(bool ok, const char* what) {
   if (!ok) {
@@ -274,6 +287,27 @@ static void save_checks(const std::string& dir) {
           "concurrent unlink and recreation cannot substitute the staged file");
   }
   darwin::g_macos_ssv = false;
+  darwin::g_ios_documents = true;
+  std::atomic<uint32_t> mask_events{(1u << fsevents::kRename) | (1u << fsevents::kDelete)};
+  fsevents::g_wanted = &mask_events;
+  const auto item = dir + "/plain", renamed = dir + "/plain2";
+  int file = open(item.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+  struct stat plain{};
+  check(file >= 0 && !fstat(file, &plain), "prepare an ordinary file for the watcher");
+  trap::EventFile before(fsevents::kRename), after(fsevents::kRename), gone(fsevents::kDelete);
+  target_name = renamed.c_str();
+  check(!trap::rename_files(item.c_str(), target_name, 0, &before, &after).err &&
+            before.file.info && before.file.ino == plain.st_ino && !before.file.document &&
+            after.known && !after.file.info && flag_reads == 1 && target_stats == 1,
+        "a watcher reuses both negative lookups for an ordinary move");
+  flag_reads = 0;
+  check(!trap::unlink_file(target_name, &gone).err && gone.file.info &&
+            gone.file.ino == plain.st_ino && flag_reads == 1,
+        "a watcher reuses the negative flags lookup for unlink");
+  target_name = nullptr;
+  close(file);
+  fsevents::g_wanted = nullptr;
+  darwin::g_ios_documents = false;
   int ios = open(a.c_str(), O_RDWR);
   char proc[32];
   path::format_proc_self_fd(proc, sizeof proc, ios);
@@ -854,6 +888,51 @@ int main() {
     check(!rename((root3_s + deep).c_str(), (root3_s + deep + ".old").c_str()) && touch(root3_s + deep) &&
               !trap::find_inode_path(kPreboot, prior.st_ino, out, sizeof out),
           "the Preboot index never returns a replacement under a stale name");
+
+    // A cold reference can name an app's private service.
+    // Fill the first app in directory order so its services cannot hide the second app.
+    const std::string apps = "/Applications/";
+    const std::string a = apps + "A.app/Contents", b = apps + "B.app/Contents";
+    bool made = mkdir_p(root3_s + a + "/XPCServices") && mkdir_p(root3_s + b + "/XPCServices");
+    std::string first;
+    if (DIR* dir = opendir((root3_s + apps).c_str())) {
+      while (dirent* e = readdir(dir)) {
+        if (strcmp(e->d_name, "A.app") && strcmp(e->d_name, "B.app")) continue;
+        first = e->d_name;
+        break;
+      }
+      closedir(dir);
+    }
+    const std::string& busy = first == "A.app" ? a : b;
+    const std::string& app = first == "A.app" ? b : a;
+    for (int i = 0; made && i < 2100; ++i)
+      made = touch(root3_s + busy + "/XPCServices/" + std::to_string(i));
+    const std::string services = app + "/XPCServices";
+    const std::string xpc = services + "/Worker.xpc";
+    const std::string contents = xpc + "/Contents";
+    const std::string binary = contents + "/MacOS/Helper";
+    const std::string other = app + "/Resources/Other.xpc";
+    check(made && !first.empty() && mkdir_p(root3_s + app + "/MacOS") && touch(root3_s + app + "/MacOS/Main") &&
+              mkdir_p(root3_s + contents + "/MacOS") && touch(root3_s + binary) &&
+              touch(root3_s + contents + "/Info.plist") &&
+              mkdir_p(root3_s + other + "/Contents/MacOS") && touch(root3_s + other + "/Contents/MacOS/Other") &&
+              !symlink("../Resources/Other.xpc", (root3_s + services + "/Link.xpc").c_str()),
+          "create Mac app with a private service after a crowded XPCServices folder");
+    check(recover(kData, app + "/MacOS/Main"), "a crowded XPCServices does not hide the next app's executable");
+    check(recover(kSystem, xpc), "cold reference to an app's XPC bundle");
+    check(recover(kData, contents + "/Info.plist"), "cold reference to an XPC service's Info.plist");
+    check(recover(kData, binary), "cold reference to an XPC service's executable");
+    struct stat helper{};
+    check(!lstat((root3_s + binary).c_str(), &helper) &&
+              trap::lookup_inode_path(kSystem, helper.st_ino, out, sizeof out) && binary == out &&
+              !trap::find_inode_path(kPreboot, helper.st_ino, out, sizeof out),
+          "cached service executable is on the joined volume only");
+    struct stat outside{};
+    check(recover(kData, services + "/Link.xpc") &&
+              !lstat((root3_s + other + "/Contents/MacOS/Other").c_str(), &outside) &&
+              !trap::find_inode_path(kData, outside.st_ino, out, sizeof out),
+          "the service walk names a symlink without entering it or Resources");
+
     // Use a fresh empty directory on hosts that support per-directory casefold.
     const std::string parent = "/Users/darwin/Documents", mount = parent + "/Games";
     const std::string folder = root3_s + mount, doc = mount + "/tracked";

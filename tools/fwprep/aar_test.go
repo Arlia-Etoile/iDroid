@@ -568,3 +568,18 @@ func TestPBZReaderCloseWaitsForDecoders(t *testing.T) {
 		t.Fatal("pbzReader.Close returned before block decoder finished")
 	}
 }
+
+func TestPBZReaderCloseIdempotent(t *testing.T) {
+	var stream []byte
+	stream = append(stream, 'p', 'b', 'z', 'x')
+	stream = binary.BigEndian.AppendUint64(stream, 64)
+	r, err := newPBZReader(bytes.NewReader(stream), func(algo byte, dst, src []byte) error {
+		copy(dst, src)
+		return nil
+	}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	r.Close()
+}

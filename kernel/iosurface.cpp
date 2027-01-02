@@ -24,6 +24,7 @@
 
 #include "gpu.h"
 #include "gpu_link.h"
+#include "identity.h"
 #include "ipc.h"
 #include "log.h"
 #include "memobj.h"
@@ -54,13 +55,20 @@ constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestam
 // IOSurface.framework's accessors).
 constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
                    kStAttachSeed = 0x20, kStAttachSize = 0x28, kStDisplayable = 0x2d,
-                   kStBulk = 0x34,  // the bulk attachments: kBulkAttachments bytes
-                   kStMatrix = kStBulk + 58;  // of them, the Y'CbCr matrix (1 byte)
+                   kBulkMatrix = 58;  // of the bulk attachments, the Y'CbCr matrix (1 byte)
+// Where the bulk attachments are in the state page and how many bytes they have, and the request
+// that changes them: its size, and in it how many bytes the caller has, which changed, the surface.
+struct BulkLayout { uint64_t state, size, request, have, changed, id; };
+constexpr BulkLayout kBulk27 = {0x34, kBulkAttachments, 0xa0, 0x88, 0x90, 0x98};
+// iOS 18 has all but the last of the fields (IOSurfaceClientSetBulkAttachments of 22G100).
+constexpr BulkLayout kBulk18 = {0x30, 0x74, 0x90, 0x78, 0x80, 0x88};
+static const BulkLayout& bulk() { return identity::older() ? kBulk18 : kBulk27; }
 // ikernel's own words at the state page's end, which no client reads: kStOnGpu is nonzero once
 // the GPU was asked to work on the surface in place (so its CPU locks go to the GPU's host), and
 // kStCpuWritten is nonzero once any CPU write lock or kernel CPU write has targeted the surface
 // (ordered seq_cst against kStOnGpu so a pre-existing writer never races with deferred zero-hole
 // GPU registration).
+constexpr uint64_t kStWriteLocks = kStatePage - 24;
 constexpr uint64_t kStCpuWritten = kStatePage - 16;
 constexpr uint64_t kStOnGpu = kStatePage - 8;
 
@@ -626,6 +634,17 @@ uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 // IOSurface's own alignment of the rows and plane offsets it works out.
 constexpr uint64_t kRowAlign = 64;
 
+uint64_t rt_tail_bytes(uint64_t width, uint64_t height, const gpu::SurfacePlaneLayout& pl) {
+  if (!pl.rt_tile_bytes || !width || !height) return 0;
+  const uint64_t tx = (width + 127) / 128;
+  const uint64_t ty = (height + 63) / 64;
+  uint64_t tiles, bytes, total;
+  if (__builtin_mul_overflow(tx, ty, &tiles)) return 0;
+  if (__builtin_mul_overflow(tiles, uint64_t{pl.rt_tile_bytes}, &bytes)) return 0;
+  if (__builtin_add_overflow(bytes, uint64_t{pl.rt_header_bytes}, &total)) return 0;
+  return total;
+}
+
 // IOSurface reports dimensions in pixels, even when one element stores a tile. A stride left out
 // is the row's bytes rounded up to `row_align`. `bytes_known`: the element's bytes are the
 // creator's or its format's, not a guess. `extent` is what full rows of the stride take, which a
@@ -653,9 +672,12 @@ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint
     return true;
   }
   // A caller may size the buffer to the last row's elements without trailing stride padding
-  // (e.g. (rows - 1) * stride + row_bytes, or row_bytes for a single row).
+  // (e.g. (rows - 1) * stride + row_bytes, or row_bytes for a single row), and without the lead
+  // an IOSurfaceOffset puts before the rows: layout_at backs that lead on top of the rows. A
+  // barcode scanner's 'L008' luma surface comes this way, its 1536 x 2304 rows sized alone with
+  // CoreVideo's 512-byte offset before them.
   const uint64_t min_extent = rows ? (rows - 1) * stride + row_bytes : 0;
-  return lead <= size && min_extent <= size - lead;
+  return min_extent <= size;
 }
 
 // The video formats IOSurface lays out itself as two planes: luma, then chroma.
@@ -680,6 +702,7 @@ uint16_t plane_format_bpe(uint32_t format, uint32_t plane) {
 // Validates and derives one plane's stride, base/offset, and backing size, accounting for
 // extended border pixels around the visible width x height region.
 bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64_t row_align,
+                  const gpu::SurfacePlaneLayout& host_pl, bool use_host_pl,
                   uint64_t at, bool first, uint64_t& plane_end, uint64_t& plane_backed) {
   if (!pl.element_width) pl.element_width = 1;
   if (!pl.element_height) pl.element_height = 1;
@@ -729,6 +752,8 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
   if (pl.ext_left && left_bytes >= stride) return false;
   if (__builtin_add_overflow(top_bytes, left_bytes, &top_lead)) return false;
 
+  const uint64_t plane_align = std::max<uint64_t>(row_align, host_pl.alignment);
+  const uint64_t size_align = std::max<uint64_t>(row_align, host_pl.size_alignment);
   const bool offset_given = pl.has_offset || pl.offset != 0;
   if (pl.has_base) {
     if (!offset_given) {
@@ -740,8 +765,8 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
     if (pl.offset < top_lead) return false;
     pl.base = pl.offset - top_lead;
   } else {
-    if (!first && at > UINT64_MAX - (row_align - 1)) return false;
-    pl.base = first ? 0 : align(at, row_align);
+    if (!first && at > UINT64_MAX - (plane_align - 1)) return false;
+    pl.base = first ? 0 : align(at, plane_align);
     if (__builtin_add_overflow(pl.base, top_lead, &pl.offset)) return false;
   }
   const uint64_t lead = pl.offset - pl.base;
@@ -753,7 +778,15 @@ bool layout_plane(Plane& pl, uint32_t pixel_format, uint32_t plane_index, uint64
   if (!pl.size) {
     const uint64_t extra_lead = lead - top_lead;
     if (extra_lead > UINT64_MAX - total_extent) return false;
-    pl.size = total_extent + extra_lead;
+    if (use_host_pl) {
+      const uint64_t tail = rt_tail_bytes(total_w, total_h, host_pl);
+      uint64_t raw_size;
+      if (__builtin_add_overflow(total_extent + extra_lead, tail, &raw_size)) return false;
+      if (raw_size > UINT64_MAX - (size_align - 1)) return false;
+      pl.size = align(raw_size, size_align);
+    } else {
+      pl.size = total_extent + extra_lead;
+    }
   } else {
     const uint64_t min_total_extent = total_rows ? (total_rows - 1) * stride + total_row_bytes : 0;
     if (pl.size < min_total_extent) return false;
@@ -818,6 +851,12 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   return true;
 }
 
+std::atomic<uint32_t>* word(uint64_t base, uint64_t off) {
+  return reinterpret_cast<std::atomic<uint32_t>*>(base + off);
+}
+
+std::atomic<uint32_t>* word(const Local& l, uint64_t off) { return word(l.addr, off); }
+
 // Lets go of one reference to the mapping. A request's (pages_for_gpu) goes once: where the guest
 // let go too often and took it, registration_done finds none, and takes no other's.
 bool detach(uint32_t id, bool request = false) {
@@ -828,6 +867,7 @@ bool detach(uint32_t id, bool request = false) {
     --l.refs;
     if (request || l.refs < l.requests) --l.requests;
     if (l.refs > 0 || l.busy > 0) return true;
+    if (l.writers) word(l.addr, kStWriteLocks)->fetch_sub(l.writers, std::memory_order_seq_cst);
     vm::release(g_local[i].addr, g_local[i].len);
     g_local.erase(g_local.begin() + static_cast<long>(i));
     return true;
@@ -837,13 +877,19 @@ bool detach(uint32_t id, bool request = false) {
 
 enum class Access { Attachment, Read, LockWrite, UnlockWrite };
 
-uint64_t pin_local(uint32_t id, Access access) {
+uint64_t pin_local(uint32_t id, Access access, bool* unlocked_write = nullptr) {
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (auto& l : g_local) {
     if (l.id != id) continue;
     if (access != Access::Attachment && l.refs <= 0) return 0;
-    if (access == Access::LockWrite && l.writers != UINT32_MAX) ++l.writers;
-    if (access == Access::UnlockWrite && l.writers) --l.writers;
+    if (access == Access::LockWrite && l.writers != UINT32_MAX) {
+      ++l.writers;
+      word(l.addr, kStWriteLocks)->fetch_add(1, std::memory_order_seq_cst);
+    }
+    if (access == Access::UnlockWrite && l.writers) {
+      --l.writers;
+      if (unlocked_write) *unlocked_write = true;
+    }
     ++l.busy;
     return l.addr;
   }
@@ -856,6 +902,8 @@ void unpin_local(uint32_t id) {
     if (g_local[i].id != id) continue;
     if (g_local[i].busy > 0) --g_local[i].busy;
     if (g_local[i].refs <= 0 && g_local[i].busy == 0) {
+      if (g_local[i].writers)
+        word(g_local[i].addr, kStWriteLocks)->fetch_sub(g_local[i].writers, std::memory_order_seq_cst);
       vm::release(g_local[i].addr, g_local[i].len);
       g_local.erase(g_local.begin() + static_cast<long>(i));
     }
@@ -867,7 +915,10 @@ void undo_lock_write(uint32_t id) {
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (auto& l : g_local) {
     if (l.id != id) continue;
-    if (l.writers) --l.writers;
+    if (l.writers) {
+      --l.writers;
+      word(l.addr, kStWriteLocks)->fetch_sub(1, std::memory_order_seq_cst);
+    }
     return;
   }
 }
@@ -1104,12 +1155,6 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
   }
 }
 
-std::atomic<uint32_t>* word(uint64_t base, uint64_t off) {
-  return reinterpret_cast<std::atomic<uint32_t>*>(base + off);
-}
-
-std::atomic<uint32_t>* word(const Local& l, uint64_t off) { return word(l.addr, off); }
-
 shm::Lock& kv_lock_for(uint32_t id) {
   return g->kv_locks[id & (kKvLockStripes - 1)].lock;
 }
@@ -1149,11 +1194,13 @@ struct SurfacePin {
   uint32_t id;
   bool pinned;
   bool local_pinned;
+  bool unlocked_write;
   uint64_t state_addr;
   void* temp_state;
 
   explicit SurfacePin(uint32_t id_, Access access = Access::Attachment)
-      : id(id_), pinned(false), local_pinned(false), state_addr(0), temp_state(nullptr) {
+      : id(id_), pinned(false), local_pinned(false), unlocked_write(false), state_addr(0),
+        temp_state(nullptr) {
     bool in_ram = false;
     uint64_t ram_at = 0;
     {
@@ -1168,7 +1215,7 @@ struct SurfacePin {
       }
     }
     if (!pinned) return;
-    state_addr = pin_local(id, access);
+    state_addr = pin_local(id, access, &unlocked_write);
     if (state_addr) {
       local_pinned = true;
     } else if (access == Access::Attachment) {
@@ -1179,6 +1226,8 @@ struct SurfacePin {
   }
 
   ~SurfacePin() {
+    if (unlocked_write && state_addr)
+      word(state_addr, kStWriteLocks)->fetch_sub(1, std::memory_order_seq_cst);
     if (local_pinned) unpin_local(id);
     else if (temp_state) munmap(temp_state, kStatePage);
     if (pinned) drop_global(id, true);
@@ -1307,8 +1356,8 @@ bool planes_overlap(const Props& p, const uint64_t (&backed_end)[4]) {
   return false;
 }
 
-// layout() with the strides and plane offsets it derives aligned to `row_align`.
-bool layout_at(Props& p, uint64_t row_align) {
+// layout() with the strides and plane offsets it derives aligned to `row_align` and `host_pl`.
+bool layout_at(Props& p, uint64_t row_align, const gpu::SurfacePlaneLayout& host_pl, bool use_host_pl) {
   compress_normalize(p);
   if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
   if (!p.element_width) p.element_width = 1;
@@ -1329,7 +1378,7 @@ bool layout_at(Props& p, uint64_t row_align) {
     uint64_t backed_end[4]{};
     for (uint32_t i = 0; i < p.plane_count; ++i) {
       uint64_t plane_end, plane_backed;
-      if (!layout_plane(p.planes[i], p.pixel_format, i, row_align, next_at, i == 0, plane_end, plane_backed))
+      if (!layout_plane(p.planes[i], p.pixel_format, i, row_align, host_pl, use_host_pl, next_at, i == 0, plane_end, plane_backed))
         return false;
       backed_end[i] = plane_backed;
       min_alloc = std::max(min_alloc, plane_end);
@@ -1358,8 +1407,9 @@ bool layout_at(Props& p, uint64_t row_align) {
     if (p.offset > (1ull << 31) || backed > (1ull << 31) - p.offset) return false;
     backed += p.offset;
   }
-  // A size the creator gave that stops short of the last row's padding is backed to the end of
-  // that padding, so that no copy of whole rows passes the surface's memory.
+  // A size the creator gave that stops short of the last row's padding, or of the lead an
+  // IOSurfaceOffset puts before the rows, is backed to the end of that padding, so that no copy
+  // of whole rows passes the surface's memory.
   if (p.alloc_size && p.alloc_size < backed) p.alloc_size = backed;
   if (!p.alloc_size) p.alloc_size = vm::kPage;
   if (p.alloc_size > (1ull << 31)) return false;
@@ -1378,14 +1428,19 @@ bool layout_at(Props& p, uint64_t row_align) {
 bool layout(Props& p) {
   const Props asked = p;
   const uint64_t host = gpu::surface_row_alignment();
-  if (host > kRowAlign) {
+  const gpu::SurfacePlaneLayout host_pl = gpu::surface_plane_layout();
+  const gpu::SurfacePlaneLayout plain{kRowAlign, kRowAlign, 0, 0};
+  const bool need_host = host > kRowAlign || host_pl.alignment > kRowAlign ||
+                         host_pl.size_alignment > kRowAlign || host_pl.rt_tile_bytes != 0 ||
+                         host_pl.rt_header_bytes != 0;
+  if (need_host) {
     Props wide = p;
-    if (layout_at(wide, host)) {
+    if (layout_at(wide, host, host_pl, true)) {
       p = wide;
       return true;
     }
   }
-  if (layout_at(p, kRowAlign)) return true;
+  if (layout_at(p, kRowAlign, plain, false)) return true;
   // A video surface whose creator's plane geometry does not lay out: IOSurface's own two
   // planes for the format back it instead, and the reply tells the creator the layout it got.
   // The creator's size still has to hold them (layout_at checks it), so a short one is
@@ -1402,7 +1457,7 @@ bool layout(Props& p) {
   derived.bytes_per_element = 0;
   derived.offset = 0;
   for (Plane& pl : derived.planes) pl = {};
-  if (!layout_at(derived, kRowAlign)) return false;
+  if (!layout_at(derived, kRowAlign, plain, false)) return false;
   p = derived;
   return true;
 }
@@ -1575,8 +1630,8 @@ void set_bulk_attachments(uint8_t* at, const uint8_t* from, uint64_t have, uint6
 
 // The same in the state page of surface id, where every client reads them.
 static int32_t change_bulk_attachments(uint32_t id, const uint8_t* from, uint64_t have, uint64_t changed) {
-  if (have > kBulkAttachments) return kIOReturnBadArgument;
-  const bool seed_empty_dict = from && changed && have >= kBulkAttachments;
+  if (have > bulk().size) return kIOReturnBadArgument;
+  const bool seed_empty_dict = from && changed && have >= bulk().size;
   // Pin both the global surface and the local state mapping before taking kv_lock_for(id)
   // so a concurrent detach or final trap(5) cannot unmap or recycle its backing RAM while
   // waiting for the stripe or mutating metadata, and so unpin_local/drop_global never run
@@ -1586,7 +1641,7 @@ static int32_t change_bulk_attachments(uint32_t id, const uint8_t* from, uint64_
   std::optional<shm::Hold> kh;
   if (seed_empty_dict) kh.emplace(kv_lock_for(id));
   shm::Hold h(g->lock);  // two processes changing different ones
-  set_bulk_attachments(reinterpret_cast<uint8_t*>(pin.state_addr + kStBulk), from, have, changed);
+  set_bulk_attachments(reinterpret_cast<uint8_t*>(pin.state_addr + bulk().state), from, have, changed);
   // QuartzCore calls IOSurfaceCopyAllValues on surfaces with bulk attachments and passes the
   // result directly to CFDictionaryGetValue; IOSurfaceClientCopyAllValues returns NULL if
   // kStAttachSize is 0. Expose an empty dict (8B OSSerializeBinary) until KV entries exist.
@@ -1698,8 +1753,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
       // The alignment masks of plane offsets and row strides, as layout() works them out: 64 bytes,
       // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
       // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
-      const uint32_t mask = gpu::surface_row_alignment() - 1;
-      uint32_t align_masks[2] = {mask, mask};
+      const uint32_t row_align = gpu::surface_row_alignment();
+      const gpu::SurfacePlaneLayout host_pl = gpu::surface_plane_layout();
+      const uint32_t off_mask = static_cast<uint32_t>(std::max(row_align, host_pl.alignment) - 1);
+      const uint32_t row_mask = row_align - 1;
+      uint32_t align_masks[2] = {off_mask, row_mask};
       memcpy(struct_out.data(), align_masks, sizeof align_masks);
       uint64_t v[3] = {16384ull * 16, 16384, 16384};
       memcpy(struct_out.data() + 8, v, sizeof v);
@@ -1841,14 +1899,15 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     }
     case 27: {  // set bulk attachments
       // IOSurface.framework's argument (IOSurfaceClientSetBulkAttachments): the attachments, how
-      // many of their bytes the caller has at 0x88, which of them changed at 0x90, the surface at
-      // 0x98. There is no call to read them: every client does so in the state page.
-      if (struct_in.size() < 0xa0) return kIOReturnBadArgument;
+      // many of their bytes the caller has, which of them changed, the surface. There is no call
+      // to read them: every client does so in the state page.
+      const BulkLayout& at = bulk();
+      if (struct_in.size() < at.request) return kIOReturnBadArgument;
       uint64_t have, changed;
       uint32_t id;
-      memcpy(&have, struct_in.data() + 0x88, 8);
-      memcpy(&changed, struct_in.data() + 0x90, 8);
-      memcpy(&id, struct_in.data() + 0x98, 4);
+      memcpy(&have, struct_in.data() + at.have, 8);
+      memcpy(&changed, struct_in.data() + at.changed, 8);
+      memcpy(&id, struct_in.data() + at.id, 4);
       return change_bulk_attachments(id, reinterpret_cast<const uint8_t*>(struct_in.data()), have, changed);
     }
     // IOSurfaceClientQueryTransactionList on iOS 24B156.
@@ -1950,9 +2009,9 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       // (kCMSampleBufferError_InvalidMediaFormat). Clearing bytes 58..60 lets CoreVideo
       // repopulate the decoded frame's colorimetry while keeping bytes 56, 61..63, 92..99,
       // 100 (non-premultiplied alpha), and KV attachments intact.
-      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, 0xe0));
+      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, bulk().size, 0xe0));
     case 9:  // remove bulk attachments (id, which: the mask of method 27)
-      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, kBulkAttachments, p[1]));
+      return static_cast<uint32_t>(change_bulk_attachments(id, nullptr, bulk().size, p[1]));
     default:
       ILOG(kMissing, "IOSurface trap %u", index);
       return static_cast<uint32_t>(kIOReturnUnsupported);
@@ -1976,8 +2035,13 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
   if (!attach(id, p.alloc_size, false, &l, in_ram, ram_at)) { drop_global(id, true); return false; }
   {
     shm::Hold h(g->lock);  // change_bulk_attachments writes it
-    p.matrix = *reinterpret_cast<const uint8_t*>(l.addr + kStMatrix);
+    p.matrix = *reinterpret_cast<const uint8_t*>(l.addr + bulk().state + kBulkMatrix);
   }
+  const uint32_t seed1 = word(l, kStSeed)->load(std::memory_order_seq_cst);
+  const uint32_t write_locks = word(l, kStWriteLocks)->load(std::memory_order_seq_cst);
+  const uint32_t seed2 = word(l, kStSeed)->load(std::memory_order_seq_cst);
+  p.seed = (write_locks == 0 && seed1 == seed2) ? seed1 : 0;
+  p.on_gpu = word(l, kStOnGpu)->load(std::memory_order_acquire) != 0;
   *layout_out = p;
   *base = reinterpret_cast<void*>(l.addr + kStatePage);
   return true;

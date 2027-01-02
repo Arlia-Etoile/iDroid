@@ -79,6 +79,154 @@ inline void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
   }
 }
 
+// Minimal SHA-1 (FIPS 180-4), for a CodeDirectory signed before SHA-256 was the default.
+inline void sha1(const uint8_t* data, size_t len, uint8_t out[20]) {
+  auto rol = [](uint32_t x, unsigned n) { return (x << n) | (x >> (32 - n)); };
+  uint32_t h[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+  auto compress = [&](const uint8_t blk[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; ++i) w[i] = be32(blk + i * 4);
+    for (int i = 16; i < 80; ++i) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; ++i) {
+      uint32_t f, k;
+      if (i < 20) { f = (b & c) | (~b & d); k = 0x5a827999; }
+      else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1; }
+      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdc; }
+      else { f = b ^ c ^ d; k = 0xca62c1d6; }
+      const uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d; d = c; c = rol(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  };
+  size_t off = 0;
+  for (; off + 64 <= len; off += 64) compress(data + off);
+  uint8_t tail[128] = {};
+  const size_t rem = len - off;
+  if (rem) memcpy(tail, data + off, rem);
+  tail[rem] = 0x80;
+  const size_t total = (rem < 56) ? 64 : 128;
+  const uint64_t bits = static_cast<uint64_t>(len) * 8;
+  for (int i = 0; i < 8; ++i) tail[total - 1 - i] = static_cast<uint8_t>(bits >> (i * 8));
+  compress(tail);
+  if (total == 128) compress(tail + 64);
+  for (int i = 0; i < 5; ++i) {
+    out[i * 4 + 0] = static_cast<uint8_t>(h[i] >> 24);
+    out[i * 4 + 1] = static_cast<uint8_t>(h[i] >> 16);
+    out[i * 4 + 2] = static_cast<uint8_t>(h[i] >> 8);
+    out[i * 4 + 3] = static_cast<uint8_t>(h[i]);
+  }
+}
+
+// Minimal SHA-384 (FIPS 180-4), the hash a SHA-384 CodeDirectory's slots and its own cdhash
+// are taken with.
+inline void sha384(const uint8_t* data, size_t len, uint8_t out[48]) {
+  static constexpr uint64_t kK[80] = {
+      0x428a2f98d728ae22ull, 0x7137449123ef65cdull, 0xb5c0fbcfec4d3b2full, 0xe9b5dba58189dbbcull,
+      0x3956c25bf348b538ull, 0x59f111f1b605d019ull, 0x923f82a4af194f9bull, 0xab1c5ed5da6d8118ull,
+      0xd807aa98a3030242ull, 0x12835b0145706fbeull, 0x243185be4ee4b28cull, 0x550c7dc3d5ffb4e2ull,
+      0x72be5d74f27b896full, 0x80deb1fe3b1696b1ull, 0x9bdc06a725c71235ull, 0xc19bf174cf692694ull,
+      0xe49b69c19ef14ad2ull, 0xefbe4786384f25e3ull, 0x0fc19dc68b8cd5b5ull, 0x240ca1cc77ac9c65ull,
+      0x2de92c6f592b0275ull, 0x4a7484aa6ea6e483ull, 0x5cb0a9dcbd41fbd4ull, 0x76f988da831153b5ull,
+      0x983e5152ee66dfabull, 0xa831c66d2db43210ull, 0xb00327c898fb213full, 0xbf597fc7beef0ee4ull,
+      0xc6e00bf33da88fc2ull, 0xd5a79147930aa725ull, 0x06ca6351e003826full, 0x142929670a0e6e70ull,
+      0x27b70a8546d22ffcull, 0x2e1b21385c26c926ull, 0x4d2c6dfc5ac42aedull, 0x53380d139d95b3dfull,
+      0x650a73548baf63deull, 0x766a0abb3c77b2a8ull, 0x81c2c92e47edaee6ull, 0x92722c851482353bull,
+      0xa2bfe8a14cf10364ull, 0xa81a664bbc423001ull, 0xc24b8b70d0f89791ull, 0xc76c51a30654be30ull,
+      0xd192e819d6ef5218ull, 0xd69906245565a910ull, 0xf40e35855771202aull, 0x106aa07032bbd1b8ull,
+      0x19a4c116b8d2d0c8ull, 0x1e376c085141ab53ull, 0x2748774cdf8eeb99ull, 0x34b0bcb5e19b48a8ull,
+      0x391c0cb3c5c95a63ull, 0x4ed8aa4ae3418acbull, 0x5b9cca4f7763e373ull, 0x682e6ff3d6b2b8a3ull,
+      0x748f82ee5defb2fcull, 0x78a5636f43172f60ull, 0x84c87814a1f0ab72ull, 0x8cc702081a6439ecull,
+      0x90befffa23631e28ull, 0xa4506cebde82bde9ull, 0xbef9a3f7b2c67915ull, 0xc67178f2e372532bull,
+      0xca273eceea26619cull, 0xd186b8c721c0c207ull, 0xeada7dd6cde0eb1eull, 0xf57d4f7fee6ed178ull,
+      0x06f067aa72176fbaull, 0x0a637dc5a2c898a6ull, 0x113f9804bef90daeull, 0x1b710b35131c471bull,
+      0x28db77f523047d84ull, 0x32caab7b40c72493ull, 0x3c9ebe0a15c9bebcull, 0x431d67c49c100d4cull,
+      0x4cc5d4becb3e42b6ull, 0x597f299cfc657e2aull, 0x5fcb6fab3ad6faecull, 0x6c44198c4a475817ull,
+  };
+  uint64_t h[8] = {0xcbbb9d5dc1059ed8ull, 0x629a292a367cd507ull, 0x9159015a3070dd17ull,
+                   0x152fecd8f70e5939ull, 0x67332667ffc00b31ull, 0x8eb44a8768581511ull,
+                   0xdb0c2e0d64f98fa7ull, 0x47b5481dbefa4fa4ull};
+  auto rotr = [](uint64_t x, unsigned n) { return (x >> n) | (x << (64 - n)); };
+  auto compress = [&](const uint8_t blk[128]) {
+    uint64_t w[80];
+    for (int i = 0; i < 16; ++i) {
+      uint64_t v = 0;
+      for (int j = 0; j < 8; ++j) v = (v << 8) | blk[i * 8 + j];
+      w[i] = v;
+    }
+    for (int i = 16; i < 80; ++i) {
+      const uint64_t s0 = rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ (w[i - 15] >> 7);
+      const uint64_t s1 = rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ (w[i - 2] >> 6);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 80; ++i) {
+      const uint64_t S1 = rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41);
+      const uint64_t ch = (e & f) ^ (~e & g);
+      const uint64_t t1 = hh + S1 + ch + kK[i] + w[i];
+      const uint64_t S0 = rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39);
+      const uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+      const uint64_t t2 = S0 + maj;
+      hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+  };
+  size_t off = 0;
+  for (; off + 128 <= len; off += 128) compress(data + off);
+  uint8_t tail[256] = {};
+  const size_t rem = len - off;
+  if (rem) memcpy(tail, data + off, rem);
+  tail[rem] = 0x80;
+  const size_t total = (rem < 112) ? 128 : 256;
+  const uint64_t bits = static_cast<uint64_t>(len) * 8;
+  for (int i = 0; i < 8; ++i) tail[total - 1 - i] = static_cast<uint8_t>(bits >> (i * 8));
+  compress(tail);
+  if (total == 256) compress(tail + 128);
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 8; ++j) out[i * 8 + j] = static_cast<uint8_t>(h[i] >> (56 - j * 8));
+}
+
+// The cdhash a CodeDirectory is known by, by its hash type (osfmk/kern/cs_blobs.h): the
+// first 20 bytes of its own hash, whichever the type. CS_CDHASH_LEN is 20 for all of them,
+// so a SHA-384 or SHA-256-truncated directory is a cdhash as much as a SHA-256 one is.
+inline bool cd_digest(uint8_t hash_type, const uint8_t* data, size_t len, uint8_t out[20]) {
+  switch (hash_type) {
+    case 1: {  // CS_HASHTYPE_SHA1
+      sha1(data, len, out);
+      return true;
+    }
+    case 2:    // CS_HASHTYPE_SHA256
+    case 3: {  // CS_HASHTYPE_SHA256_TRUNCATED
+      uint8_t digest[32];
+      sha256(data, len, digest);
+      memcpy(out, digest, 20);
+      return true;
+    }
+    case 4: {  // CS_HASHTYPE_SHA384
+      uint8_t digest[48];
+      sha384(data, len, digest);
+      memcpy(out, digest, 20);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+// XNU picks the CodeDirectory a cdhash is taken from by hash strength, not by slot order:
+// bsd/kern/ubc_subr.c, hashPriorities[] (SHA-1 < SHA-256 truncated < SHA-256 < SHA-384), and
+// the cdhash is that directory's own hash cut to CS_CDHASH_LEN. A binary signed with both
+// SHA-256 and SHA-384 therefore reports the SHA-384 hash.
+inline unsigned cd_rank(uint8_t hash_type) {
+  switch (hash_type) {
+    case 1: return 1;  // CS_HASHTYPE_SHA1
+    case 3: return 2;  // CS_HASHTYPE_SHA256_TRUNCATED
+    case 2: return 3;  // CS_HASHTYPE_SHA256
+    case 4: return 4;  // CS_HASHTYPE_SHA384
+    default: return 0; // not a hash type a cdhash is taken with
+  }
+}
+
 struct ParsedSig {
   char ident[256];
   char team[64];
@@ -86,12 +234,13 @@ struct ParsedSig {
   uint32_t macho_sdk;
   uint64_t slice_offset;
   uint64_t superblob_file_off;  // file offset of CS_SuperBlob (for on-demand CS_OPS_BLOB)
-  uint64_t cd_file_off;         // file offset of chosen SHA-256 CodeDirectory (for on-demand CDHash)
+  uint64_t cd_file_off;         // file offset of the chosen CodeDirectory (for on-demand CDHash)
   uint32_t cd_flags;
+  uint8_t cd_hash_type;  // of the CodeDirectory the cdhash is taken from (cs_blobs.h), 0: none
   uint8_t cdhash[20];
   bool has_cdhash;
-  uint32_t cd_off;     // byte offset of chosen SHA-256 CodeDirectory within superblob
-  uint32_t cd_len;     // byte length of chosen SHA-256 CodeDirectory
+  uint32_t cd_off;     // byte offset of the chosen CodeDirectory within superblob
+  uint32_t cd_len;     // byte length of the chosen CodeDirectory
   bool cd_pending;     // true when cdhash is deferred until ensure_cdhash()
   uint8_t* superblob;  // CS_SuperBlob (0xfade0cc0) when keep_superblob=true; nullptr otherwise
   uint32_t superblob_len;
@@ -116,6 +265,7 @@ inline void free_parsed_sig(ParsedSig* s) {
   s->cd_file_off = 0;
   s->cd_off = 0;
   s->cd_len = 0;
+  s->cd_hash_type = 0;
   s->cd_pending = false;
 }
 
@@ -139,13 +289,15 @@ inline bool pread_all(int fd, void* buf, size_t len, uint64_t off) {
 
 enum class CdhashResult {
   kOk,       // s->cdhash populated (s->has_cdhash == true)
-  kAbsent,   // image has no SHA-256 CodeDirectory
+  kAbsent,   // image has no CodeDirectory of a hash type a cdhash can be taken from
   kIoError,  // deferred read from fd failed (caller should propagate error, not all-zero hash)
 };
 
-// Computes the SHA-256 CDHash lazily when parse_macho_signature() was called with
+// Computes the CDHash lazily when parse_macho_signature() was called with
 // eager_cdhash=false. When keep_superblob=false, callers pass an open `fd` to the image
 // so the CodeDirectory can be read on demand without retaining the whole superblob in RAM.
+// Which hash the cdhash is taken with is the CodeDirectory's own: a binary signed only
+// with SHA-384 (or SHA-1) has one as much as a SHA-256 one does.
 inline CdhashResult ensure_cdhash_status(ParsedSig* s, int fd = -1) {
   if (!s) return CdhashResult::kAbsent;
   if (s->has_cdhash) return CdhashResult::kOk;
@@ -153,13 +305,16 @@ inline CdhashResult ensure_cdhash_status(ParsedSig* s, int fd = -1) {
     s->cd_pending = false;
     return CdhashResult::kAbsent;
   }
-  uint8_t digest[32];
+  uint8_t digest[20];
   if (s->superblob) {
     if (s->cd_off > s->superblob_len || s->cd_len > s->superblob_len - s->cd_off) {
       s->cd_pending = false;
       return CdhashResult::kAbsent;
     }
-    sha256(s->superblob + s->cd_off, s->cd_len, digest);
+    if (!cd_digest(s->cd_hash_type, s->superblob + s->cd_off, s->cd_len, digest)) {
+      s->cd_pending = false;
+      return CdhashResult::kAbsent;
+    }
   } else {
     if (fd < 0) {
       errno = EBADF;
@@ -172,7 +327,7 @@ inline CdhashResult ensure_cdhash_status(ParsedSig* s, int fd = -1) {
     }
     bool ok = pread_all(fd, buf, s->cd_len, s->cd_file_off);
     const int saved_err = errno;
-    if (ok) sha256(buf, s->cd_len, digest);
+    if (ok) ok = cd_digest(s->cd_hash_type, buf, s->cd_len, digest);
     free(buf);
     if (!ok) {
       errno = saved_err;
@@ -240,8 +395,10 @@ inline bool replace_blob(uint8_t** dst, uint32_t* dst_len, const uint8_t* src, u
   return true;
 }
 
-// Extracts the preferred SHA-256 CDHash (first 20 bytes) from a Mach-O LC_CODE_SIGNATURE
-// SuperBlob at `sig_file_offset` of `sig_size` bytes in `fd`. Returns true if found.
+// Extracts the preferred CDHash (first 20 bytes) from a Mach-O LC_CODE_SIGNATURE
+// SuperBlob at `sig_file_offset` of `sig_size` bytes in `fd`. Returns true if found. The
+// CodeDirectory is chosen by hash strength the way XNU does (see cd_rank), so a SHA-384 one
+// wins over SHA-256, which wins over a truncated SHA-256 and SHA-1.
 inline bool parse_cdhash_at(int fd, uint64_t sig_file_offset, uint32_t sig_size,
                             uint8_t cdhash_out[20]) {
   if (!cdhash_out || sig_size < 12 || sig_size > kMaxSigBytes) return false;
@@ -254,7 +411,9 @@ inline bool parse_cdhash_at(int fd, uint64_t sig_file_offset, uint32_t sig_size,
       uint32_t count = be32(blob + 8);
       const uint32_t max_count = (slen - 12) / 8;
       if (count > max_count) count = max_count;
-      bool best_sha256 = false;
+      unsigned best_rank = 0;
+      uint32_t best_boff = 0, best_blen = 0;
+      uint8_t best_htype = 0;
       for (uint32_t k = 0; k < count; ++k) {
         const uint32_t type = be32(blob + 12 + k * 8);
         const uint32_t boff = be32(blob + 16 + k * 8);
@@ -264,15 +423,17 @@ inline bool parse_cdhash_at(int fd, uint64_t sig_file_offset, uint32_t sig_size,
         if (blen < 8 || blen > slen - boff) continue;
         if (magic == 0xfade0c02 && (type == 0 || (type >= 0x1000 && type < 0x1005))) {
           const uint8_t htype = blen > 37 ? b[37] : 0;
-          if (htype == 2 && (!has_cdhash || !best_sha256)) {
-            uint8_t digest[32];
-            sha256(b, blen, digest);
-            memcpy(cdhash_out, digest, 20);
-            has_cdhash = true;
-            best_sha256 = true;
+          const unsigned rank = cd_rank(htype);
+          if (rank > best_rank) {
+            best_rank = rank;
+            best_boff = boff;
+            best_blen = blen;
+            best_htype = htype;
           }
         }
       }
+      // One hash, of the directory that won, rather than one per directory passed on the way.
+      if (best_rank) has_cdhash = cd_digest(best_htype, blob + best_boff, best_blen, cdhash_out);
     }
   }
   free(blob);
@@ -280,7 +441,7 @@ inline bool parse_cdhash_at(int fd, uint64_t sig_file_offset, uint32_t sig_size,
 }
 
 // Reads the signature of a (thin or fat) arm64e Mach-O from `fd`.
-// When eager_cdhash is false, SHA-256 hashing of the CodeDirectory is deferred until
+// When eager_cdhash is false, hashing of the chosen CodeDirectory is deferred until
 // ensure_cdhash(s, fd) is called. When keep_superblob is false, the raw superblob is
 // freed immediately and only its file offsets/lengths are recorded for on-demand reads.
 inline bool parse_macho_signature(int fd, ParsedSig* s, bool eager_cdhash = true,
@@ -348,12 +509,15 @@ inline bool parse_macho_signature(int fd, ParsedSig* s, bool eager_cdhash = true
               s->cd_off = 0;
               s->cd_len = 0;
               s->cd_file_off = 0;
+              s->cd_hash_type = 0;
               s->has_cdhash = false;
               memset(s->cdhash, 0, sizeof s->cdhash);
               uint32_t count = be32(blob + 8);
               uint32_t max_count = (slen - 12) / 8;
               if (count > max_count) count = max_count;
-              bool best_sha256 = false;
+              unsigned best_rank = 0;
+              uint32_t best_boff = 0, best_blen = 0;
+              uint8_t best_htype = 0;
               for (uint32_t k = 0; k < count; ++k) {
                 uint32_t type = be32(blob + 12 + k * 8), boff = be32(blob + 16 + k * 8);
                 if (boff > slen || slen - boff < 8) continue;
@@ -374,26 +538,32 @@ inline bool parse_macho_signature(int fd, ParsedSig* s, bool eager_cdhash = true
                     }
                     ok = true;
                   }
-                  if (htype == 2 && !best_sha256) {
-                    if (!eager_cdhash && boff <= s->superblob_len &&
-                        blen <= s->superblob_len - boff) {
-                      s->cd_off = boff;
-                      s->cd_len = blen;
-                      s->cd_file_off = base + dataoff + boff;
-                      s->cd_pending = true;
-                    } else {
-                      uint8_t digest[32];
-                      sha256(b, blen, digest);
-                      memcpy(s->cdhash, digest, 20);
-                      s->has_cdhash = true;
-                      s->cd_pending = false;
-                    }
-                    best_sha256 = true;
+                  const unsigned rank = cd_rank(htype);
+                  if (rank > best_rank) {
+                    best_rank = rank;
+                    best_boff = boff;
+                    best_blen = blen;
+                    best_htype = htype;
                   }
                 } else if (magic == 0xfade7171) {
                   replace_blob(&s->ents, &s->ents_len, b, blen);
                 } else if (magic == 0xfade7172) {
                   replace_blob(&s->der, &s->der_len, b, blen);
+                }
+              }
+              if (best_rank) {
+                s->cd_off = best_boff;
+                s->cd_len = best_blen;
+                s->cd_file_off = base + dataoff + best_boff;
+                s->cd_hash_type = best_htype;
+                if (!eager_cdhash && best_boff <= s->superblob_len &&
+                    best_blen <= s->superblob_len - best_boff) {
+                  s->cd_pending = true;
+                  s->has_cdhash = false;
+                  memset(s->cdhash, 0, sizeof s->cdhash);
+                } else {
+                  s->has_cdhash = cd_digest(best_htype, blob + best_boff, best_blen, s->cdhash);
+                  s->cd_pending = false;
                 }
               }
             }

@@ -201,7 +201,7 @@ extension GuestAPI {
         firstOnly: Bool,
         timeout: Double
     ) throws -> [String: Any] {
-        let started = Date()
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let result = ResolutionResult()
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -228,7 +228,10 @@ extension GuestAPI {
             finished.signal()
         }
 
-        let elapsed = { Int(Date().timeIntervalSince(started) * 1000) }
+        let elapsed = {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            return Int((nowNs >= startNs ? nowNs - startNs : 0) / 1_000_000)
+        }
         guard finished.wait(timeout: .now() + max(timeout, 0.1)) == .success, let resolved = result.get() else {
             return ["host": host, "status": "timeout", "elapsed_ms": elapsed()]
         }
@@ -261,9 +264,11 @@ extension GuestAPI {
         return String(decoding: host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    /// A non-blocking connect with a two-second limit.
+    /// A non-blocking connect with a two-second monotonic limit.
     private static func connectTest(_ address: ResolvedAddress) -> [String: Any] {
-        let started = Date()
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let budgetNs: UInt64 = 2_000_000_000
+        let deadlineNs = startNs > UInt64.max - budgetNs ? UInt64.max : startNs + budgetNs
         let descriptor = socket(address.family, SOCK_STREAM, 0)
         guard descriptor >= 0 else { return ["connect": "error", "connect_error": String(cString: strerror(errno))] }
         defer { close(descriptor) }
@@ -271,23 +276,47 @@ extension GuestAPI {
         let result = address.storage.withUnsafeBytes { raw in
             connect(descriptor, raw.baseAddress!.assumingMemoryBound(to: sockaddr.self), socklen_t(raw.count))
         }
+        let connectErrno = errno
         var outcome: [String: Any] = [:]
-        if result == 0 || errno == EINPROGRESS {
+        if result == 0 {
+            outcome["connect"] = "connected"
+        } else if connectErrno == EINPROGRESS {
             var poller = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
-            if poll(&poller, 1, 2000) == 1 {
+            var ready: Int32 = 0
+            var pollErrno: Int32 = 0
+            while true {
+                let nowNs = DispatchTime.now().uptimeNanoseconds
+                if nowNs >= deadlineNs {
+                    ready = 0
+                    break
+                }
+                let remainingMs = Int32(min((deadlineNs - nowNs + 999_999) / 1_000_000, 2_000))
+                ready = poll(&poller, 1, remainingMs)
+                if ready < 0 {
+                    pollErrno = errno
+                    if pollErrno == EINTR { continue }
+                }
+                break
+            }
+            if ready == 1 {
                 var error: Int32 = 0
                 var length = socklen_t(MemoryLayout<Int32>.size)
-                _ = getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &length)
+                if getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &length) != 0 {
+                    error = errno
+                }
                 outcome["connect"] = error == 0 ? "connected" : "error"
                 if error != 0 {
                     outcome["connect_error"] = String(cString: strerror(error))
                 }
+            } else if ready < 0 {
+                outcome["connect"] = "error"
+                outcome["connect_error"] = String(cString: strerror(pollErrno))
             } else {
                 outcome["connect"] = "timeout"
             }
         } else {
             outcome["connect"] = "error"
-            outcome["connect_error"] = String(cString: strerror(errno))
+            outcome["connect_error"] = String(cString: strerror(connectErrno))
         }
         var local = sockaddr_storage()
         var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -299,7 +328,8 @@ extension GuestAPI {
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { numericHost($0, length: length) }
             }
         }
-        outcome["connect_ms"] = Int(Date().timeIntervalSince(started) * 1000)
+        let endNs = DispatchTime.now().uptimeNanoseconds
+        outcome["connect_ms"] = Int((endNs >= startNs ? endNs - startNs : 0) / 1_000_000)
         return outcome
     }
 }

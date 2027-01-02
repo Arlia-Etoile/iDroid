@@ -188,6 +188,17 @@ uint32_t released_surfaces(std::span<const uint32_t> ids);
 // past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
 // first fork, and so the same in every process.
 uint32_t surface_row_alignment();
+// Driver-probed linear render-target plane layout reported by the GPU host (kSurfacePlaneLayout):
+// `alignment` is the minimum offset alignment, `size_alignment` is the trailing size rounding,
+// and `rt_tile_bytes`/`rt_header_bytes` give a per-128x64-tile metadata tail plus fixed header
+// bytes when a driver requires them (e.g. Mali Transaction Elimination CRC metadata).
+struct SurfacePlaneLayout {
+  uint32_t alignment;
+  uint32_t size_alignment;
+  uint32_t rt_tile_bytes;
+  uint32_t rt_header_bytes;
+};
+SurfacePlaneLayout surface_plane_layout();
 // Has CoreVideo lay out its buffers' rows at surface_row_alignment() too: writes the guest's
 // preference com.apple.corevideo corevideo_minimum_alignment (in /Library/Preferences, every
 // user's) under the root. CoreVideo aligns the bytes per row of the buffers it makes to the least

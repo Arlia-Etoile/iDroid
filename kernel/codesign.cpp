@@ -520,6 +520,11 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
           }
         }
         if (s && s->parsed.has_cdhash) memcpy(cdhash, s->parsed.cdhash, 20);
+        // A signed image with no CodeDirectory of a hash type a cdhash can be taken from
+        // answers with a hash of zeros while STATUS says the code is valid; userland that
+        // compares the two (a dynamic validation) reads that as a damaged signature. Name it.
+        if (s && !s->parsed.has_cdhash)
+          ILOG(kMissing, "csops: CDHASH of %s: no CodeDirectory to hash", gpath);
       }
       if (!copy_out(uaddr, cdhash, 20)) return Sys::fail(d::EFAULT_);
       return Sys::ok();

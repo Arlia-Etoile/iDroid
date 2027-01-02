@@ -64,7 +64,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
         if (!ios) return@buildList
         add(Section(
             listOf(switch(
-                R.string.rebuild_icons, IconCache.REBUILD + device.model, keywords = "repair cache placeholder blank 修复 缓存 空白",
+                R.string.rebuild_icons, IconCache.REBUILD + device.key(), keywords = "repair cache placeholder blank 修复 缓存 空白",
             )),
             footer = words(R.string.rebuild_icons_detail),
         ))

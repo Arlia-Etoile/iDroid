@@ -37,7 +37,10 @@ class CpuRefreshLimitTest(unittest.TestCase):
         program = """
 import java.util.*;
 public ENTRIES
-    enum Device { PHONE, TV, MAC, VISION }
+    enum Device {
+        PHONE, PHONE_18, TV, MAC, VISION;
+        boolean iphone() { return this == PHONE || this == PHONE_18; }
+    }
     static class Build { static class VERSION { static int SDK_INT = 31; } }
     static class Settings { static class System {
         static float getFloat(Object c, String name, int fallback) { return 144; }
@@ -86,6 +89,8 @@ public ENTRIES
         RefreshMode missing = effective(saved, supportedForRates(new float[]{90}, false), false);
         if (autoCapsTo60(Device.PHONE, effective(saved, gpu, false).hz, true)
                 || !autoCapsTo60(Device.PHONE, missing.hz, true) || !autoCapsTo60(Device.TV, saved.hz, true)
+                || autoCapsTo60(Device.PHONE_18, saved.hz, true)
+                || !autoCapsTo60(Device.PHONE_18, AUTO.hz, true)
                 || autoCapsTo60(Device.PHONE, AUTO.hz, false))
             throw new AssertionError("light tier and display change");
         if (effective(HZ90, gpu, false) != AUTO || missing != AUTO

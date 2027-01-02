@@ -49,7 +49,7 @@ Two locations on a device can hold the firmware, selected via `IDROID_TARGET`
 - **`app`:** the Android app's own data directory (`/data/user/0/dev.idroid.panel/files`),
   accessed as the app's user via `run-as dev.idroid.panel`.
 
-- **`local`:** this arm64 Linux machine (5.13 or later with PAuth, 4.19 or later
+- **`local`:** this arm64 Linux machine (5.13 or later with PAuth, 4.14 or later
   without PAuth), with no device and no `adb`. `ikernel` is a static binary that
   needs only the Linux kernel, so the Android build (`build/android/ikernel`) runs there as
   it is. The firmware lives in `work/local/root` (or `$IDROID_LOCAL_DIR/root`). See
@@ -102,6 +102,28 @@ IDROID_TARGET=local scripts/test-guest.sh
   `files/ikernel.args`.
 - **Run a different guest binary instead of `launchd` in the app:** put the guest executable
   path in `files/ikernel.run`.
+
+### Testing the local DNS bridge on an IPv4-only LAN
+
+Some clients wait for a completion callback after an IPv6 connection has already
+failed with `ENETUNREACH`. To test a client on an IPv4-only Wi-Fi or Ethernet
+network, create this marker and restart the iPhone guest. For iPad use
+`files/pad/network-dns-bridge-only` instead.
+
+```sh
+adb shell run-as dev.idroid.panel touch files/network-dns-bridge-only
+```
+
+The guest advertises only its Android-backed DNS bridge while the route qualifies.
+The bridge answers A queries for external names. Clients that need other record
+types may lose those answers. The setting affects the entire guest, is off by
+default and leaves Android's DNS settings alone. It does not apply to VPNs,
+Private DNS, cellular networks or links with non-local IPv6 addresses or routes.
+To return to the default, remove the marker and restart the guest.
+
+```sh
+adb shell run-as dev.idroid.panel rm files/network-dns-bridge-only
+```
 
 ### Checking Mac app registration
 

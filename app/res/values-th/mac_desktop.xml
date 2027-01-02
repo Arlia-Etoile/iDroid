@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS กำลังทำงานอยู่จากเซสชันก่อนหน้า ต้องการรีสตาร์ทตอนนี้เพื่อให้ %1$s มีผลหรือไม่</string>
     <string name="mac_desktop_restart_now">รีสตาร์ท &amp; เริ่ม</string>
     <string name="mac_desktop_open_without_restart">เปิดเซสชันปัจจุบัน</string>
+    <string name="mac_external_display">ภายนอก</string>
+    <string name="mac_use_external_display">ใช้จอภาพภายนอก</string>
 </resources>

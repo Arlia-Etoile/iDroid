@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check that panel.py reads its whole command line before it opens the panel link."""
+import struct
 import sys
 import threading
 import unittest
@@ -32,6 +33,22 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(panel.parse(["sleep", "1.5"]), [("sleep", 1.5)])
         self.assertEqual(panel.parse(["tap", "0.1", "0.1", "shot", "a.png"]),
                          [("tap", 0.1, 0.1), ("shot", "a.png")])
+
+    def test_bad_crown_step_is_refused_before_any_action(self):
+        for total in ("nan", "inf", "-inf", "1e41", "-1e41"):
+            with self.subTest(total=total), patch.object(panel.socket, "create_connection") as connect:
+                connect.side_effect = AssertionError("opened the link")
+                with self.assertRaises(SystemExit) as caught:
+                    panel.main(["tap", "0.5", "0.5", "crown", total])
+                self.assertEqual(caught.exception.code, panel.__doc__)
+                connect.assert_not_called()
+
+    def test_crown_sends_signed_steps(self):
+        with patch.object(panel.socket, "create_connection") as connect, \
+             patch.object(panel, "Frames"), patch.object(panel.time, "sleep"):
+            panel.main(["crown", "-200"])
+        packets = [args[0] for args, _ in connect.return_value.sendall.call_args_list]
+        self.assertEqual(packets, [struct.pack("<If3I", panel.WHEEL, -10.0, 0, 0, 0)] * 20)
 
     def test_a_position_off_the_panel_is_refused(self):
         for argv in (["tap", "2", "0.5"], ["tap", "-0.1", "0.5"],

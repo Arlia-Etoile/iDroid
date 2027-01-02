@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <vector>
 
@@ -424,7 +427,7 @@ struct SwapPressurePolicy {
 };
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs = 0);
+                                        int live_procs = 0, long host_baseline_swap_kb = 0);
 // True when a process is a user-facing .app suspended in the background via pid_suspend long
 // enough to be safely jetsam'd (never foreground/active apps, never /System/Library/*, never
 // PosterBoard/InputUI/Spotlight/SpringBoard/Carousel, and never non-user UI helper .apps).
@@ -483,8 +486,16 @@ class IdleExitHistory {
   static uint64_t hash(const char* path);
   Entry entries_[kCap] = {};
 };
-// Notify jetsam whether the Android panel is currently attached/visible.
+// Notify jetsam and panel-visibility watchers whether the Android panel is attached/visible.
 void set_panel_visible(bool visible);
+// Current shared panel visibility (starts true at boot; preserved across listener restarts).
+bool panel_visible(uint32_t* generation = nullptr);
+// Block until panel visibility generation differs from `seen_generation`, timeout_ms expires
+// (< 0: indefinite, 0: non-blocking poll), or `has_signal(sig_ctx)` returns true.
+bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
+                        uint32_t* generation,
+                        std::atomic<uint32_t>** wait_word_slot = nullptr,
+                        bool (*has_signal)(void*) = nullptr, void* sig_ctx = nullptr);
 // Notify resident shell UI processes (e.g. SpringBoard) that the display panel resumed after
 // being hidden in the background so they can asynchronously warm their swapped-out pages.
 // `skip_host_pid` excludes the calling process when it already runs a local panel warm pass.
@@ -645,6 +656,14 @@ inline bool in_group(const Cred& cr, uint32_t gid, uint32_t primary) {
   for (uint32_t i = 1; i < n; ++i)
     if (list[i] == gid) return true;
   return false;
+}
+// The R_OK|W_OK|X_OK bits the ids uid and gid of cr (the real or the effective ones) have on
+// a file by its owner, group and mode. st is the guest's (darwin::apply_guest_mode). Root has
+// them all, but X of a regular file only where it has an x bit (XNU).
+inline int granted_access(const Cred& cr, uint32_t uid, uint32_t gid, const struct stat& st) {
+  if (uid == 0) return R_OK | W_OK | (S_ISREG(st.st_mode) && !(st.st_mode & 0111) ? 0 : X_OK);
+  const int shift = st.st_uid == uid ? 6 : in_group(cr, st.st_gid, gid) ? 3 : 0;
+  return (st.st_mode >> shift) & 7;  // Linux's R_OK, W_OK and X_OK are these bits
 }
 // The calling thread's: the process's, unless the thread has assumed another identity
 // (settid, pthread_setugid_np), which then is what it acts as.

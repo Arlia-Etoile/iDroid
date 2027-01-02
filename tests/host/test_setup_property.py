@@ -9,6 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SETUP_JAVA = ROOT / "app/src/dev/idroid/panel/Setup.java"
+BYTE_SIZE_JAVA = ROOT / "app/src/dev/idroid/panel/ByteSize.java"
 
 STUBS = {
     "android/app/Activity.java": """\
@@ -393,7 +394,7 @@ def main_compile_check(setup_java: Path, driver_src: str) -> subprocess.Complete
         driver = src / "dev/idroid/panel/SetupPropertyTest.java"
         driver.parent.mkdir(parents=True, exist_ok=True)
         driver.write_text(driver_src, encoding="utf-8")
-        java_files = [str(p) for p in src.rglob("*.java")] + [str(setup_java)]
+        java_files = [str(p) for p in src.rglob("*.java")] + [str(setup_java), str(BYTE_SIZE_JAVA)]
         comp = subprocess.run(
             ["javac", "--release", "8", "-Xlint:all", "-Xlint:-options", "-encoding", "UTF-8", "-d", str(out), *java_files],
             capture_output=True,

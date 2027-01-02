@@ -19,6 +19,7 @@
     <string name="welcome_more">更多系统</string>
     <string name="welcome_download">需下载 %1$s</string>
     <string name="welcome_installed">已安装</string>
+    <string name="welcome_heavy">这台手机可能带不动，会卡顿</string>
 
     <string name="device_title">检查这台设备</string>
     <string name="device_body">iOS 直接在这台设备的处理器和 GPU 上运行。</string>
@@ -281,6 +282,8 @@
     <string name="settings_mac_touch">macOS 触控方式</string>
     <string name="settings_mac_resolution">显示分辨率</string>
     <string name="settings_mac_resolution_auto_detail">自动（%1$s）</string>
+    <string name="settings_mac_resolution_native_detail">原生（%1$s）</string>
+    <string name="settings_mac_resolution_native_note">匹配屏幕像素（最高 4096 宽），会增加 GPU 和内存占用</string>
     <string name="settings_mac_resolution_desktop_override">由电脑桌面模式接管</string>
     <string name="settings_mac_touchscreen">原生触屏</string>
     <string name="settings_mac_trackpad">触控板</string>
@@ -290,7 +293,7 @@
     <string name="settings_mac_top_handle">顶部快捷栏下拉条</string>
     <string name="settings_mac_capture_keys">所有按键交给 macOS</string>
     <string name="settings_mac_capture_keys_on">iDroid 在前台时，物理键盘只交给 macOS：Win/Command、Ctrl、Alt 及其快捷键（Command-Tab、Control-空格等）都进入 Mac，不再被 Android 拦截。</string>
-    <string name="settings_mac_capture_keys_needs_bridge">需要开启下方的无障碍服务或特权桥接（Shizuku 或 Root）。开启前，Win/Command、Alt-Tab、Ctrl-空格等系统快捷键仍由 Android 拦截。</string>
+    <string name="settings_mac_capture_keys_needs_bridge">需要开启下方的特权桥接（Shizuku 或 Root）。开启前，Win/Command、Alt-Tab、Ctrl-空格等系统快捷键仍由 Android 拦截。</string>
     <string name="mac_bar_handle_desc">展开 Mac 控制栏</string>
     <string name="settings_refresh">刷新率</string>
     <string name="settings_refresh_auto">自动</string>
@@ -329,6 +332,8 @@
     <string name="about_releases">所有版本</string>
     <string name="about_firmware">iOS 固件是 Apple 的软件，从 Apple 的服务器下载，按 Apple 的许可协议使用；iDroid 本身不含任何固件。iDroid 与 Apple、Google 均无关联。</string>
     <string name="about_trademark">iDroid 的名称和图标属于本项目：代码的许可证不授予对它们的任何权利（见源代码中的 TRADEMARKS.md）。</string>
+    <string name="about_friends">友情链接</string>
+    <string name="about_pocketnt">在 Android 上运行 Windows 程序</string>
     <string name="licenses_body">iDroid 是自由软件：你可以按 GNU 通用公共许可证第 3 版或（由你选择）任何更新的版本分发和修改它。它不提供任何担保。</string>
     <string name="licenses_gpl">GNU 通用公共许可证</string>
     <string name="licenses_notices">各组件的许可声明</string>

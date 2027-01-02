@@ -23,7 +23,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -78,7 +77,12 @@ final class Setup {
         if (!Kernel.hasFirmware(c)) return true;
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
         if (needsMacGuide(c)) return true;
-        return !prefs(c).getBoolean(DONE, false) || phantom(c) == Phantom.ON;
+        return !done(c) || phantom(c) == Phantom.ON;
+    }
+
+    /** Whether the guide was gone through once, for any system. */
+    static boolean done(Context c) {
+        return prefs(c).getBoolean(DONE, false);
     }
 
     static void markDone(Context c) {
@@ -147,16 +151,17 @@ final class Setup {
     }
 
     /**
-     * Without PAuth, 4.19 has MAP_FIXED_NOREPLACE and ikernel can run without pidfds.
+     * Without PAuth, 4.14 is enough: ikernel can run without pidfds, and checks the address
+     * it got where the kernel takes MAP_FIXED_NOREPLACE (4.17) for a hint (kernel/vm.cpp).
      * Otherwise the kernel needs PAC key control. When CPU features are unknown, use
      * the upstream version as the fallback if the probe fails.
      */
     static String kernelMinVersion(Boolean pauth) {
-        return Boolean.FALSE.equals(pauth) ? "4.19" : "5.13";
+        return Boolean.FALSE.equals(pauth) ? "4.14" : "5.13";
     }
 
     static boolean kernelOk(Boolean pauth) {
-        if (Boolean.FALSE.equals(pauth)) return kernelVersionOk(kernelRelease(), 4, 19);
+        if (Boolean.FALSE.equals(pauth)) return kernelVersionOk(kernelRelease(), 4, 14);
         // 5.13+, or a kernel with the prctl backported (Android 5.10 GKI). No key is
         // selected, so this process's key state does not change.
         try {
@@ -394,11 +399,9 @@ final class Setup {
 
     // ---- words ----
 
-    /** In decimal units, as Android's own storage settings count. */
+    /** In decimal units, as Android's own storage settings count them (ByteSize). */
     static String bytes(long n) {
-        if (n >= 1_000_000_000L) return String.format(Locale.ROOT, "%.1f GB", n / 1e9);
-        if (n >= 1_000_000L) return String.format(Locale.ROOT, "%.0f MB", n / 1e6);
-        return String.format(Locale.ROOT, "%.0f KB", n / 1e3);
+        return ByteSize.bytes(n);
     }
 
     /** Words for "about … left": in whole minutes, one at least. */

@@ -26,7 +26,7 @@ fi
 rm -rf "$O" && mkdir -p "$O/assets"
 printf 'name=%s\ncode=%s\n' "$VERSION_NAME" "$VERSION_CODE" > "$O/version.properties"
 mkdir -p "$O/lib/arm64-v8a"
-NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
+NDK="${ANDROID_NDK:-$SDK/ndk/30.0.16248370}"
 CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
 STRIP="$(dirname "$CC")/llvm-strip"
 # ikernel without its debug information, most of its size. Its symbols stay: they name the
@@ -85,12 +85,13 @@ if command -v go >/dev/null; then
   cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
   # The licenses of what it links, Go's and the modules' (the module cache writes a capital
   # as "!" and the small letter), for the settings' license page (AboutPage.kt).
+  # Go is asked in tools/fwprep: the toolchain line of its go.mod chooses the Go that built it.
   MODS="$(go env GOMODCACHE)"
   mkdir -p "$O/assets"
   {
-    echo "== Go $(go env GOVERSION)"
+    echo "== Go $(go -C tools/fwprep env GOVERSION)"
     go_lic=""
-    for cand in "$(go env GOROOT)/LICENSE" /usr/share/licenses/golang/LICENSE /usr/share/doc/golang/copyright; do
+    for cand in "$(go -C tools/fwprep env GOROOT)/LICENSE" /usr/share/licenses/golang/LICENSE /usr/share/doc/golang/copyright; do
       if [ -f "$cand" ]; then go_lic="$cand"; break; fi
     done
     if [ -n "$go_lic" ]; then cat "$go_lic"; else echo "(Go BSD-3-Clause license: https://go.dev/LICENSE)"; fi
@@ -124,6 +125,10 @@ if [ -f app/libs/LICENSES.txt ]; then
   mkdir -p "$O/assets"
   cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
+# The Unicode data in ikernel (kernel/gen/unicode_names.inc).
+mkdir -p "$O/assets"
+{ echo "== Unicode Character Database"; cat kernel/gen/UNICODE-LICENSE.txt; echo; } >> "$O/assets/NOTICES.txt"
+(cd "$O" && zip -q base.apk assets/NOTICES.txt)
 if [ -f build/camera/ISP.mediacapture ]; then
   mkdir -p "$O/assets/camera"
   cp build/camera/ISP.mediacapture "$O/assets/camera/"
@@ -239,6 +244,20 @@ APK=build/gradle/app/outputs/apk/release/app-release.apk
 unzip -Z1 "$APK" > "$O/packed.txt"
 MISSING="$(cd "$O" && find lib assets -type f ! -name .DS_Store | grep -vxF -f packed.txt || true)"
 [ -z "$MISSING" ] || { echo "build-apk.sh: missing from the package:" $MISSING >&2; exit 1; }
+# Play Protect refuses, in some countries and with no way past it, a downloaded APK that declares
+# one of these, used or not (v0.15.0's accessibility service):
+# https://developers.google.com/android/play-protect/warning-dev-guidance
+# The package's own manifest is read, which has what the libraries declare too.
+AAPT2=
+for cand in "$SDK"/build-tools/*/aapt2 "$SDK"/build-tools/*/aapt2.exe; do
+  if [ -f "$cand" ]; then AAPT2="$cand"; fi
+done
+[ -n "$AAPT2" ] || { echo "build-apk.sh: no aapt2 in $SDK/build-tools" >&2; exit 1; }
+"$AAPT2" dump xmltree --file AndroidManifest.xml "$APK" > "$O/manifest.txt"
+if grep -E 'permission\.(BIND_ACCESSIBILITY_SERVICE|BIND_NOTIFICATION_LISTENER_SERVICE|READ_SMS|RECEIVE_SMS)"' "$O/manifest.txt" >&2; then
+  echo "build-apk.sh: Play Protect blocks an APK that declares this" >&2
+  exit 1
+fi
 # The SDK's dexdump reads the dex back; Windows ships it as dexdump.exe, which `-x` does not
 # accept, so the leak check below would silently not run there.
 DEXDUMP=

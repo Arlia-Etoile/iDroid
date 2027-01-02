@@ -203,20 +203,22 @@ PersonaTable* personas() {
     shm::Hold h(g_personas->lock);
     // tvOS usermanagerd registers all personas itself, including the system one.
     if (g_personas->n == 0 && !identity::tv()) {
-      // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
-      // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
-      persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
-                   "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
-      g_personas->n = 2;
+      // iOS 27's usermanagerd derives uid 501's personal persona unique string as this UUID and
+      // skips kpersona_palloc when id 1000 already exists; containermanagerd validates queries by
+      // it. An older one skips it too, but names the persona by a UUID it made up on the first
+      // boot: there it has to find none and register its own, as on a device. With this name
+      // containermanagerd knew no app's user, and none got its group containers.
+      int& n = g_personas->n;
+      if (!identity::older())
+        persona_fill(g_personas->info[n++], 1000, 5 /*PERSONA_DEFAULT*/, 501,
+                     "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
+      persona_fill(g_personas->info[n++], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->next_id = 2;
       // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
       // caller's (containermanagerd refuses a client without one): there every process is
       // in the kernel's system persona unless it was put in another.
-      if (identity::watch()) {
-        persona_fill(g_personas->info[2], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
-        g_personas->n = 3;
-      }
+      if (identity::watch())
+        persona_fill(g_personas->info[n++], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
     }
   }
   return g_personas;

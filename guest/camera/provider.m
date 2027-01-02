@@ -119,6 +119,37 @@ static uint64_t torch_now_ns(void) {
   return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+static int torch_poll_until(int fd, short events, uint64_t deadline_ns, short *revents) {
+  if (revents) *revents = 0;
+  for (;;) {
+    uint64_t now = torch_now_ns();
+    if (!now || now >= deadline_ns) return 0;
+    uint64_t left_ns = deadline_ns - now;
+    if (left_ns > 60000000000ULL) left_ns = 60000000000ULL;
+    int wait_ms = (int)((left_ns + 999999ULL) / 1000000ULL);
+    struct pollfd pfd = {fd, events, 0};
+    int pr = poll(&pfd, 1, wait_ms);
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr > 0 && revents) *revents = pfd.revents;
+    return pr;
+  }
+}
+
+static int torch_poll_wait(int fd, short events, uint64_t budget_ns, short *revents) {
+  if (revents) *revents = 0;
+  uint64_t now = torch_now_ns();
+  if (!now) {
+    if (budget_ns > 60000000000ULL) budget_ns = 60000000000ULL;
+    struct pollfd pfd = {fd, events, 0};
+    int wait_ms = (int)((budget_ns + 999999ULL) / 1000000ULL);
+    int pr = poll(&pfd, 1, wait_ms);
+    if (pr > 0 && revents) *revents = pfd.revents;
+    return pr;
+  }
+  uint64_t deadline_ns = (budget_ns > (~0ULL) - now) ? (~0ULL) : now + budget_ns;
+  return torch_poll_until(fd, events, deadline_ns, revents);
+}
+
 static bool torch_read_status(int fd, struct TorchStatus *out) {
   bool got = false;
   for (;;) {
@@ -251,11 +282,7 @@ static bool torch_host_has_flash(struct StreamState *state) {
 
   int fd = open(TORCH_DEVICE, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) return false;
-  struct pollfd pfd = {fd, POLLIN, 0};
-  int pr;
-  do {
-    pr = poll(&pfd, 1, 20);
-  } while (pr < 0 && errno == EINTR);
+  (void)torch_poll_wait(fd, POLLIN, 20000000ULL, NULL);
   struct TorchStatus st;
   bool ok = torch_read_status(fd, &st);
   close(fd);
@@ -309,27 +336,20 @@ static int torch_set_level(struct StreamState *state, CFTypeRef v) {
     pthread_mutex_unlock(&state->lock);
     int openedFd = open(TORCH_DEVICE, O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (openedFd < 0) return -12780;
-    struct pollfd pfd = {openedFd, POLLIN, 0};
-    int pr;
-    do {
-      pr = poll(&pfd, 1, 20);
-    } while (pr < 0 && errno == EINTR);
+    (void)torch_poll_wait(openedFd, POLLIN, 20000000ULL, NULL);
     struct TorchStatus openedStatus;
     bool openedStatusValid = torch_read_status(openedFd, &openedStatus);
     if (openedStatusValid && (openedStatus.flags & TORCH_FLAG_HAS_FLASH) &&
         !(openedStatus.flags & TORCH_FLAG_AVAILABLE)) {
       // Wait briefly for a Camera2 open/reopen handoff to restore torch availability.
-      const uint64_t waitDeadline = torch_now_ns() + 250000000ULL;
-      while (!(openedStatus.flags & TORCH_FLAG_AVAILABLE)) {
+      const uint64_t waitStart = torch_now_ns();
+      const uint64_t waitDeadline = waitStart ? waitStart + 250000000ULL : 0;
+      while (waitDeadline && !(openedStatus.flags & TORCH_FLAG_AVAILABLE)) {
         const uint64_t now = torch_now_ns();
-        if (now >= waitDeadline) break;
-        int timeoutMs = (int)((waitDeadline - now + 999999ULL) / 1000000ULL);
-        if (timeoutMs > 25) timeoutMs = 25;
-        struct pollfd wpfd = {openedFd, POLLIN, 0};
-        int wpr;
-        do {
-          wpr = poll(&wpfd, 1, timeoutMs);
-        } while (wpr < 0 && errno == EINTR);
+        if (!now || now >= waitDeadline) break;
+        const uint64_t left = waitDeadline - now;
+        const uint64_t stepDeadline = left > 25000000ULL ? now + 25000000ULL : waitDeadline;
+        int wpr = torch_poll_until(openedFd, POLLIN, stepDeadline, NULL);
         if (wpr <= 0) continue;
         struct TorchStatus nextStatus;
         if (torch_read_status(openedFd, &nextStatus)) {
@@ -613,8 +633,10 @@ static void send_target_fps_locked(struct StreamState *state) {
       if (sent == 0 && waits >= 1) return;
       if (waits >= 3) break;
       waits++;
-      struct pollfd pfd = {fd, POLLOUT, 0};
-      if (poll(&pfd, 1, sent == 0 ? 20 : 50) <= 0 || !(pfd.revents & POLLOUT)) break;
+      short revents = 0;
+      if (torch_poll_wait(fd, POLLOUT, sent == 0 ? 20000000ULL : 50000000ULL, &revents) <= 0 ||
+          !(revents & POLLOUT))
+        break;
       continue;
     }
     break;

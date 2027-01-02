@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "fileport.h"
+#include "fileport_io.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -79,7 +80,6 @@ struct Held {
   int fd;
 };
 Held held[kSlots];
-constexpr timeval timeout{5, 0};
 
 // Only the creating process can close its high descriptors. The task's IPC
 // watcher collects them if another task drops the final right.
@@ -101,7 +101,8 @@ struct Packet {
 
 // A request carries a reply endpoint and, for Store, the reference to hold.
 // The reply to Copy carries one descriptor. Drop needs no reply.
-bool send_packet(int socket, Packet packet, int first = -1, int second = -1, int flags = 0) {
+bool send_packet(int socket, Packet packet, int first = -1, int second = -1, int flags = 0,
+                 int64_t deadline_us = fileport_io::kNoDeadline) {
   iovec iov{&packet, sizeof packet};
   msghdr msg{};
   msg.msg_iov = &iov;
@@ -118,8 +119,7 @@ bool send_packet(int socket, Packet packet, int first = -1, int second = -1, int
     c->cmsg_len = CMSG_LEN(len);
     memcpy(CMSG_DATA(c), fds, len);
   }
-  ssize_t n;
-  do n = sendmsg(socket, &msg, flags | MSG_NOSIGNAL); while (n < 0 && errno == EINTR);
+  const ssize_t n = fileport_io::sendmsg_deadline(socket, &msg, flags | MSG_NOSIGNAL, deadline_us);
   return n == sizeof packet;
 }
 
@@ -129,7 +129,7 @@ struct Received {
   ~Received() {
     for (int fd : fds) if (fd >= 0) close(fd);
   }
-  bool read(int socket, int flags) {
+  bool read(int socket, int flags, int64_t deadline_us = fileport_io::kNoDeadline) {
     iovec iov{&packet, sizeof packet};
     alignas(cmsghdr) char control[CMSG_SPACE(sizeof fds)]{};
     msghdr msg{};
@@ -137,8 +137,7 @@ struct Received {
     msg.msg_iovlen = 1;
     msg.msg_control = control;
     msg.msg_controllen = sizeof control;
-    ssize_t n;
-    do n = recvmsg(socket, &msg, flags); while (n < 0 && errno == EINTR);
+    const ssize_t n = fileport_io::recvmsg_deadline(socket, &msg, flags, deadline_us);
     if (n < 0) return false;
     auto* c = CMSG_FIRSTHDR(&msg);
     if (c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS)
@@ -248,13 +247,13 @@ void* serve(void*) {
 int request(uint64_t key, Op op, int fd = -1) {
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) < 0) return -1;
-  bool sent = setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) == 0 &&
-              send_packet(client, {key, op, 0}, pair[1], fd);
+  const int64_t deadline = fileport_io::deadline_after(fileport_io::kRelayTimeoutUs);
+  bool sent = send_packet(client, {key, op, 0}, pair[1], fd, 0, deadline);
   int error = errno;
   close(pair[1]);
   Received reply;
   if (sent) {
-    if (!reply.read(pair[0], MSG_CMSG_CLOEXEC)) error = errno;
+    if (!reply.read(pair[0], MSG_CMSG_CLOEXEC, deadline)) error = errno;
     else if (reply.packet.key != key || reply.packet.op != op) error = EIO;
     else error = reply.packet.error;
   }
@@ -351,8 +350,7 @@ void init(bool try_pidfd) {
   if (try_pidfd && can_duplicate()) return;
   if (private_pair(client, server)) {
     pthread_t t;
-    if (!setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) &&
-        !create_host_thread(&t, nullptr, serve, nullptr)) {
+    if (!create_host_thread(&t, nullptr, serve, nullptr)) {
       pthread_detach(t);
       return;
     }
@@ -449,7 +447,8 @@ uint64_t keep(int fd) {
   if (!key || (client >= 0 && request(key, Op::Store, copy) < 0)) {
     int error = key ? errno : ENFILE;
     if (key) {
-      send_packet(client, {key, Op::Drop, 0});
+      send_packet(client, {key, Op::Drop, 0}, -1, -1, 0,
+                  fileport_io::deadline_after(fileport_io::kRelayTimeoutUs));
       shm::Hold hold(table->lock);
       table->entries[key % kSlots] = {};
     }
@@ -534,7 +533,10 @@ void port_gone(uint64_t key) {
     }
     slot = {};
   }
-  if (client >= 0) send_packet(client, {key, Op::Drop, 0});
+  if (client >= 0) {
+    send_packet(client, {key, Op::Drop, 0}, -1, -1, 0,
+                fileport_io::deadline_after(fileport_io::kRelayTimeoutUs));
+  }
   if (e.owner != getpid()) {
     ipc::notify_fileport_drop(e.task);
   } else {

@@ -19,6 +19,7 @@
     <string name="welcome_more">更多系統</string>
     <string name="welcome_download">需下載 %1$s</string>
     <string name="welcome_installed">已安裝</string>
+    <string name="welcome_heavy">這支手機可能跑不動，會卡頓</string>
 
     <string name="device_title">裝置檢查</string>
     <string name="device_body">iOS 直接在這臺裝置的處理器上執行，需要：</string>
@@ -282,6 +283,8 @@
     <string name="about_releases">所有版本</string>
     <string name="about_firmware">iOS 韌體是 Apple 的軟體，從 Apple 的伺服器下載，按 Apple 的許可協議使用；iDroid 本身不含任何韌體。iDroid 與 Apple、Google 均無關聯。</string>
     <string name="about_trademark">iDroid 的名稱和圖示屬於本專案：程式碼的許可證不授予對它們的任何權利（見原始碼中的 TRADEMARKS.md）。</string>
+    <string name="about_friends">友情連結</string>
+    <string name="about_pocketnt">在 Android 上執行 Windows 程式</string>
     <string name="licenses_body">iDroid 是自由軟體：你可以按 GNU 通用公共許可證第 3 版或（由你選擇）任何更新的版本分發和修改它。它不提供任何擔保。</string>
     <string name="licenses_gpl">GNU 通用公共許可證</string>
     <string name="licenses_notices">各元件的許可宣告</string>

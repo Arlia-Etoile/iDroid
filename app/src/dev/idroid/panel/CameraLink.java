@@ -541,7 +541,7 @@ final class CameraLink implements Closeable {
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) { disconnect(client.socket); return; }
         try {
-            boolean preferWide = !client.front && Device.current(activity) == Device.PHONE
+            boolean preferWide = !client.front && Device.current(activity).iphone()
                     && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
             Request request = client.front ? Request.FRONT : client.wide ? Request.WIDE
                     : preferWide ? Request.PREFER_WIDE : Request.BACK;
@@ -839,7 +839,7 @@ final class CameraLink implements Closeable {
         JSONObject lenses = new JSONObject();
         if (manager == null) return lenses;
         CameraSelection<Source> cameras = sources(context, manager, Request.INVENTORY, null);
-        boolean preferWide = Device.current(context) == Device.PHONE
+        boolean preferWide = Device.current(context).iphone()
                 && context.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
         Source backFpsSource = CameraSelection.rearCapabilitySource(preferWide, cameras.back, cameras.wide);
         if (cameras.front != null) lenses.put("Front Camera", lens(context, cameras.front, cameras.front));
@@ -1318,7 +1318,7 @@ final class CameraLink implements Closeable {
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) return 1.0f;
         try {
-            boolean preferWide = Device.current(activity) == Device.PHONE
+            boolean preferWide = Device.current(activity).iphone()
                     && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
             Request req = (owner != null && !owner.front && owner.wide) ? Request.WIDE
                     : preferWide ? Request.PREFER_WIDE : Request.BACK;
@@ -1623,7 +1623,18 @@ final class CameraLink implements Closeable {
                     for (ImageReader src : new ImageReader[]{reader, still})
                         dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
                     if (client.sentPreview == null) {
-                        client.socket.getOutputStream().write(dimensions.array());
+                        // The guest stream has one writer: the sender every frame and
+                        // metadata packet already goes through. Written from here it could
+                        // land inside a frame still queued from an earlier session.
+                        final byte[] handshake = dimensions.array();
+                        sender.post(() -> {
+                            if (current != client || closed) return;
+                            try {
+                                client.socket.getOutputStream().write(handshake);
+                            } catch (IOException e) {
+                                disconnect(client.socket);
+                            }
+                        });
                         client.sentCameraId = camera.getId();
                         client.sentRotationSwap = swap;
                         client.sentPreview = new Size(reader.getWidth(), reader.getHeight());
@@ -1650,7 +1661,6 @@ final class CameraLink implements Closeable {
                     if (client.selected != null) rejectLens(client, "preview start");
                     else lose();
                 }
-                catch (IOException e) { disconnect(client.socket); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (opened != generation || current != client || closed || paused) return;

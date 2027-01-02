@@ -185,14 +185,28 @@ extension GuestAPI {
         var buffer = [UInt8](repeating: 0, count: 1024)
         while errorText.count < 4096 {
             let count = read(errorPipe[0], &buffer, min(buffer.count, 4096 - errorText.count))
-            if count <= 0 {
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if count == 0 {
                 break
             }
             errorText.append(contentsOf: buffer.prefix(count))
         }
         close(errorPipe[0])
         var status: Int32 = 0
-        guard waitpid(pid, &status, 0) == pid, status == 0 else {
+        var waited: pid_t
+        repeat {
+            waited = waitpid(pid, &status, 0)
+        } while waited < 0 && errno == EINTR
+        if waited != pid {
+            let waitErrno = waited < 0 ? errno : ECHILD
+            let details = String(data: errorText, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let suffix = details.isEmpty ? "" : ": \(details)"
+            throw GuestAPIError.operationFailed("mount -u \(mode) / waitpid failed: \(String(cString: strerror(waitErrno)))\(suffix)")
+        }
+        guard status == 0 else {
             let details = String(data: errorText, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw GuestAPIError.operationFailed("mount -u \(mode) / exited with status \(status): \(details)")
         }

@@ -2,8 +2,10 @@
 
 #include "path.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
 #include <mutex>
 #include <fcntl.h>
@@ -27,6 +29,7 @@
 #include "darwin.h"
 #include "log.h"
 #include "open_guard.h"
+#include "unicode_name.h"
 
 namespace idroid::path {
 namespace {
@@ -66,6 +69,40 @@ bool to_host(const char* guest, char* host) {
   memcpy(host, g_root, g_root_len);
   memcpy(host + g_root_len, guest, n + 1);
   return true;
+}
+
+// APFS finds a file by any spelling of its name that is canonically the same (Apple File
+// System Guide, FAQ: "normalization-insensitive"), and keeps the one it was made with. The
+// host's filesystem takes a name's bytes. Foundation asks for every name decomposed, so a
+// file made with a composed "é" (an app's package, a file from Android) is found only here.
+// The last component of guest (from start on), when it is not there as spelled, becomes the
+// first of its usual spellings that is. Each is looked up, not the directory read: that
+// would cost every new name in a large directory a pass over all of it. A name that mixes
+// them is found by its own bytes alone.
+void find_name_variant(char* guest, size_t* len, size_t start) {
+  const char* name = guest + start;
+  const size_t n = *len - start;
+  if (std::all_of(name, name + n, [](unsigned char c) { return c < 0x80; })) return;
+  constexpr unicode::Form kForms[] = {unicode::Form::kNfc, unicode::Form::kNfd, unicode::Form::kToneMarks,
+                                      unicode::Form::kComposed};
+  char host[kMax], tried[std::size(kForms)][NAME_MAX + 1];
+  struct stat st;
+  if (!to_host(guest, host) || lstat(host, &st) == 0 || (errno != ENOENT && errno != ENAMETOOLONG)) return;
+  const unicode::Name spellings(name, n);
+  char* at = host + strlen(host) - n;
+  size_t count = 0;
+  for (auto form : kForms) {
+    char* other = tried[count];
+    const size_t size = spellings.spell(form, other, sizeof tried[0]);
+    if (!size || start + size >= kMax || at + size >= host + kMax || !strcmp(other, name)) continue;
+    if (std::any_of(tried, tried + count, [&](const char* t) { return !strcmp(t, other); })) continue;
+    ++count;
+    memcpy(at, other, size + 1);
+    if (lstat(host, &st) != 0) continue;
+    memcpy(guest + start, other, size + 1);
+    *len = start + size;
+    return;
+  }
 }
 
 constexpr size_t kSysCacheSlots = 1024;
@@ -471,6 +508,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
     }
     size_t saved = olen;
     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+    find_name_variant(out, &olen, olen - n);
     pos = end;
     const bool firmlink = is_data_firmlink(out);
     if (last && !follow_last && !firmlink) break;
@@ -853,6 +891,36 @@ bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_nam
   return false;
 }
 
+// Matches target-independent hidden sibling temp files used for atomic no-clobber
+// publication: `os.CreateTemp(dir, ".<prefix>-*")` produces `.<prefix>-<decimal random>`,
+// UUID-templated hidden staging names end in `-<uuid>`, and temporary suffixes sit at a dot
+// boundary or trailing `~`. Persistent dotfiles (`.profile`, `.state-v2.db`, `.template`,
+// `.partitions`) keep shared-inode hard-link semantics.
+bool all_digits(std::string_view s) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
+}
+
+bool hidden_tmp_publish_name(std::string_view src_name, std::string_view dst_name) {
+  if (src_name.size() < 2 || src_name.front() != '.' || src_name == "..") return false;
+  if (dst_name.empty() || dst_name == "." || dst_name == "..") return false;
+  const size_t dash = src_name.rfind('-');
+  if (dash != std::string_view::npos && dash > 1 && dash + 1 < src_name.size()) {
+    std::string_view suffix = src_name.substr(dash + 1);
+    if (suffix.size() >= 6 && all_digits(suffix)) return true;
+  }
+  if (src_name.size() > 37 && src_name[src_name.size() - 37] == '-' &&
+      is_uuid_suffix(src_name.substr(src_name.size() - 36)))
+    return true;
+  return src_name.ends_with(".tmp") || src_name.ends_with(".temp") ||
+         src_name.ends_with(".part") || src_name.ends_with(".partial") ||
+         src_name.ends_with(".new") || src_name.ends_with(".download") ||
+         src_name.ends_with("~");
+}
+
 bool staged_tmp_publish_link(const char* src, const char* dst) {
   if (!in_guest_root(src) || !in_guest_root(dst)) return false;
   if (webkit_cache_dir(src + g_root_len)) return false;
@@ -862,7 +930,8 @@ bool staged_tmp_publish_link(const char* src, const char* dst) {
   const size_t dir_len = static_cast<size_t>(src_slash - src);
   if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
     return false;
-  return target_derived_tmp_name(src_slash + 1, dst_slash + 1);
+  return target_derived_tmp_name(src_slash + 1, dst_slash + 1) ||
+         hidden_tmp_publish_name(src_slash + 1, dst_slash + 1);
 }
 
 // Where a guest path sits inside one of the mobile Containers directories:
@@ -1017,8 +1086,9 @@ int copy_guest_xattrs(int in, int out) {
 
 // Android SELinux denies file:link / lnk_file:link on app_data_file (EACCES), which breaks
 // dpkg's status-old and .dpkg-tmp backup hard links under /private/var/jb, same-directory
-// staged `.tmp` atomic publication, an app publishing a tmp/ file into a Shared/AppGroup
-// container or within its own tmp/, and macOS BOMCopier `.BC.*` symlink/file publication.
+// staged `.tmp` or hidden-temp atomic publication, an app publishing a tmp/ file into a
+// Shared/AppGroup container or within its own tmp/, and macOS BOMCopier `.BC.*`
+// symlink/file publication.
 
 // Materialize an atomic sibling copy (or symlink) with preserved guest metadata/xattrs
 // and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
@@ -1185,6 +1255,9 @@ int link_fallback(const char* src, const char* dst, int error) {
   if (jb_bootstrap_path(src) && jb_bootstrap_path(dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
   }
+  if (macos_bomcopier_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/true, error);
+  }
   if (staged_tmp_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
   }
@@ -1193,9 +1266,6 @@ int link_fallback(const char* src, const char* dst, int error) {
   }
   if (app_tmp_same_container_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
-  }
-  if (macos_bomcopier_link(src, dst)) {
-    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/true, error);
   }
   return error;
 }

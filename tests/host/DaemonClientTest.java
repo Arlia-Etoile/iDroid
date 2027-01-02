@@ -542,9 +542,173 @@ public final class DaemonClientTest {
                 "parseHttpResponse missing blank line after zero chunk");
     }
 
+    private static void testSharedExchangeDeadline() throws Exception {
+        // Wraparound-safe remaining timeout math (including Long.MAX_VALUE -> Long.MIN_VALUE and ceiling rounding).
+        long wrapStart = Long.MAX_VALUE - 20_000_000L;
+        long wrapDeadline = wrapStart + 50_000_000L;
+        check(wrapDeadline < 0L, "wrapDeadline must wrap past Long.MAX_VALUE");
+        check(DaemonClient.remainingTimeoutMs(wrapStart, wrapDeadline) == 50,
+                "remainingTimeoutMs across Long.MAX_VALUE");
+        check(DaemonClient.remainingTimeoutMs(wrapStart + 25_000_000L, wrapDeadline) == 25,
+                "remainingTimeoutMs after wrap into Long.MIN_VALUE");
+        check(DaemonClient.remainingTimeoutMs(wrapStart + 50_000_000L, wrapDeadline) == 0,
+                "remainingTimeoutMs at wrapped deadline");
+        check(DaemonClient.remainingTimeoutMs(0L, 1_000_001L) == 2,
+                "remainingTimeoutMs rounds up fractional millisecond");
+        check(DaemonClient.remainingTimeoutMs(100L, 100L) == 0,
+                "remainingTimeoutMs returns 0 at deadline");
+        check(DaemonClient.remainingTimeoutMs(200L, 100L) == 0,
+                "remainingTimeoutMs returns 0 past deadline");
+        check(DaemonClient.remainingTimeoutMs(0L, Long.MAX_VALUE) == Integer.MAX_VALUE,
+                "remainingTimeoutMs clamps near Long.MAX_VALUE");
+
+        // Slow-drip HTTP response: each chunk arrives in 80 ms (< 150 ms budget), so per-syscall
+        // SO_RCVTIMEO would reset and succeed at ~480 ms; shared deadline must throw at 150 ms.
+        final String[] parts = {
+            "HTTP/1.1 200 OK\r\n",
+            "Content-Length: 10\r\n",
+            "\r\n",
+            "ab",
+            "cd",
+            "efghij"
+        };
+        final long[] clockNs = {0L};
+        final int[] partIndex = {0};
+        final List<Integer> readTimeouts = new ArrayList<>();
+        InputStream slow = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new AssertionError("DeadlineInputStream must not call single-byte read()");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (partIndex[0] >= parts.length) return -1;
+                clockNs[0] += 80_000_000L;
+                byte[] chunk = rawBytes(parts[partIndex[0]++]);
+                int n = Math.min(len, chunk.length);
+                System.arraycopy(chunk, 0, b, off, n);
+                return n;
+            }
+        };
+        long deadlineNs = 150_000_000L;
+        DaemonClient.DeadlineInputStream timed = new DaemonClient.DeadlineInputStream(
+                slow,
+                deadlineNs,
+                readTimeouts::add,
+                timeoutMs -> {},
+                () -> clockNs[0]);
+        boolean timedOut = false;
+        try {
+            DaemonClient.readHttpMessage(new java.io.BufferedInputStream(timed, 8192));
+        } catch (SocketTimeoutException expected) {
+            timedOut = true;
+        }
+        check(timedOut, "slow-drip HTTP response must fail with SocketTimeoutException");
+        check(clockNs[0] == 160_000_000L, "expected stop on second chunk (160 ms), got " + clockNs[0]);
+        check(Arrays.asList(150, 70).equals(readTimeouts),
+                "expected shrinking per-read timeouts [150, 70], got " + readTimeouts);
+
+        // Single-byte read() must route through byte-array read(byte[], off, len) and preserve bytes.
+        clockNs[0] = 0L;
+        byte[] singleBytes = {(byte) 0xff, 0x7f, 0x00, 0x41};
+        int[] singlePos = {0};
+        InputStream singleSrc = new InputStream() {
+            @Override
+            public int read() {
+                throw new AssertionError("single-byte read() must not be delegated directly");
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) {
+                if (singlePos[0] >= singleBytes.length) return -1;
+                b[off] = singleBytes[singlePos[0]++];
+                return 1;
+            }
+        };
+        DaemonClient.DeadlineInputStream singleTimed = new DaemonClient.DeadlineInputStream(
+                singleSrc, 100_000_000L, ms -> {}, ms -> {}, () -> clockNs[0]);
+        check(singleTimed.read() == 0xff && singleTimed.read() == 0x7f
+                && singleTimed.read() == 0x00 && singleTimed.read() == 0x41
+                && singleTimed.read() == -1, "single-byte reads must stay unsigned and detect EOF");
+
+        // A successful final read returning past the deadline must still throw SocketTimeoutException.
+        clockNs[0] = 0L;
+        InputStream lateFinal = new InputStream() {
+            @Override public int read() { return -1; }
+            @Override public int read(byte[] b, int off, int len) {
+                clockNs[0] = 150_000_000L;
+                b[off] = 0x42;
+                return 1;
+            }
+        };
+        boolean lateFinalTimedOut = false;
+        try {
+            new DaemonClient.DeadlineInputStream(
+                    lateFinal, 150_000_000L, ms -> {}, ms -> {}, () -> clockNs[0])
+                    .read(new byte[8], 0, 8);
+        } catch (SocketTimeoutException expected) {
+            lateFinalTimedOut = true;
+        }
+        check(lateFinalTimedOut, "successful read completing at/past deadline must throw SocketTimeoutException");
+
+        // Write retry budget shrinks across partial writes and retries, then throws SocketTimeoutException.
+        clockNs[0] = 0L;
+        List<Integer> writeTimeouts = new ArrayList<>();
+        int[] writeCalls = {0};
+        byte[] payload = new byte[40 * 1024];
+        boolean writeTimedOut = false;
+        try {
+            DaemonClient.writeWithDeadline(
+                    payload,
+                    150_000_000L,
+                    writeTimeouts::add,
+                    ms -> {},
+                    (data, off, len) -> {
+                        writeCalls[0]++;
+                        if (writeCalls[0] == 1) {
+                            clockNs[0] += 60_000_000L;
+                            return 4096;
+                        }
+                        if (writeCalls[0] == 2) {
+                            clockNs[0] += 50_000_000L;
+                            return 0;  // EINTR / EAGAIN retry
+                        }
+                        clockNs[0] += 45_000_000L;
+                        throw new IOException("Try again");
+                    },
+                    () -> clockNs[0]);
+        } catch (SocketTimeoutException expected) {
+            writeTimedOut = expected.getCause() instanceof IOException;
+        }
+        check(writeTimedOut, "writeWithDeadline must convert deadline-exhausted IOException to SocketTimeoutException");
+        check(Arrays.asList(150, 90, 40).equals(writeTimeouts),
+                "expected shrinking write timeouts [150, 90, 40], got " + writeTimeouts);
+
+        // Read IOException after deadline expiry also becomes SocketTimeoutException with cause.
+        clockNs[0] = 0L;
+        InputStream expiringErr = new InputStream() {
+            @Override public int read() { return -1; }
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                clockNs[0] = 160_000_000L;
+                throw new IOException("Try again");
+            }
+        };
+        boolean readErrWrapped = false;
+        try {
+            new DaemonClient.DeadlineInputStream(
+                    expiringErr, 150_000_000L, ms -> {}, ms -> {}, () -> clockNs[0])
+                    .read(new byte[8], 0, 8);
+        } catch (SocketTimeoutException expected) {
+            readErrWrapped = expected.getCause() instanceof IOException;
+        }
+        check(readErrWrapped, "read IOException past deadline must become SocketTimeoutException");
+    }
+
     public static void main(String[] args) throws Exception {
         testHttpFramingAndRequestBuild();
         testHttpFramingRejectsMalformedResponses();
+        testSharedExchangeDeadline();
         testInspectAndStatus();
         testInstallAndUninstallFlows();
         testLocalPlistAndLegacyCleanup();

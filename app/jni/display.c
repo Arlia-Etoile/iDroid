@@ -40,6 +40,7 @@
 #include <unistd.h>
 
 #include "../../kernel/display_link.h"
+#include "display_rate.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "iDroid", __VA_ARGS__)
 
@@ -108,8 +109,13 @@ static uint32_t g_frame_width, g_frame_height;  // of the frame on the screen
 static int g_size_changed;                     // the frames' size is not the one last told
 static struct Buffer g_buffers[kBuffers];
 static int g_started;
-static float g_rate;      // the pictures a second the layer gets at most (0: not said)
-static float g_rate_set;  // what the layer was last told
+static struct DisplayRateVote g_rate_vote;  // guarded by g_lock
+static float g_rate_set;                    // what the layer was last told (0: cleared/unset)
+static int8_t g_rate_strategy_set = -1;     // last change strategy told to the layer
+static _Atomic int g_wake_fd = -1;          // eventfd waking serve()'s poll for idle rate drop
+static _Atomic int g_rate_seamless_atomic;
+static _Atomic int g_rate_boosted_atomic;
+static _Atomic int64_t g_rate_input_until_atomic;
 static ASurfaceControl* g_cursor_control;
 static AHardwareBuffer* g_cursor_buffer;
 static uint32_t g_cursor_img_w, g_cursor_img_h;
@@ -118,8 +124,8 @@ static uint32_t g_cursor_panel_w, g_cursor_panel_h;
 static int g_cursor_visible;
 
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
-// Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
-// iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
+// On seamless LTPO/ARR displays, boost to target_hz during input or fast guest frame flow
+// and clear the vote (0 Hz) when idle so SurfaceFlinger can drop refresh rate.
 // The app's DisplayLink, told when the pictures' size changes (the panel lays out by it, and
 // under hardware rendering its frames never reach the view's bitmap to say it themselves).
 static JavaVM* g_vm;
@@ -169,9 +175,15 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static void (*g_hint_close)(APerformanceHintSession*);
+// Leaf lock guarding the live ADPF session (ordered inside g_lock when both are held).
+static pthread_mutex_t g_hint_lock = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession* g_hint_session;
+static int32_t g_hint_tid;
+static int g_hint_showing;
+static int g_hint_refused;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
-static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
+static int64_t g_hint_applied_ns;             // the target the session was told (g_hint_lock)
 static _Atomic float g_display_rate;          // live presented display refresh rate in Hz (0: unset)
 
 static int64_t mono_ns(void) {
@@ -180,30 +192,34 @@ static int64_t mono_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static void hint_init_for_tid(int32_t tid) {
+static void hint_resolve_locked(void) {
   static int looked;
-  if (!looked) {
-    looked = 1;
-    g_hint_mgr = (APerformanceHintManager* (*)(void))dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
-    g_hint_create = (APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
-    g_hint_update_target = (int (*)(APerformanceHintSession*, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
-    g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
-  }
-  if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
+  if (looked) return;
+  looked = 1;
+  g_hint_mgr = (APerformanceHintManager* (*)(void))dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
+  g_hint_create = (APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
+  g_hint_update_target = (int (*)(APerformanceHintSession*, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
+  g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+  g_hint_close = (void (*)(APerformanceHintSession*))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+}
+
+static void hint_create_locked(int64_t initial) {
+  hint_resolve_locked();
+  if (!g_hint_showing || g_hint_tid <= 0 || g_hint_session || g_hint_refused ||
+      !g_hint_mgr || !g_hint_create)
+    return;
   APerformanceHintManager* mgr = g_hint_mgr();
   if (!mgr) return;
-  int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
-  g_hint_target_ns = target;
-  int64_t initial = display_clamp_period_ns(
-      target, display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
-  g_hint_session = g_hint_create(mgr, &tid, 1, initial);
+  g_hint_session = g_hint_create(mgr, &g_hint_tid, 1, initial);
   if (g_hint_session) {
     g_hint_applied_ns = initial;
     LOGI("display link: ADPF hint session active (target %lld ns)", (long long)initial);
   } else {
+    g_hint_refused = 1;
     // A rate of -1: the power HAL has no hint sessions, for this process or any other.
     int64_t (*rate)(APerformanceHintManager*) = (int64_t (*)(APerformanceHintManager*))
         dlsym(RTLD_DEFAULT, "APerformanceHint_getPreferredUpdateRateNanos");
@@ -211,31 +227,154 @@ static void hint_init_for_tid(int32_t tid) {
   }
 }
 
+static void hint_close_locked(void) {
+  if (!g_hint_session || !g_hint_close) return;
+  g_hint_close(g_hint_session);
+  g_hint_session = NULL;
+  g_hint_applied_ns = 0;
+  LOGI("display link: ADPF hint session closed (surface hidden)");
+}
+
+static int64_t hint_target_locked_from_g_lock(void) {
+  int64_t target = g_rate_vote.target_hz > 10.0f ? (int64_t)(1000000000.0 / g_rate_vote.target_hz)
+                                                 : g_hint_target_ns;
+  g_hint_target_ns = target;
+  return display_clamp_period_ns(
+      target, display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
+}
+
+// Caller holds g_lock.
+static void hint_init_for_tid(int32_t tid) {
+  const int showing = g_has_surface;
+  const int64_t initial = hint_target_locked_from_g_lock();
+  pthread_mutex_lock(&g_hint_lock);
+  g_hint_tid = tid;
+  g_hint_showing = showing;
+  if (showing) hint_create_locked(initial);
+  pthread_mutex_unlock(&g_hint_lock);
+}
+
+// Caller holds g_lock. Closes the ADPF session when no Android surface is attached so
+// PowerHAL does not keep foreground targets active while backgrounded.
+static void hint_set_showing(int showing) {
+  const int64_t initial = hint_target_locked_from_g_lock();
+  pthread_mutex_lock(&g_hint_lock);
+  g_hint_showing = showing;
+  if (!showing) {
+    hint_close_locked();
+  } else if (!g_hint_session && g_hint_tid > 0) {
+    hint_create_locked(initial);
+  }
+  pthread_mutex_unlock(&g_hint_lock);
+}
+
+static void wake_listener(void) {
+  const int wfd = atomic_load_explicit(&g_wake_fd, memory_order_acquire);
+  if (wfd < 0) return;
+  uint64_t one = 1;
+  ssize_t n;
+  do n = write(wfd, &one, sizeof one);
+  while (n < 0 && errno == EINTR);
+}
+
+static void (*g_rate_fn_clear)(ASurfaceTransaction*, ASurfaceControl*);
+static void (*g_rate_fn_strategy)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t);
+static void (*g_rate_fn_compat)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
+static int g_rate_api_looked;
+
+static void rate_api_init_locked(void) {
+  if (g_rate_api_looked) return;
+  g_rate_api_looked = 1;
+  g_rate_fn_clear = (void (*)(ASurfaceTransaction*, ASurfaceControl*))
+      dlsym(RTLD_DEFAULT, "ASurfaceTransaction_clearFrameRate");
+  g_rate_fn_strategy = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t))
+      dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
+  g_rate_fn_compat = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t))
+      dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRate");
+}
+
+// Caller holds g_lock. Returns 1 and writes *out_want/*out_strategy if the layer needs a new
+// frame-rate call, accounting for Android API availability (API 29 has no setter; API 30 ignores
+// change strategy).
+static int rate_needs_update_locked(int64_t now_ns, float* out_want, int8_t* out_strategy) {
+  if (!g_layer) return 0;
+  rate_api_init_locked();
+  int8_t strategy = 0;
+  const float want = display_rate_desired_hz(&g_rate_vote, now_ns, &strategy);
+  if (want <= 0.0f) {
+    if (!g_rate_fn_clear && !g_rate_fn_strategy && !g_rate_fn_compat) return 0;
+    if (g_rate_set <= 0.0f) return 0;
+    if (out_want) *out_want = 0.0f;
+    if (out_strategy) *out_strategy = 0;
+    return 1;
+  }
+  if (!g_rate_fn_strategy && !g_rate_fn_compat) return 0;
+  const int8_t eff_strategy = g_rate_fn_strategy ? strategy : 0;
+  if (want == g_rate_set && eff_strategy == g_rate_strategy_set) return 0;
+  if (out_want) *out_want = want;
+  if (out_strategy) *out_strategy = eff_strategy;
+  return 1;
+}
+
 // This revision uses the Android 13+ work-duration session API and omits the
 // Android 16 workload-increase hint (APerformanceHint_notifyWorkloadIncrease).
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
-// Prefer Android 12's ASurfaceTransaction_setFrameRateWithChangeStrategy so the panel holds
-// iOS's rate (e.g. 120 Hz) even when the picture stands still; fall back to Android 11's call.
-static void set_rate(ASurfaceTransaction* t) {
-  static void (*set_strategy)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t);
-  static void (*set_compat)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t);
-  static int looked;
-  if (!looked) {
-    looked = 1;
-    set_strategy = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t, int8_t))
-        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRateWithChangeStrategy");
-    set_compat = (void (*)(ASurfaceTransaction*, ASurfaceControl*, float, int8_t))
-        dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setFrameRate");
+static void set_rate(ASurfaceTransaction* t, int64_t now_ns) {
+  float want = 0.0f;
+  int8_t strategy = 0;
+  if (!rate_needs_update_locked(now_ns, &want, &strategy)) return;
+  if (want <= 0.0f) {
+    if (g_rate_fn_clear) {
+      g_rate_fn_clear(t, g_layer->control);
+    } else if (g_rate_fn_strategy) {
+      g_rate_fn_strategy(t, g_layer->control, 0.0f, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+                         0 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS */);
+    } else {
+      g_rate_fn_compat(t, g_layer->control, 0.0f, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+    }
+    g_rate_set = 0.0f;
+    g_rate_strategy_set = 0;
+    atomic_store_explicit(&g_rate_boosted_atomic, 0, memory_order_release);
+    return;
   }
-  if (!g_layer || g_rate == g_rate_set) return;
-  if (set_strategy) {
-    set_strategy(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
-                 1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */);
-    g_rate_set = g_rate;
-  } else if (set_compat) {
-    set_compat(t, g_layer->control, g_rate, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
-    g_rate_set = g_rate;
+  if (g_rate_fn_strategy) {
+    g_rate_fn_strategy(t, g_layer->control, want, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+                       strategy);
+  } else {
+    g_rate_fn_compat(t, g_layer->control, want, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
   }
+  g_rate_set = want;
+  g_rate_strategy_set = strategy;
+  atomic_store_explicit(&g_rate_boosted_atomic, 1, memory_order_release);
+}
+
+// Caller holds g_lock. Applies a standalone frame-rate transaction only if the desired vote changed.
+static void rate_apply_now_locked(int64_t now_ns) {
+  if (!rate_needs_update_locked(now_ns, NULL, NULL)) return;
+  ASurfaceTransaction* t = ASurfaceTransaction_create();
+  set_rate(t, now_ns);
+  ASurfaceTransaction_apply(t);
+  ASurfaceTransaction_delete(t);
+}
+
+// Lock-free fast path for high-frequency touch/motion input: only acquires g_lock when waking
+// from idle or extending the hold window at most once per kDisplayRateInputThrottleNs.
+static void rate_note_activity(int64_t hold_ns) {
+  if (!atomic_load_explicit(&g_rate_seamless_atomic, memory_order_acquire)) return;
+  const int64_t now = mono_ns();
+  const int64_t want_until = now + hold_ns;
+  const int64_t prev_until = atomic_load_explicit(&g_rate_input_until_atomic, memory_order_relaxed);
+  if (atomic_load_explicit(&g_rate_boosted_atomic, memory_order_acquire) &&
+      want_until - prev_until < (int64_t)kDisplayRateInputThrottleNs)
+    return;
+  pthread_mutex_lock(&g_lock);
+  const int was_idle = (g_rate_set <= 0.0f);
+  display_rate_on_input(&g_rate_vote, now, hold_ns);
+  atomic_store_explicit(&g_rate_input_until_atomic, g_rate_vote.hold_until_ns, memory_order_relaxed);
+  rate_apply_now_locked(now);
+  const int need_wake = was_idle && g_rate_vote.seamless && g_rate_vote.target_hz > 0.0f;
+  pthread_mutex_unlock(&g_lock);
+  if (need_wake) wake_listener();
 }
 
 // Returns an errno value on failure. Sending a fence must not block SurfaceFlinger's callback.
@@ -1094,7 +1233,7 @@ static void populate_and_apply_locked(ASurfaceTransaction* t, struct PendingTx* 
   struct Look look;
   look_now(&look);
   if (!g_layer->told_any || memcmp(&look, &g_layer->told, sizeof look) != 0) set_look(t);
-  set_rate(t);
+  set_rate(t, mono_ns());
   ASurfaceTransaction_apply(t);
   tx->committed = 1;
 }
@@ -1203,6 +1342,31 @@ static void serve(int fd) {
   memcpy(pending_color, kIdentityColor, sizeof pending_color);
   int have_pending_color = 0;
   for (;;) {
+    for (;;) {
+      pthread_mutex_lock(&g_lock);
+      int wait_ms = -1;
+      if (g_layer && g_rate_vote.seamless) {
+        const int64_t now_poll = mono_ns();
+        rate_apply_now_locked(now_poll);
+        wait_ms = display_rate_idle_wait_ms(&g_rate_vote, now_poll);
+      }
+      pthread_mutex_unlock(&g_lock);
+      const int wfd = atomic_load_explicit(&g_wake_fd, memory_order_acquire);
+      struct pollfd pfds[2] = {
+          {.fd = fd, .events = POLLIN, .revents = 0},
+          {.fd = wfd, .events = POLLIN, .revents = 0},
+      };
+      const nfds_t nfds = wfd >= 0 ? 2 : 1;
+      const int pr = poll(pfds, nfds, wait_ms);
+      if (pr < 0 && errno == EINTR) continue;
+      if (pr == 0) continue;
+      if (nfds == 2 && (pfds[1].revents & POLLIN)) {
+        uint64_t drained = 0;
+        while (read(wfd, &drained, sizeof drained) > 0) {}
+        if (!(pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) continue;
+      }
+      break;
+    }
     union {
       struct DisplayPacket p;
       struct DisplayColorPacket color;
@@ -1313,7 +1477,10 @@ static void serve(int fd) {
       int resized = 0;
       int color_changed = 0;
       const int had_frame = b && g_layer;
-      if (had_frame) ++g_frames;
+      if (had_frame) {
+        ++g_frames;
+        display_rate_on_frame(&g_rate_vote, t0);
+      }
       if (had_frame && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns,
               have_pending_color ? pending_color : NULL, 0, &color_changed);
@@ -1344,13 +1511,18 @@ static void serve(int fd) {
       }
       send_display_refresh_locked();
       pthread_mutex_unlock(&g_client_lock);
-      if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
-          g_hint_update_target(g_hint_session, want) == 0)
-        g_hint_applied_ns = want;
-      if (g_hint_session && g_hint_report_work) {
-        int64_t dt = mono_ns() - t0;
-        if (dt > 0) g_hint_report_work(g_hint_session, dt);
+      pthread_mutex_lock(&g_hint_lock);
+      if (g_hint_showing) {
+        if (!g_hint_session && g_hint_tid > 0) hint_create_locked(want);
+        if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
+            g_hint_update_target(g_hint_session, want) == 0)
+          g_hint_applied_ns = want;
+        if (g_hint_session && g_hint_report_work) {
+          int64_t dt = mono_ns() - t0;
+          if (dt > 0) g_hint_report_work(g_hint_session, dt);
+        }
       }
+      pthread_mutex_unlock(&g_hint_lock);
       if (resized) tell_java(g_on_frame_size);
       if (color_changed) tell_java(g_on_color_applied);
     } else {
@@ -1554,9 +1726,13 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     ASurfaceTransaction_reparent(t, g_layer->control, new_parent);
     if (g_cursor_control) ASurfaceTransaction_reparent(t, g_cursor_control, new_parent);
     if (g_parent && g_parent_owned) ASurfaceTransaction_reparent(t, g_parent, NULL);
-    g_rate_set = 0;  // a new display surface may target a different refresh rate
+    const int64_t now = mono_ns();
+    display_rate_on_surface_attach(&g_rate_vote, now);
+    g_rate_set = 0.0f;  // a new display surface may target a different refresh rate
+    g_rate_strategy_set = -1;
+    atomic_store_explicit(&g_rate_boosted_atomic, 0, memory_order_relaxed);
     set_look(t);
-    set_rate(t);
+    set_rate(t, now);
     ASurfaceTransaction_apply(t);
     ASurfaceTransaction_delete(t);
     if (g_parent) ASurfaceControl_release(g_parent);
@@ -1620,7 +1796,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
         g_parent = new_parent;
         g_window = new_window;
         g_parent_owned = new_owned;
-        attach_cursor_image();
+        if (g_cursor_visible) attach_cursor_image();
         if (new_owned) {
           ASurfaceTransaction* t = ASurfaceTransaction_create();
           ASurfaceTransaction_setVisibility(t, g_parent, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
@@ -1635,13 +1811,27 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     } else if (new_window) {
       ANativeWindow_release(new_window);
     }
-    g_rate_set = 0;  // a new layer has no rate yet
+    g_rate_set = 0.0f;  // a new layer has no rate yet
+    g_rate_strategy_set = -1;
+    atomic_store_explicit(&g_rate_boosted_atomic, 0, memory_order_relaxed);
+    if (g_layer) {
+      const int64_t now = mono_ns();
+      display_rate_on_surface_attach(&g_rate_vote, now);
+      rate_apply_now_locked(now);
+    } else {
+      display_rate_reset(&g_rate_vote);
+      atomic_store_explicit(&g_rate_input_until_atomic, 0, memory_order_relaxed);
+    }
   }
   g_timeline.count = 0;
   g_has_surface = (surface != NULL);
+  hint_set_showing(g_has_surface);
   pace(0, 0, 0);
   send_showing();
   if (!g_started) {
+    if (atomic_load_explicit(&g_wake_fd, memory_order_relaxed) < 0) {
+      atomic_store_explicit(&g_wake_fd, eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC), memory_order_release);
+    }
     timeline_init();
     g_on_commit = dlsym(RTLD_DEFAULT, "ASurfaceTransaction_setOnCommit");
     g_started = 1;
@@ -1653,11 +1843,13 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
     pthread_attr_destroy(&attr);
   }
   pthread_mutex_unlock(&g_lock);
+  wake_listener();
 }
 
 JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_onPress(JNIEnv* env, jclass cls, jlong period_ns) {
   (void)env;
   (void)cls;
+  rate_note_activity((int64_t)kDisplayRateInputHoldNs);
   if (g_on_commit) press(period_ns);
 }
 
@@ -1665,25 +1857,34 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setPacing(JNIEnv* env, 
                                                                    jlong duration_ns, jboolean drag) {
   (void)env;
   (void)cls;
+  if (period_ns > 0) rate_note_activity((int64_t)kDisplayRateInputHoldNs);
   if (g_on_commit) pace(period_ns, duration_ns, drag);
 }
 
-// How many pictures a second the host sends at most.
-JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz) {
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_noteActivity(JNIEnv* env, jclass cls) {
   (void)env;
   (void)cls;
+  rate_note_activity((int64_t)kDisplayRateInputHoldNs);
+}
+
+// How many pictures a second the host sends at most, and whether seamless LTPO idle release is enabled.
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz,
+                                                                      jboolean seamless) {
+  (void)env;
+  (void)cls;
+  const int64_t now = mono_ns();
   pthread_mutex_lock(&g_lock);
-  g_rate = hz;
+  display_rate_set_target(&g_rate_vote, hz, seamless ? 1 : 0, now);
+  atomic_store_explicit(&g_rate_seamless_atomic,
+                        (g_rate_vote.seamless && g_rate_vote.target_hz > 0.0f) ? 1 : 0,
+                        memory_order_release);
+  atomic_store_explicit(&g_rate_input_until_atomic, g_rate_vote.hold_until_ns, memory_order_relaxed);
   // Only recorded here: the listener applies a changed target before the next frame it
   // reports (g_hint_applied_ns), so the session's calls stay on that one thread.
   if (hz > 10.0f) g_hint_target_ns = (int64_t)(1000000000.0 / hz);
-  if (g_layer && g_rate != g_rate_set) {
-    ASurfaceTransaction* t = ASurfaceTransaction_create();
-    set_rate(t);
-    ASurfaceTransaction_apply(t);
-    ASurfaceTransaction_delete(t);
-  }
+  rate_apply_now_locked(now);
   pthread_mutex_unlock(&g_lock);
+  wake_listener();
 }
 
 // The panel's rectangle on the surface, in its pixels, and whether the panel is on.
@@ -1794,66 +1995,77 @@ JNIEXPORT jfloatArray JNICALL Java_dev_idroid_panel_DisplayLink_bakedColorNative
   return out;
 }
 
-JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorImage(
-    JNIEnv* env, jclass cls, jint width, jint height, jbyteArray rgba) {
+JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursor(
+    JNIEnv* env, jclass cls, jint img_w, jint img_h, jbyteArray rgba, jint x, jint y, jint w,
+    jint h, jint panel_w, jint panel_h, jboolean visible) {
   (void)cls;
-  if (!rgba || width <= 0 || height <= 0 || width > 1024 || height > 1024) return;
-  const jsize need = width * height * 4;
-  if ((*env)->GetArrayLength(env, rgba) < need) return;
-  jbyte* bytes = (*env)->GetByteArrayElements(env, rgba, NULL);
-  if (!bytes) return;
-
-  // Allocate a fresh buffer for each bitmap change so rapid cursor changes never overwrite
-  // a buffer SurfaceFlinger has not yet finished presenting.
-  AHardwareBuffer* buf = NULL;
-  AHardwareBuffer_Desc desc = {
-      .width = (uint32_t)width,
-      .height = (uint32_t)height,
-      .layers = 1,
-      .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-      .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-               AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
-  };
-  int copied = 0;
-  if (AHardwareBuffer_allocate(&desc, &buf) == 0 && buf) {
-    AHardwareBuffer_Desc info = {0};
-    AHardwareBuffer_describe(buf, &info);
-    void* mapped = NULL;
-    if (AHardwareBuffer_lock(buf, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &mapped) == 0 &&
-        mapped) {
-      const size_t row_bytes = (size_t)width * 4;
-      const size_t dst_stride = (size_t)info.stride * 4;
-      const uint8_t* src = (const uint8_t*)bytes;
-      uint8_t* dst = (uint8_t*)mapped;
-      for (jint y = 0; y < height; ++y) {
-        memcpy(dst + (size_t)y * dst_stride, src + (size_t)y * row_bytes, row_bytes);
+  AHardwareBuffer* new_buf = NULL;
+  int image_failed = 0;
+  if (rgba) {
+    if (img_w <= 0 || img_h <= 0 || img_w > 1024 || img_h > 1024 ||
+        (*env)->GetArrayLength(env, rgba) < img_w * img_h * 4) {
+      image_failed = 1;
+    } else {
+      jbyte* bytes = (*env)->GetByteArrayElements(env, rgba, NULL);
+      if (!bytes) {
+        image_failed = 1;
+      } else {
+        // Allocate a fresh buffer for each bitmap change so rapid cursor changes never overwrite
+        // a buffer SurfaceFlinger has not yet finished presenting.
+        AHardwareBuffer_Desc desc = {
+            .width = (uint32_t)img_w,
+            .height = (uint32_t)img_h,
+            .layers = 1,
+            .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
+                     AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                     AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY,
+        };
+        int copied = 0;
+        if (AHardwareBuffer_allocate(&desc, &new_buf) == 0 && new_buf) {
+          AHardwareBuffer_Desc info = {0};
+          AHardwareBuffer_describe(new_buf, &info);
+          void* mapped = NULL;
+          if (AHardwareBuffer_lock(new_buf, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL,
+                                   &mapped) == 0 &&
+              mapped) {
+            const size_t row_bytes = (size_t)img_w * 4;
+            const size_t dst_stride = (size_t)info.stride * 4;
+            const uint8_t* src = (const uint8_t*)bytes;
+            uint8_t* dst = (uint8_t*)mapped;
+            for (jint row = 0; row < img_h; ++row) {
+              memcpy(dst + (size_t)row * dst_stride, src + (size_t)row * row_bytes, row_bytes);
+            }
+            AHardwareBuffer_unlock(new_buf, NULL);
+            copied = 1;
+          }
+          if (!copied) {
+            AHardwareBuffer_release(new_buf);
+            new_buf = NULL;
+          }
+        }
+        (*env)->ReleaseByteArrayElements(env, rgba, bytes, JNI_ABORT);
+        if (!copied) image_failed = 1;
       }
-      AHardwareBuffer_unlock(buf, NULL);
-      copied = 1;
-    }
-    if (!copied) {
-      AHardwareBuffer_release(buf);
-      buf = NULL;
     }
   }
-  (*env)->ReleaseByteArrayElements(env, rgba, bytes, JNI_ABORT);
-  if (!copied) return;
 
   pthread_mutex_lock(&g_lock);
-  if (g_cursor_buffer) AHardwareBuffer_release(g_cursor_buffer);
-  g_cursor_buffer = buf;
-  g_cursor_img_w = (uint32_t)width;
-  g_cursor_img_h = (uint32_t)height;
-  attach_cursor_image();
-  pthread_mutex_unlock(&g_lock);
-}
-
-JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorPos(
-    JNIEnv* env, jclass cls, jint x, jint y, jint w, jint h, jint panel_w, jint panel_h,
-    jboolean visible) {
-  (void)env;
-  (void)cls;
-  pthread_mutex_lock(&g_lock);
+  const int buffer_changed = (new_buf != NULL);
+  if (new_buf) {
+    if (g_cursor_buffer) AHardwareBuffer_release(g_cursor_buffer);
+    g_cursor_buffer = new_buf;
+    g_cursor_img_w = (uint32_t)img_w;
+    g_cursor_img_h = (uint32_t)img_h;
+  } else if (image_failed) {
+    // Drop any previous bitmap so a failed upload never leaves a stale cursor visible or pairs
+    // the old bitmap with the replacement image's cropped destination rectangle.
+    if (g_cursor_buffer) {
+      AHardwareBuffer_release(g_cursor_buffer);
+      g_cursor_buffer = NULL;
+    }
+    g_cursor_img_w = g_cursor_img_h = 0;
+  }
   g_cursor_x = x;
   g_cursor_y = y;
   g_cursor_w = w;
@@ -1861,7 +2073,10 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setCursorPos(
   g_cursor_panel_w = panel_w > 0 ? (uint32_t)panel_w : 0;
   g_cursor_panel_h = panel_h > 0 ? (uint32_t)panel_h : 0;
   g_cursor_visible = visible ? 1 : 0;
-  if (g_cursor_control) {
+  if (buffer_changed ? (g_cursor_control != NULL || visible)
+                     : (!g_cursor_control && g_cursor_buffer && visible)) {
+    attach_cursor_image();
+  } else if (g_cursor_control) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
     set_cursor_state(t);
     ASurfaceTransaction_apply(t);

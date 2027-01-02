@@ -195,6 +195,7 @@ import android.content.Context;
 enum Device {
     PHONE;
     static Device current(Context c) { return PHONE; }
+    boolean iphone() { return this == PHONE; }
 }
 """,
     "dev/idroid/panel/Dialogs.java": """

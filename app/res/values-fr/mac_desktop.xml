@@ -102,4 +102,6 @@
     <string name="mac_desktop_restart_body_unknown">macOS tourne déjà depuis une session précédente. Le redémarrer maintenant pour appliquer %1$s ?</string>
     <string name="mac_desktop_restart_now">Redémarrer et lancer</string>
     <string name="mac_desktop_open_without_restart">Ouvrir la session actuelle</string>
+    <string name="mac_external_display">Externe</string>
+    <string name="mac_use_external_display">Utiliser l’externe</string>
 </resources>

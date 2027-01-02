@@ -894,6 +894,18 @@ class Host {
           }
           break;
         }
+        case gpulink::kSurfacePlaneLayout: {
+          using Fn = bool (*)(uint32_t*);
+          static Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "rvg_graphics_linear_plane_layout"));
+          uint32_t vals[4] = {0, 0, 0, 0};
+          if (!fn || !fn(vals)) {
+            rp.result = kIOReturnUnsupported;
+            break;
+          }
+          rp.scalars_out = 4;
+          for (int i = 0; i < 4; ++i) rp.out[i] = vals[i];
+          break;
+        }
         case gpulink::kDisplayColor: {
           if (rq.scalars_in != 9) {
             rp.result = kIOReturnBadArgument;
@@ -5186,6 +5198,8 @@ class Host {
 
   void on_display_showing(bool showing, bool defers_color) {
     (void)defers_color;
+    display_showing_.store(showing, std::memory_order_release);
+    if (g_frame_hint) frame_hint_.set_showing(showing);
     warm_.on_visibility(showing);
     std::lock_guard<std::mutex> hold(present_lock_);
     sync_display_color_locked();
@@ -5349,7 +5363,7 @@ class Host {
     for (;;) {
       uint32_t prod = rpc->req_prod.load(std::memory_order_acquire);
       if (cons == prod) {
-        if (burst_active) {
+        if (burst_active && display_showing_.load(std::memory_order_relaxed)) {
           uint64_t spin_start = 0;
           for (uint32_t i = 0;; ++i) {
             prod = rpc->req_prod.load(std::memory_order_acquire);
@@ -5613,6 +5627,7 @@ class Host {
   static constexpr int kHiddenPresentWaitMs = 100;  // paces backgrounded-app presents to ~10 Hz while bounding evented iOS surface bursts well below 1024 MiB surface RAM
   static constexpr int kHiddenSteadyWaitMs = 500;   // steady hidden-display cadence (~2 Hz, wakes immediately on resume) when ikernel paces SwapEnd
   int present_drawn_ms_ = kPresentDrawnMs;  // how long a present waits for its picture
+  std::atomic<bool> display_showing_{true};
   std::atomic<uint64_t> presents_not_drawn_{0};
   FrameHint frame_hint_{say, g_guest_work_hint};
   enum class CopyState : uint8_t { kPending, kDrawn, kRefused };

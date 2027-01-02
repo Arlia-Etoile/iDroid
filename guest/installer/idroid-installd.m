@@ -441,6 +441,57 @@ static BOOL binaryNeedsCloudKit(NSString* exePath, NSString* bundleDir, BOOL isA
   return needed;
 }
 
+static BOOL binaryNeedsSiri(NSString* exePath, NSString* bundleDir, BOOL isAppex,
+                                NSString* appDir, NSArray<NSString*>* appEntries,
+                                AdhocFrameworkScan* sharedScan, BOOL* sharedScanned) {
+  if (adhoc_macho_links_dylib(exePath.fileSystemRepresentation, "/Intents.framework/")) return YES;
+  if (!appDir || !appEntries.count) return NO;
+  ensureSharedFwScan(appDir, appEntries, sharedScan, sharedScanned);
+  if (!isAppex) {
+    if (!sharedScan) return NO;
+    for (size_t i = 0; i < sharedScan->count; ++i) {
+      if (sharedScan->items[i].links_intents) return YES;
+    }
+    return NO;
+  }
+  NSString* appSlash = [appDir hasSuffix:@"/"] ? appDir : [appDir stringByAppendingString:@"/"];
+  NSString* localFwPrefix = nil;
+  if ([bundleDir hasPrefix:appSlash]) {
+    localFwPrefix =
+        [[[bundleDir substringFromIndex:appSlash.length] stringByAppendingString:@"/"]
+            stringByAppendingString:@"Frameworks/"];
+  }
+  NSMutableArray<NSString*>* paths = [NSMutableArray array];
+  NSMutableArray<NSString*>* needles = [NSMutableArray array];
+  if (localFwPrefix) {
+    for (NSString* rel in appEntries) {
+      if (![rel hasPrefix:localFwPrefix]) continue;
+      NSString* sub = [rel substringFromIndex:localFwPrefix.length];
+      NSString* needle = frameworkNeedleForRel(sub);
+      if (!needle) continue;
+      [paths addObject:[appDir stringByAppendingPathComponent:rel]];
+      [needles addObject:needle];
+    }
+  }
+  NSUInteger count = paths.count;
+  const char** cPaths = count ? calloc(count, sizeof(const char*)) : NULL;
+  const char** cNeedles = count ? calloc(count, sizeof(const char*)) : NULL;
+  if (count && (!cPaths || !cNeedles)) {
+    free(cPaths);
+    free(cNeedles);
+    return NO;
+  }
+  for (NSUInteger i = 0; i < count; ++i) {
+    cPaths[i] = paths[i].fileSystemRepresentation;
+    cNeedles[i] = needles[i].UTF8String;
+  }
+  BOOL needed = adhoc_binary_needs_siri_cached(exePath.fileSystemRepresentation, sharedScan,
+                                                   cPaths, cNeedles, count);
+  free(cPaths);
+  free(cNeedles);
+  return needed;
+}
+
 // Ad-hoc signs the Mach-O at `path` if it is unsigned, or re-signs an app/appex main
 // executable whose existing signature lacks keychain entitlements. Its signing identifier
 // is its parent bundle's CFBundleIdentifier if an Info.plist sits beside it, otherwise its
@@ -462,6 +513,10 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   BOOL cloudkit = main && allowResign &&
                    binaryNeedsCloudKit(path, dir, isAppex, appDir, appEntries,
                                        sharedScan, sharedScanned);
+  // Intents' INPreferences raises NSInternalInconsistencyException in a process without the Siri
+  // entitlement (#6231), so an app that links Intents.framework gets it, as with CloudKit.
+  BOOL siri = main && allowResign &&
+              binaryNeedsSiri(path, dir, isAppex, appDir, appEntries, sharedScan, sharedScanned);
   // An app's or an extension's main executable gets the installer's entitlement set as its whole
   // set; a file that is not the main executable is signed only when it carries no signature yet.
   // An app that is already installed keeps the keychain group its saved items belong to, which is
@@ -570,7 +625,7 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   // application group the replacement carries over.
   if (main && !adhoc_update_entitlements(kSideloadTeam, ident.UTF8String,
                                          installedExePath.length ? installedExePath.fileSystemRepresentation : NULL,
-                                         NULL, cloudkit, &xml, &sign.ents_xml_len, &der,
+                                         NULL, cloudkit, siri, &xml, &sign.ents_xml_len, &der,
                                          &sign.ents_der_len))
     return ADHOC_SIGN_ERROR;
   sign.ents_xml = xml;
@@ -583,7 +638,8 @@ static enum AdhocSignResult signBinary(NSString* path, NSMutableDictionary<NSStr
   if (sign.replace_entitlements && result == ADHOC_SIGN_SKIPPED) result = ADHOC_SIGN_ERROR;
   if (main && result == ADHOC_SIGN_SIGNED)
     NSLog(@"%@: signed with the keychain access group %s.%@%@", path.lastPathComponent, kSideloadTeam, ident,
-          cloudkit ? @" and CloudKit entitlements" : @"");
+          cloudkit ? (siri ? @" and CloudKit and Siri entitlements" : @" and CloudKit entitlements")
+                  : (siri ? @" and Siri entitlements" : @""));
   return result;
 }
 

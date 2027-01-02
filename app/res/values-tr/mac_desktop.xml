@@ -89,4 +89,19 @@
     <string name="mac_desktop_restart_body_unknown">macOS önceki bir oturumdan zaten çalışıyor. %1$s değerinin etkili olması için şimdi yeniden başlatılsın mı?</string>
     <string name="mac_desktop_restart_now">Yeniden başlat ve başlat</string>
     <string name="mac_desktop_open_without_restart">Geçerli oturumu aç</string>
+    <string name="settings_mac_mouse">Fare olarak dokunma</string>
+    <string name="settings_mac_mouse_detail">Fare olarak dokunmada, tıklamak için dokunun ya da sürüklemek için kaydırın. Sağ tıklamak için iki parmakla dokunun veya kaydırmak için iki parmağınızı kaydırın. Bir mod seçmek için tuş çubuğundaki işaretçi düğmesini basılı tutun.</string>
+    <string name="mac_command_key">Command ve Mac kısayolları</string>
+    <string name="mac_shortcut_undo">Geri Al</string>
+    <string name="mac_shortcut_redo">Yinele</string>
+    <string name="mac_shortcut_find">Bul</string>
+    <string name="mac_shortcut_save">Kaydet</string>
+    <string name="mac_shortcut_full_screen">Tam Ekran</string>
+    <string name="mac_unicode_input">Android giriş yöntemiyle yazın. Mac\'te geçici olarak Unicode Hex Input kullanılır.</string>
+    <string name="mac_unicode_unavailable">Unicode girişi kullanılamıyor. Mac\'te oturum açıp yeniden deneyin.</string>
+    <string name="mac_unicode_modifier">Hiçbir şey gönderilmedi. Metin girmeden önce değiştirici tuşları bırakın.</string>
+    <string name="mac_unicode_unsupported">Hiçbir şey gönderilmedi. Bu metin desteklenmeyen karakterler içeriyor. Mac\'e kopyalamak için Panoyu kullanın.</string>
+    <string name="mac_unicode_retry">Metin gönderilmedi. Yazmanın bitmesini bekleyin, sonra bir seferde en fazla 256 karakter deneyin.</string>
+    <string name="mac_external_display">Harici</string>
+    <string name="mac_use_external_display">Hariciyi kullan</string>
 </resources>

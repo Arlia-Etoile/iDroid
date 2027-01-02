@@ -59,7 +59,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         val device = device
         val cpuDisplay = Gpu.cpuDisplay(a)
         add(appearance())
-        if (device == Device.PHONE) phone(cpuDisplay)
+        if (device.iphone()) phone(cpuDisplay)
         add(brightness(device))
         if (device == Device.MAC) add(mac())
         graphics(device, cpuDisplay)
@@ -95,7 +95,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         fun points(n: Int) = text(R.string.phone_points_short, n)
         add(Section(
             header = text(R.string.phone_display),
-            items = listOf(
+            items = listOfNotNull(
                 ChoiceItem(
                     text(R.string.phone_zoom),
                     when (now.requestedWidth) {
@@ -107,7 +107,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                     widths.indexOf(now.requestedWidth),
                     note = text(R.string.phone_zoom_detail),
                     keywords = "zoom points display size resolution 缩放 显示大小 分辨率",
-                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() },
+                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() }.takeIf { device.latest() },
                 ChoiceItem(
                     text(R.string.phone_quality),
                     if (now.quality == PhoneDisplay.AUTO) "$auto · ${now.scale}×" else "${now.scale}×",
@@ -129,7 +129,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                         text(R.string.settings_dynamic_island), names[at], { names.map { Option(it) } }, at,
                         keywords = "dynamic island notch cutout live activity 灵动岛 刘海 遮挡 实时活动",
                     ) { panel.edit().putString(Kernel.DYNAMIC_ISLAND, islands[it]).apply(); a.changed() }
-                },
+                }.takeIf { device.latest() },
             ),
         ))
         fun switch(title: Int, footer: Int, store: SharedPreferences, key: String, keywords: String) = add(Section(
@@ -145,7 +145,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
             R.string.phone_immersive, R.string.phone_immersive_detail, prefs, PhoneDisplay.IMMERSIVE,
             "tall screen immersive aspect black bars 全屏 黑边",
         )
-        now.pixelPerfectWidth(cpuDisplay)?.let { width ->
+        now.pixelPerfectWidth(cpuDisplay, device.latest())?.let { width ->
             add(Section(
                 footer = text(R.string.phone_pixel_perfect_detail),
                 items = listOf(SwitchItem(
@@ -153,7 +153,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                     "pixel perfect alignment 像素 精确 对齐",
                 ) { enabled ->
                     val edit = prefs.edit().putBoolean(PhoneDisplay.PIXEL_PERFECT, enabled)
-                    if (enabled) edit.putInt(PhoneDisplay.WIDTH, width)
+                    if (enabled && width != now.requestedWidth) edit.putInt(PhoneDisplay.WIDTH, width)
                     edit.apply()
                     a.changed()
                 }),
@@ -195,14 +195,14 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
 
     private fun brightness(device: Device) = Section(
         header = text(R.string.panel_brightness),
-        footer = text(R.string.panel_guest_detail).takeIf { device == Device.PHONE },
+        footer = text(R.string.panel_guest_detail).takeIf { device.iphone() },
         items = buildList {
             add(SwitchItem(text(R.string.panel_brightness_follow), WindowBrightness.follows(a), "auto screen 自动亮度 屏幕") {
                 WindowBrightness.follow(a, it)
                 a.changed()
             })
             add(CustomItem(text(R.string.panel_brightness), "brightness screen 亮度 屏幕") { Brightness() })
-            if (device == Device.PHONE)
+            if (device.iphone())
                 add(switch(R.string.panel_guest, WindowBrightness.GUEST, keywords = "guest brightness dim 调光") {
                     MainActivity.refreshBrightnessFromPrefs()
                 })
@@ -222,7 +222,14 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         val cap = MacDesktop.selectedLocalResolutionIndex(caps, Device.MacResolutionCap.current(a).maxWidth, w, h, dpi)
         val sizes = caps.map {
             val (x, y) = MacDesktop.resolveLocalGeometry(it, w, h, dpi, turned == Device.MacOrientation.PORTRAIT)
-            Option(if (it == 0) text(R.string.settings_mac_resolution_auto_detail, "$x×$y") else "$x×$y")
+            when (it) {
+                MacDesktop.LOCAL_AUTO_CAP -> Option(text(R.string.settings_mac_resolution_auto_detail, "$x×$y"))
+                MacDesktop.LOCAL_NATIVE_CAP -> Option(
+                    text(R.string.settings_mac_resolution_native_detail, "$x×$y"),
+                    text(R.string.settings_mac_resolution_native_note),
+                )
+                else -> Option("$x×$y")
+            }
         }
         return Section(
             header = text(R.string.phone_display),
@@ -235,7 +242,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 ) { orientations[it].save(a); a.changed() },
                 ChoiceItem(
                     text(R.string.settings_mac_resolution), elsewhere ?: sizes[cap].label, { sizes }, cap,
-                    enabled = elsewhere == null, keywords = "display resolution scale dpi 分辨率 缩放 显示",
+                    enabled = elsewhere == null, keywords = "display resolution scale dpi native 4k 分辨率 缩放 显示 原生",
                 ) { Device.MacResolutionCap.fromMaxWidth(caps[it]).save(a); a.changed() },
             ),
         )
@@ -263,7 +270,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         if (offersCpu) add(Section(
             // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
             // (Locales.reduceTransparency); the quality above stays the GPU's.
-            footer = if (device == Device.PHONE) text(R.string.settings_cpu_rendering_lighter)
+            footer = if (device.iphone()) text(R.string.settings_cpu_rendering_lighter)
                 else words(R.string.settings_cpu_rendering_detail),
             items = listOf(
                 SwitchItem(text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡") {

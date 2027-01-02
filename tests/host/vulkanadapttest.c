@@ -190,10 +190,11 @@ static VkResult VKAPI_CALL make_pass(VkDevice dev, const VkRenderPassCreateInfo2
     return make_result;
 }
 
+static VkResult framebuffer_result;
 static VkResult VKAPI_CALL make_framebuffer(VkDevice dev, const VkFramebufferCreateInfo* info,
                                             const VkAllocationCallbacks* alloc, VkFramebuffer* out) {
     *out = (VkFramebuffer)(uintptr_t)1;
-    return VK_SUCCESS;
+    return framebuffer_result;
 }
 
 static void VKAPI_CALL drop_framebuffer(VkDevice dev, VkFramebuffer f, const VkAllocationCallbacks* a) {}
@@ -406,6 +407,56 @@ static VkResult VKAPI_CALL stub_enum_dev_exts(VkPhysicalDevice pd, const char* l
     return VK_SUCCESS;
 }
 
+// A failed render pass or framebuffer allocation must not record a draw outside a pass
+// or silently report a successful command buffer. A new recording clears the failure.
+static void rendering_allocation_failure(void) {
+    Device device = {.lock = PTHREAD_MUTEX_INITIALIZER, .CreateRenderPass2 = make_pass,
+                     .CreateFramebuffer = make_framebuffer, .DestroyFramebuffer = drop_framebuffer,
+                     .CmdBeginRenderPass2 = begin_pass, .CmdEndRenderPass2 = end_pass,
+                     .CmdDraw = rec_draw, .EndCommandBuffer = ok_end};
+    Recording rec = {.command.device = &device};
+    VkCommandBuffer cb = (VkCommandBuffer)&rec;
+    map_put(&commands, H(cb), &rec.command);
+    unsigned failures = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        VkResult expected = pass ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        make_result = pass ? expected : VK_SUCCESS;
+        framebuffer_result = pass ? VK_SUCCESS : expected;
+        rec.view_mask = pass;
+        reset_state(&rec.command);
+        calls = draws_seen = 0;
+        begin_rendering(&rec);
+        CmdDraw(cb, 3, 1, 0, 0);
+        CmdEndRendering(cb);
+        VkResult result = EndCommandBuffer(cb);
+        if (calls || draws_seen || result != expected) {
+            fprintf(stderr, "adapter %s failure: pass calls=%u draws=%u result=%d expected=%d\n",
+                    pass ? "render pass" : "framebuffer", calls, draws_seen, result, expected);
+            ++failures;
+        }
+    }
+    make_result = framebuffer_result = VK_SUCCESS;
+    reset_state(&rec.command);
+    calls = draws_seen = 0;
+    begin_rendering(&rec);
+    CmdDraw(cb, 3, 1, 0, 0);
+    CmdEndRendering(cb);
+    assert(calls == 2 && draws_seen == 1 && EndCommandBuffer(cb) == VK_SUCCESS);
+    reset_state(&rec.command);
+    free(rec.command.framebuffers);
+    map_take(&commands, H(cb));
+    atomic_fetch_add_explicit(&command_epoch, 1, memory_order_release);
+    for (PassEntry* e = device.pass_list; e;) {
+        PassEntry* next = e->next;
+        pthread_mutex_destroy(&e->recording);
+        free(e->key);
+        free(e);
+        e = next;
+    }
+    pthread_mutex_destroy(&device.lock);
+    assert(!failures);
+}
+
 int main(void) {
     repeated_draws();
     submissions();
@@ -414,6 +465,7 @@ int main(void) {
     concurrent_variants();
     puts("Vulkan adapter: reused handle and concurrent pipeline variants passed");
     renderings_one_at_a_time();
+    rendering_allocation_failure();
     calls = 0;
     puts("Vulkan adapter: a render pass's begins and ends one at a time passed");
     Device device = {.CmdPipelineBarrier = barriers, .UpdateDescriptorSets = writes};

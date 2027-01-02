@@ -525,7 +525,7 @@ bool emulate(ucontext_t*, uint32_t) { return false; }
 
 namespace isa_compat {
 void note_copy(uint64_t, uint64_t, uint64_t) {}
-bool emulate(ucontext_t*) { return false; }
+bool emulate(ucontext_t*, siginfo_t*) { return false; }
 }  // namespace isa_compat
 
 namespace commpage {

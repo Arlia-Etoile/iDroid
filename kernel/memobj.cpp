@@ -2740,7 +2740,7 @@ int map_entry(uint64_t index, uint64_t* addr_io, uint64_t size, uint64_t mask, u
   }
   uint64_t addr = *addr_io;
   // Reserve the range like an anonymous allocation, then put the object there.
-  int kr = vm::map_anon(&addr, len, mask, flags, PROT_NONE);
+  int kr = vm::map_placeholder(&addr, len, mask, flags, PROT_NONE);
   if (kr) { close(fd); return kr; }
   // For immutable CoW snapshots >= kCowMinSize, map write-protected initially and track in
   // LocalMap so immediate client `mach_vm_copy` stays zero-copy; hold LocalGuard across
@@ -2956,7 +2956,7 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
     *max = prot_inout ? req_max : 7;
     return 0;
   }
-  int kr = vm::map_anon(&addr, len, mask, flags, PROT_NONE);
+  int kr = vm::map_placeholder(&addr, len, mask, flags, PROT_NONE);
   if (kr) return kr;
   bool done = false;
   const bool shared = !copy && share_range(start, len, addr, &mi);

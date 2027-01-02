@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">Obraz w obrazie jest niedostępny. Sprawdź uprawnienie Androida dla iDroid.</string>
     <string name="companion_alarms">Synchronizuj nowe alarmy Apple Watch</string>
     <string name="companion_alarms_detail">Nowe jednorazowe alarmy pozostają zsynchronizowane, dopóki oba są połączone. Po restarcie najpierw otwórz listę alarmów na każdym z nich. Zatrzymanie alarmu w pierwszej minucie może zatrzymać oba.</string>
+    <string name="nav_home_cores">Przyspieszenie dotyku na ekranie początkowym (eksperymentalne)</string>
+    <string name="nav_home_cores_detail">Od następnego uruchomienia iOS dotknięcie ekranu na chwilę preferuje szybsze rdzenie CPU dla ekranu początkowego. Dotyczy to także dotknięć w aplikacjach i może zużywać więcej energii.</string>
 </resources>

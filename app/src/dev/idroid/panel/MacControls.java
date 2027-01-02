@@ -580,7 +580,8 @@ final class MacControls extends FrameLayout {
 
     /** Called from MainActivity.dispatchTouchEvent so UP/CANCEL are always observed even when PanelView consumes the gesture. */
     boolean onPhoneTouchBeforeDispatch(MotionEvent ev) {
-        if (!externalDisplayActive || !ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)) return false;
+        if (!externalDisplayActive || !ev.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                || PanelView.isExternalTouchscreen(ev)) return false;
         int action = ev.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             phoneTouchActive = true;
@@ -604,6 +605,13 @@ final class MacControls extends FrameLayout {
 
     void wakeFromBlackout() {
         setBlackout(false);
+    }
+
+    /** An external monitor's touch goes straight to macOS, not to this phone-side overlay. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (PanelView.isExternalTouchscreen(ev)) return false;
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override

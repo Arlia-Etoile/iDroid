@@ -420,8 +420,7 @@ func (w *otaWriter) finish() error {
 }
 
 // otaInstallOptions are installOptions' for an OTA: the cache files rebased as they come.
-func otaInstallOptions(dest string) otaOptions {
-	host := HostOptions()
+func otaInstallOptions(dest string, host Options) otaOptions {
 	prefix := iosCacheDir + "/"
 	return otaOptions{
 		skip: func(rel string) bool {

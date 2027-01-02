@@ -18,10 +18,11 @@ import VphonedNative
 final class GuestDeveloperModeSnapshot: @unchecked Sendable {
     static let shared = GuestDeveloperModeSnapshot()
     static let maximumAge: TimeInterval = 30
+    private static let maximumAgeInterval: DispatchTimeInterval = .seconds(30)
 
     private let lock = NSLock()
     private var status: [String: Any] = [:]
-    private var readAt: Date?
+    private var refreshAfter: DispatchTime?
     private var reading = false
 
     func startOnStartup() {
@@ -37,7 +38,7 @@ final class GuestDeveloperModeSnapshot: @unchecked Sendable {
 
     private func refreshIfStale() {
         lock.lock()
-        let stale = readAt.map { Date().timeIntervalSince($0) > Self.maximumAge } ?? true
+        let stale = refreshAfter.map { DispatchTime.now() > $0 } ?? true
         guard stale, !reading else {
             lock.unlock()
             return
@@ -48,7 +49,7 @@ final class GuestDeveloperModeSnapshot: @unchecked Sendable {
             let answer = (try? developerModeStatus()) ?? [:]
             self.lock.lock()
             self.status = answer
-            self.readAt = Date()
+            self.refreshAfter = DispatchTime.now() + Self.maximumAgeInterval
             self.reading = false
             self.lock.unlock()
         }

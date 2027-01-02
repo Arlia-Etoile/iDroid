@@ -37,9 +37,10 @@ final class VideoEncoderLink {
     private static final int FLEXIBLE = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible;
     private final boolean flexible;
     private static final int CARPLAY_FPS = 30;
-    // guest/camera/encoder.m gives the camera handshake two seconds. Reserve the last
-    // half second for the reply; all candidates share the same time for their probes.
-    private static final long CAMERA_PROBE_MS = 1500;
+    // guest/camera/encoder.m gives the handshake two seconds across camera, screen, and
+    // CarPlay/AirPlay display modes. Reserve the last half second for the reply; all
+    // candidates share the same time for their probes.
+    private static final long PROBE_MS = 1500;
     private final MediaCodec codec;
     private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
     private final int width, height, stride, slice;
@@ -71,7 +72,10 @@ final class VideoEncoderLink {
         if (screen) {
             // iOS opens its encoder before it has settled the rates, and sends them with the first
             // frame, if that session gets one. Without an encoder here it is told so at once.
-            if (!hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC)) return;
+            if (!hasHardware(MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+                Log.w(TAG, "No hardware " + MediaFormat.MIMETYPE_VIDEO_HEVC + " encoder available");
+                return;
+            }
             out.writeInt(1);
             socket.setSoTimeout(0);
         }
@@ -86,7 +90,7 @@ final class VideoEncoderLink {
                 : (carplay ? AvcProtocol.carPlayBitrate(w, h)
                            : (int) Math.min(Integer.MAX_VALUE, (long) w * h * (rate > 30 ? 14L : 9L)));
         if (rate <= 0 || rate > 240 || bits <= 0) return;
-        long deadline = mode == MODE_CAMERA_AVC ? SystemClock.elapsedRealtime() + CAMERA_PROBE_MS : 0;
+        long deadline = SystemClock.elapsedRealtime() + PROBE_MS;
         String mime = screen ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
         MediaCodecInfo[] infos;
         try {
@@ -98,8 +102,8 @@ final class VideoEncoderLink {
         byte[] pixels = null;
         // Prefer encoders that support the originally requested bitrate in their existing order,
         // then retry candidates that require clamping into their advertised bitrate range.
-        // Keep all existing NV12 choices ahead of the flexible Camera AVC fallback.
-        for (int pass = 0; pass < (screen || carplay ? 2 : 4); pass++) {
+        // Keep all existing NV12 choices ahead of the flexible YUV420 fallback.
+        for (int pass = 0; pass < 4; pass++) {
             boolean allowClamp = (pass & 1) != 0;
             int color = pass < 2 ? NV12 : FLEXIBLE;
             for (MediaCodecInfo entry : infos) {
@@ -129,13 +133,16 @@ final class VideoEncoderLink {
                     if (useCbr)
                         format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
                     if (carplay) format.setInteger(MediaFormat.KEY_OPERATING_RATE, rate);
-                    if (deadline != 0 && SystemClock.elapsedRealtime() >= deadline) return;
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        Log.w(TAG, "Hardware " + mime + " probe timed out for mode " + mode
+                                + " " + w + "x" + h + " @" + rate + "fps");
+                        return;
+                    }
                     codec = MediaCodec.createByCodecName(entry.getName());
                     codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                     codec.start();
-                    // Only camera recordings try another codec after start(). The selected
-                    // encoder must take a black frame and return it without looking ahead.
-                    retry = mode == MODE_CAMERA_AVC;
+                    // The selected encoder must accept its input layout, return a warm-up frame
+                    // without looking ahead, and supply its parameter sets before we reply.
                     VideoEncoderLink encoder = new VideoEncoderLink(codec, w, h, rate, candidateBits,
                             screen, carplay, useCbr, cMin, cMax, color == FLEXIBLE, pixels);
                     long startMs = SystemClock.elapsedRealtime();
@@ -161,6 +168,8 @@ final class VideoEncoderLink {
                 }
             }
         }
+        Log.w(TAG, "No hardware " + mime + " encoder available for mode " + mode
+                + " " + w + "x" + h + " @" + rate + "fps " + bits + "bps");
     }
 
     private static MediaFormat makeFormat(String mime, int w, int h, int rate, int bits,
@@ -195,7 +204,7 @@ final class VideoEncoderLink {
         try {
             for (MediaCodecInfo entry : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
                 try {
-                    if (isHardware(entry, mime, NV12)) return true;
+                    if (isHardware(entry, mime, NV12) || isHardware(entry, mime, FLEXIBLE)) return true;
                 } catch (RuntimeException e) {
                     Log.w(TAG, "Hardware " + entry.getName() + " unavailable", e);
                 }
@@ -245,9 +254,11 @@ final class VideoEncoderLink {
         if (carplay) {
             Log.i(TAG, codec.getName() + " ready " + width + "x" + height
                     + " @" + rate + "fps " + (targetBits / 1000) + "kbps "
-                    + (cbr ? "CBR" : "default") + " BT709");
+                    + (cbr ? "CBR" : "default") + " BT709"
+                    + (flexible ? " flexible" : ""));
         } else {
-            Log.i(TAG, codec.getName() + " ready " + width + "x" + height + " @" + rate + "fps");
+            Log.i(TAG, codec.getName() + " ready " + width + "x" + height + " @" + rate + "fps"
+                    + (flexible ? " flexible" : ""));
         }
         // Let the next input reach MediaCodec while the previous frame is encoding.
         Thread writer = new Thread(() -> drain(socket, out, startMs), "video-encoder");
@@ -335,7 +346,7 @@ final class VideoEncoderLink {
     private static long waitUs(long deadline) throws IOException {
         if (deadline == 0) return 500_000;
         long left = deadline - SystemClock.elapsedRealtime();
-        if (left <= 0) throw new IOException("Camera encoder probe timed out");
+        if (left <= 0) throw new IOException("Encoder probe timed out");
         return Math.min(left, 500) * 1000;
     }
 
@@ -401,7 +412,7 @@ final class VideoEncoderLink {
     private static byte[][] parameterSets(ByteBuffer data, int... types) throws IOException {
         if (data == null) throw new IOException("No HEVC parameter sets");
         byte[] all = new byte[data.remaining()];
-        data.get(all);
+        data.duplicate().get(all);
         byte[][] sets = new byte[types.length][];
         for (int at = startCode(all, 0); at < all.length; ) {
             int begin = at + 3, end = startCode(all, begin);

@@ -35,4 +35,6 @@
     <string name="companion_pip_failed">Gambar dalam gambar tidak tersedia. Semak kebenaran Android untuk iDroid.</string>
     <string name="companion_alarms">Segerakkan penggera Apple Watch baharu</string>
     <string name="companion_alarms_detail">Penggera sekali sahaja yang baharu kekal segerak selagi kedua-duanya bersambung. Selepas dimulakan semula, buka senarai penggera pada setiap satu dahulu. Menghentikan satu dalam minit pertamanya boleh menghentikan kedua-duanya.</string>
+    <string name="nav_home_cores">Peningkatan sentuhan Skrin Utama (eksperimental)</string>
+    <string name="nav_home_cores_detail">Bermula dari permulaan iOS seterusnya, teras CPU yang lebih pantas diutamakan sebentar untuk Skrin Utama apabila skrin disentuh. Ini juga terpakai pada sentuhan dalam aplikasi dan mungkin menggunakan lebih banyak kuasa.</string>
 </resources>

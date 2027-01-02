@@ -240,6 +240,9 @@ int map_anon(uint64_t* addr, uint64_t len, uint64_t, uint32_t flags, int prot) {
   memobj::bump_maps_gen(*addr, *addr + rlen);
   return 0;
 }
+int map_placeholder(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int prot) {
+  return map_anon(addr, len, mask, flags, prot);
+}
 int map_staged(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int, void* staged) {
   if (!addr || !*addr || (flags & 1)) return 3;
   if (!range_in_guest(*addr, len) || (*addr & (kPage - 1)) || (*addr & mask)) return 1;

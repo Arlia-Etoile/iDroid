@@ -34,4 +34,6 @@
     <string name="companion_pip_failed">Obraz v obraze není dostupný. Zkontrolujte oprávnění Androidu pro iDroid.</string>
     <string name="companion_alarms">Synchronizovat nové budíky Apple Watch</string>
     <string name="companion_alarms_detail">Nové jednorázové budíky zůstávají v souladu, dokud jsou oba připojené. Po restartu nejprve otevřete seznam budíků na obou z nich. Zastavení budíku v první minutě může zastavit oba.</string>
+    <string name="nav_home_cores">Zrychlení dotyků na ploše (experimentální)</string>
+    <string name="nav_home_cores_detail">Od příštího spuštění iOS se při dotyku obrazovky krátce upřednostní rychlejší jádra CPU pro plochu. Platí i pro dotyky v aplikacích a může spotřebovat víc energie.</string>
 </resources>

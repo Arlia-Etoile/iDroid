@@ -26,7 +26,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
         val here = now.installed(a)
         add(Section(all.map { d ->
             RowItem(
-                d.name,
+                d.title(),
                 "${d.system} ${d.version} · " + if (d.installed(a)) text(R.string.welcome_installed)
                     else a.getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())),
                 icon = d.tile(), selected = d == now, keywords = "switch 切换",
@@ -61,7 +61,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
             ),
             header = text(R.string.settings_advanced),
         ))
-        if (now == Device.PHONE && here)
+        if (now.iphone() && here)
             add(Section(listOf(action(R.string.safe_start, "crash boot 启动失败 崩溃", onClick = a::startSafely))))
         if (all.any { it.installed(a) }) add(Section(listOf(action(
             R.string.settings_delete_system, "remove uninstall storage 存储 空间", danger = true, onClick = a::deleteSystem,

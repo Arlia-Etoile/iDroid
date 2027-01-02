@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise idroid-dns route-table parsing, NECP fallback, and Router publication."""
 from pathlib import Path
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -11,12 +12,19 @@ DNS_SOURCE = Path(__file__).resolve().parents[2] / "guest/dns/idroid-dns.c"
 
 
 class DnsLeaseTest(unittest.TestCase):
+    def test_service_entitlements(self):
+        access = plistlib.loads(DNS_SOURCE.with_suffix(".entitlements").read_bytes())
+        keys = access["com.apple.SystemConfiguration.SCDynamicStore-write-access"]["keys"]
+        for name in ("IPv4", "IPv6", "DNS"):
+            self.assertIn("State:/Network/Service/dev.idroid.en0/" + name, keys)
+
     def test_route_dump_direct_gateway_and_necp_fallback(self):
         source = DNS_SOURCE.read_text()
         chunk = source[source.index("enum {\n  kNetRtDump = 1,"):source.index("static CFArrayRef one_address(")]
         code = r"""
 #include <arpa/inet.h>
 #include <assert.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -82,6 +90,30 @@ static int stub_sysctlbyname(const char* key, void* out, size_t* len, void* newp
   return -1;
 }
 
+static struct sockaddr_in6 g_source6 = {.sin6_family = AF_INET6};
+static int g_connect_error;
+static int g_probes;
+static int stub_socket(int family, int type, int proto) {
+  assert(family == AF_INET6 && type == SOCK_DGRAM && !proto);
+  ++g_probes;
+  return 42;
+}
+static int stub_connect(int fd, const struct sockaddr* dst, socklen_t len) {
+  assert(fd == 42 && dst->sa_family == AF_INET6 && len == sizeof g_source6);
+  if (!g_connect_error) return 0;
+  errno = g_connect_error;
+  return -1;
+}
+static int stub_getsockname(int fd, struct sockaddr* src, socklen_t* len) {
+  assert(fd == 42 && *len == sizeof g_source6);
+  memcpy(src, &g_source6, sizeof g_source6);
+  return 0;
+}
+
+#define socket stub_socket
+#define connect stub_connect
+#define getsockname stub_getsockname
+#define close(fd) assert((fd) == 42)
 #define getifaddrs stub_getifaddrs
 #define freeifaddrs stub_freeifaddrs
 #define if_nametoindex stub_if_nametoindex
@@ -248,11 +280,56 @@ int main(void) {
   assert(parse_default_router(bad_rt, sizeof bad_rt, 4, en0_addr.sin_addr, &r) == 0);
   assert(r.s_addr == 0);
 
-  // 9. Offline (no AF_INET on en0) returns 0 even if NECP still reports routed (grace period).
+  // 9. Offline (no usable addresses on en0) returns 0 even if NECP still reports routed (grace period).
   g_ifaddrs = NULL;
   assert(read_lease(&lease, 4) == 0);
 
-  // 10. Transient sysctl failure returns -1 so the caller preserves the current service.
+  // 10. A link-local address alone or a source on a different interface cannot give
+  // en0 a default route. Preserve the prefix of the source that Linux actually chose.
+  struct sockaddr_in6 addr6 = {.sin6_family = AF_INET6}, mask6 = {.sin6_family = AF_INET6};
+  struct ifaddrs en6 = {.ifa_name = en0_name, .ifa_addr = (struct sockaddr*)&addr6,
+                        .ifa_netmask = (struct sockaddr*)&mask6};
+  g_ifaddrs = &en6;
+  assert(inet_pton(AF_INET6, "fe80::1", &addr6.sin6_addr) == 1);
+  assert(read_lease(&lease, 4) == 0 && !g_probes);
+  assert(inet_pton(AF_INET6, "2001:db8::1234", &addr6.sin6_addr) == 1);
+  memset(mask6.sin6_addr.s6_addr, 0xff, 8);
+  g_sysctl_calls = 0;
+  g_connect_error = ENETUNREACH;
+  assert(read_lease(&lease, 4) == 0);
+  g_connect_error = EACCES;
+  assert(read_lease(&lease, 4) == 0);
+  g_connect_error = EPERM;
+  assert(read_lease(&lease, 4) == 0);
+  g_connect_error = EINTR;
+  assert(read_lease(&lease, 4) == -1);
+  g_connect_error = 0;
+  assert(inet_pton(AF_INET6, "2001:db8::dead", &g_source6.sin6_addr) == 1);
+  assert(read_lease(&lease, 4) == 0);
+  // Merely having a usable address elsewhere in the list is insufficient.
+  struct sockaddr_in6 link_local = {.sin6_family = AF_INET6};
+  struct ifaddrs link = {.ifa_name = en0_name, .ifa_addr = (struct sockaddr*)&link_local,
+                         .ifa_netmask = (struct sockaddr*)&mask6};
+  en6.ifa_next = &link;
+  assert(inet_pton(AF_INET6, "fe80::1", &link_local.sin6_addr) == 1);
+  g_source6.sin6_addr = link_local.sin6_addr;
+  assert(read_lease(&lease, 0) == 0);
+  g_source6.sin6_addr = addr6.sin6_addr;
+  assert(read_lease(&lease, 4) == 1 && !lease.addr.s_addr && !lease.router.s_addr);
+  assert(IN6_ARE_ADDR_EQUAL(&lease.addr6, &addr6.sin6_addr) && lease.prefix6 == 64);
+  mask6.sin6_addr.s6_addr[8] = 0xe0;
+  assert(read_lease(&lease, 0) == 1 && lease.prefix6 == 67);
+  mask6.sin6_addr.s6_addr[8] = 0xe1;
+  assert(read_lease(&lease, 0) == 0);
+  memset(mask6.sin6_addr.s6_addr, 0xff, 16);
+  assert(read_lease(&lease, 0) == 1 && lease.prefix6 == 128);
+  assert(!g_sysctl_calls);
+  int probes = g_probes;
+  en6.ifa_next = &en0;
+  assert(read_lease(&lease, 4) == 1 && lease.addr.s_addr == ip4("10.20.30.40"));
+  assert(g_probes == probes && IN6_IS_ADDR_UNSPECIFIED(&lease.addr6));
+
+  // 11. Transient sysctl failure returns -1 so the caller preserves the current service.
   g_ifaddrs = &en0;
   g_sysctl_rc = -1;
   assert(read_lease(&lease, 4) == -1);
@@ -272,23 +349,35 @@ int main(void) {
     @unittest.skipUnless(sys.platform == "darwin", "requires CoreFoundation")
     def test_publish_sets_router_and_primary_dns_for_direct_links(self):
         source = DNS_SOURCE.read_text()
+        structs = source[source.index("struct Lease {"):source.index("static void read_host_dns4(")]
         chunk = source[source.index("static CFArrayRef one_address("):source.index("#if !defined(IDROID_DNS_MAC)")]
         code = r"""
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
 #include <assert.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
 #define SERVICE_KEY "State:/Network/Service/dev.idroid.en0/"
 typedef const struct __SCDynamicStore* SCDynamicStoreRef;
-struct Lease { struct in_addr addr, mask, router; };
-struct DnsServers { size_t count; struct in_addr addrs[2]; };
+""" + structs + r"""
 
 static CFDictionaryRef g_last_set;
+static CFArrayRef g_last_remove;
+static int g_writes;
+static bool g_lose_ipv6;
+static CFPropertyListRef store_copy(SCDynamicStoreRef store, CFStringRef key) {
+  (void)store;
+  if (g_lose_ipv6 && CFEqual(key, CFSTR(SERVICE_KEY "IPv6"))) return NULL;
+  CFPropertyListRef value = g_last_set ? CFDictionaryGetValue(g_last_set, key) : NULL;
+  return value ? CFRetain(value) : NULL;
+}
 static Boolean store_set(SCDynamicStoreRef store, CFDictionaryRef keys, CFArrayRef remove, CFArrayRef notify) {
   (void)store;
-  (void)remove;
+  ++g_writes;
+  if (g_last_remove) CFRelease(g_last_remove);
+  g_last_remove = remove ? (CFArrayRef)CFRetain(remove) : NULL;
   (void)notify;
   if (g_last_set) CFRelease(g_last_set);
   g_last_set = keys ? (CFDictionaryRef)CFRetain(keys) : NULL;
@@ -324,7 +413,43 @@ int main(void) {
   assert(CFDictionaryGetValue(ipv4, CFSTR("Router")) == NULL);
   assert(CFDictionaryGetValue(dns_dict, CFSTR("SupplementalMatchDomains")) != NULL);
 
-  if (g_last_set) CFRelease(g_last_set);
+  // IPv6-only en0 needs a default route for primary DNS. The booted guest's
+  // dnslookup 6-only checks the resulting election.
+  struct Lease v6 = {.prefix6 = 67};
+  assert(inet_pton(AF_INET6, "2001:db8::1234", &v6.addr6) == 1);
+  assert(publish(NULL, &v6, &dns) == 1 && g_last_set && g_last_remove);
+  assert(!CFDictionaryGetValue(g_last_set, CFSTR(SERVICE_KEY "IPv4")));
+  assert(CFArrayGetCount(g_last_remove) == 1 &&
+         CFEqual(CFArrayGetValueAtIndex(g_last_remove, 0), CFSTR(SERVICE_KEY "IPv4")));
+  CFDictionaryRef ipv6 = CFDictionaryGetValue(g_last_set, CFSTR(SERVICE_KEY "IPv6"));
+  assert(ipv6 && CFEqual(CFDictionaryGetValue(ipv6, CFSTR("InterfaceName")), CFSTR("en0")));
+  CFArrayRef addresses = CFDictionaryGetValue(ipv6, CFSTR("Addresses"));
+  CFArrayRef prefixes = CFDictionaryGetValue(ipv6, CFSTR("PrefixLength"));
+  assert(CFArrayGetCount(addresses) == 1 && CFArrayGetCount(prefixes) == 1);
+  assert(CFEqual(CFArrayGetValueAtIndex(addresses, 0), CFSTR("2001:db8::1234")));
+  assert(CFEqual(CFDictionaryGetValue(ipv6, CFSTR("Router")), CFArrayGetValueAtIndex(addresses, 0)));
+  int prefix;
+  assert(CFNumberGetValue(CFArrayGetValueAtIndex(prefixes, 0), kCFNumberIntType, &prefix) && prefix == 67);
+  dns_dict = CFDictionaryGetValue(g_last_set, CFSTR(SERVICE_KEY "DNS"));
+  assert(dns_dict && !CFDictionaryGetValue(dns_dict, CFSTR("SupplementalMatchDomains")));
+  CFArrayRef servers = CFDictionaryGetValue(dns_dict, CFSTR("ServerAddresses"));
+  assert(servers && CFArrayGetCount(servers) == 1 && CFEqual(CFArrayGetValueAtIndex(servers, 0), CFSTR("127.0.0.1")));
+
+  const int writes = g_writes;
+  assert(publish(NULL, &v6, &dns) == 1 && g_writes == writes);
+  g_lose_ipv6 = true;
+  assert(publish(NULL, &v6, &dns) == 1 && g_writes == writes + 1);
+  g_lose_ipv6 = false;
+  v6.prefix6 = 64;
+  assert(publish(NULL, &v6, &dns) == 1 && g_writes == writes + 2);
+  assert(publish(NULL, &direct, &dns) == 1 && g_writes == writes + 3);
+  assert(!CFDictionaryGetValue(g_last_set, CFSTR(SERVICE_KEY "IPv6")));
+  assert(CFDictionaryGetValue(g_last_set, CFSTR(SERVICE_KEY "IPv4")));
+  assert(CFArrayGetCount(g_last_remove) == 1 &&
+         CFEqual(CFArrayGetValueAtIndex(g_last_remove, 0), CFSTR(SERVICE_KEY "IPv6")));
+
+  assert(publish(NULL, NULL, NULL) == 1 && !g_last_set && CFArrayGetCount(g_last_remove) == 3);
+  CFRelease(g_last_remove);
   return 0;
 }
 """

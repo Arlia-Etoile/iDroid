@@ -4,7 +4,6 @@ package dev.idroid.panel;
 
 import android.content.DialogInterface;
 
-import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
@@ -13,6 +12,8 @@ import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.function.IntConsumer;
+import java.util.function.LongSupplier;
 
 /** One short-lived panel connection per request. No Bluetooth pairing or network listener. */
 final class CompanionRemote {
@@ -61,19 +62,26 @@ final class CompanionRemote {
     }
 
     private static final int TIME_SAMPLE = 0x53544449; // IDTS, kernel/hostlink.h
+    private static final int TIMEOUT_MS = 1500;
     private static int request(File path, int usage) throws IOException {
         try (HostSocket s = HostSocket.connect(path)) {
-            s.setSoTimeout(1500);
-            return exchange(s.getInputStream(), s.getOutputStream(), usage);
+            return exchange(s.getInputStream(), s.getOutputStream(), usage,
+                    s::setSoTimeout, System::nanoTime, TIMEOUT_MS);
         }
     }
 
     static int exchange(InputStream input, OutputStream output, int usage) throws IOException {
-        DataInputStream in = new DataInputStream(input);
+        return exchange(input, output, usage, ms -> { }, System::nanoTime, TIMEOUT_MS);
+    }
+
+    static int exchange(InputStream input, OutputStream output, int usage,
+                        IntConsumer setTimeout, LongSupplier nanoTime, int timeoutMs) throws IOException {
+        long deadlineNs = deadlineAfter(nanoTime.getAsLong(), timeoutMs);
         ByteBuffer packet = ByteBuffer.allocate(60).order(ByteOrder.LITTLE_ENDIAN);
         packet.putInt(PanelLink.NO_PICTURES).putInt(1);
+        applyTimeout(deadlineNs, setTimeout, nanoTime);
         output.write(packet.array(), 0, 20);
-        in.readFully(packet.array(), 0, 16);
+        readFully(input, packet.array(), 0, 16, deadlineNs, setTimeout, nanoTime);
         if (packet.getInt(0) != PanelLink.POWER) throw new IOException("Missing panel state");
         int power = power(packet);
         if (usage == 0) return power;
@@ -84,21 +92,22 @@ final class CompanionRemote {
         for (int down = 1; down >= 0; --down)
             packet.putInt(PanelLink.KEY).putInt(PanelLink.PAGE_CONSUMER).putInt(usage).putInt(down).putInt(0);
         packet.putInt(TIME_SAMPLE).putLong(0).putLong(0);
+        applyTimeout(deadlineNs, setTimeout, nanoTime);
         output.write(packet.array());
         boolean received = false;
         byte[] scratch = null;
         int remaining = 32 * 1024 * 1024;
-        long start = System.nanoTime();
         try {
             for (int i = 0; i < 64; ++i) {
-                checkDeadline(start);
-                int read = in.read(packet.array(), 0, 16);
+                applyTimeout(deadlineNs, setTimeout, nanoTime);
+                int read = input.read(packet.array(), 0, 16);
                 if (read < 0) {
                     // A clean close while waiting for wake does not undo a complete ACK.
                     if (received) return power;
                     throw new EOFException("No panel acknowledgement");
                 }
-                in.readFully(packet.array(), read, 16 - read);
+                if (read == 0) throw new IOException("Empty panel read");
+                readFully(input, packet.array(), read, 16 - read, deadlineNs, setTimeout, nanoTime);
                 int magic = packet.getInt(0);
                 if (magic == TIME_SAMPLE) {
                     if (packet.getLong(4) <= 0 || packet.getInt(12) != 0 || received)
@@ -114,8 +123,8 @@ final class CompanionRemote {
                     if (scratch == null) scratch = new byte[16384];
                     remaining -= w * h * 4;
                     for (int left = w * h * 4; left > 0; left -= scratch.length) {
-                        checkDeadline(start);
-                        in.readFully(scratch, 0, Math.min(left, scratch.length));
+                        readFully(input, scratch, 0, Math.min(left, scratch.length),
+                                deadlineNs, setTimeout, nanoTime);
                     }
                 } else if (!PanelLink.linkMagic(magic)) {
                     // A record this app does not know is passed over, as PanelLink's reader does.
@@ -131,8 +140,37 @@ final class CompanionRemote {
         return power;
     }
 
-    private static void checkDeadline(long start) throws SocketTimeoutException {
-        if (System.nanoTime() - start >= 1_500_000_000L) throw new SocketTimeoutException();
+    static long deadlineAfter(long nowNs, int timeoutMs) {
+        if (timeoutMs <= 0) return nowNs;
+        return nowNs + timeoutMs * 1_000_000L;
+    }
+
+    static int remainingMs(long deadlineNs, long nowNs) {
+        long leftNs = deadlineNs - nowNs;
+        if (leftNs <= 0L) return 0;
+        long ms = leftNs > Long.MAX_VALUE - 999_999L
+                ? Long.MAX_VALUE / 1_000_000L : (leftNs + 999_999L) / 1_000_000L;
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
+    }
+
+    private static void applyTimeout(long deadlineNs, IntConsumer setTimeout,
+                                     LongSupplier nanoTime) throws SocketTimeoutException {
+        int left = remainingMs(deadlineNs, nanoTime.getAsLong());
+        if (left <= 0) throw new SocketTimeoutException();
+        setTimeout.accept(left);
+    }
+
+    private static void readFully(InputStream in, byte[] dst, int off, int len,
+                                  long deadlineNs, IntConsumer setTimeout,
+                                  LongSupplier nanoTime) throws IOException {
+        int got = 0;
+        while (got < len) {
+            applyTimeout(deadlineNs, setTimeout, nanoTime);
+            int n = in.read(dst, off + got, len - got);
+            if (n < 0) throw new EOFException("Unexpected end of panel stream");
+            if (n == 0) throw new IOException("Empty panel read");
+            got += n;
+        }
     }
 
     private static int power(ByteBuffer packet) throws IOException {

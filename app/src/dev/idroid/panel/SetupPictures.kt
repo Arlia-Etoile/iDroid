@@ -26,7 +26,7 @@ import dev.idroid.panel.ui.LocalPalette
 private class Outline(val width: Float, val height: Float, val corner: Float, val edge: Float, val y: Float)
 
 private fun outline(d: Device) = when (d) {
-    Device.PHONE -> Outline(94f, 192f, 19f, 4f, 0f)
+    Device.PHONE, Device.PHONE_18 -> Outline(94f, 192f, 19f, 4f, 0f)
     Device.PAD -> Outline(132f, 192f, 13f, 8f, 0f)
     Device.MAC -> Outline(224f, 146f, 9f, 6f, -12f)
     Device.WATCH -> Outline(106f, 124f, 33f, 7f, 0f)
@@ -61,7 +61,7 @@ internal fun DevicePicture(device: Device) {
     val corner by value("corner") { outline(it).corner }
     val edge by value("edge") { outline(it).edge }
     val y by value("y") { outline(it).y }
-    val notch by part(Device.PHONE)
+    val notch by part(Device.PHONE, Device.PHONE_18)
     val keyboard by part(Device.MAC)
     val band by part(Device.WATCH)
     val foot by part(Device.TV, Device.HOMEVIEW)

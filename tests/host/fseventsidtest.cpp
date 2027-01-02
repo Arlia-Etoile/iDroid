@@ -24,10 +24,15 @@
 #include "../../kernel/darwin.h"
 #include "../../kernel/fileport.h"
 #include "../../kernel/fsevents.h"
+#include "../../kernel/identity.h"
 #include "../../kernel/proc.h"
 #include "../../kernel/shm.h"
 
 namespace idroid {
+namespace identity {
+static bool is_ios;
+bool ios() { return is_ios; }
+}  // namespace identity
 bool thread_ending() { return false; }
 namespace proc {
 void* shared_slot(const char*, size_t size) {
@@ -414,8 +419,16 @@ int main() {
   f::init();
   const int idle = open_watcher();
   f::post(f::kDelete, 1, 1, file("/a"));
-  check(idle >= 0 && !rung(idle), "an iOS watcher is idle");
+  check(idle >= 0 && !rung(idle), "other firmware families still have idle watchers");
   close(idle);
+  idroid::identity::is_ios = true;
+  const int ios = open_watcher(0, f::kDelete);
+  f::post(f::kCreateFile, 1, 1, file("/a"));
+  check(ios >= 0 && !rung(ios), "an iOS watcher skips events outside its mask");
+  f::post(f::kDelete, 1, 2, file("/a"));
+  check(ios >= 0 && read_all(ios).events == 1, "an iOS watcher receives the requested deletion");
+  close(ios);
+  idroid::identity::is_ios = false;
   d::g_macos_ssv = true;
   // Its place is found free.
   records();

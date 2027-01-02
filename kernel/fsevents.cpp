@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "fileport.h"
+#include "identity.h"
 #include "log.h"
 #include "open_guard.h"
 #include "proc.h"
@@ -218,6 +219,18 @@ struct Writer {
 };
 
 void write_event(Writer& out, const Queued& q, const char* paths, bool compact, bool extended) {
+  if (q.type == kDocidCreated || q.type == kDocidChanged) {
+    // fseventsd (24B156) takes the first INT64 as the ID. Another after
+    // the two inodes would dispatch the same event again. Omit the time.
+    const uint64_t document = q.info[0].document;
+    out.begin(q.type, q.pid);
+    out.arg(0x0009, &q.info[0].dev, sizeof q.info[0].dev);  // FSE_ARG_DEV
+    out.arg(0x0007, &q.info[0].ino, sizeof q.info[0].ino);  // FSE_ARG_INO
+    out.arg(0x0007, &q.info[1].ino, sizeof q.info[1].ino);
+    out.arg(0x0005, &document, sizeof document);  // FSE_ARG_INT64
+    out.end();
+    return;
+  }
   // FSE_CONTAINS_DROPPED_EVENTS, in the type's top four bits of 16, for a cut path.
   out.begin(q.type | (extended && q.cut ? 0x2000 : 0), q.pid);
   for (int i = 0; i < 2 && q.path_len[i]; ++i) {
@@ -239,10 +252,24 @@ void write_event(Writer& out, const Queued& q, const char* paths, bool compact, 
   out.end();
 }
 
+void give(const Queued& q, int32_t dev, const File& from, const File* to) {
+  shm::Hold hold(g_shared->lock);
+  for (Watcher& w : g_shared->watchers) {
+    if (!w.used || !(w.types >> q.type & 1u)) continue;
+    bool skip = false;
+    for (uint32_t i = 0; i < w.ndevices && !skip; ++i) skip = w.devices[i] == dev;
+    if (!skip) append(w, q, from, to);
+  }
+}
+
 void drain(int fd) {
   const int saved = errno;
   char bell;
-  while (recv(fd, &bell, sizeof bell, MSG_DONTWAIT) >= 0) {}
+  for (;;) {
+    if (recv(fd, &bell, sizeof bell, MSG_DONTWAIT) >= 0) continue;
+    if (errno == EINTR) continue;
+    break;
+  }
   errno = saved;
 }
 
@@ -284,13 +311,19 @@ void post(int32_t type, int32_t pid, uint64_t time, const File& from, const File
     q.info[i] = {f->ino, f->dev, f->mode, f->uid, f->document};
     dev = f->dev;  // the filter goes by the last one, as in XNU
   }
-  shm::Hold hold(g_shared->lock);
-  for (Watcher& w : g_shared->watchers) {
-    if (!w.used || !(w.types >> type & 1u)) continue;
-    bool skip = false;
-    for (uint32_t i = 0; i < w.ndevices && !skip; ++i) skip = w.devices[i] == dev;
-    if (!skip) append(w, q, from, to);
-  }
+  give(q, dev, from, to);
+}
+
+void post_document(int32_t type, int32_t pid, uint64_t time, int32_t dev, uint64_t from, uint64_t to,
+                   uint32_t document) {
+  if (!wanted(type)) return;
+  Queued q{};
+  q.time = time;
+  q.type = type;
+  q.pid = pid;
+  q.info[0] = {from, dev, 0, 0, document};
+  q.info[1].ino = to;
+  give(q, dev, File{}, nullptr);
 }
 
 int clone(const int8_t* list, int32_t count, int32_t depth, int* error) {
@@ -305,8 +338,9 @@ int clone(const int8_t* list, int32_t count, int32_t depth, int* error) {
   uint32_t types = 0;
   for (int i = 0; i < count && i < kTypes; ++i)
     if (list[i] == 1) types |= 1u << i;
-  // On iOS a watcher is as idle as before: what its fseventsd does with events is untried.
-  if (!d::g_macos_ssv) types = 0;
+  // iOS fseventsd subscribes to directory changes just like its macOS counterpart.
+  // Leave watchers idle on the other firmware families until tested there.
+  if (!d::g_macos_ssv && !identity::ios()) types = 0;
 
   // No fork while the descriptor is half made: the child would keep the watcher alive.
   Hold guard(trap::g_open_lock);

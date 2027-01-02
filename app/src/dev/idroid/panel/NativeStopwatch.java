@@ -4,7 +4,6 @@ package dev.idroid.panel;
 import android.content.Context;
 import dev.idroid.panel.StopwatchPair.Sample;
 
-import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -12,6 +11,7 @@ import java.nio.ByteOrder;
 
 /** Relay only the two native stopwatch models. Lives with the companion boot in :watch. */
 final class NativeStopwatch {
+    private static final int TIMEOUT_MS = 5000;
     private static final String PATH = "root/private/var/tmp/idroid-native-clock.sock";
     private static final long MAGIC = 0x324e5453, READ = 3;
     private static volatile NativeStopwatch active;
@@ -86,7 +86,7 @@ final class NativeStopwatch {
             for (double lap : desired.laps) b.putDouble(lap);
         }
         socket.getOutputStream().write(b.array());
-        new DataInputStream(socket.getInputStream()).readFully(b.array());
+        ClockLink.readFully(socket, b.array(), TIMEOUT_MS);
         b.rewind();
         if (b.getLong() != MAGIC) throw new IOException("Wrong stopwatch protocol");
         long epoch = b.getLong();
@@ -145,8 +145,8 @@ final class NativeStopwatch {
                 phoneLink = p;
                 watchLink = w;
             }
-            p.setSoTimeout(5000);
-            w.setSoTimeout(5000);
+            p.setSoTimeout(TIMEOUT_MS);
+            w.setSoTimeout(TIMEOUT_MS);
             Thread worker;
             synchronized (this) {
                 if (stopped) return;

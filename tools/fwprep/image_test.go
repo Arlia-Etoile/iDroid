@@ -132,7 +132,7 @@ func TestInstallSubcache(t *testing.T) {
 	le.PutUint16(b[0x318:], 0x88)
 	le.PutUint64(b[0x1088:], 0x123)
 	v := testVolume{files: map[uint64]*apfs.File{1: {ReaderAt: bytes.NewReader(b), Size: int64(len(b))}}}
-	e := &extractor{extractOptions: installOptions(root, false, iosCacheDir)}
+	e := &extractor{extractOptions: installOptions(root, false, iosCacheDir, HostOptions())}
 	const main = "dyld_shared_cache_arm64e"
 	first := &fileTarget{path: filepath.Join(dir, main+".01.dylddata")}
 	alias := filepath.Join(root, "alias")

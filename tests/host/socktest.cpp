@@ -25,6 +25,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -32,14 +33,17 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <mutex>
 #include <thread>
 #include <cstring>
 #include <initializer_list>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../../kernel/gen/trap_names.inc"
@@ -68,6 +72,22 @@ static std::atomic<int> last_aux_unicast_ttl{-1};
 static std::atomic<int> last_aux_pktinfo_ifindex{0};
 static std::atomic<uint32_t> last_aux_pktinfo_src{0};
 static std::atomic<uint32_t> hidden_ifaddr_ip{0};
+
+// Keep the UDP fallback fixture local, even on a device with a real Android resolver.
+static thread_local uint16_t dns_test_port;
+extern "C" int __real_connect(int, const sockaddr*, socklen_t);
+extern "C" int __wrap_connect(int fd, const sockaddr* addr, socklen_t len) {
+  if (!dns_test_port) return __real_connect(fd, addr, len);
+  if (addr->sa_family == AF_INET && len == sizeof(sockaddr_in)) {
+    auto server = *reinterpret_cast<const sockaddr_in*>(addr);
+    if (server.sin_port == htons(53) && server.sin_addr.s_addr == htonl(INADDR_LOOPBACK)) {
+      server.sin_port = dns_test_port;
+      return __real_connect(fd, reinterpret_cast<const sockaddr*>(&server), len);
+    }
+  }
+  errno = ENOENT;
+  return -1;
+}
 
 extern "C" ssize_t __real_sendmsg(int, const struct msghdr*, int);
 extern "C" ssize_t __wrap_sendmsg(int fd, const struct msghdr* msg, int flags) {
@@ -176,6 +196,10 @@ static uint64_t mock_time = 1000;
 
 namespace idroid {
 char g_exe_path[1024] = "/data/local/tmp/idroid/socktest";
+extern void add_lan_listen_ports(const char* spec);
+extern void clear_lan_listen_ports();
+extern bool peer_on_interface_subnet(const sockaddr_storage& local, const sockaddr_storage& peer,
+                                     const ifaddrs* list);
 uint32_t g_log_mask = 0;
 void logf(const char* fmt, ...) {
   va_list ap;
@@ -349,11 +373,12 @@ bool is_open_receiver(int fd) { return fd >= 0 && fd == pending_receiver; }
 bool net_call(int n, const uint64_t* a, Sys* out);
 Sys dns4(const uint64_t* a);
 Sys resolve4(const uint64_t* a);
+Sys resolve6(const uint64_t* a);
 bool local_dgram(int fd);
 Sys net_dgram_write(int fd, iovec* iov, int count);
 bool net_tcp_unconnected(int fd);
 bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* stage,
-                            size_t stage_cap, size_t* out_len);
+                            size_t stage_cap, size_t* out_len, int family = AF_INET);
 int net_lo_closing(int fd);
 void net_lo_closed(int port);
 uint32_t dns_scope_id(const char* zone);
@@ -513,6 +538,235 @@ static void carplay_unfiltered() {
     }
     close_socket(listener);
   }
+  filter_error = 0;
+  wifi::active = {};
+  strcpy(g_exe_path, "/data/local/tmp/idroid/socktest");
+}
+
+static void lan_listen_policy() {
+  auto open = [](int type) { return static_cast<int>(call(B_socket, {2, uint64_t(type), 0}).v0); };
+  auto close_socket = [](int fd) {
+    trap::net_fd_closed(fd);
+    close(fd);
+  };
+  auto bind_any = [](int fd) {
+    darwin_in(kAddr, 0, 0);
+    return call(B_bind, {uint64_t(fd), G(kAddr), 16}).err;
+  };
+  auto bound_dev = [](int fd, char dev[16], socklen_t* len) {
+    memset(dev, 0, 16);
+    *len = 16;
+    return getsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, dev, len);
+  };
+  auto bound_port = [](int fd) -> uint16_t {
+    sockaddr_in local{};
+    socklen_t llen = sizeof local;
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &llen) != 0) return 0;
+    return ntohs(local.sin_port);
+  };
+  auto peer_v4 = [](const char* ip) {
+    sockaddr_storage ss{};
+    auto& sin = reinterpret_cast<sockaddr_in&>(ss);
+    sin.sin_family = AF_INET;
+    inet_pton(AF_INET, ip, &sin.sin_addr);
+    return ss;
+  };
+  auto peer_v6 = [](const char* ip) {
+    sockaddr_storage ss{};
+    auto& sin6 = reinterpret_cast<sockaddr_in6&>(ss);
+    sin6.sin6_family = AF_INET6;
+    inet_pton(AF_INET6, ip, &sin6.sin6_addr);
+    return ss;
+  };
+
+  // Probe whether this host allows unprivileged SO_BINDTODEVICE("lo").
+  bool can_bind_lo = false;
+  {
+    int probe = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (probe >= 0) {
+      can_bind_lo = setsockopt(probe, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) == 0;
+      close(probe);
+    }
+  }
+
+  // 1. Default (empty allowlist): listener is pinned to loopback "lo" when supported.
+  clear_lan_listen_ports();
+  {
+    int fd = open(SOCK_STREAM);
+    char dev[16];
+    socklen_t dlen = 0;
+    bool ok = fd >= 0 && !bind_any(fd) && !call(B_listen, {uint64_t(fd), 4}).err;
+    if (can_bind_lo) ok = ok && bound_dev(fd, dev, &dlen) == 0 && !strcmp(dev, "lo");
+    check("default listen binds lo (when host allows)", ok);
+    close_socket(fd);
+  }
+
+  // 2. Allowlist only one TCP port: unlisted listener stays pinned to "lo" (when supported);
+  // allowlisted listener does not bind "lo" and accepts a local connection.
+  {
+    int allowed_fd = open(SOCK_STREAM);
+    int unlisted_fd = open(SOCK_STREAM);
+    check("bind allowed/unlisted sockets", allowed_fd >= 0 && unlisted_fd >= 0 &&
+          !bind_any(allowed_fd) && !bind_any(unlisted_fd));
+    uint16_t allowed_port = bound_port(allowed_fd);
+    uint16_t unlisted_port = bound_port(unlisted_fd);
+    char port_buf[16];
+    snprintf(port_buf, sizeof port_buf, "%u", allowed_port);
+    add_lan_listen_ports(port_buf);
+    char dev[16];
+    socklen_t dlen = 0;
+    bool unlisted_ok = allowed_port != unlisted_port && !call(B_listen, {uint64_t(unlisted_fd), 4}).err;
+    if (can_bind_lo) unlisted_ok = unlisted_ok && bound_dev(unlisted_fd, dev, &dlen) == 0 && !strcmp(dev, "lo");
+    check("unlisted TCP port still binds lo (when host allows)", unlisted_ok);
+    check("allowlisted TCP port does not bind lo",
+          !call(B_listen, {uint64_t(allowed_fd), 4}).err &&
+          bound_dev(allowed_fd, dev, &dlen) == 0 && (dlen == 0 || dev[0] == '\0'));
+    int peer = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(allowed_port);
+    bool connected = peer >= 0 && !connect(peer, reinterpret_cast<sockaddr*>(&dst), sizeof dst) &&
+                     readable(allowed_fd, 1000);
+    check("allowlisted peer connected", connected);
+    if (connected) {
+      auto r = call(B_accept, {uint64_t(allowed_fd), 0, 0});
+      check("allowlisted accept succeeds", !r.err && static_cast<int>(r.v0) >= 0);
+      if (!r.err) close_socket(static_cast<int>(r.v0));
+    }
+    if (peer >= 0) close(peer);
+    close_socket(unlisted_fd);
+    close_socket(allowed_fd);
+  }
+
+  // 2b. When SO_BINDTODEVICE("lo") is denied (older kernels), an unlisted TCP listener falls
+  // back cleanly and still accepts loopback while keeping accept-time isolation active.
+  {
+    filter_error = EPERM;
+    int fd = open(SOCK_STREAM);
+    check("fallback unlisted listener binds and listens",
+          fd >= 0 && !bind_any(fd) && !call(B_listen, {uint64_t(fd), 2}).err);
+    uint16_t p = bound_port(fd);
+    int peer = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst.sin_port = htons(p);
+    bool connected = peer >= 0 && !connect(peer, reinterpret_cast<sockaddr*>(&dst), sizeof dst) &&
+                     readable(fd, 1000);
+    if (connected) {
+      auto r = call(B_accept, {uint64_t(fd), 0, 0});
+      check("fallback unlisted listener accepts loopback", !r.err && static_cast<int>(r.v0) >= 0);
+      if (!r.err) close_socket(static_cast<int>(r.v0));
+    } else {
+      check("fallback unlisted listener accepts loopback", false);
+    }
+    if (peer >= 0) close(peer);
+    close_socket(fd);
+    filter_error = 0;
+  }
+
+  // 3. On-link subnet filter: only peers sharing an active non-VPN/non-cellular interface's
+  // prefix with the receiving local endpoint are accepted (routed RFC 1918 / ULA are rejected).
+  {
+    struct SynthIf {
+      const char* name;
+      unsigned int flags;
+      sockaddr_storage addr;
+      sockaddr_storage mask;
+      ifaddrs node;
+    };
+    auto make_if_v4 = [&](SynthIf& s, const char* name, unsigned int flags, const char* ip, const char* m) {
+      s = {};
+      s.name = name;
+      s.flags = flags;
+      s.addr = peer_v4(ip);
+      s.mask = peer_v4(m);
+      s.node.ifa_name = const_cast<char*>(s.name);
+      s.node.ifa_flags = s.flags;
+      s.node.ifa_addr = reinterpret_cast<sockaddr*>(&s.addr);
+      s.node.ifa_netmask = reinterpret_cast<sockaddr*>(&s.mask);
+    };
+    auto make_if_v6 = [&](SynthIf& s, const char* name, unsigned int flags, const char* ip, const char* m) {
+      s = {};
+      s.name = name;
+      s.flags = flags;
+      s.addr = peer_v6(ip);
+      s.mask = peer_v6(m);
+      s.node.ifa_name = const_cast<char*>(s.name);
+      s.node.ifa_flags = s.flags;
+      s.node.ifa_addr = reinterpret_cast<sockaddr*>(&s.addr);
+      s.node.ifa_netmask = reinterpret_cast<sockaddr*>(&s.mask);
+    };
+    SynthIf ifs[6];
+    make_if_v4(ifs[0], "wlan0", IFF_UP | IFF_BROADCAST, "192.168.23.168", "255.255.255.0");
+    make_if_v4(ifs[1], "tun0", IFF_UP | IFF_POINTOPOINT, "10.8.0.1", "255.255.255.0");
+    make_if_v4(ifs[2], "rmnet_data0", IFF_UP | IFF_BROADCAST, "10.1.2.3", "255.255.255.0");
+    make_if_v6(ifs[3], "wlan0", IFF_UP | IFF_BROADCAST, "fd05::10", "ffff:ffff:ffff:ffff::");
+    make_if_v6(ifs[4], "wlan0", IFF_UP | IFF_BROADCAST, "fe80::1", "ffff:ffff:ffff:ffff::");
+    make_if_v4(ifs[5], "eth0", IFF_BROADCAST, "172.16.5.10", "255.255.255.0");  // down
+    for (int i = 0; i < 5; ++i) ifs[i].node.ifa_next = &ifs[i + 1].node;
+    const ifaddrs* list = &ifs[0].node;
+
+    const auto wlan_l4 = peer_v4("192.168.23.168");
+    const auto wlan_l6_ula = peer_v6("fd05::10");
+    const auto wlan_l6_ll = peer_v6("fe80::1");
+
+    check("on-link accepts loopback v4", peer_on_interface_subnet(wlan_l4, peer_v4("127.0.0.1"), list));
+    check("on-link accepts loopback v6", peer_on_interface_subnet(wlan_l6_ula, peer_v6("::1"), list));
+    check("on-link accepts same wlan0 v4 subnet", peer_on_interface_subnet(wlan_l4, peer_v4("192.168.23.50"), list));
+    check("on-link accepts v4-mapped same wlan0 subnet",
+          peer_on_interface_subnet(peer_v6("::ffff:192.168.23.168"), peer_v6("::ffff:192.168.23.50"), list));
+    check("on-link rejects routed RFC1918 10.0.0.5", !peer_on_interface_subnet(wlan_l4, peer_v4("10.0.0.5"), list));
+    check("on-link rejects adjacent 192.168.24.50", !peer_on_interface_subnet(wlan_l4, peer_v4("192.168.24.50"), list));
+    check("on-link rejects v4-mapped routed 10.0.0.5",
+          !peer_on_interface_subnet(peer_v6("::ffff:192.168.23.168"), peer_v6("::ffff:10.0.0.5"), list));
+    check("on-link rejects public 8.8.8.8", !peer_on_interface_subnet(wlan_l4, peer_v4("8.8.8.8"), list));
+    check("on-link rejects CGNAT 100.64.0.1", !peer_on_interface_subnet(wlan_l4, peer_v4("100.64.0.1"), list));
+    check("on-link rejects tun0 VPN peer", !peer_on_interface_subnet(peer_v4("10.8.0.1"), peer_v4("10.8.0.2"), list));
+    check("on-link rejects rmnet cellular peer", !peer_on_interface_subnet(peer_v4("10.1.2.3"), peer_v4("10.1.2.4"), list));
+    check("on-link accepts same ULA /64", peer_on_interface_subnet(wlan_l6_ula, peer_v6("fd05::20"), list));
+    check("on-link rejects routed ULA fd99::20", !peer_on_interface_subnet(wlan_l6_ula, peer_v6("fd99::20"), list));
+    check("on-link accepts same link-local /64", peer_on_interface_subnet(wlan_l6_ll, peer_v6("fe80::2"), list));
+    check("on-link rejects public v6", !peer_on_interface_subnet(wlan_l6_ula, peer_v6("2001:db8::2"), list));
+    check("on-link rejects down interface", !peer_on_interface_subnet(peer_v4("172.16.5.10"), peer_v4("172.16.5.20"), list));
+    check("on-link fails closed on null ifaddrs", !peer_on_interface_subnet(wlan_l4, peer_v4("192.168.23.50"), nullptr));
+  }
+
+  // 4. Even when the CarPlay callback port is allowlisted, strangers are still refused.
+  {
+    const uint32_t ip = htonl(INADDR_LOOPBACK);
+    wifi::active = {ip, htonl(0xff000000), ip, 9, 1};
+    wifi::bind_result = wifi::BindResult::kConfirmed;
+    strcpy(g_exe_path, "/usr/libexec/airplayd");
+    filter_error = EPERM;
+    int listener = open(SOCK_STREAM);
+    check("carplay callback binds", listener >= 0 && !bind_any(listener));
+    uint16_t cb_port = bound_port(listener);
+    char cb_buf[16];
+    snprintf(cb_buf, sizeof cb_buf, "%u", cb_port);
+    add_lan_listen_ports(cb_buf);
+    check("carplay callback listens", !call(B_listen, {uint64_t(listener), 2}).err);
+    sockaddr_in local{};
+    socklen_t llen = sizeof local;
+    sockaddr_in from{};
+    from.sin_family = AF_INET;
+    from.sin_addr.s_addr = htonl(0x7f000002);
+    int peer = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    bool arrived = peer >= 0 && !getsockname(listener, reinterpret_cast<sockaddr*>(&local), &llen) &&
+                   !bind(peer, reinterpret_cast<sockaddr*>(&from), sizeof from) &&
+                   !connect(peer, reinterpret_cast<sockaddr*>(&local), sizeof local) &&
+                   send(peer, "x", 1, MSG_NOSIGNAL) == 1 && readable(listener, 1000);
+    check("lan-listen carplay stranger arrived", arrived);
+    if (arrived) {
+      auto r = call(B_accept, {uint64_t(listener), 0, 0});
+      check("lan-listen still refuses carplay stranger", r.err == darwin::err(ECONNABORTED));
+    }
+    if (peer >= 0) close(peer);
+    close_socket(listener);
+  }
+
+  clear_lan_listen_ports();
   filter_error = 0;
   wifi::active = {};
   strcpy(g_exe_path, "/data/local/tmp/idroid/socktest");
@@ -1563,6 +1817,20 @@ static void necp_monitor() {
           consume(first, true) && consume(second, true) && next_gen > dns_gen &&
           !memcmp(next_uuid, dns_uuid, 16) && !ok.err &&
           plist.find("<string>8.8.8.8</string><string>8.8.4.4</string>") != std::string::npos);
+    // Only the route policy changes. The Android DNS servers stay in place.
+    auto change_dns = [&](uint32_t flags, const char* expected, const char* absent) {
+      uint32_t gen = 0;
+      if (!publish_route(true, 0x0a000001, flags) || !consume(first, true, &gen) ||
+          !consume(first, true) || !consume(second, true) || gen <= next_gen) return false;
+      next_gen = gen;
+      plist.clear();
+      return !copy_agent(first, dns_uuid, 2048, nullptr, &plist).err &&
+             plist.find(expected) != std::string::npos && plist.find(absent) == std::string::npos;
+    };
+    check("NECP route can select the local DNS bridge with the same source and servers",
+          change_dns(1 | trap::NetworkRoute::kDnsBridgeOnly, "127.0.0.1", "8.8.8.8"));
+    check("NECP disabling the bridge restores the published servers",
+          change_dns(1, "8.8.8.8", "127.0.0.1"));
     unlink(dns_file.c_str());
     trap::necp_route_tick();
     check("NECP clearing network-dns drains update",
@@ -3499,6 +3767,26 @@ int main() {
           dr.err == 0 && *P<uint64_t>(kLen) == 8 &&
           *P<uint32_t>(kData) == want1.s_addr && *P<uint32_t>(kData + 4) == want2.s_addr);
 
+    // A bridge-only record applies just to its source, even on handover.
+    if (FILE* f = fopen(v4_file.c_str(), "wb")) {
+      uint32_t records[][4] = {
+          {htonl(0x0a000003u), 0, 0, htonl(0x07a7u)},
+          {active_src, 0, 0, htonl(0x0827u)},
+      };
+      fwrite(records, sizeof records, 1, f);
+      fclose(f);
+    }
+    route_addr = htonl(0x0a000003u);
+    *P<uint64_t>(kLen) = 16;
+    dr = trap::dns4(args);
+    check("dns4 bridge-only Wi-Fi hides direct servers without changing transport",
+          dr.err == 0 && *P<uint64_t>(kLen) == 0 && trap::network_route().functional_type() == 3);
+    route_addr = active_src;
+    *P<uint64_t>(kLen) = 16;
+    dr = trap::dns4(args);
+    check("dns4 still publishes the original servers for an unmarked source",
+          dr.err == 0 && *P<uint64_t>(kLen) == 8 && *P<uint32_t>(kData) == want1.s_addr);
+
     // Handover before NetworkLink runs: active source switched to a new IPv4 not in
     // network-v4, so the previous network's DNS must not be served.
     route_addr = htonl(0x0a000002u);
@@ -3542,6 +3830,59 @@ int main() {
     check("dns4 short buffer returns ENOMEM with partial prefix and full length",
           dr.err == darwin::ENOMEM_ && *P<uint64_t>(kLen) == 8 &&
           *P<uint32_t>(kData) == want1.s_addr && *P<uint32_t>(kData + 4) == 0);
+
+    // Check the actual wire question, including the single QNAME terminator before
+    // QTYPE. Return both families and require the resolver to select only the requested one.
+    if (FILE* f = fopen(dns_file.c_str(), "w")) {
+      fputs("127.0.0.1\n", f);
+      fclose(f);
+    }
+    int server = socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t slen = sizeof local;
+    bool bound = server >= 0 && bind(server, reinterpret_cast<sockaddr*>(&local), slen) == 0 &&
+                 getsockname(server, reinterpret_cast<sockaddr*>(&local), &slen) == 0;
+    check("UDP resolver fixture bound on loopback", bound);
+    if (bound) {
+      dns_test_port = local.sin_port;
+      for (uint8_t type : {1, 28}) {
+        bool valid = false;
+        std::thread responder([&] {
+          pollfd pfd{server, POLLIN, 0};
+          if (poll(&pfd, 1, 3000) <= 0) return;
+          uint8_t buf[512];
+          sockaddr_in client{};
+          socklen_t clen = sizeof client;
+          ssize_t n = recvfrom(server, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&client), &clen);
+          const uint8_t question[] = {3,'b','o','x',4,'t','e','s','t',0,0,type,0,1};
+          if (n != 12 + sizeof question || memcmp(buf + 12, question, sizeof question)) return;
+          valid = true;
+          buf[2] |= 0x80;
+          buf[7] = 3;
+          const uint8_t records[] = {
+              0xc0,12,0,1,0,1,0,0,0,60,0,4, 192,0,2,1,
+              // No interface index can accompany this address in a DNS answer.
+              0xc0,12,0,28,0,1,0,0,0,60,0,16, 0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,1,
+              0xc0,12,0,28,0,1,0,0,0,60,0,16, 0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,0x53};
+          memcpy(buf + n, records, sizeof records);
+          sendto(server, buf, n + sizeof records, 0, reinterpret_cast<sockaddr*>(&client), clen);
+        });
+        memcpy(gmem + kPeer, "box.test.", 9);
+        *P<size_t>(kLen) = 32;
+        uint64_t query[6] = {0, 0, G(kData), G(kLen), G(kPeer), 9};
+        auto result = type == 1 ? trap::resolve4(query) : trap::resolve6(query);
+        responder.join();
+        uint8_t expected[16];
+        inet_pton(type == 1 ? AF_INET : AF_INET6, type == 1 ? "192.0.2.1" : "2001:db8::53", expected);
+        size_t width = type == 1 ? 4 : 16;
+        check(type == 1 ? "UDP fallback A" : "UDP fallback AAAA",
+              valid && !result.err && *P<size_t>(kLen) == width && !memcmp(gmem + kData, expected, width));
+      }
+      dns_test_port = 0;
+    }
+    close(server);
 
     if (FILE* f = fopen(dns_file.c_str(), "w")) fclose(f);  // empty: Private DNS active
     *P<uint64_t>(kLen) = 16;
@@ -3615,6 +3956,31 @@ int main() {
     check("resolve4 short-circuits numeric 127.0.0.1.",
           rr.err == 0 && *P<size_t>(kLen) == 4 && *P<uint32_t>(kData) == htonl(INADDR_LOOPBACK));
 
+    constexpr char kLit6[] = "2001:db8::53.";
+    memcpy(gmem + kPeer, kLit6, sizeof kLit6 - 1);
+    rargs[5] = sizeof kLit6 - 1;
+    in6_addr literal{};
+    inet_pton(AF_INET6, "2001:db8::53", &literal);
+    for (size_t cap : {15u, 16u}) {
+      *P<size_t>(kLen) = cap;
+      memset(gmem + kData, 0, 16);
+      rr = trap::resolve6(rargs);
+      check("resolve6 returns only complete numeric addresses",
+            !rr.err && *P<size_t>(kLen) == (cap == 16 ? 16 : 0) &&
+            !memcmp(gmem + kData, cap == 16 ? &literal : &in6addr_any, 16));
+    }
+
+    *P<size_t>(kLen) = 16;
+    rr = trap::resolve4(rargs);
+    check("resolve4 returns no address for an IPv6 literal", !rr.err && !*P<size_t>(kLen));
+
+    constexpr char kScoped[] = "fe80::1";
+    memcpy(gmem + kPeer, kScoped, sizeof kScoped - 1);
+    rargs[5] = sizeof kScoped - 1;
+    *P<size_t>(kLen) = 16;
+    rr = trap::resolve6(rargs);
+    check("resolve6 omits a link-local literal without an interface", !rr.err && !*P<size_t>(kLen));
+
     int dpair[2] = {-1, -1};
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, dpair) == 0) {
       uint8_t wire[512] = {};
@@ -3628,7 +3994,18 @@ int main() {
         append_bytes(&be, 4);
       };
       append_bytes("222", 4);  // "222\0"
-      // Record 1: AF_INET6 with non-empty ai_canonname (must be skipped without breaking stream)
+      // A scoped Bonjour reply must not fill the only slot before the usable address.
+      sockaddr_in6 scoped{};
+      scoped.sin6_family = AF_INET6;
+      scoped.sin6_scope_id = 7;
+      inet_pton(AF_INET6, "fe80::1234", &scoped.sin6_addr);
+      append_be32(1);
+      append_be32(0); append_be32(AF_INET6); append_be32(SOCK_STREAM); append_be32(IPPROTO_TCP);
+      append_be32(sizeof scoped);
+      append_bytes(&scoped, sizeof scoped);
+      append_be32(0);
+
+      // Record 1: AF_INET6 with non-empty ai_canonname
       sockaddr_in6 sa6{};
       sa6.sin6_family = AF_INET6;
       inet_pton(AF_INET6, "2001:db8::53", &sa6.sin6_addr);
@@ -3687,6 +4064,23 @@ int main() {
             qok && out_bytes == 8 &&
             memcmp(out_ips, &sa4_1.sin_addr, 4) == 0 &&
             memcmp(out_ips + 4, &sa4_2.sin_addr, 4) == 0);
+
+      for (size_t cap : {15u, 16u}) {
+        int pair[2] = {-1, -1};
+        char got[64] = {};
+        memset(out_ips, 0, sizeof out_ips);
+        out_bytes = 0;
+        bool ok = socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0 &&
+                  send(pair[1], wire, wlen, 0) == static_cast<ssize_t>(wlen) &&
+                  trap::query_dnsproxyd_stream(pair[0], "box.local.", 10, out_ips, cap, &out_bytes, AF_INET6) &&
+                  recv(pair[1], got, sizeof got - 1, 0) > 0;
+        check("dnsproxyd omits scoped fe80:: and returns only complete global IPv6 records",
+              ok && !strcmp(got, "getaddrinfo box.local ^ 0 10 1 6 0") &&
+              out_bytes == (cap == 16 ? 16 : 0) &&
+              !memcmp(out_ips, cap == 16 ? &sa6.sin6_addr : &in6addr_any, 16));
+        close(pair[0]);
+        close(pair[1]);
+      }
     }
 
     // A Bonjour host's name has the root's dot; Android tells an mDNS name by its end, ".local".
@@ -3705,6 +4099,185 @@ int main() {
       check("only a Bonjour host's name is asked of Android without its last dot", ok && !strcmp(got, asked));
       close(pair[0]);
       close(pair[1]);
+    }
+
+    // query_dnsproxyd_stream must keep shared monotonic deadlines across EINTR and fragmented
+    // replies, and restore pre-existing socket timeouts so reused descriptors keep their limits.
+    {
+      static volatile sig_atomic_t dns_alarms;
+      dns_alarms = 0;
+      struct sigaction prev_sa{}, sa{};
+      sa.sa_handler = [](int) { dns_alarms = dns_alarms + 1; };
+      const bool have_sa = sigaction(SIGALRM, &sa, &prev_sa) == 0;
+      auto set_alarm = [](int ms) {
+        itimerval it{};
+        it.it_value.tv_usec = ms * 1000;
+        it.it_interval.tv_usec = ms * 1000;
+        setitimer(ITIMER_REAL, &it, nullptr);
+      };
+      auto mono_ms = []() -> int64_t {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<int64_t>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1'000'000LL;
+      };
+      auto make_answer = [](const char* ip, uint8_t* out, size_t* out_len) {
+        size_t wlen = 0;
+        auto put = [&](const void* p, size_t n) {
+          memcpy(out + wlen, p, n);
+          wlen += n;
+        };
+        auto put_be32 = [&](uint32_t v) {
+          uint32_t be = htonl(v);
+          put(&be, 4);
+        };
+        put("222", 4);
+        sockaddr_in sa4{};
+        sa4.sin_family = AF_INET;
+        inet_pton(AF_INET, ip, &sa4.sin_addr);
+        put_be32(1);
+        put_be32(0); put_be32(AF_INET); put_be32(SOCK_STREAM); put_be32(IPPROTO_TCP);
+        put_be32(sizeof sa4);
+        put(&sa4, sizeof sa4);
+        put_be32(0);
+        put_be32(0);
+        *out_len = wlen;
+      };
+
+      int pair[2];
+      // 1. Fragmented reply survives repeated EINTR.
+      if (have_sa && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        uint8_t ans[128] = {};
+        size_t alen = 0;
+        make_answer("198.51.100.7", ans, &alen);
+        const timeval tv{1, 0};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::thread srv([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          for (size_t pos = 0; pos < alen; pos += 4) {
+            usleep(12000);
+            size_t chunk = std::min<size_t>(4, alen - pos);
+            if (send(pair[1], ans + pos, chunk, MSG_NOSIGNAL) <= 0) break;
+          }
+        });
+        dns_alarms = 0;
+        set_alarm(10);
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        set_alarm(0);
+        srv.join();
+        in_addr want{};
+        inet_pton(AF_INET, "198.51.100.7", &want);
+        check("dnsproxyd fragmented reply survives EINTR",
+              qok && out_bytes == 4 && memcmp(out_ips, &want, 4) == 0 && dns_alarms > 0);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 2. Repeated EINTR on a silent dnsproxyd still stops at the 200 ms deadline.
+      if (have_sa && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 200000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::thread wd([&] {
+          std::unique_lock<std::mutex> lk(mu);
+          if (!cv.wait_for(lk, std::chrono::milliseconds(800), [&] { return done; }))
+            shutdown(pair[1], SHUT_RDWR);
+        });
+        dns_alarms = 0;
+        const int64_t t0 = mono_ms();
+        set_alarm(10);
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        set_alarm(0);
+        const int64_t elapsed = mono_ms() - t0;
+        { std::lock_guard<std::mutex> lk(mu); done = true; }
+        cv.notify_one();
+        wd.join();
+        check("dnsproxyd EINTR silence honors deadline",
+              !qok && out_bytes == 0 && dns_alarms > 0 && elapsed >= 150 && elapsed < 750);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 3. Partial status bytes followed by silence keep the original 260 ms budget.
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 260000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        std::mutex mu;
+        std::condition_variable cv;
+        bool done = false;
+        std::thread wd([&] {
+          std::unique_lock<std::mutex> lk(mu);
+          if (!cv.wait_for(lk, std::chrono::milliseconds(800), [&] { return done; }))
+            shutdown(pair[1], SHUT_RDWR);
+        });
+        std::thread trickle([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          usleep(140000);
+          ssize_t w = send(pair[1], "2", 1, MSG_NOSIGNAL);
+          (void)w;
+        });
+        const int64_t t0 = mono_ms();
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        const int64_t elapsed = mono_ms() - t0;
+        { std::lock_guard<std::mutex> lk(mu); done = true; }
+        cv.notify_one();
+        wd.join();
+        trickle.join();
+        check("dnsproxyd trickle status honors deadline",
+              !qok && out_bytes == 0 && elapsed >= 220 && elapsed < 360);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      // 4. Socket timeouts are restored after query_dnsproxyd_stream returns.
+      if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+        const timeval tv{0, 350000};
+        setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        timeval exp_snd{}, exp_rcv{};
+        socklen_t ls = sizeof exp_snd, lr = sizeof exp_rcv;
+        bool ok_exp = getsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &exp_snd, &ls) == 0 &&
+                      getsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &exp_rcv, &lr) == 0;
+        uint8_t ans[128] = {};
+        size_t alen = 0;
+        make_answer("198.51.100.8", ans, &alen);
+        std::thread srv([&] {
+          char qbuf[256];
+          (void)recv(pair[1], qbuf, sizeof qbuf, 0);
+          usleep(120000);
+          ssize_t w = send(pair[1], ans, alen, MSG_NOSIGNAL);
+          (void)w;
+        });
+        uint8_t out_ips[16] = {};
+        size_t out_bytes = 0;
+        bool qok = trap::query_dnsproxyd_stream(pair[0], "example.com", 11, out_ips, sizeof out_ips, &out_bytes);
+        srv.join();
+        timeval got_snd{}, got_rcv{};
+        ls = sizeof got_snd;
+        lr = sizeof got_rcv;
+        bool ok_got = getsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &got_snd, &ls) == 0 &&
+                      getsockopt(pair[0], SOL_SOCKET, SO_RCVTIMEO, &got_rcv, &lr) == 0;
+        check("dnsproxyd restores socket timeouts",
+              qok && out_bytes == 4 && ok_exp && ok_got &&
+                  got_snd.tv_sec == exp_snd.tv_sec && got_snd.tv_usec == exp_snd.tv_usec &&
+                  got_rcv.tv_sec == exp_rcv.tv_sec && got_rcv.tv_usec == exp_rcv.tv_usec);
+        close(pair[0]);
+        close(pair[1]);
+      }
+
+      if (have_sa) sigaction(SIGALRM, &prev_sa, nullptr);
     }
 
     // Verify global IPv6 reachability probe never masks EBADF, ENOTSOCK, or EAFNOSUPPORT.
@@ -3729,7 +4302,7 @@ int main() {
     }
 
     // Verify resolve4 releases constrained workqueue concurrency via BlockingGuard.
-    // Use a private temporary root with an empty network-dns file so resolve4_linux_dns
+    // Use a private temporary root with an empty network-dns file so resolve_linux_dns
     // never queries /etc/resolv.conf on hosts without dnsproxyd.
     {
       const char* tmp = getenv("TMPDIR");
@@ -4956,6 +5529,8 @@ int main() {
     close(dp[0]); close(dp[1]);
     close(unconn_s); close(unconn_d);
   }
+
+  lan_listen_policy();
 
   if (failures) {
     fprintf(stderr, "socktest: %d failed\n", failures);

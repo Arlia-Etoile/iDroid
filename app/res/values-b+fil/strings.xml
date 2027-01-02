@@ -18,6 +18,7 @@
     <string name="welcome_choose">Piliin kung ano ang patatakbuhin. Maaaring idagdag ang iba mamaya sa Mga Setting.</string>
     <string name="welcome_download">%1$s ang ida-download</string>
     <string name="welcome_installed">naka-install</string>
+    <string name="welcome_heavy">Maaaring bumagal at mag-stutter sa teleponong ito</string>
 
     <string name="device_title">Ang device na ito</string>
     <string name="device_body">Direktang tumatakbo ang iOS sa processor ng device na ito. Kailangan nito ng:</string>
@@ -306,6 +307,8 @@
     <string name="about_releases">Lahat ng release</string>
     <string name="about_firmware">Ang firmware ng iOS ay software ng Apple, na dina-download mula sa mga server ng Apple at ginagamit sa ilalim ng lisensya ng Apple; walang laman nito ang iDroid. Hindi kaakibat ang iDroid sa Apple o Google.</string>
     <string name="about_trademark">Ang pangalang iDroid at ang larawan nito ay pag-aari ng proyekto: hindi nagbibigay ng karapatan sa mga ito ang lisensya ng code (TRADEMARKS.md sa source).</string>
+    <string name="about_friends">Mga kaugnay na proyekto</string>
+    <string name="about_pocketnt">Magpatakbo ng mga Windows program sa Android</string>
     <string name="licenses_body">Ang iDroid ay libreng software: maaari mo itong ipasa at baguhin sa ilalim ng GNU General Public License, bersyon 3 o (sa iyong opsyon) anumang mas bagong bersyon. Walang kasamang warranty ito.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Mga abiso ng mga bahagi</string>

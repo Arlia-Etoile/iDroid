@@ -15,4 +15,10 @@
     <string name="settings_dynamic_island_off">Desactivada</string>
     <string name="settings_dynamic_island_activities">Con actividades en directo</string>
     <string name="settings_dynamic_island_always">Siempre</string>
+    <string name="phone_immersive">Inmersivo</string>
+    <string name="phone_immersive_detail">Llena los teléfonos más altos que 21:9 (hasta 22.5:9) en vez de dejar franjas negras arriba y abajo de la imagen.</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt para apps tapadas por el teclado</string>
+    <string name="phone_points_auto_cpu">Automático · si usa la CPU, %1$d pt (%2$s a 2×)</string>
+    <string name="settings_lock_screen">Pantalla de bloqueo</string>
+    <string name="settings_lock_screen_detail">Bloquea iOS cuando sales de iDroid o se apaga la pantalla de Android. No hay código, así que esto no es protección; el bloqueo de Android sí lo es.</string>
 </resources>

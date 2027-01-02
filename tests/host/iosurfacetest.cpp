@@ -35,6 +35,7 @@
 
 #include "../../kernel/gpu.h"
 #include "../../kernel/gpu_link.h"
+#include "../../kernel/identity.h"
 #include "../../kernel/iosurface.h"
 #include "../../kernel/ipc.h"
 #include "../../kernel/path.h"
@@ -59,6 +60,10 @@ void logf(const char* fmt, ...) {
   fputc(10, stderr);
   abort();
 }
+namespace identity {
+static bool g_older = false;  // an iOS before 27
+bool older() { return g_older; }
+}  // namespace identity
 namespace path {
 static char g_shm_dir[256];  // of this run alone (main)
 const char* shm_dir() { return g_shm_dir; }
@@ -99,7 +104,7 @@ namespace vm {
 static std::atomic<int> g_release_calls{0};
 static std::atomic<uint64_t> g_last_released_addr{0};
 static std::atomic<uint64_t> g_last_released_len{0};
-uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
+uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool, bool) {
   void* p = mmap(nullptr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   return p == MAP_FAILED ? 0 : reinterpret_cast<uint64_t>(p);
 }
@@ -133,9 +138,11 @@ uint32_t kobject_port(mig::Kobj, uint64_t) { return g_next_port; }
 namespace gpu {
 // The GPU host's alignment of linear images' rows, as the device info gives it (64: none).
 uint32_t g_rows = 64;
+SurfacePlaneLayout g_plane_layout{64, 64, 0, 0};
 int g_ram_fd = -1;
 uint64_t g_ram_size = 0;
 uint32_t surface_row_alignment() { return g_rows; }
+SurfacePlaneLayout surface_plane_layout() { return g_plane_layout; }
 bool g_polling = false;
 bool surface_ram(int* fd, uint64_t* size, bool* polling) {
   if (g_ram_fd < 0) return false;
@@ -639,7 +646,8 @@ int main() {
     check(iosurface::layout(p) && p.offset == 0x30100, "single-plane BGRA with IOSurfaceOffset accepted");
   }
   {
-    // Single-plane surface with IOSurfaceOffset exceeding alloc_size must be refused.
+    // A size that stops short of the rows' own elements is refused: the lead an IOSurfaceOffset
+    // puts before them is added to the allocation, not taken out of the creator's size (below).
     iosurface::Props p{};
     p.width = 640;
     p.height = 360;
@@ -647,8 +655,24 @@ int main() {
     p.bytes_per_row = 3072;
     p.bytes_per_element = 4;
     p.offset = 0x30100;
-    p.alloc_size = 0x30100 + 359 * 3072 + 640 * 4 - 1;
-    check(!iosurface::layout(p), "single-plane BGRA short of offset + visible rows refused");
+    p.alloc_size = 359 * 3072 + 640 * 4 - 1;
+    check(!iosurface::layout(p), "single-plane BGRA short of its visible rows refused");
+  }
+  {
+    // The 'L008' luma surface a barcode scanner asks for: a size of exactly its rows
+    // (1536 bytes of row x 2304) and the 512-byte IOSurfaceOffset CoreVideo puts before them,
+    // left out of the size it gives. The offset is backed on top of the rows, not refused.
+    iosurface::Props p{};
+    p.width = 1512;
+    p.height = 2304;
+    p.pixel_format = 0x4c303038;  // 'L008'
+    p.bytes_per_row = 1536;
+    p.bytes_per_element = 1;
+    p.offset = 0x200;
+    p.alloc_size = 0x360000;
+    check(iosurface::layout(p) && p.offset == 0x200 &&
+              p.alloc_size == vm::round_up(0x200 + 0x360000),
+          "L008 rows and an offset left out of its size lay out");
   }
   {
     // Second plane with explicit IOSurfacePlaneBase == 0 aliasing plane 0 must be refused
@@ -934,6 +958,65 @@ int main() {
     gpu::g_rows = 64;
   }
   {
+    // Driver-probed plane layout: Maleoon 910 (512B rows, 4 KiB offset/size alignment) keeps
+    // 512B row strides and page-aligns derived plane offsets/sizes.
+    gpu::g_rows = 512;
+    gpu::g_plane_layout = {4096, 4096, 0, 0};
+    iosurface::Props p{};
+    p.width = 1170;
+    p.height = 659;
+    p.pixel_format = 0x62336138;  // 'b3a8'
+    p.plane_count = 2;
+    p.planes[0] = {1170, 659, 0, 0, 0, 4, 1, 1};
+    p.planes[1] = {1170, 659, 0, 0, 0, 1, 1, 1};
+    check(iosurface::layout(p) && p.planes[0].bytes_per_row == 5120 &&
+              p.planes[1].bytes_per_row == 1536 &&
+              p.planes[0].size == 3375104 &&
+              p.planes[1].base == 3375104 &&
+              p.planes[1].offset == 3375104 &&
+              p.planes[1].size == 1015808 &&
+              p.alloc_size == 4390912,
+          "512B host alignment keeps 512B row strides and page-aligns derived plane offsets/sizes");
+    // Mali-G715 (64B rows/alignment, 256B per 128x64 tile + 64B header tail) appends exact tail.
+    gpu::g_rows = 64;
+    gpu::g_plane_layout = {64, 64, 256, 64};
+    iosurface::Props m{};
+    m.width = 1170;
+    m.height = 659;
+    m.pixel_format = 0x62336138;  // 'b3a8'
+    m.plane_count = 2;
+    m.planes[0] = {1170, 659, 0, 0, 0, 4, 1, 1};
+    m.planes[1] = {1170, 659, 0, 0, 0, 1, 1, 1};
+    check(iosurface::layout(m) && m.planes[0].bytes_per_row == 4736 &&
+              m.planes[1].bytes_per_row == 1216 &&
+              m.planes[0].size == 3149248 &&
+              m.planes[1].base == 3149248 &&
+              m.planes[1].offset == 3149248 &&
+              m.planes[1].size == 829568 &&
+              m.alloc_size == vm::round_up(3978816),
+          "64B host alignment with 256B/tile+64B tail pads 'b3a8' 1170x659 planes to exact req.size");
+    gpu::g_plane_layout = {64, 64, 0, 0};
+  }
+  {
+    // Plain fallback must preserve unrounded omitted plane sizes for tightly sized explicit-stride
+    // surfaces (96x1 'b3a8', strides 384/96, offsets 0/384, alloc_size 480).
+    gpu::g_rows = 64;
+    gpu::g_plane_layout = {64, 64, 0, 0};
+    iosurface::Props t{};
+    t.width = 96;
+    t.height = 1;
+    t.pixel_format = 0x62336138;  // 'b3a8'
+    t.alloc_size = 480;
+    t.plane_count = 2;
+    t.planes[0] = {96, 1, 0, 384, 0, 4, 1, 1};
+    t.planes[0].has_offset = true;
+    t.planes[1] = {96, 1, 384, 96, 0, 1, 1, 1};
+    t.planes[1].has_offset = true;
+    check(iosurface::layout(t) && t.planes[0].size == 384 && t.planes[1].size == 96 &&
+              t.alloc_size == vm::round_up(480),
+          "plain fallback preserves unrounded plane sizes for tight explicit-stride 'b3a8' 96x1");
+  }
+  {
     // has_base = false with explicit offset = top_lead recovers base = 0 and fits tightly in alloc_size.
     iosurface::Props p{};
     p.width = 64;
@@ -1214,6 +1297,28 @@ int main() {
       check(matrix() == 0 && set(6, 0x20) == 0 && matrix() == 6 && take(id, 0x20) == 0 && matrix() == 0,
             "hold() tells the Y'CbCr matrix the surface names");
       check(take(id + 1, 0x4000) != 0, "there is none to take from a surface that does not exist");
+
+      // iOS 18's clients: 0x74 bytes at 0x30 of the state page, in a request of 0x90.
+      {
+        identity::g_older = true;
+        const auto* at18 = reinterpret_cast<const uint8_t*>(state + 0x30);
+        auto set18 = [&](uint8_t value, uint64_t changed, uint64_t have = 0x74, size_t size = 0x90) {
+          std::string arg(size, '\0');
+          memset(arg.data(), value, 0x74);
+          memcpy(arg.data() + 0x78, &have, 8);
+          memcpy(arg.data() + 0x80, &changed, 8);
+          memcpy(arg.data() + 0x88, &id, 4);
+          return iosurface::method(27, {}, arg, nullptr, out, none);
+        };
+        check(set18(1, 0x4000 | 0x8) == 0 && at18[100] == 1 && at18[56] == 1,
+              "iOS 18: attachments set on a surface are where its clients read them");
+        check(take(id, 0x4000) == 0 && at18[100] == 0 && at18[56] == 1, "iOS 18: one taken away is zero again");
+        check(set18(6, 0x20) == 0 && matrix() == 6, "iOS 18: hold() tells the Y'CbCr matrix");
+        check(set18(7, 0x3fffff) == 0 && read_st_word(0x30 + 0x74) == 0, "iOS 18: nothing is written past its attachments");
+        check(set18(1, 0x8, 0x75) != 0 && set18(1, 0x8, 0x74, 0x8c) != 0, "iOS 18: too many bytes or a short request is refused");
+        check(take(id, 0x3fffff) == 0 && at18[56] == 0 && at18[58] == 0, "iOS 18: all of them taken away");
+        identity::g_older = false;
+      }
 
       // Trap 8 (remove bridged values) clears the CoreVideo color tags (bytes 58..60, mask 0xe0)
       // while leaving neighboring bulk fields (56, 61..63, 92..99, 100) intact.
@@ -3242,6 +3347,53 @@ int main() {
         ++ok_rounds;
       }
       check(ok_rounds == 2000, "concurrent detach with trap(0/1), bulk, cpu_reads/writes stays safe");
+    }
+    // iosurface::hold() must suppress seed while a write lock is active and expose the
+    // incremented seed once the write lock is released (read-only locks keep seed valid).
+    {
+      iosurface::Props hp{};
+      hp.width = 4;
+      hp.height = 4;
+      hp.pixel_format = 0x42475241;  // 'BGRA'
+      hp.bytes_per_row = 16;
+      hp.alloc_size = 64;
+      std::vector<uint64_t> out;
+      std::vector<uint8_t> made;
+      check(iosurface::method(0, {}, "", &hp, out, made) == 0 && made.size() >= 0x1c,
+            "create surface for hold() write-lock seed test");
+      uint32_t id = 0;
+      memcpy(&id, made.data() + 0x18, 4);
+      iosurface::Props lay{};
+      void* base = nullptr;
+      check(iosurface::hold(id, &lay, &base) && lay.seed == 1 && !lay.on_gpu,
+            "hold() returns initial seed=1 and on_gpu=false before locks");
+      iosurface::unhold(id);
+
+      const uint64_t rlock[6] = {id, 1, 0};
+      const uint64_t wlock[6] = {id, 0, 0};
+      check(iosurface::trap(2, rlock) == 0, "read-only lock succeeds");
+      check(iosurface::hold(id, &lay, &base) && lay.seed == 1,
+            "hold() keeps seed valid during read-only lock");
+      iosurface::unhold(id);
+      check(iosurface::trap(3, rlock) == 0, "read-only unlock succeeds");
+
+      check(iosurface::trap(2, wlock) == 0, "write lock succeeds");
+      check(iosurface::hold(id, &lay, &base) && lay.seed == 0,
+            "hold() suppresses seed (0) while write lock is held");
+      iosurface::unhold(id);
+
+      check(iosurface::trap(3, wlock) == 0, "write unlock succeeds");
+      check(iosurface::hold(id, &lay, &base) && lay.seed == 2 && !lay.on_gpu,
+            "hold() exposes incremented seed=2 after write unlock");
+      iosurface::unhold(id);
+
+      iosurface::cpu_writes(id);
+      check(iosurface::hold(id, &lay, &base) && lay.seed == 3,
+            "hold() observes seed=3 after cpu_writes()");
+      iosurface::unhold(id);
+
+      const uint64_t rel[6] = {id};
+      iosurface::trap(5, rel);
     }
     rmdir(path::g_shm_dir);
   }

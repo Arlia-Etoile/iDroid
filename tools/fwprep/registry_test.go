@@ -1266,6 +1266,55 @@ func padTree() []byte {
 	return b
 }
 
+func TestPadSingleDisplayPipe(t *testing.T) {
+	node := func(name string, children ...*dtNode) *dtNode {
+		return &dtNode{props: []dtProp{{name: "name", value: []byte(name + "\x00")}}, children: children}
+	}
+	tree := node("device-tree", node("arm-io", node("disp0"), node("dispext0"), node("dcpext")))
+	tree.props = append(tree.props, dtProp{name: "model", value: []byte("iPad14,1\x00")})
+	reg := buildRegistry(tree, false)
+	if findRegNode(reg, "dispext0") != nil || findRegNode(reg, "dcpext") == nil {
+		t.Fatal("expected only the unbacked external display pipe to be omitted")
+	}
+	display := findRegNode(reg, "disp0")
+	if display == nil || len(display.children) == 0 || display.children[0].class != "IOMobileFramebufferShim" {
+		t.Fatal("missing primary framebuffer")
+	}
+
+	// An unrelated device with the same node must keep it.
+	phone := node("device-tree", node("arm-io", node("disp0"), node("dispext0")))
+	phone.props = append(phone.props, dtProp{name: "model", value: []byte("iPhone14,7\x00")})
+	if findRegNode(buildRegistry(phone, false), "dispext0") == nil {
+		t.Fatal("unexpected change to the phone registry")
+	}
+
+	// A retained device tree should upgrade an existing iPad once.
+	root := t.TempDir()
+	dir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, registryTree), encodeDT(tree), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the extra pipe in the simulated old registry.
+	arm := findRegNode(reg, "arm-io")
+	arm.children = append(arm.children, &regNode{name: "dispext0", class: "IOService", planes: 2})
+	if err := writeRegistryAndStamp(dir, nodeValue(reg), "pad-12\n"); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || !made {
+		t.Fatalf("upgrade: made=%v err=%v", made, err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, registryFile))
+	if err != nil || bytes.Contains(b, []byte("dispext0")) || !bytes.Contains(b, []byte("IOMobileFramebufferShim")) {
+		t.Fatalf("unexpected rebuilt iPad registry: %v", err)
+	}
+	if made, err := refreshRegistry(root, ""); err != nil || made {
+		t.Fatalf("second refresh: made=%v err=%v", made, err)
+	}
+}
+
 func TestRefreshPadRegistryAddsCompassMotion(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, registryDir)
@@ -1844,5 +1893,67 @@ func TestScalerHDRCapabilityScopedToAppleTV(t *testing.T) {
 	}
 	if found, hdr := hasScalerHDR("AppleTV14,1", false); !found || !hdr {
 		t.Fatalf("AppleTV14,1 scaler: found=%v hdr=%v, want found=true hdr=true", found, hdr)
+	}
+}
+
+func TestExclaveAndSILPropertiesRemoved(t *testing.T) {
+	dt := &dtNode{
+		props: []dtProp{
+			{name: "name", value: []byte("device-tree\x00")},
+			{name: "model", value: []byte("iPad16,3\x00")},
+		},
+		children: []*dtNode{
+			{
+				props: []dtProp{
+					{name: "name", value: []byte("backlight\x00")},
+					{name: "sil-enabled", value: u32(1)},
+				},
+			},
+			{
+				props: []dtProp{
+					{name: "name", value: []byte("product\x00")},
+					{name: "has-exclaves", value: u32(1)},
+					{name: "exclaves-enabled", value: u32(1)},
+				},
+				children: []*dtNode{
+					{
+						props: []dtProp{
+							{name: "name", value: []byte("audio\x00")},
+							{name: "supports-secure-microphone", value: u32(1)},
+						},
+					},
+				},
+			},
+		},
+	}
+	reg := buildRegistry(dt, false)
+	var find func(n *regNode, name string) *regNode
+	find = func(n *regNode, name string) *regNode {
+		if n.name == name {
+			return n
+		}
+		for _, c := range n.children {
+			if r := find(c, name); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		node string
+		prop string
+	}{
+		{"backlight", "sil-enabled"},
+		{"product", "has-exclaves"},
+		{"product", "exclaves-enabled"},
+		{"audio", "supports-secure-microphone"},
+	} {
+		n := find(reg, tc.node)
+		if n == nil {
+			t.Fatalf("missing node %s", tc.node)
+		}
+		if _, i := n.props.get(tc.prop); i >= 0 {
+			t.Fatalf("%s still carries %s", tc.node, tc.prop)
+		}
 	}
 }

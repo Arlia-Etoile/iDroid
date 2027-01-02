@@ -2,15 +2,18 @@ module idroid/tools/fwprep
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/blacktop/go-apfs v1.0.34
 	github.com/blacktop/go-plist v1.0.2
-	github.com/blacktop/lzfse-cgo v1.3.0
+	github.com/blacktop/lzfse-cgo v1.3.1
 	github.com/hashicorp/golang-lru/v2 v2.0.7
-	github.com/klauspost/compress v1.20.2
-	github.com/ulikunitz/xz v0.5.17
-	golang.org/x/crypto v0.60.0
+	github.com/klauspost/compress v1.21.0
+	github.com/ulikunitz/xz v0.5.18
+	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -25,6 +28,5 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/vbauerster/mpb/v7 v7.5.3 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

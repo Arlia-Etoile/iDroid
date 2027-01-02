@@ -1,7 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#import "../../guest/camera/CameraZoom.m"
-#include <assert.h>
+#include <errno.h>
+#include <poll.h>
 #include <sys/socket.h>
+
+static int fakePollEintrRemaining = 0;
+static int fakePollCalls = 0;
+static int fakeRecvPeekEintrRemaining = 0;
+static int fakeRecvPeekCalls = 0;
+
+static int test_zoom_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
+  fakePollCalls++;
+  if (timeout == 0 && fakePollEintrRemaining > 0) {
+    fakePollEintrRemaining--;
+    errno = EINTR;
+    return -1;
+  }
+  return poll(fds, nfds, timeout);
+}
+
+static ssize_t test_zoom_recv(int fd, void *buf, size_t len, int flags) {
+  if ((flags & MSG_PEEK) != 0) {
+    fakeRecvPeekCalls++;
+    if (fakeRecvPeekEintrRemaining > 0) {
+      fakeRecvPeekEintrRemaining--;
+      errno = EINTR;
+      return -1;
+    }
+  }
+  return recv(fd, buf, len, flags);
+}
+
+#define poll test_zoom_poll
+#define recv test_zoom_recv
+#import "../../guest/camera/CameraZoom.m"
+#undef poll
+#undef recv
+#include <assert.h>
 
 static double reported;
 static double factor(id self, SEL cmd, NSInteger position) {
@@ -415,6 +449,36 @@ int main(void) {
     assertNear([wideDev videoZoomFactor], 1.0);
 
     [wideDev removeObserver:obs forKeyPath:@"rampingVideoZoom"];
+    resetFakeZoomState();
+
+    // 8. Transient EINTR during the connection-liveness poll/recv probe must retry rather than
+    // tearing down a healthy zoom connection or skipping disconnect detection.
+    fakeHandshakeMax = 20.0f;
+    fakeConnectCount = 0;
+    uint64_t connGenBefore = 0;
+    uint64_t connGenAfter = 0;
+    assert(hostSupportsHardwareZoom(YES, 0, &connGenBefore) == YES);
+    assert(fakeConnectCount == 1);
+    uint8_t wakeByte = 0x5A;
+    assert(write(fakePeerFd, &wakeByte, 1) == 1);
+    fakePollEintrRemaining = 1;
+    fakePollCalls = 0;
+    fakeRecvPeekEintrRemaining = 1;
+    fakeRecvPeekCalls = 0;
+    assert(hostSupportsHardwareZoom(NO, connGenBefore, &connGenAfter) == YES);
+    assert(fakePollCalls == 2);
+    assert(fakeRecvPeekCalls == 2);
+    assert(connGenAfter == connGenBefore);
+    assert(fakeConnectCount == 1);
+    // Drain the probe byte, then verify a poll EINTR followed by peer EOF still tears down zoomFd.
+    assert(recv(zoomFd, &wakeByte, 1, MSG_DONTWAIT) == 1);
+    close(fakePeerFd);
+    fakePeerFd = -1;
+    fakePollEintrRemaining = 1;
+    fakePollCalls = 0;
+    assert(hostSupportsHardwareZoom(NO, connGenBefore, &connGenAfter) == NO);
+    assert(fakePollCalls == 2);
+    assert(zoomFd == -1);
     resetFakeZoomState();
   }
 }

@@ -195,6 +195,8 @@ void lower_guest_crtime(const char* host_path, int fd, const struct ::timespec& 
 extern bool g_macos_ssv;
 // iOS has tracked documents on Data without the Mac sealed volume layout.
 extern bool g_ios_documents;
+// A new ID has no previous inode. A safe save transfers it between two inodes.
+extern void (*g_document_event)(const char* path, int fd, uint64_t from, uint64_t to, uint32_t id);
 inline bool tracks_documents() { return g_macos_ssv || g_ios_documents; }
 // True when a guest path, host path, or open fd targets the read-only sealed macOS System
 // volume (/System outside its writable Data and Hardware mounts, /usr, /bin, /sbin).

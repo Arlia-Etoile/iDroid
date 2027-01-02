@@ -14,6 +14,10 @@ import java.util.Set;
 final class MacDesktop {
     static final int MIN_WIDTH = 640, MAX_WIDTH = 3840;
     static final int MIN_HEIGHT = 480, MAX_HEIGHT = 2560;
+    static final int LOCAL_AUTO_CAP = 0;
+    static final int LOCAL_NATIVE_CAP = -1;
+    static final int LOCAL_AUTO_MAX_WIDTH = 2560;
+    static final int LOCAL_NATIVE_MAX_WIDTH = 4096;
     static final int DEFAULT_WIDTH = 1920, DEFAULT_HEIGHT = 1080, DEFAULT_DPI = 160;
     // MediaFormat.COLOR_RANGE_FULL (1), COLOR_STANDARD_BT709 (1), COLOR_TRANSFER_SDR_VIDEO (3).
     static final String FULL_RANGE_COLOR_OPTIONS = "color-range=1,color-standard=1,color-transfer=3";
@@ -255,7 +259,10 @@ final class MacDesktop {
         return recommendedDpi(w, h);
     }
 
-    /** Resolves landscape {width, height, ppi} for the local macOS display with an optional width cap (0 = Auto/2560). */
+    /**
+     * Resolves landscape {width, height, ppi} for the local macOS display with an optional width cap
+     * ({@link #LOCAL_AUTO_CAP} = Auto / up to 2560 px, {@link #LOCAL_NATIVE_CAP} = Native / up to 4096 px).
+     */
     static int[] resolveLocalGeometry(int maxWidthCap, int displayW, int displayH, int displayDpi) {
         return resolveLocalGeometry(maxWidthCap, displayW, displayH, displayDpi, false);
     }
@@ -268,7 +275,14 @@ final class MacDesktop {
             w = DEFAULT_WIDTH;
             h = DEFAULT_HEIGHT;
         }
-        int cap = maxWidthCap > 0 ? Math.max(1280, Math.min(2560, maxWidthCap)) : 2560;
+        int cap;
+        if (maxWidthCap == LOCAL_NATIVE_CAP) {
+            cap = LOCAL_NATIVE_MAX_WIDTH;
+        } else if (maxWidthCap > 0) {
+            cap = Math.max(1280, Math.min(LOCAL_AUTO_MAX_WIDTH, maxWidthCap));
+        } else {
+            cap = LOCAL_AUTO_MAX_WIDTH;
+        }
         if (w > cap) {
             h = Math.round(h * ((float) cap / w));
             w = cap;
@@ -277,7 +291,7 @@ final class MacDesktop {
         h &= ~1;
         // Caps below 2560 use recommended desktop DPI (<=160 ppi) so CoreDisplay keeps native 1.0x
         // scaling instead of picking a half-size 2.0x HiDPI mode on high-DPI tablet/phone panels.
-        int ppi = (maxWidthCap > 0 && w < 2560)
+        int ppi = (maxWidthCap > 0 && w < LOCAL_AUTO_MAX_WIDTH)
                 ? recommendedDpi(w, h)
                 : (displayDpi >= 120 && displayDpi <= 1000 ? displayDpi : 416);
         return portrait ? new int[] {h, w, ppi} : new int[] {w, h, ppi};
@@ -297,24 +311,40 @@ final class MacDesktop {
         if (cfg != null && cfg.enabled) {
             return resolveGeometry(cfg, displayW, displayH, displayDpi);
         }
-        return resolveLocalGeometry(externalDisplay ? 0 : localMaxWidthCap, displayW, displayH, displayDpi,
+        return resolveLocalGeometry(externalDisplay ? LOCAL_AUTO_CAP : localMaxWidthCap, displayW, displayH, displayDpi,
                 !externalDisplay && localPortrait);
     }
 
     /**
-     * Filters local width caps to those that produce distinct, effective dimensions on this display
-     * (always keeping 0 = Auto first, and skipping caps wider than the display's Auto width).
+     * Filters local resolution choices to those that produce distinct, effective dimensions on this
+     * display (always keeping 0 = Auto first, keeping {@link #LOCAL_NATIVE_CAP} only when the
+     * built-in screen exceeds Auto's 2560-px cap, and skipping downward caps wider than Auto).
      */
     static int[] localResolutionChoiceCaps(int[] allCaps, int displayW, int displayH, int displayDpi) {
-        int[] auto = resolveLocalGeometry(0, displayW, displayH, displayDpi);
+        int[] auto = resolveLocalGeometry(LOCAL_AUTO_CAP, displayW, displayH, displayDpi);
         List<Integer> kept = new ArrayList<>();
+        boolean hasAuto = false;
+        boolean hasNative = false;
         int lastW = -1, lastH = -1;
         for (int cap : allCaps) {
-            if (cap <= 0) {
-                kept.add(0);
+            if (cap == LOCAL_AUTO_CAP) {
+                if (!hasAuto) {
+                    kept.add(LOCAL_AUTO_CAP);
+                    hasAuto = true;
+                }
                 continue;
             }
-            if (cap > auto[0]) continue;
+            if (cap == LOCAL_NATIVE_CAP) {
+                if (!hasNative) {
+                    int[] nativeGeom = resolveLocalGeometry(LOCAL_NATIVE_CAP, displayW, displayH, displayDpi);
+                    if (nativeGeom[0] > auto[0] || nativeGeom[1] > auto[1]) {
+                        kept.add(LOCAL_NATIVE_CAP);
+                        hasNative = true;
+                    }
+                }
+                continue;
+            }
+            if (cap < 0 || cap > auto[0]) continue;
             int[] g = resolveLocalGeometry(cap, displayW, displayH, displayDpi);
             if (g[0] == lastW && g[1] == lastH) continue;
             kept.add(cap);

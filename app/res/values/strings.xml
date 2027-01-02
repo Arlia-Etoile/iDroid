@@ -20,6 +20,7 @@
     <string name="welcome_more">More systems</string>
     <string name="welcome_download">%1$s to download</string>
     <string name="welcome_installed">installed</string>
+    <string name="welcome_heavy">May run slowly and stutter on this phone</string>
 
     <string name="device_title">Checking this device</string>
     <string name="device_body">iOS runs directly on this device\'s processor and GPU.</string>
@@ -288,10 +289,12 @@
     <string name="settings_mac_top_handle">Top shortcut pull-down handle</string>
     <string name="settings_mac_capture_keys">Send all keys to macOS</string>
     <string name="settings_mac_capture_keys_on">While iDroid is in front, a physical keyboard belongs to macOS alone: Win/Command, Ctrl, Alt and their shortcuts (Command-Tab, Control-Space…) reach the Mac instead of Android.</string>
-    <string name="settings_mac_capture_keys_needs_bridge">Needs the accessibility service or the privileged bridge (Shizuku or Root) below. Until then Android keeps Win/Command, Alt-Tab, Ctrl-Space and other system shortcuts for itself.</string>
+    <string name="settings_mac_capture_keys_needs_bridge">Needs the privileged bridge (Shizuku or Root) below. Until then Android keeps Win/Command, Alt-Tab, Ctrl-Space and other system shortcuts for itself.</string>
     <string name="mac_bar_handle_desc">Open Mac controls bar</string>
     <string name="settings_mac_resolution">Display resolution</string>
     <string name="settings_mac_resolution_auto_detail">Auto (%1$s)</string>
+    <string name="settings_mac_resolution_native_detail">Native (%1$s)</string>
+    <string name="settings_mac_resolution_native_note">Full screen pixels (up to 4096 px); uses more GPU and memory</string>
     <string name="settings_mac_resolution_desktop_override">Overridden by Desktop on a computer</string>
     <string name="settings_mac_orientation">Display orientation</string>
     <string name="settings_mac_orientation_landscape">Landscape</string>
@@ -333,6 +336,8 @@
     <string name="about_releases">All releases</string>
     <string name="about_firmware">The iOS firmware is Apple\'s software, downloaded from Apple\'s servers and used under Apple\'s license; iDroid contains none of it. iDroid is not affiliated with Apple or Google.</string>
     <string name="about_trademark">The name iDroid and its picture are the project\'s: the license of the code grants no rights to them (TRADEMARKS.md in the source).</string>
+    <string name="about_friends">Related projects</string>
+    <string name="about_pocketnt">Run Windows programs on Android</string>
     <string name="licenses_body">iDroid is free software: you can pass it on and change it under the GNU General Public License, version 3 or (at your option) any later version. It comes with no warranty.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Notices of the parts</string>

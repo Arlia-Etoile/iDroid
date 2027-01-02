@@ -89,4 +89,19 @@
     <string name="mac_desktop_restart_body_unknown">يعمل macOS بالفعل من جلسة سابقة. هل تريد إعادة تشغيله الآن لتسري الدقة %1$s؟</string>
     <string name="mac_desktop_restart_now">إعادة التشغيل والبدء</string>
     <string name="mac_desktop_open_without_restart">فتح الجلسة الحالية</string>
+    <string name="settings_mac_mouse">اللمس كفأرة</string>
+    <string name="settings_mac_mouse_detail">في «اللمس كفأرة»، انقر للنقر أو اسحب للسحب. انقر بإصبعين للنقر بالزر الأيمن أو اسحبهما للتمرير. اضغط مطولًا زر المؤشر في شريط المفاتيح لاختيار وضع.</string>
+    <string name="mac_command_key">مفتاح Command واختصارات الماك</string>
+    <string name="mac_shortcut_undo">تراجع</string>
+    <string name="mac_shortcut_redo">إعادة</string>
+    <string name="mac_shortcut_find">بحث</string>
+    <string name="mac_shortcut_save">حفظ</string>
+    <string name="mac_shortcut_full_screen">ملء الشاشة</string>
+    <string name="mac_unicode_input">اكتب بطريقة إدخال Android. استخدم Unicode Hex Input مؤقتًا على الماك.</string>
+    <string name="mac_unicode_unavailable">إدخال Unicode غير متاح. سجّل الدخول إلى الماك وحاول مرة أخرى.</string>
+    <string name="mac_unicode_modifier">لم يُرسل شيء. ارفع إصبعك عن مفاتيح التعديل قبل إدخال النص.</string>
+    <string name="mac_unicode_unsupported">لم يُرسل شيء. يحتوي هذا النص على محارف غير مدعومة. استخدم الحافظة لنسخه إلى الماك.</string>
+    <string name="mac_unicode_retry">لم يُرسل النص. انتظر انتهاء الكتابة، ثم حاول بما لا يزيد على 256 حرفًا في المرة.</string>
+    <string name="mac_external_display">خارجية</string>
+    <string name="mac_use_external_display">استخدام الخارجية</string>
 </resources>

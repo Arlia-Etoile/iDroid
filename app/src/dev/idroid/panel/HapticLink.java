@@ -124,13 +124,14 @@ final class HapticLink implements Closeable {
      *  guard opens are read and discarded as they come (never queued for playback), and
      *  detection starts fresh from the first record after the guard; a 30 s deadline stops
      *  a boot that never reaches the guard from pinning this thread on the connection. */
-    private void play(FileDescriptor fd) throws ErrnoException {
+    void play(FileDescriptor fd) throws ErrnoException {
         HapticDetector detector = null;
         long deadline = SystemClock.uptimeMillis() + 30_000;
         byte[] record = new byte[1 << 14];  // an IO cycle is 256 samples, 4096 at most
         StructPollfd poll = new StructPollfd();
         poll.fd = fd;
         poll.events = (short) OsConstants.POLLIN;
+        StructPollfd[] pollFds = new StructPollfd[] {poll};
         try {
             while (!closed) {
                 if (detector == null) {
@@ -140,11 +141,11 @@ final class HapticLink implements Closeable {
                 }
                 int timeout = detector != null ? (detector.active() ? STOPPED_MS : -1) : 200;
                 if (detector != null && detector.awaitingAttack()) timeout = 16; // three 256-frame cycles
-                if (Os.poll(new StructPollfd[] {poll}, timeout) == 0) {
+                if (pollOnce(pollFds, timeout) == 0) {
                     if (detector != null) detector.end();
                     continue;
                 }
-                int n = Os.read(fd, record, 0, record.length);
+                int n = readOnce(fd, record);
                 if (n <= 0) return;
                 // A record read while the guard was still closed may already postdate
                 // readiness (the poll above spanned it): start detection on it instead
@@ -158,6 +159,37 @@ final class HapticLink implements Closeable {
         } finally {
             if (detector != null) detector.end();
         }
+    }
+
+    private int pollOnce(StructPollfd[] pollFds, int timeout) throws ErrnoException {
+        long deadline = timeout > 0 ? SystemClock.uptimeMillis() + timeout : 0;
+        while (!closed) {
+            int left = timeout;
+            if (timeout > 0) {
+                long remaining = deadline - SystemClock.uptimeMillis();
+                if (remaining <= 0) return 0;
+                left = (int) remaining;
+            }
+            pollFds[0].revents = 0;
+            try {
+                return Os.poll(pollFds, left);
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+            }
+        }
+        return 0;
+    }
+
+    private int readOnce(FileDescriptor fd, byte[] record)
+            throws ErrnoException, java.io.InterruptedIOException {
+        while (!closed) {
+            try {
+                return Os.read(fd, record, 0, record.length);
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+            }
+        }
+        return 0;
     }
 
     // Use one queue for taps and both edges of a vibration. A falling audio delay must
