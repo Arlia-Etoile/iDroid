@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../kernel/lock.h"
 #include "../../kernel/log.h"
 #include "../../kernel/open_guard.h"
 
@@ -67,9 +68,32 @@ extern "C" int __wrap_close(int fd) {
   return __real_close(fd);
 }
 
+// Host dup2 has installed its result, but the parent still has the old
+// metadata. A child needs to classify the descriptor it actually inherited.
+static thread_local int fork_target = -1;
+static bool fork_provider;
+static void check_inheritance(int fd) {
+  fork_target = -1;
+  pid_t child = fork();
+  if (!child) {
+    shm::clear_tid_cache();
+    shm::reset_after_fork();
+    trap::reset_fd_slots_after_fork();
+    trap::reset_sync_after_fork(false);
+    if (trap::content_file_is_tracked(fd) != fork_provider) _exit(1);
+    if (fork_provider && result(call(B_write, fd, rival_payload, 4)) != 4) _exit(2);
+    _exit(call(B_close, fd).err ? 3 : 0);
+  }
+  int st = 0;
+  if (child < 0) fatal("fork");
+  while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+  expect("fork during dup2 inherits actual file type", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
+}
+
 extern "C" int __real_dup2(int, int);
 extern "C" int __wrap_dup2(int from, int to) {
   int rc = __real_dup2(from, to);
+  if (rc >= 0 && to == fork_target) check_inheritance(to);
   if (rc >= 0 && to == replacing_fd) {
     replacing_fd = -1;
     race_writer(to);
@@ -114,8 +138,32 @@ extern "C" int __wrap_truncate(const char* path, off_t length) {
   return rc;
 }
 
+static thread_local bool drain_before_registration;
+extern "C" void __real__ZN6idroid4trap19content_file_openedEibPKc(int, bool, const char*);
+extern "C" void __wrap__ZN6idroid4trap19content_file_openedEibPKc(int fd, bool truncated, const char* path) {
+  if (truncated && drain_before_registration) {
+    drain_before_registration = false;
+    trap::content_files_ending();
+  }
+  __real__ZN6idroid4trap19content_file_openedEibPKc(fd, truncated, path);
+}
+
+static thread_local int unguarded_fd = -1;
+static thread_local int install_provider = -1;
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buf, size_t count) {
+  if (fd >= 0 && fd == unguarded_fd) {
+    unguarded_fd = -1;
+    auto& lock = trap::fd_slot(fd);
+    bool free = lock.try_lock();
+    if (free) lock.unlock();
+    expect("blocking I/O leaves the slot free", free, 1);
+  }
+  if (install_provider >= 0) {
+    int from = install_provider;
+    install_provider = -1;
+    start_rival([fd, from] { rival_result = result(call(B_dup2, from, fd)); });
+  }
   auto replace = [fd] {
     write_race_fd = -1;
     start_rival([fd] {
@@ -460,6 +508,70 @@ int main() {
       ParsedEvent ev{};
       expect("one event for replaced destination", next_single_event(&ev) && ev.path == cs_guest, 1);
     }
+  }
+
+  // Write started on an ordinary file, just before a provider replaces it.
+  {
+    Sys src = call(B_open, put(0, cs_guest), darwin::O_RDWR_);
+    Sys dst = call(B_open, put(0, out_guest), darwin::O_RDWR_ | darwin::O_TRUNC_);
+    if (src.err || dst.err) return 1;
+    install_provider = src.v0;
+    expect("write to ordinary file", result(call(B_write, dst.v0, payload, 4)), 4);
+    if (!rival.joinable()) return 1;
+    rival.join();
+    expect("provider installed after ordinary write", rival_result, dst.v0);
+    struct stat written{};
+    expect("stat original destination", stat((root + out_guest).c_str(), &written), 0);
+    expect("ordinary file received the bytes", written.st_size, 4);
+    expect("untouched provider close", call(B_close, dst.v0).err, 0);
+    expect("untouched provider silent", pending(), 0);
+
+    int pipes[2];
+    if (pipe(pipes)) return 1;
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets)) return 1;
+    for (int fd : {pipes[1], sockets[1]}) {
+      unguarded_fd = fd;
+      expect("write to pipe or socket", result(call(B_write, fd, payload, 4)), 4);
+      expect("nonregular write hook fired", unguarded_fd, -1);
+    }
+    close(sockets[0]);
+    close(sockets[1]);
+    fork_provider = true;
+    fork_target = pipes[1];
+    expect("fork while replacing pipe", call(B_dup2, src.v0, pipes[1]).err, 0);
+    expect("fork on provider fired", fork_target, -1);
+    ParsedEvent ev{};
+    expect("child write notified", next_single_event(&ev) && ev.path == cs_guest, 1);
+    fork_provider = false;
+    fork_target = pipes[1];
+    expect("fork while replacing provider", call(B_dup2, pipes[0], pipes[1]).err, 0);
+    expect("fork on pipe fired", fork_target, -1);
+    call(B_close, pipes[0]);
+    call(B_close, pipes[1]);
+    call(B_close, src.v0);
+    expect("child pipe silent", pending(), 0);
+  }
+
+  // An existing file has been truncated but its open has yet to register
+  // when exit collects this descriptor's bitmap word.
+  {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (!child) {
+      shm::clear_tid_cache();
+      shm::reset_after_fork();
+      trap::reset_sync_after_fork(false);
+      drain_before_registration = true;
+      Sys fd = call(B_open, put(0, cs_guest), darwin::O_RDWR_ | darwin::O_TRUNC_);
+      if (fd.err || drain_before_registration) _exit(1);
+      _exit(0);
+    }
+    int st = 0;
+    while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
+    expect("late truncating open succeeded", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
+    ParsedEvent ev{};
+    expect("late truncation delivered once", next_single_event(&ev) && ev.path == cs_guest, 1);
   }
 
   // 5. Unlinked file and replaced file do not emit false events on close.

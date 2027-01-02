@@ -1744,8 +1744,8 @@ static bool is_provider_path(const char* guest) {
 }
 
 // Per-process tracking for regular files opened writable inside iOS FileProvider
-// folders (Library/Mobile Documents and Library/CloudStorage). Non-provider fds
-// take only one atomic bitmap read; callers serialize regular-file writes,
+// folders (Library/Mobile Documents and Library/CloudStorage). The bitmap
+// also includes pending replacements. Callers serialize regular-file writes,
 // writable shared mmaps, close, and dup2/dup3 with fd_slot(fd) so a concurrent
 // close/reopen cannot attribute an edit to another descriptor.
 static constexpr int kContentFdBits = 32768;  // fileport::kOpenFiles
@@ -1811,7 +1811,7 @@ void content_file_forget(int fd) {
   clear_slot_locked(fd);
 }
 
-void content_file_opened(int fd, bool truncated, const char* host_hint) {
+static void register_content_file(int fd, bool truncated, const char* host_hint) {
   if (fd < 0 || fd >= kContentFdBits) return;
   if (!d::g_ios_documents) {
     content_file_forget(fd);
@@ -1896,6 +1896,18 @@ static void flush_content_file(int fd, bool closing) {
   if (prepare_content_event(fd, &ev)) ev.post();
 }
 
+void content_file_opened(int fd, bool truncated, const char* host_hint) {
+  if (!truncated || !d::g_ios_documents) return register_content_file(fd, truncated, host_hint);
+
+  // The host may have truncated an existing file before exit started
+  // draining. Publish under the same slot lock as the drain. If its scan
+  // already passed us, deliver here instead of waiting for another close.
+  // Never delay exit on the possibly blocking open or flock itself.
+  Hold slot(fd_slot(fd));
+  register_content_file(fd, true, host_hint);
+  if (content_files_exiting()) flush_content_file(fd, false);
+}
+
 void content_file_closing(int fd) { flush_content_file(fd, true); }
 
 void content_file_change_done(int fd) {
@@ -1946,7 +1958,10 @@ void content_files_ending() {
   // A writer either passes the gate under the slot lock and finishes before
   // we drain its slot, or sees the closed gate. Keep the drained file tracked
   // so a late writer cannot bypass the gate before the host exits.
-  g_content_exiting.store(true, std::memory_order_release);
+  {
+    Hold hold(g_content_lock);  // pair with registration before scanning the bitmap
+    g_content_exiting.store(true, std::memory_order_release);
+  }
   for (int i = 0; i < kContentFdWords; ++i) {
     uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_acquire);
     while (bits) {
@@ -1965,8 +1980,10 @@ void content_files_after_fork() {
     uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_relaxed);
     while (bits) {
       const int fd = i * 64 + __builtin_ctzll(bits);
-      if (g_content_slots[fd].tracked) g_content_slots[fd].dirty = 0;
-      else set_content_bit(fd, false);
+      // Host dup2 may already have installed a new file while the parent
+      // still has the old metadata. Trust only the child's actual fd.
+      // Registration also clears the parent's pending dirty state.
+      content_file_received(fd);
       bits &= bits - 1;
     }
   }

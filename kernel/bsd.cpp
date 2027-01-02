@@ -4315,23 +4315,27 @@ static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset,
 // excluding pipes, Mach traffic and host-side bookkeeping. TCP packet counts are
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
-// Serialize tracked regular-file writes with close/dup2 on fd_slot(fd) so a
-// concurrent descriptor reuse cannot edit or attribute another file. Re-check
-// tracking after locking so an unrelated socket or pipe never holds the slot.
+// A provider can replace even an ordinary regular file between an eligibility
+// check and host I/O. Classify under the same stripe as dup2, and keep it
+// through the write for regular files only. In particular, a blocking pipe
+// or socket must leave the stripe available to close and replacement.
 struct ContentWriteScope {
   int fd;
   Lock* held = nullptr;
+  bool tracked = false;
   explicit ContentWriteScope(int f) : fd(f) {
-    if (!content_file_is_tracked(f)) return;
+    if (!d::g_ios_documents || f < 0) return;
     Lock& slot = fd_slot(f);
     slot.lock();
-    if (content_file_is_tracked(f)) held = &slot;
+    tracked = content_file_is_tracked(f);
+    struct stat st;
+    if (tracked || (!fstat(f, &st) && S_ISREG(st.st_mode))) held = &slot;
     else slot.unlock();
   }
   bool holds_slot() const { return held != nullptr; }
-  bool stopped() const { return held && content_files_exiting(); }
+  bool stopped() const { return tracked && content_files_exiting(); }
   void finish(ssize_t r) {
-    if (held && r > 0) content_file_mark_dirty(fd);
+    if (tracked && r > 0) content_file_mark_dirty(fd);
   }
   ~ContentWriteScope() {
     if (held) held->unlock();
