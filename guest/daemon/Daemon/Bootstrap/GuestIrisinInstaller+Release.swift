@@ -96,13 +96,15 @@ extension GuestIrisinInstaller {
             result.finish(data: data, response: response, error: error)
         }
         task.resume()
-        let deadline = Date().addingTimeInterval(190)
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let budgetNs: UInt64 = 190_000_000_000
+        let deadlineNs = startNs > UInt64.max - budgetNs ? UInt64.max : startNs + budgetNs
         while result.semaphore.wait(timeout: .now() + 0.2) != .success {
             if reportDownload {
                 downloadProgress(received: task.countOfBytesReceived,
                                  total: task.countOfBytesExpectedToReceive)
             }
-            if Date() >= deadline {
+            if DispatchTime.now().uptimeNanoseconds >= deadlineNs {
                 task.cancel()
                 throw GuestAPIError.operationFailed("Irisin download timed out")
             }
