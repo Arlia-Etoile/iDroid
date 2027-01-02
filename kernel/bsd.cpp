@@ -1434,6 +1434,10 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   }
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
+  if (fd >= 0) {
+    if (!(lflags & O_PATH) && needs_write(lflags)) content_file_opened(fd, (lflags & O_TRUNC) && !creating);
+    else content_file_forget(fd);
+  }
   if (fd >= 0 && creating) event_created(host_path);
   // A new pair: its number may be one a closed pair had, whose grant is not this one's.
   if (unsigned ptn = 0; fd >= 0 && !strcmp(host_path, "/dev/ptmx") && ioctl(fd, 0x80045430u, &ptn) == 0)
@@ -1816,6 +1820,7 @@ Sys do_mmap(const uint64_t* a) {
   // Fresh private anonymous memory is what mach_vm_region asks of next (Metal's no-copy buffers
   // over pages just mapped): the note answers it without reading the host's map again.
   if (anon && !shared && prot == (PROT_READ | PROT_WRITE)) memobj::note_region(addr, len);
+  if (!anon && shared && (prot & PROT_WRITE)) content_file_written(fd);
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
@@ -1835,6 +1840,7 @@ Sys duplicated(int from, int to, bool clofork = false) {
     kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
     fsevents::fd_duplicated(from, to);
+    if (content_file_duplicated) content_file_duplicated(from, to);
     dev_synth_duplicated(from, to);
   }
   return host(to);
@@ -3603,6 +3609,7 @@ void reset_sync_after_fork(bool exec) {
   memobj::reset_lock_after_fork();
   vm::reset_reclaim_lock_after_fork();
   reset_volume_uuid_cache_after_fork();
+  if (!exec) content_files_after_fork();
   for (auto& s : g_ulock_stripes) {
     new (&s.lock) Lock();
     s.total.store(0, std::memory_order_relaxed);
@@ -3685,6 +3692,7 @@ int close_guest_slot(int fd) {
   EndedCalls guard(fd);
   fd_replaced(fd);
   guard.replaced();
+  content_file_closing(fd);
   const uint64_t gen = exec_fd_gen(fd);
   int result = change_fd(fd, [&] { return close(fd); });
   if (result == 0 && gen) forget_exec_fd(fd, gen);
@@ -3695,6 +3703,7 @@ int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   EndedCalls guard(to, from);
   if (guard.no_source()) { errno = EBADF; return -1; }
+  if (from != to && !(flags & ~O_CLOEXEC)) content_file_closing(to);
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
     int result = change_fd(to, [&] { return dup2(from, to); });
@@ -4169,6 +4178,7 @@ Sys do_ulock_wake(uint32_t op, uint64_t addr) {
 
 [[noreturn]] void do_exit(int status) {
   ILOG(kTrap, "exit(%d)", status);
+  content_files_ending();
   const int32_t pid = proc::self_pid();
   proc::on_exit(status << 8);
   proc::leave(pid);
@@ -4289,6 +4299,7 @@ static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
+  if (write && !result.err && result.v0) content_file_written(fd);
   if (result.err || !result.v0 || !identity::mac()) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
@@ -6513,6 +6524,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::err(e2));
       }
       if (destructive & O_APPEND) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_APPEND);
+      if (!(lflags & O_PATH) && needs_write(lflags)) content_file_opened(fd, (destructive & O_TRUNC) != 0);
+      else content_file_forget(fd);
       if (lflags & O_CLOEXEC) record_exec_cloexec(fd);
       return Sys::ok(static_cast<uint64_t>(fd));
     }

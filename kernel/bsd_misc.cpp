@@ -261,6 +261,7 @@ Sys fileport_makefd(uint32_t name) {
   }
   if (!duplicated) net_fd_received(fd);
   fsevents::fd_received(fd);
+  if (content_file_received) content_file_received(fd);
   return Sys::ok(static_cast<uint64_t>(fd));
 }
 

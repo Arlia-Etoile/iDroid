@@ -2822,6 +2822,7 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
       for (size_t i = 0; i < fit; ++i) {
         net_fd_received(fds[i]);
         fsevents::fd_received(fds[i]);
+        if (content_file_received) content_file_received(fds[i]);
         if (received_fds) received_fds->push_back(fds[i]);
       }
       at = std::min(room, darwin_cmsg_align(clen) + at);

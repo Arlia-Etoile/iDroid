@@ -275,6 +275,15 @@ bool identity_matches(int32_t fsid, const char* host_path);
 int32_t joined_dev(int32_t fsid);
 int32_t volume_dev(int fd, uint64_t* root_id = nullptr);
 void document_event(const char* host, int fd, uint64_t from, uint64_t to, uint32_t id);
+// In-place content changes under iOS FileProvider folders (bsd_fs.cpp).
+void content_file_opened(int fd, bool truncated);
+void content_file_forget(int fd);
+void content_file_written(int fd);
+void content_file_closing(int fd);
+void content_files_ending();
+void content_files_after_fork();
+void content_file_duplicated(int from, int to) __attribute__((weak));
+void content_file_received(int fd) __attribute__((weak));
 // What the guest's stat tells of the file at host_path (bsd.cpp), from the host's `st` of it:
 // the guest's owner, mode, flags and times, and the device of its volume. fd: the file opened
 // by this process, or -1.

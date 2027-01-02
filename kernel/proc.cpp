@@ -3935,6 +3935,7 @@ static int spawn_dup2(int fd, int target, bool setexec) {
     trap::net_fd_closed(target);
     trap::necp_duplicated(fd, target);
     fsevents::fd_duplicated(fd, target);
+    if (trap::content_file_duplicated) trap::content_file_duplicated(fd, target);
   }
   return 0;
 }
@@ -3955,6 +3956,7 @@ static int spawn_fileport_dup2(uint64_t key, int target, bool setexec) {
   if (fd < 0) return d::err(errno);
   if (!duplicated) trap::net_fd_received(fd);
   fsevents::fd_received(fd);
+  if (trap::content_file_received) trap::content_file_received(fd);
   if (fd == target) return fcntl(fd, F_SETFD, 0) < 0 ? d::err(errno) : 0;
   int error = spawn_dup2(fd, target, setexec);
   kevent::fd_gone(fd);

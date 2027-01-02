@@ -36,8 +36,8 @@ inline constexpr uint32_t kWantCompact = 0x20007365u;
 inline constexpr uint32_t kWantExtended = 0x20007366u;
 inline constexpr uint32_t kGetCurrentId = 0x40087367u;
 
-// Directory changes, provider xattrs and iOS document ID assignments and transfers.
-inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kCreateDir = 7,
+// Directory changes, provider content and xattrs, and iOS document ID assignments and transfers.
+inline constexpr int32_t kCreateFile = 0, kDelete = 1, kRename = 3, kContentModified = 4, kCreateDir = 7,
                          kXattrModified = 9, kXattrRemoved = 10, kDocidCreated = 11, kDocidChanged = 12;
 inline constexpr int kTypes = 16;               // FSE_MAX_EVENTS
 inline constexpr int32_t kEventsDropped = 999;  // FSE_EVENTS_DROPPED

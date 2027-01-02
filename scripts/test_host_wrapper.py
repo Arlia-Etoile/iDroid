@@ -163,6 +163,7 @@ EXPECTED_HOST_ORDER = [
     "keventvnodetest",
     "fseventsidtest",
     "attributeeventtest",
+    "contenteventtest",
     "vmfixedclaimtest",
     "qosnicetest",
     "pthreadcanceltest",

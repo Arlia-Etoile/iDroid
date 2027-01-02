@@ -1737,6 +1737,114 @@ void EventFile::post(const EventFile* to) const {
     fsevents::post(type, proc::self_pid(), commpage::absolute_time(), file, to ? &to->file : nullptr);
 }
 
+static bool is_provider_path(const char* guest) {
+  constexpr char mobile[] = "/private/var/mobile/Library/Mobile Documents/";
+  constexpr char cloud[] = "/private/var/mobile/Library/CloudStorage/";
+  return !strncmp(guest, mobile, sizeof mobile - 1) || !strncmp(guest, cloud, sizeof cloud - 1);
+}
+
+// Per-process tracking for regular files opened writable inside iOS FileProvider
+// folders. Writes flip only an atomic bit; close/exit posts FSE_CONTENT_MODIFIED
+// after verifying the descriptor's inode still matches its current name.
+static constexpr int kContentFdBits = 32768;  // fileport::kOpenFiles
+static constexpr int kContentFdWords = kContentFdBits / 64;
+static std::atomic<uint64_t> g_provider_write_fds[kContentFdWords];
+static std::atomic<uint64_t> g_content_dirty_fds[kContentFdWords];
+
+static void clear_content_bit(std::atomic<uint64_t>* bits, int fd) {
+  const uint64_t mask = 1ull << (fd % 64);
+  if (bits[fd / 64].load(std::memory_order_relaxed) & mask)
+    bits[fd / 64].fetch_and(~mask, std::memory_order_relaxed);
+}
+
+void content_file_forget(int fd) {
+  if (fd < 0 || fd >= kContentFdBits) return;
+  clear_content_bit(g_provider_write_fds, fd);
+  clear_content_bit(g_content_dirty_fds, fd);
+}
+
+void content_file_opened(int fd, bool truncated) {
+  if (fd < 0 || fd >= kContentFdBits) return;
+  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) {
+    content_file_forget(fd);
+    return;
+  }
+  struct stat st{};
+  char guest[path::kMax];
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || fd_guest_path(fd, guest) || !is_provider_path(guest)) {
+    content_file_forget(fd);
+    return;
+  }
+  const uint64_t mask = 1ull << (fd % 64);
+  g_provider_write_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
+  if (truncated) g_content_dirty_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
+  else clear_content_bit(g_content_dirty_fds, fd);
+}
+
+void content_file_written(int fd) {
+  if (fd < 0 || fd >= kContentFdBits) return;
+  const uint64_t mask = 1ull << (fd % 64);
+  if (g_provider_write_fds[fd / 64].load(std::memory_order_relaxed) & mask)
+    g_content_dirty_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
+}
+
+void content_file_duplicated(int from, int to) {
+  if (from < 0 || to < 0 || from == to || to >= kContentFdBits) return;
+  const bool tracked = from < kContentFdBits &&
+                       ((g_provider_write_fds[from / 64].load(std::memory_order_relaxed) >> (from % 64)) & 1u);
+  const uint64_t mask = 1ull << (to % 64);
+  if (tracked) g_provider_write_fds[to / 64].fetch_or(mask, std::memory_order_relaxed);
+  else clear_content_bit(g_provider_write_fds, to);
+  clear_content_bit(g_content_dirty_fds, to);
+}
+
+void content_file_received(int fd) {
+  if (!d::g_ios_documents || fd < 0 || fd >= kContentFdBits) return;
+  if (!fsevents::wanted(fsevents::kContentModified)) {
+    content_file_forget(fd);
+    return;
+  }
+  const int fl = fcntl(fd, F_GETFL);
+  if (fl >= 0 && !(fl & O_PATH) && ((fl & O_ACCMODE) == O_WRONLY || (fl & O_ACCMODE) == O_RDWR))
+    content_file_opened(fd, false);
+  else
+    content_file_forget(fd);
+}
+
+void content_file_closing(int fd) {
+  if (fd < 0 || fd >= kContentFdBits) return;
+  const uint64_t mask = 1ull << (fd % 64);
+  clear_content_bit(g_provider_write_fds, fd);
+  if (!(g_content_dirty_fds[fd / 64].load(std::memory_order_relaxed) & mask)) return;
+  if (!(g_content_dirty_fds[fd / 64].fetch_and(~mask, std::memory_order_relaxed) & mask)) return;
+  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
+  struct stat pinned{}, named{};
+  char guest[path::kMax], host[path::kMax];
+  if (fstat(fd, &pinned) || !S_ISREG(pinned.st_mode) || !pinned.st_nlink ||
+      fd_guest_path(fd, guest) || !is_provider_path(guest) || path::resolve_real(guest, false, host))
+    return;
+  EventFile changed(fsevents::kContentModified, host);
+  if (!changed.file.info || lstat(host, &named) || named.st_dev != pinned.st_dev ||
+      named.st_ino != pinned.st_ino || changed.file.ino != pinned.st_ino)
+    return;
+  changed.post();
+}
+
+void content_files_ending() {
+  for (int i = 0; i < kContentFdWords; ++i) {
+    uint64_t bits = g_content_dirty_fds[i].load(std::memory_order_relaxed);
+    while (bits) {
+      content_file_closing(i * 64 + __builtin_ctzll(bits));
+      bits &= bits - 1;
+    }
+  }
+}
+
+void content_files_after_fork() {
+  for (auto& w : g_content_dirty_fds)
+    if (w.load(std::memory_order_relaxed)) w.store(0, std::memory_order_relaxed);
+}
+
 // A name or guest fd may denote a different inode by the time the
 // attribute call returns. Never describe that replacement to a watcher.
 struct AttributeEvent {
@@ -1764,9 +1872,7 @@ struct AttributeEvent {
     if (pin < 0) return;
     char guest[path::kMax], resolved[path::kMax];
     if (fd >= 0 ? fd_guest_path(fd, guest) != 0 : !path::strip_root(host, guest)) return;
-    constexpr char mobile[] = "/private/var/mobile/Library/Mobile Documents/";
-    constexpr char cloud[] = "/private/var/mobile/Library/CloudStorage/";
-    if (strncmp(guest, mobile, sizeof mobile - 1) && strncmp(guest, cloud, sizeof cloud - 1)) return;
+    if (!is_provider_path(guest)) return;
     if (fd >= 0) {
       if (path::resolve_real(guest, false, resolved)) return;
       host = resolved;
@@ -3881,23 +3987,34 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       close(held);
       return true;
     }
-    case B_truncate:
+    case B_truncate: {
       if ((e = copy_in_path(a[0], gpath)) || (e = path::resolve(gpath, true, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+      AttributeEvent modified(fsevents::kContentModified);
+      modified.remember(-1, hp);
       *out = checked_truncate(hp, static_cast<off_t>(a[1]));
+      if (!out->err) modified.post(-1, hp);
       return true;
-    case B_ftruncate:
-      if (sandbox::fd_denied(static_cast<int>(a[0]), true)) { *out = Sys::fail(d::EPERM_); return true; }
-      if (d::is_read_only_fd(static_cast<int>(a[0]))) { *out = Sys::fail(d::EROFS_); return true; }
-      if (is_log_file(static_cast<int>(a[0]))) {
-        logf("ikernel: pid %d (%s) truncates the kernel log (fd %d): refused", proc::self_pid(), g_exe_path,
-             static_cast<int>(a[0]));
+    }
+    case B_ftruncate: {
+      const int fd = static_cast<int>(a[0]);
+      if (sandbox::fd_denied(fd, true)) { *out = Sys::fail(d::EPERM_); return true; }
+      if (d::is_read_only_fd(fd)) { *out = Sys::fail(d::EROFS_); return true; }
+      if (is_log_file(fd)) {
+        logf("ikernel: pid %d (%s) truncates the kernel log (fd %d): refused", proc::self_pid(), g_exe_path, fd);
         *out = Sys::ok();
         return true;
       }
-      *out = host(ftruncate(static_cast<int>(a[0]), static_cast<off_t>(a[1])));
+      AttributeEvent modified(fsevents::kContentModified);
+      modified.remember(fd, nullptr);
+      *out = host(ftruncate(fd, static_cast<off_t>(a[1])));
+      if (!out->err) {
+        if (fd >= 0 && fd < kContentFdBits) clear_content_bit(g_content_dirty_fds, fd);
+        modified.post(fd, nullptr);
+      }
       return true;
+    }
     case B_fsync: case B_fsync_nocancel: case B_fdatasync:
       *out = file_sync(static_cast<int>(a[0]), n == B_fdatasync);
       return true;
