@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -20,7 +21,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v46\n"
+const launchdPruneVersion = "p1-2-v47\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -826,20 +827,36 @@ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
 // Health can wait for the first cloud restore after sign-in (#5875). In 24B156
 // healthd registers handlers for two FastPass tasks. Its launchd job supplies
 // the requests, with the initial restore depending on the post-install update.
-// Keep the pair with the firmware's conditions, without enabling periodic sync.
+// The initial restore names the periodic sync as its processing task. Keep
+// this request only if the firmware links it to that FastPass.
 func keepHealthRestoreTasks(job map[string]any) {
 	const systemTasks = "com.apple.bg.system.task"
 	events, _ := job["LaunchEvents"].(map[string]any)
 	tasks, _ := events[systemTasks].(map[string]any)
 	delete(job, "LaunchEvents")
 	keep := map[string]any{}
-	for _, id := range []string{"com.apple.healthd.post-install-update.fastpass", "com.apple.healthd.sync.cloud.initial-restore.fastpass"} {
+	const initial = "com.apple.healthd.sync.cloud.initial-restore.fastpass"
+	const periodic = "com.apple.healthd.sync.cloud.periodic"
+	for _, id := range []string{"com.apple.healthd.post-install-update.fastpass", initial} {
 		task, _ := tasks[id].(map[string]any)
 		once, _ := task["NonRepeatingTask"].(map[string]any)
-		if _, ok := once["FastPassTask"].(map[string]any); !ok || task["RepeatingTask"] != nil {
+		fast, ok := once["FastPassTask"].(map[string]any)
+		if !ok || task["RepeatingTask"] != nil {
 			return
 		}
 		keep[id] = task
+		if id != initial {
+			continue
+		}
+		refs, _ := fast["ProcessingTaskIdentifiers"].([]any)
+		if !slices.Contains(refs, any(periodic)) {
+			continue
+		}
+		process, _ := tasks[periodic].(map[string]any)
+		repeat, _ := process["RepeatingTask"].(map[string]any)
+		if interval, ok := plistInt(repeat["Interval"]); ok && interval > 0 && process["NonRepeatingTask"] == nil {
+			keep[periodic] = process
+		}
 	}
 	job["LaunchEvents"] = map[string]any{systemTasks: keep}
 }
