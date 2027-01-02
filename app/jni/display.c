@@ -169,9 +169,15 @@ static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
+static void (*g_hint_close)(APerformanceHintSession*);
+// Leaf lock guarding the live ADPF session (ordered inside g_lock when both are held).
+static pthread_mutex_t g_hint_lock = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession* g_hint_session;
+static int32_t g_hint_tid;
+static int g_hint_showing;
+static int g_hint_refused;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
-static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
+static int64_t g_hint_applied_ns;             // the target the session was told (g_hint_lock)
 static _Atomic float g_display_rate;          // live presented display refresh rate in Hz (0: unset)
 
 static int64_t mono_ns(void) {
@@ -180,35 +186,79 @@ static int64_t mono_ns(void) {
   return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static void hint_init_for_tid(int32_t tid) {
+static void hint_resolve_locked(void) {
   static int looked;
-  if (!looked) {
-    looked = 1;
-    g_hint_mgr = (APerformanceHintManager* (*)(void))dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
-    g_hint_create = (APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
-    g_hint_update_target = (int (*)(APerformanceHintSession*, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
-    g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
-  }
-  if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
+  if (looked) return;
+  looked = 1;
+  g_hint_mgr = (APerformanceHintManager* (*)(void))dlsym(RTLD_DEFAULT, "APerformanceHint_getManager");
+  g_hint_create = (APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_createSession");
+  g_hint_update_target = (int (*)(APerformanceHintSession*, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
+  g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
+  g_hint_close = (void (*)(APerformanceHintSession*))
+      dlsym(RTLD_DEFAULT, "APerformanceHint_closeSession");
+}
+
+static void hint_create_locked(int64_t initial) {
+  hint_resolve_locked();
+  if (!g_hint_showing || g_hint_tid <= 0 || g_hint_session || g_hint_refused ||
+      !g_hint_mgr || !g_hint_create)
+    return;
   APerformanceHintManager* mgr = g_hint_mgr();
   if (!mgr) return;
-  int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
-  g_hint_target_ns = target;
-  int64_t initial = display_clamp_period_ns(
-      target, display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
-  g_hint_session = g_hint_create(mgr, &tid, 1, initial);
+  g_hint_session = g_hint_create(mgr, &g_hint_tid, 1, initial);
   if (g_hint_session) {
     g_hint_applied_ns = initial;
     LOGI("display link: ADPF hint session active (target %lld ns)", (long long)initial);
   } else {
+    g_hint_refused = 1;
     // A rate of -1: the power HAL has no hint sessions, for this process or any other.
     int64_t (*rate)(APerformanceHintManager*) = (int64_t (*)(APerformanceHintManager*))
         dlsym(RTLD_DEFAULT, "APerformanceHint_getPreferredUpdateRateNanos");
     LOGI("display link: ADPF hint session refused (preferred rate %lld ns)", rate ? (long long)rate(mgr) : 0LL);
   }
+}
+
+static void hint_close_locked(void) {
+  if (!g_hint_session || !g_hint_close) return;
+  g_hint_close(g_hint_session);
+  g_hint_session = NULL;
+  g_hint_applied_ns = 0;
+  LOGI("display link: ADPF hint session closed (surface hidden)");
+}
+
+static int64_t hint_target_locked_from_g_lock(void) {
+  int64_t target = g_rate > 10.0f ? (int64_t)(1000000000.0 / g_rate) : g_hint_target_ns;
+  g_hint_target_ns = target;
+  return display_clamp_period_ns(
+      target, display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
+}
+
+// Caller holds g_lock.
+static void hint_init_for_tid(int32_t tid) {
+  const int showing = g_has_surface;
+  const int64_t initial = hint_target_locked_from_g_lock();
+  pthread_mutex_lock(&g_hint_lock);
+  g_hint_tid = tid;
+  g_hint_showing = showing;
+  if (showing) hint_create_locked(initial);
+  pthread_mutex_unlock(&g_hint_lock);
+}
+
+// Caller holds g_lock. Closes the ADPF session when no Android surface is attached so
+// PowerHAL does not keep foreground targets active while backgrounded.
+static void hint_set_showing(int showing) {
+  const int64_t initial = hint_target_locked_from_g_lock();
+  pthread_mutex_lock(&g_hint_lock);
+  g_hint_showing = showing;
+  if (!showing) {
+    hint_close_locked();
+  } else if (!g_hint_session && g_hint_tid > 0) {
+    hint_create_locked(initial);
+  }
+  pthread_mutex_unlock(&g_hint_lock);
 }
 
 // This revision uses the Android 13+ work-duration session API and omits the
@@ -1344,13 +1394,18 @@ static void serve(int fd) {
       }
       send_display_refresh_locked();
       pthread_mutex_unlock(&g_client_lock);
-      if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
-          g_hint_update_target(g_hint_session, want) == 0)
-        g_hint_applied_ns = want;
-      if (g_hint_session && g_hint_report_work) {
-        int64_t dt = mono_ns() - t0;
-        if (dt > 0) g_hint_report_work(g_hint_session, dt);
+      pthread_mutex_lock(&g_hint_lock);
+      if (g_hint_showing) {
+        if (!g_hint_session && g_hint_tid > 0) hint_create_locked(want);
+        if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
+            g_hint_update_target(g_hint_session, want) == 0)
+          g_hint_applied_ns = want;
+        if (g_hint_session && g_hint_report_work) {
+          int64_t dt = mono_ns() - t0;
+          if (dt > 0) g_hint_report_work(g_hint_session, dt);
+        }
       }
+      pthread_mutex_unlock(&g_hint_lock);
       if (resized) tell_java(g_on_frame_size);
       if (color_changed) tell_java(g_on_color_applied);
     } else {
@@ -1639,6 +1694,7 @@ JNIEXPORT void JNICALL Java_dev_idroid_panel_DisplayLink_setSurface(JNIEnv* env,
   }
   g_timeline.count = 0;
   g_has_surface = (surface != NULL);
+  hint_set_showing(g_has_surface);
   pace(0, 0, 0);
   send_showing();
   if (!g_started) {
