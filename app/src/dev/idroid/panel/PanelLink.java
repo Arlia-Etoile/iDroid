@@ -240,11 +240,17 @@ final class PanelLink {
     }
 
     /** Device motion: attitude x, y, z, w, rotation rate, user acceleration (hostlink.h). */
-    synchronized void deviceMotion(long nanos, float[] m) {
-        if (!running || socket == null || outbox.full()) return;
+    synchronized boolean deviceMotion(long nanos, float[] m) {
+        return deviceMotion(nanos, m, false);
+    }
+
+    /** Device motion with optional stationary flag (keeps FastPath fresh while host gyro sleeps). */
+    synchronized boolean deviceMotion(long nanos, float[] m, boolean stationary) {
+        if (!running || socket == null || outbox.full()) return false;
         ByteBuffer b = motionSample(nanos, DEVICE_MOTION);
         for (float v : m) b.putFloat(v);
-        b.putInt(0);
+        b.putInt(stationary ? 1 : 0);
+        return true;
     }
 
     // Callers hold the link lock until the whole sample is in the buffer.

@@ -83,7 +83,8 @@
 //   a device motion sample, 48 bytes: u32 'IDDM', f32 attitude (a quaternion x, y, z, w, from
 //     a reference frame with z vertical to the device's axes), f32 rotation rate x, y, z
 //     (radians a second, without the gyro's bias), f32 user acceleration x, y, z (g, without
-//     gravity, as the accelerometer's), u32 0;
+//     gravity, as the accelerometer's), u32 flags (bit 0: kDeviceMotionStationary, host motion
+//     fusion is asleep while the device is still);
 //   a 9-axis compass device motion sample, 80 bytes on the wire (expanding to the 108-byte
 //     kernel CompassMotionReport v2 / 164-byte HidCompassMotionEvent): u32 'IDCM',
 //     f32 attitude[4] (NWU quaternion x, y, z, w), f32 rotation rate[3] (rad/s),
@@ -154,6 +155,9 @@ extern int g_port;        // --panel-port; 0: no socket
 extern const char* g_panel_socket;  // --panel-socket: the panel's Unix socket, or nullptr
 extern const char* g_audio_socket;  // --audio-socket: the speaker's Unix socket, or nullptr
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
+
+// Flags carried in Input::b for kDeviceMotion ('IDDM' trailing u32).
+inline constexpr uint32_t kDeviceMotionStationary = 1u << 0;
 
 // The host's sensors, by their number in 'IDSR' and 'IDSN'. The ambient light sensor's samples
 // are the light's CIE XYZ, Y in lux.

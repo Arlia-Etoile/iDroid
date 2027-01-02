@@ -4999,9 +4999,16 @@ static_assert(sizeof(HidCompassMotionEvent) == 164);
 
 // The latest device motion, for the FastPath clients of every process (shared memory, made
 // before the first fork). time_ns: when ikernel received the sample on CLOCK_MONOTONIC.
+// Idle ReportInterval threshold (us) matching MotionAxes.IDLE_US: only idle-rate
+// DeviceMotion subscriptions allow stationary FastPath retention.
+constexpr uint32_t kDeviceMotionIdleUs = 200000u;
+
 struct LatestMotion {
   shm::Lock lock;
   uint64_t time_ns;
+  uint64_t timestamp_floor;
+  bool stationary;
+  uint32_t stationary_source;
   HidDeviceMotionEvent event;
 };
 struct LatestCompassMotion {
@@ -5016,10 +5023,10 @@ struct LatestCompassMotion {
 LatestMotion* g_latest_motion;
 LatestCompassMotion* g_latest_compass_motion;
 
-void device_motion_from_host(int node, const float* m, uint64_t time_ns) {
-  static uint64_t floor;  // its queue's, and the FastPath clients': one service reports device motion
+void device_motion_from_host(int node, const float* m, uint64_t time_ns, bool stationary, int source) {
+  static uint64_t floor;  // fallback when shared LatestMotion is absent
   HidDeviceMotionEvent e{};
-  e.h = {mach_time_of(floor, time_ns), g_nodes[node].id, 1, 0, 1};
+  e.h = {0, g_nodes[node].id, 1, 0, 1};
   e.size = sizeof e - sizeof e.h;
   e.type = 1;  // kIOHIDEventTypeVendorDefined
   e.options = 1;
@@ -5034,10 +5041,16 @@ void device_motion_from_host(int node, const float* m, uint64_t time_ns) {
   if (g_latest_motion) {
     const uint64_t recv_ns = now_ns();
     shm::Hold hold(g_latest_motion->lock);
+    // Keep Mach timestamps monotonic across live samples and stationary FastPath refreshes.
+    e.h.timestamp = mach_time_of(g_latest_motion->timestamp_floor, time_ns);
     // Use the host monotonic sample timestamp for freshness when valid (falling back to receipt
     // time when absent or ahead of CLOCK_MONOTONIC) so delayed deliveries expire accurately.
     g_latest_motion->time_ns = (time_ns > 0 && time_ns <= recv_ns) ? time_ns : recv_ns;
+    g_latest_motion->stationary = stationary;
+    g_latest_motion->stationary_source = stationary ? static_cast<uint32_t>(source) : 0u;
     g_latest_motion->event = e;
+  } else {
+    e.h.timestamp = mach_time_of(floor, time_ns);
   }
   for (auto& h : g_hid)
     if (h.node == node) hid_enqueue(h, &e, sizeof e);
@@ -5328,6 +5341,15 @@ void service_properties(int node, uint32_t generation, const Request& rq) {
     // can never overwrite a newer start on the other usage with a stale 0.
     hostlink::sensor_interval(m->sensor, effective_us);
   } else {
+    if (m->sensor == hostlink::kDeviceMotion && g_latest_motion) {
+      uint32_t prev_us = 0;
+      const bool had_prev = hostlink::sensor_interval_of(m->sensor, &prev_us);
+      if (effective_us == 0 || effective_us < kDeviceMotionIdleUs ||
+          !had_prev || prev_us != effective_us) {
+        shm::Hold hold(g_latest_motion->lock);
+        g_latest_motion->stationary = false;
+      }
+    }
     hostlink::sensor_interval(m->sensor, effective_us);
   }
   ILOG(kMissing, "motion sensor %d (usage %#x): every %u us (effective %u us)",
@@ -5951,6 +5973,12 @@ void input_from_host(const hostlink::Input& in) {
     return submit_report(g_mice[in.slot], in);
   }
   if (in.kind == hostlink::Input::kDisconnected) {
+    if (g_latest_motion) {
+      shm::Hold hold(g_latest_motion->lock);
+      if (g_latest_motion->stationary &&
+          g_latest_motion->stationary_source == static_cast<uint32_t>(in.source))
+        g_latest_motion->stationary = false;
+    }
     for (auto it = g_key_sources.begin(); it != g_key_sources.end();) {
       it->second.erase(in.source);
       if (it->second.empty()) {
@@ -6269,7 +6297,9 @@ void input_from_host(const hostlink::Input& in) {
       motion_cached_nodes = g_nodes.size();
       motion_node = hid_node_of(kUsagePageAppleVendorMotion, kUsageDeviceMotion);
     }
-    if (motion_node >= 0) device_motion_from_host(motion_node, in.motion, in.time_ns);
+    if (motion_node >= 0)
+      device_motion_from_host(motion_node, in.motion, in.time_ns,
+                              (in.b & hostlink::kDeviceMotionStationary) != 0, in.source);
   } else if (in.kind == hostlink::Input::kCompassMotion) {
     // Cache both node indices keyed on g_nodes.size() so an absent 0x08 node on older
     // registries never triggers a repeated hid_node_of scan under g_hid_lock.
@@ -8151,9 +8181,18 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
             shm::Hold hold(slot->lock);
             const uint64_t now = now_ns();
-            if (slot->time_ns && now >= slot->time_ns && now - slot->time_ns < max_age_ns) {
-              memcpy(cn.fast_path + 1, &slot->event, sizeof slot->event);
-              __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof slot->event),
+            const bool fresh = slot->time_ns && now >= slot->time_ns && now - slot->time_ns < max_age_ns;
+            if (fresh || (slot->time_ns && slot->stationary && rate_us >= kDeviceMotionIdleUs)) {
+              auto ev = slot->event;
+              if (!fresh) {
+                const uint64_t cur_mach = std::max(commpage::absolute_time(), slot->timestamp_floor);
+                if (cur_mach > ev.h.timestamp) ev.h.timestamp = cur_mach;
+                slot->timestamp_floor = ev.h.timestamp;
+              } else if (ev.h.timestamp < slot->timestamp_floor) {
+                ev.h.timestamp = slot->timestamp_floor;
+              }
+              memcpy(cn.fast_path + 1, &ev, sizeof ev);
+              __atomic_store_n(cn.fast_path, static_cast<uint32_t>(sizeof ev),
                                __ATOMIC_RELEASE);
             } else {
               __atomic_store_n(cn.fast_path, 0u, __ATOMIC_RELEASE);

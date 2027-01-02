@@ -53,6 +53,9 @@ final class MotionSensors implements SensorEventListener {
     private final AmbientLight light;
     private final int[] micros = new int[8];  // what iOS last asked for each; 0: off
     private int appliedCompassUs;
+    private boolean orientationAccelRegistered;
+    private final float[] lastAccel = new float[3];
+    private long lastAccelNs = -1L;
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
     private final Object postLock = new Object();
@@ -132,7 +135,9 @@ final class MotionSensors implements SensorEventListener {
                 micros[sensor] = 0;
             } else {
                 DeviceMotion prev = motion;
+                boolean prevSleeping = prev != null && prev.isSleeping();
                 DeviceMotion next = new DeviceMotion(Math.max(us, FASTEST_US), prev);
+                if (prevSleeping) next.inheritStationarySample(prev);
                 if (next.start()) {
                     motion = next;
                     micros[sensor] = us;
@@ -140,6 +145,14 @@ final class MotionSensors implements SensorEventListener {
                         manager.unregisterListener(prev);
                         prev.stop();
                     }
+                } else if (prevSleeping) {
+                    // Switching out of stationary sleep (e.g. 200000 -> 16667) hit a transient
+                    // registration failure: clear kernel stationary state and retry with backoff.
+                    manager.unregisterListener(prev);
+                    prev.stop();
+                    motion = next;
+                    micros[sensor] = us;
+                    next.scheduleWakeRecovery();
                 } else {
                     manager.unregisterListener(next);
                     next.stop();
@@ -161,7 +174,10 @@ final class MotionSensors implements SensorEventListener {
                 postDelayed(applyCompassRate, RATE_STEPDOWN_DEBOUNCE_MS);
             }
         } else if (sensor == ORIENTATION) {
-            if (micros[sensor] != 0 && gravity != null) manager.unregisterListener(orientation, gravity);
+            if (orientationAccelRegistered && gravity != null) {
+                manager.unregisterListener(orientation, gravity);
+                orientationAccelRegistered = false;
+            }
             micros[sensor] = us;
             held = 0;
             flatOrientation = 0;
@@ -169,8 +185,10 @@ final class MotionSensors implements SensorEventListener {
             reportOrientation = false;
             if (us != 0) {
                 // Display turns arrive directly. Only face-up/down needs the accelerometer.
-                if (gravity != null)
-                    manager.registerListener(orientation, gravity, Math.max(us, MotionAxes.IDLE_US), handler);
+                if (gravity != null) {
+                    orientationAccelRegistered = manager.registerListener(orientation, gravity,
+                            Math.max(us, MotionAxes.IDLE_US), handler);
+                }
                 if (pendingResync && displayOrientation != 1) {
                     // A resync was requested while ORIENTATION was still off; complete it now
                     // so SpringBoard observes portrait -> displayOrientation.
@@ -184,6 +202,7 @@ final class MotionSensors implements SensorEventListener {
                     link.sensor(System.nanoTime(), ORIENTATION, held, 0, 0);
                 }
             }
+            if (motion != null) motion.syncSleepWakeSensor();
         } else {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
@@ -271,6 +290,8 @@ final class MotionSensors implements SensorEventListener {
         java.util.Arrays.fill(gates, null);
         manager.unregisterListener(compass);
         manager.unregisterListener(orientation);
+        orientationAccelRegistered = false;
+        lastAccelNs = -1L;
         light.off();
         appliedCompassUs = 0;
         resetCompassState();
@@ -350,11 +371,17 @@ final class MotionSensors implements SensorEventListener {
     // previous instance's cached rate, acceleration, last attitude timestamp, and any pending
     // cold-start identity filter.
     private final class DeviceMotion implements SensorEventListener {
+        private static final int MAX_WAKE_RETRIES = 5;
+        private static final long INITIAL_WAKE_RETRY_MS = 250L;
         private final int us, rateLatency, accelerationLatency;
-        private final boolean coldStart;
+        private final boolean coldStart, canSleep;
         private final long seedAttitudeNs;
         private final float[] lastRate = new float[3], lastAcceleration = new float[3];
         private final float[] quaternion = new float[4], motionSample = new float[10];
+        private final float[] lastStationarySample = new float[10], wakeBaselineScratch = new float[3];
+        private final MotionAxes.StillnessDetector stillness = new MotionAxes.StillnessDetector();
+        private boolean sleepAccelRegistered, hasLastStationarySample;
+        private int wakeRetryAttempt;
         private long rateTime, accelerationTime = -1;
         private MotionAxes.MotionPacer pacer;
         private final Runnable flushPending = () -> {
@@ -363,6 +390,7 @@ final class MotionSensors implements SensorEventListener {
         private final Runnable coalesceTimeout = () -> {
             if (motion == this && pacer != null) pacer.onCoalesceTimeout(G);
         };
+        private final Runnable retryWake = this::attemptWakeRestart;
         private final MotionAxes.MotionPacer.Callback pacerCallback = new MotionAxes.MotionPacer.Callback() {
             @Override public void emit(long ns, float[] q, float[] acceleration) { send(ns, q, acceleration); }
             @Override public void scheduleFlush(long delayMs) { postDelayed(flushPending, delayMs); }
@@ -373,9 +401,10 @@ final class MotionSensors implements SensorEventListener {
 
         DeviceMotion(int us, DeviceMotion prev) {
             this.us = us;
+            this.canSleep = us >= MotionAxes.IDLE_US && sensors[ACCELEROMETER] != null;
             rateLatency = latency(rate);
             accelerationLatency = latency(userAcceleration);
-            if (prev != null) {
+            if (prev != null && !prev.stillness.isSleeping()) {
                 System.arraycopy(prev.lastRate, 0, lastRate, 0, 3);
                 rateTime = prev.rateTime;
                 System.arraycopy(prev.lastAcceleration, 0, lastAcceleration, 0, 3);
@@ -394,6 +423,11 @@ final class MotionSensors implements SensorEventListener {
         }
 
         boolean start() {
+            stillness.reset();
+            return startLive(coldStart, seedAttitudeNs);
+        }
+
+        private boolean startLive(boolean dropInitialIdentity, long seedNs) {
             Sensor accel = sensors[ACCELEROMETER];
             if (!manager.registerListener(this, rotation, us, handler)) return false;
             if (rate != null) manager.registerListener(this, rate, us, rateLatency, handler);
@@ -403,18 +437,126 @@ final class MotionSensors implements SensorEventListener {
                     && manager.registerListener(this, accel, us, handler)) {
                 raw = new MotionAxes.RawAcceleration();
             }
-            pacer = new MotionAxes.MotionPacer(us, raw, pacerCallback, coldStart);
-            if (seedAttitudeNs >= 0) pacer.seedLastAttitudeNs(seedAttitudeNs);
+            pacer = new MotionAxes.MotionPacer(us, raw, pacerCallback, dropInitialIdentity);
+            if (seedNs >= 0) pacer.seedLastAttitudeNs(seedNs);
             if (raw == null && userAcceleration != null) {
                 manager.registerListener(this, userAcceleration, us, accelerationLatency, handler);
             }
             return true;
         }
 
+        boolean isSleeping() {
+            return stillness.isSleeping();
+        }
+
+        void onWakeAccel(float[] values) {
+            if (motion == this && stillness.isSleeping() && stillness.onWakeAccel(values)) {
+                exitStationarySleep();
+            }
+        }
+
+        void syncSleepWakeSensor() {
+            if (motion != this || !stillness.isSleeping()) return;
+            Sensor accel = sensors[ACCELEROMETER];
+            if (accel == null) return;
+            boolean shared = orientationAccelRegistered && gravity == accel;
+            if (shared) {
+                if (sleepAccelRegistered) {
+                    manager.unregisterListener(this);
+                    sleepAccelRegistered = false;
+                }
+            } else if (!sleepAccelRegistered) {
+                if (manager.registerListener(this, accel, us, handler)) {
+                    sleepAccelRegistered = true;
+                } else {
+                    exitStationarySleep();
+                }
+            }
+        }
+
+        private void enterStationarySleep() {
+            Sensor accel = sensors[ACCELEROMETER];
+            if (accel == null) {
+                stillness.reset();
+                return;
+            }
+            manager.unregisterListener(this);
+            sleepAccelRegistered = false;
+            stop();
+            pacer = null;
+            syncSleepWakeSensor();
+        }
+
+        private void inheritStationarySample(DeviceMotion prev) {
+            if (prev != null && prev.hasLastStationarySample) {
+                System.arraycopy(prev.lastStationarySample, 0, lastStationarySample, 0, 10);
+                hasLastStationarySample = true;
+            }
+        }
+
+        private void clearKernelStationary() {
+            if (hasLastStationarySample
+                    && link.deviceMotion(System.nanoTime(), lastStationarySample, false)) {
+                hasLastStationarySample = false;
+            }
+        }
+
+        private void scheduleWakeRecovery() {
+            clearKernelStationary();
+            manager.unregisterListener(this);
+            sleepAccelRegistered = false;
+            stop();
+            pacer = null;
+            wakeRetryAttempt = 1;
+            Log.w("iDroid.MotionSensors", "DeviceMotion wake rate switch failed; retry 1/"
+                    + MAX_WAKE_RETRIES + " in " + INITIAL_WAKE_RETRY_MS + " ms");
+            postDelayed(retryWake, INITIAL_WAKE_RETRY_MS);
+        }
+
+        private void exitStationarySleep() {
+            // Immediately clear the kernel's stationary flag so a transient fusion restart
+            // failure cannot leave FastPath frozen on stale stationary attitude.
+            clearKernelStationary();
+            wakeRetryAttempt = 0;
+            attemptWakeRestart();
+        }
+
+        private void attemptWakeRestart() {
+            if (motion != this) return;
+            handler.removeCallbacks(retryWake);
+            clearKernelStationary();
+            manager.unregisterListener(this);
+            sleepAccelRegistered = false;
+            stop();
+            rateTime = 0;
+            accelerationTime = -1;
+            stillness.reset();
+            if (startLive(true, -1L)) {
+                wakeRetryAttempt = 0;
+                return;
+            }
+            manager.unregisterListener(this);
+            stop();
+            pacer = null;
+            if (wakeRetryAttempt < MAX_WAKE_RETRIES) {
+                long delayMs = INITIAL_WAKE_RETRY_MS << wakeRetryAttempt;
+                wakeRetryAttempt++;
+                Log.w("iDroid.MotionSensors", "DeviceMotion wake restart failed; retry "
+                        + wakeRetryAttempt + "/" + MAX_WAKE_RETRIES + " in " + delayMs + " ms");
+                postDelayed(retryWake, delayMs);
+            } else {
+                Log.w("iDroid.MotionSensors", "DeviceMotion wake restart failed after "
+                        + MAX_WAKE_RETRIES + " retries; stopping device motion");
+                motion = null;
+                micros[DEVICE_MOTION] = 0;
+            }
+        }
+
         void stop() {
             if (pacer != null) pacer.cancel();
             handler.removeCallbacks(flushPending);
             handler.removeCallbacks(coalesceTimeout);
+            handler.removeCallbacks(retryWake);
         }
 
         private boolean fresh(long ns, long at, int latencyUs) {
@@ -423,6 +565,15 @@ final class MotionSensors implements SensorEventListener {
 
         @Override
         public void onSensorChanged(SensorEvent e) {
+            if (motion != this) return;
+            if (e.sensor == sensors[ACCELEROMETER] && e.values != null && e.values.length >= 3) {
+                System.arraycopy(e.values, 0, lastAccel, 0, 3);
+                lastAccelNs = e.timestamp;
+            }
+            if (stillness.isSleeping()) {
+                if (e.sensor == sensors[ACCELEROMETER]) onWakeAccel(e.values);
+                return;
+            }
             // Keep cached rate and userAcceleration in natural sensor coordinates and
             // remap them with the same display rotation as the attitude when emitting,
             // so a live display rotation never mixes two coordinate frames in one sample.
@@ -437,7 +588,7 @@ final class MotionSensors implements SensorEventListener {
                 accelerationTime = e.timestamp;
                 return;
             }
-            if (motion != this || pacer == null) return;
+            if (pacer == null) return;
             if (e.sensor == sensors[ACCELEROMETER]) {
                 pacer.onRawAcceleration(e.timestamp, e.values, G);
                 return;
@@ -447,6 +598,7 @@ final class MotionSensors implements SensorEventListener {
         }
 
         private void send(long ns, float[] q, float[] acceleration) {
+            if (motion != this || pacer == null || stillness.isSleeping()) return;
             int rot = cachedPortraitRotation;
             float[] m = motionSample;
             java.util.Arrays.fill(m, 0f);
@@ -465,7 +617,24 @@ final class MotionSensors implements SensorEventListener {
                 m[8] = MotionAxes.remapY(rot, acceleration[0], acceleration[1]);
                 m[9] = acceleration[2];
             }
-            link.deviceMotion(ns - (SystemClock.elapsedRealtimeNanos() - System.nanoTime()), m);
+            long linkNs = ns - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
+            if (canSleep && !stillness.isSleeping() && stillness.onSample(ns, m)) {
+                float[] baseline = MotionAxes.resolveSleepWakeBaseline(
+                        ns, q, G, lastAccelNs, lastAccel, wakeBaselineScratch);
+                if (baseline == null) {
+                    stillness.reset();
+                } else {
+                    System.arraycopy(m, 0, lastStationarySample, 0, 4);
+                    java.util.Arrays.fill(lastStationarySample, 4, 10, 0f);
+                    if (link.deviceMotion(linkNs, lastStationarySample, true)) {
+                        hasLastStationarySample = true;
+                        stillness.enterSleep(baseline);
+                        enterStationarySleep();
+                    }
+                    return;
+                }
+            }
+            link.deviceMotion(linkNs, m, false);
         }
 
         @Override
@@ -683,6 +852,13 @@ final class MotionSensors implements SensorEventListener {
     private final SensorEventListener orientation = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
+            if (gravity == sensors[ACCELEROMETER] && e.values != null && e.values.length >= 3) {
+                System.arraycopy(e.values, 0, lastAccel, 0, 3);
+                lastAccelNs = e.timestamp;
+                if (motion != null && motion.isSleeping()) {
+                    motion.onWakeAccel(e.values);
+                }
+            }
             // Preserve UIDeviceOrientationFaceUp (5) and FaceDown (6) from gravity Z while
             // returning to Android's display-derived orientation (1..4) whenever upright.
             if (micros[ORIENTATION] == 0) return;

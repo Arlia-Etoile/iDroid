@@ -19,7 +19,11 @@ import android.util.Log;
 final class AmbientLight implements SensorEventListener {
     private static final String TAG = "iDroidLight";
     private static final int FASTEST_US = 50_000;
+    private static final int MAX_CCT_BATCH_US = 400_000;
     private static final float DAYLIGHT_K = 6504;
+    private static final float CCT_DEADBAND_K = 25f;
+    private static final float LUX_DEADBAND_MIN = 0.5f;
+    private static final float LUX_DEADBAND_REL = 0.01f;
     // Colour sensors by their vendor's type names, the first the phone has. Xiaomi's stream
     // reports every 100 ms; its on-change twin can stay silent for minutes while the light moves.
     private static final String[] CCT_TYPES = {"xiaomi.sensor.front_cct_strm", "xiaomi.sensor.front_cct"};
@@ -30,6 +34,10 @@ final class AmbientLight implements SensorEventListener {
 
     interface SensorPort {
         boolean register(SensorEventListener listener, Sensor sensor, int periodUs, Handler handler);
+        default boolean register(SensorEventListener listener, Sensor sensor, int periodUs,
+                                 int maxReportLatencyUs, Handler handler) {
+            return register(listener, sensor, periodUs, handler);
+        }
         void unregister(SensorEventListener listener);
     }
 
@@ -37,8 +45,12 @@ final class AmbientLight implements SensorEventListener {
     private final Sink sink;
     private final Handler handler;
     private final Sensor lux, cct;
+    private final boolean continuousCct;
     private int micros;  // what it is on at; 0: off (guarded by this)
     private float lastLux = -1, lastKelvin = DAYLIGHT_K;  // guarded by this
+    private boolean hasSent, sentWithCct;  // guarded by this
+    private float lastSentLux = -1, lastSentKelvin = DAYLIGHT_K;  // guarded by this
+    private long lastSentNs = -1;  // guarded by this
 
     AmbientLight(SensorManager manager, PanelLink link, Handler handler) {
         this(manager, link::sensor, handler);
@@ -52,6 +64,12 @@ final class AmbientLight implements SensorEventListener {
             }
 
             @Override
+            public boolean register(SensorEventListener listener, Sensor sensor, int periodUs,
+                                    int maxReportLatencyUs, Handler target) {
+                return manager.registerListener(listener, sensor, periodUs, maxReportLatencyUs, target);
+            }
+
+            @Override
             public void unregister(SensorEventListener listener) {
                 manager.unregisterListener(listener);
             }
@@ -61,11 +79,21 @@ final class AmbientLight implements SensorEventListener {
     }
 
     AmbientLight(SensorPort sensors, Sensor lux, Sensor cct, Sink sink, Handler handler) {
+        this(sensors, lux, cct, isContinuous(cct), sink, handler);
+    }
+
+    AmbientLight(SensorPort sensors, Sensor lux, Sensor cct, boolean continuousCct,
+                 Sink sink, Handler handler) {
         this.sensors = sensors;
         this.lux = lux;
         this.cct = cct;
+        this.continuousCct = continuousCct;
         this.sink = sink;
         this.handler = handler;
+    }
+
+    private static boolean isContinuous(Sensor sensor) {
+        return sensor != null && sensor.getReportingMode() == Sensor.REPORTING_MODE_CONTINUOUS;
     }
 
     private static Sensor findLux(SensorManager manager) {
@@ -100,7 +128,11 @@ final class AmbientLight implements SensorEventListener {
             return;
         }
         micros = next;
-        if (cct != null) sensors.register(this, cct, at, handler);
+        if (cct != null) {
+            int batchUs = continuousCct && cct.getFifoMaxEventCount() > 1
+                    ? Math.min(at, MAX_CCT_BATCH_US) : 0;
+            sensors.register(this, cct, at, batchUs, handler);
+        }
     }
 
     synchronized void off() {
@@ -112,15 +144,50 @@ final class AmbientLight implements SensorEventListener {
         micros = 0;
         lastLux = -1;
         lastKelvin = DAYLIGHT_K;
+        hasSent = false;
+        sentWithCct = false;
+        lastSentLux = -1;
+        lastSentKelvin = DAYLIGHT_K;
+        lastSentNs = -1;
     }
 
     @Override
     public void onSensorChanged(SensorEvent e) {
         if (e == null || e.values == null || e.values.length == 0) return;
-        float[] xyz = updateSample(cct != null && e.sensor == cct, e.values[0]);
+        float[] xyz = acceptEvent(cct != null && e.sensor == cct, e.timestamp, e.values[0]);
         if (xyz == null) return;
         long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
         sink.sensor(nanos, MotionSensors.AMBIENT_LIGHT, xyz[0], xyz[1], xyz[2]);
+    }
+
+    // Rate-gates and deadbands continuous CCT streams (e.g. Xiaomi's 10 Hz front_cct_strm)
+    // while delivering on-change lux events immediately.
+    synchronized float[] acceptEvent(boolean isCct, long timestampNs, float value) {
+        float[] xyz = updateSample(isCct, value);
+        if (xyz == null) return null;
+        if (!isCct) {
+            hasSent = true;
+            lastSentLux = lastLux;
+            lastSentKelvin = lastKelvin;
+            lastSentNs = timestampNs;
+            return xyz;
+        }
+        boolean validCct = value >= 1000 && value <= 25000;
+        if (!validCct) return null;
+        if (continuousCct && hasSent && sentWithCct) {
+            long minPeriodNs = (long) micros * 1000L;
+            if (timestampNs >= lastSentNs && (timestampNs - lastSentNs) < minPeriodNs) return null;
+            float luxTol = Math.max(LUX_DEADBAND_MIN, lastSentLux * LUX_DEADBAND_REL);
+            if (Math.abs(lastKelvin - lastSentKelvin) < CCT_DEADBAND_K
+                    && Math.abs(lastLux - lastSentLux) < luxTol)
+                return null;
+        }
+        hasSent = true;
+        sentWithCct = true;
+        lastSentLux = lastLux;
+        lastSentKelvin = lastKelvin;
+        lastSentNs = timestampNs;
+        return xyz;
     }
 
     synchronized float[] updateSample(boolean isCct, float value) {

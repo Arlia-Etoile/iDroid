@@ -138,12 +138,14 @@ BrightnessShared* g_brightness_shm = nullptr;
 // watcher to copy shm into that process's g_brightness and wake its g_cond.
 std::atomic<bool> g_brightness_watch_started{false};
 uint32_t g_sensor_us[kSensors + 1] = {};  // fallback when init() was not called (unit tests)
+uint32_t g_motion_rate_epoch = 0;         // incremented on kDeviceMotion non-zero rate changes
 uint32_t g_sensor_set_mask = 0;
 // The input process already watches sensor rates from other processes. The
 // same wakeup carries scanout changes if a separate compositor owns the panel.
 bool g_split_scanout = false;
 struct SharedPanel {
   std::atomic<uint32_t> us[kSensors + 1];
+  std::atomic<uint32_t> motion_rate_epoch{0};
   std::atomic<uint32_t> set_mask{0};
   enum : uint32_t { kCopied = 1, kHostShown = 2 };
   std::atomic<uint32_t> pending{0};
@@ -159,6 +161,11 @@ SharedPanel* g_shared_panel = nullptr;
 uint32_t desired_sensor_us(int s) {
   if (g_shared_panel) return g_shared_panel->us[s].load(std::memory_order_acquire);
   return g_sensor_us[s];
+}
+
+uint32_t desired_motion_rate_epoch() {
+  if (g_shared_panel) return g_shared_panel->motion_rate_epoch.load(std::memory_order_acquire);
+  return g_motion_rate_epoch;
 }
 
 void* panel_watch_main(void*) {
@@ -296,7 +303,8 @@ void* touch_main(void* arg) {
       in.time_ns = at;
     } else if (magic == kDeviceMotionMagic) {
       in.kind = Input::kDeviceMotion;
-      memcpy(in.motion, pkt + 4, 40);  // 48-byte record: magic + 10 floats + padding
+      memcpy(in.motion, pkt + 4, 40);  // 48-byte record: magic + 10 floats + flags
+      memcpy(&in.b, pkt + 44, 4);
       in.time_ns = at;
     } else if (magic == kCompassMotionMagic) {
       in.kind = Input::kCompassMotion;
@@ -631,12 +639,17 @@ void* serve_client(void* arg) {
     return kKeyboards;
   };
   uint32_t sent_sensor_us[kSensors + 1] = {};  // a new client samples nothing
+  uint32_t sent_motion_epoch = desired_motion_rate_epoch();
   uint32_t sent_cursor_img = 0;
   uint32_t sent_cursor_pos = 0;
   uint32_t sent_color = 0;
   auto sensor_changed = [&]() {
-    for (int s = 1; s <= kSensors; ++s)
+    if (sent_sensor_us[kDeviceMotion] != 0 && sent_motion_epoch != desired_motion_rate_epoch()) {
+      return static_cast<int>(kDeviceMotion);
+    }
+    for (int s = 1; s <= kSensors; ++s) {
       if (sent_sensor_us[s] != desired_sensor_us(s)) return s;
+    }
     return 0;
   };
   while (true) {
@@ -709,11 +722,21 @@ void* serve_client(void* arg) {
       hdr[0] = kTimeSampleMagic;
       memcpy(hdr + 1, &ns, sizeof ns);
     } else if (sensor) {
+      const uint32_t motion_epoch = sensor == kDeviceMotion ? desired_motion_rate_epoch() : 0;
       const uint32_t target_us = desired_sensor_us(sensor);
-      sent_sensor_us[sensor] = target_us;
+      uint32_t wire_us = target_us;
+      if (sensor == kDeviceMotion && sent_sensor_us[kDeviceMotion] != 0 &&
+          sent_sensor_us[kDeviceMotion] == target_us && sent_motion_epoch != motion_epoch) {
+        // DeviceMotion changed away from this non-zero rate and coalesced back to the same
+        // rate (e.g. 200000 -> 0 -> 200000 or 200000 -> 16667 -> 200000), clearing kernel
+        // stationary retention. Emit 0 first so the host exits stationary sleep before re-enabling.
+        wire_us = 0;
+      }
+      if (sensor == kDeviceMotion) sent_motion_epoch = motion_epoch;
+      sent_sensor_us[sensor] = wire_us;
       hdr[0] = kSensorRateMagic;
       hdr[1] = static_cast<uint32_t>(sensor);
-      hdr[2] = target_us;
+      hdr[2] = wire_us;
     } else if (cursor_img) {
       sent_cursor_img = g_cursor_img_seq;
       hdr[0] = kCursorImageMagic;
@@ -2297,6 +2320,9 @@ void sensor_interval(Sensor sensor, uint32_t us) {
   const uint32_t bit = 1u << sensor;
   if (g_shared_panel) {
     uint32_t prev = g_shared_panel->us[sensor].exchange(us, std::memory_order_acq_rel);
+    if (sensor == kDeviceMotion && prev != 0 && prev != us) {
+      g_shared_panel->motion_rate_epoch.fetch_add(1, std::memory_order_acq_rel);
+    }
     g_shared_panel->set_mask.fetch_or(bit, std::memory_order_release);
     if (prev != us) {
       g_shared_panel->notify();
@@ -2307,6 +2333,9 @@ void sensor_interval(Sensor sensor, uint32_t us) {
     return;
   }
   pthread_mutex_lock(&g_lock);
+  if (sensor == kDeviceMotion && g_sensor_us[sensor] != 0 && g_sensor_us[sensor] != us) {
+    ++g_motion_rate_epoch;
+  }
   g_sensor_us[sensor] = us;
   g_sensor_set_mask |= bit;
   pthread_cond_broadcast(&g_cond);

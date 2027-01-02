@@ -40,7 +40,8 @@ static void check(bool ok, const char* what) {
   }
 }
 
-static constexpr uint32_t kFrame = 0x42464449, kPower = 0x57504449, kNoPictures = 0x504e4449;
+static constexpr uint32_t kFrame = 0x42464449, kPower = 0x57504449,
+                          kNoPictures = 0x504e4449, kSensorRate = 0x52534449;
 static uint8_t pixels[4 * 4 * 4];
 
 static bool lock_picture(Picture* out) {
@@ -101,6 +102,28 @@ static bool frame_within(int fd, int ms) {
   }
 }
 
+// Whether a sensor rate record for `want_sensor` comes within `ms`; returns its microseconds.
+static bool sensor_rate_within(int fd, uint32_t want_sensor, int ms, uint32_t* out_us) {
+  for (;;) {
+    pollfd p{fd, POLLIN, 0};
+    if (poll(&p, 1, ms) <= 0) return false;
+    uint32_t header[4];
+    check(recv(fd, header, sizeof header, MSG_WAITALL) == sizeof header, "sensor header");
+    if (header[0] == kFrame) {
+      uint8_t got[sizeof pixels];
+      check(header[1] == 4 && header[2] == 4, "size");
+      check(recv(fd, got, sizeof got, MSG_WAITALL) == sizeof got, "pixels");
+      continue;
+    }
+    if (header[0] == kPower) continue;
+    check(header[0] == kSensorRate, "expected IDSR record");
+    if (header[1] == want_sensor) {
+      *out_us = header[2];
+      return true;
+    }
+  }
+}
+
 int main() {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -138,6 +161,46 @@ int main() {
   pixels[0] = 1;
   changed();
   check(frame_within(app, 3000) && frame_within(tool, 3000), "a new picture");
+
+  // Coalesced stop+restart (200000 -> 0 -> 200000) must still emit IDSR(0) before IDSR(200000)
+  // so a host sensor in stationary sleep resets and resumes live delivery.
+  uint32_t rate_us = ~0u;
+  sensor_interval(kDeviceMotion, 200000);
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "initial IDSR(200000)");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "tool initial IDSR(200000)");
+  sensor_interval(kDeviceMotion, 0);
+  sensor_interval(kDeviceMotion, 200000);
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 0,
+        "coalesced stop+restart emits IDSR(0) first");
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "coalesced stop+restart re-emits IDSR(200000)");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 0,
+        "tool coalesced stop+restart emits IDSR(0) first");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "tool coalesced stop+restart re-emits IDSR(200000)");
+
+  // Coalesced nonzero rate round-trip (200000 -> 16667 -> 200000) also clears kernel
+  // stationary retention, so it must emit IDSR(0) before IDSR(200000).
+  sensor_interval(kDeviceMotion, 16667);
+  sensor_interval(kDeviceMotion, 200000);
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 0,
+        "coalesced nonzero round-trip emits IDSR(0) first");
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "coalesced nonzero round-trip re-emits IDSR(200000)");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 0,
+        "tool coalesced nonzero round-trip emits IDSR(0) first");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 200000,
+        "tool coalesced nonzero round-trip re-emits IDSR(200000)");
+
+  // Direct nonzero rate change (200000 -> 16667) emits only the new rate without a synthetic 0.
+  sensor_interval(kDeviceMotion, 16667);
+  check(sensor_rate_within(app, kDeviceMotion, 3000, &rate_us) && rate_us == 16667,
+        "direct rate change emits IDSR(16667) directly");
+  check(sensor_rate_within(tool, kDeviceMotion, 3000, &rate_us) && rate_us == 16667,
+        "tool direct rate change emits IDSR(16667) directly");
+
   check(unlink(path.c_str()) == 0 && unlink((path + ".lock").c_str()) == 0 && rmdir(dir.c_str()) == 0, "cleanup");
   puts("panelresendtest: ok");
   return 0;
