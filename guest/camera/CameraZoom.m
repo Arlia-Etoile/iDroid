@@ -228,9 +228,16 @@ static BOOL ensureZoomConnectionLocked(BOOL allowReconnect, uint64_t expectedCon
     // Detect host-initiated disconnect (e.g. rear source/baseline switch or link reset)
     // before reusing the cached zoom limit.
     struct pollfd pfd = {zoomFd, POLLIN, 0};
-    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL | POLLIN))) {
+    int pr;
+    do {
+      pr = poll(&pfd, 1, 0);
+    } while (pr < 0 && errno == EINTR);
+    if (pr > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL | POLLIN))) {
       char probe;
-      ssize_t pn = recv(zoomFd, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
+      ssize_t pn;
+      do {
+        pn = recv(zoomFd, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
+      } while (pn < 0 && errno == EINTR);
       if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK) ||
           (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) {
         close(zoomFd);
