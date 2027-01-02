@@ -915,6 +915,8 @@ var macCoreAgents = map[string]bool{
 // com.apple.chronod is deliberately absent: it is required by WidgetKit and lives in
 // macCoreAgents above. Photos uses photolibraryd to open and create its library,
 // and its widget uses photoanalysisd. Keep their Mach services on demand.
+// Keep cloudpaird (com.apple.BTServer.cloudpairing) on demand too. It provides
+// com.apple.BluetoothServices, which audiomxd retries without delay if absent.
 var macDisabledAgents = map[string]bool{
 	"dev.idroid.macos.desktop":                               true,
 	"com.apple.Siri":                                         true,
@@ -948,10 +950,6 @@ var macDisabledAgents = map[string]bool{
 	"com.apple.AirPlayUIAgent":                               true,
 	"com.apple.rapportd":                                     true,
 	"com.apple.audioaccessoryd":                              true,
-	// On macOS, /System/Library/CoreServices/audioaccessoryd is launched by
-	// com.apple.cloudpaird.plist under Label com.apple.BTServer.cloudpairing.
-	"com.apple.cloudpaird":                                   true,
-	"com.apple.BTServer.cloudpairing":                        true,
 	"com.apple.accessibility.heard":                          true,
 	"com.apple.routined":                                     true,
 	"com.apple.amsaccountsd":                                 true,
@@ -1017,7 +1015,7 @@ func macJobProgram(job map[string]any) string {
 	return ""
 }
 
-const macLaunchdPruneVersion = "mac-23\n"
+const macLaunchdPruneVersion = "mac-24\n"
 
 func hasMacAppCryptex(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist"))

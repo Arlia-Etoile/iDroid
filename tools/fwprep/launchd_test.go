@@ -5971,19 +5971,13 @@ func TestMacLaunchdPruneDisablesMdwrite(t *testing.T) {
 	})
 }
 
-// TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents verifies both fresh pruning
-// and mac-22 upgrade refresh remove endpointsecurityd (which otherwise respawns every
-// 30 s with exit(35) waiting for EndpointSecurityDriver), audioaccessoryd's actual macOS
-// cloudpaird / BTServer.cloudpairing agent, heard, and telemetry/diagnostic agents whose
-// backend daemons are already pruned, while keeping mobileactivationd and unrelated
-// on-demand jobs intact.
+// Keep cloudpaird on demand for audiomxd while pruning endpointsecurityd, heard,
+// and diagnostic agents whose drivers or backends are absent.
 func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 	if !macDisabledDaemons["com.apple.endpointsecurity.endpointsecurityd"] {
 		t.Fatal("com.apple.endpointsecurity.endpointsecurityd must be in macDisabledDaemons")
 	}
 	for _, label := range []string{
-		"com.apple.cloudpaird",
-		"com.apple.BTServer.cloudpairing",
 		"com.apple.accessibility.heard",
 		"com.apple.analyticsagent",
 		"com.apple.diagnostics_agent",
@@ -6055,7 +6049,10 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 			"com.apple.cloudpaird.plist": {
 				"Label":        "com.apple.BTServer.cloudpairing",
 				"Program":      "/System/Library/CoreServices/audioaccessoryd",
-				"MachServices": map[string]any{"com.apple.BTServer.cloudpairing": true},
+				"RunAtLoad":    true,
+				"KeepAlive":    true,
+				"LaunchEvents": map[string]any{"example": map[string]any{}},
+				"MachServices": map[string]any{"com.apple.BluetoothServices": true},
 			},
 			"com.apple.accessibility.heard.plist": {
 				"Label":        "com.apple.accessibility.heard",
@@ -6104,7 +6101,6 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 			t.Fatalf("mobileactivationd plist must be preserved: %v", err)
 		}
 		for _, name := range []string{
-			"com.apple.cloudpaird.plist",
 			"com.apple.accessibility.heard.plist",
 			"com.apple.diagnostics_agent.plist",
 			"com.apple.metrickitd.plist",
@@ -6141,13 +6137,28 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 		lds, _ := doc["LaunchDaemons"].(map[string]any)
-		for _, removedKey := range []string{esKey, cloudpairKey, heardKey, diagKey, metrickitKey, analyticsKey} {
+		for _, removedKey := range []string{esKey, heardKey, diagKey, metrickitKey, analyticsKey} {
 			if _, present := lds[removedKey]; present {
 				t.Fatalf("%s still present in launchd.plist cache", removedKey)
 			}
 		}
 		if _, present := lds[mobileActKey]; !present {
 			t.Fatal("com.apple.mobileactivationd missing from launchd.plist cache")
+		}
+		cloudpair, _ := lds[cloudpairKey].(map[string]any)
+		for source, job := range map[string]map[string]any{
+			"cache": cloudpair,
+			"disk":  readMacPlist(t, filepath.Join(root, cloudpairKey)),
+		} {
+			services, _ := job["MachServices"].(map[string]any)
+			if job["Label"] != "com.apple.BTServer.cloudpairing" || services["com.apple.BluetoothServices"] != true {
+				t.Errorf("%s lost cloudpaird's BluetoothServices endpoint: %#v", source, job)
+			}
+			for _, key := range []string{"RunAtLoad", "KeepAlive", "LaunchEvents"} {
+				if _, ok := job[key]; ok {
+					t.Errorf("cloudpaird kept %s in %s", key, source)
+				}
+			}
 		}
 		cached, _ := lds[unrelatedKey].(map[string]any)
 		if cached == nil {
@@ -6198,7 +6209,8 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 		assertPruned(t, root)
 	})
 
-	t.Run("upgrade_from_mac22", func(t *testing.T) {
+	checkUpgrade := func(t *testing.T, previous string) {
+		t.Helper()
 		root, daemons, agents := makeFixture(t)
 		for _, origDir := range []string{
 			"System/Library/LaunchDaemons.orig",
@@ -6228,6 +6240,9 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchAgents.orig", name), raw, 0o444); err != nil {
 				t.Fatal(err)
 			}
+			if previous == "mac-23" && name == filepath.Base(cloudpairKey) {
+				continue
+			}
 			if err := os.WriteFile(filepath.Join(root, "System/Library/LaunchAgents", name), raw, 0o444); err != nil {
 				t.Fatal(err)
 			}
@@ -6236,15 +6251,21 @@ func TestMacLaunchdPruneDisablesEndpointSecurityAndDeadAgents(t *testing.T) {
 		if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"), cacheDoc); err != nil {
 			t.Fatal(err)
 		}
+		// mac-23 removed the agent from both active copies, leaving only .orig.
+		if previous == "mac-23" {
+			delete(cacheDoc["LaunchDaemons"].(map[string]any), cloudpairKey)
+		}
 		if err := writePlist(filepath.Join(root, "System/Library/xpc/launchd.plist"), cacheDoc); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned"), []byte("mac-22\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, "System/Library/xpc/.launchd.pruned"), []byte(previous+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := refreshMacLaunchd(root); err != nil {
 			t.Fatalf("refreshMacLaunchd: %v", err)
 		}
 		assertPruned(t, root)
-	})
+	}
+	t.Run("upgrade_from_mac22", func(t *testing.T) { checkUpgrade(t, "mac-22") })
+	t.Run("upgrade_from_mac23", func(t *testing.T) { checkUpgrade(t, "mac-23") })
 }
