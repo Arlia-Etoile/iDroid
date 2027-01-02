@@ -13,8 +13,9 @@ is the Android device's. An iPhone guest gets HEVC and H.264, an iPad guest H.26
   `avconferenced`, and `ftvc` (H.264) in `airplayd`.
 - **The device** `/dev/idroid-screen-encoder` is the app's `camera.sock` in mode 9. `ikernel`
   opens it for an iPhone's `avconferenced` alone. The app (`VideoEncoderLink.java`) encodes with
-  `MediaCodec`, in hardware or not at all: without a hardware HEVC encoder that takes NV12, or
-  before Android 10 (API 29), the plug-in declines the session and mirroring does not start.
+  `MediaCodec`, in hardware or not at all: without a hardware HEVC encoder that takes NV12 or
+  flexible YUV420, or before Android 10 (API 29), the plug-in declines the session and mirroring
+  does not start.
 - **H.264.** With some receivers `airplayd` does not hand the screen to `avconferenced` and
   encodes it as H.264 itself, asking for `ftvc`. On an iPhone or iPad guest it gets
   `/dev/idroid-carplay-encoder`, the app's `camera.sock` in mode 11 (compatible with camera

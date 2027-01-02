@@ -23,12 +23,12 @@ ENCODER = {
             return new java.io.ByteArrayInputStream(data.array());
         }
         public boolean screen;
-        public boolean failWrite;
+        public int failAt = -1;
         public java.io.OutputStream getOutputStream() {
-            if (!failWrite) return bytes;
+            if (failAt < 0) return bytes;
             return new java.io.OutputStream() {
                 public void write(int b) throws java.io.IOException {
-                    if (bytes.size() == 1) throw new java.io.IOException("partial write");
+                    if (bytes.size() == failAt) throw new java.io.IOException("partial write");
                     bytes.write(b);
                 }
             };
@@ -52,11 +52,20 @@ ENCODER = {
                 KEY_STRIDE = "stride", KEY_SLICE_HEIGHT = "slice";
         public static final int COLOR_STANDARD_BT709 = 1, COLOR_STANDARD_BT601_NTSC = 2,
                 COLOR_RANGE_LIMITED = 2, COLOR_TRANSFER_SDR_VIDEO = 3;
+        String mime = MIMETYPE_VIDEO_AVC;
         int color, stride = 2;
-        public static MediaFormat createVideoFormat(String m, int w, int h) { return new MediaFormat(); }
+        public static MediaFormat createVideoFormat(String m, int w, int h) {
+            MediaFormat f = new MediaFormat();
+            f.mime = m;
+            return f;
+        }
         public void setInteger(String k, int v) { if (k.equals(KEY_COLOR_FORMAT)) color = v; }
         public int getInteger(String k, int d) { return k.equals(KEY_STRIDE) ? stride : d; }
         public java.nio.ByteBuffer getByteBuffer(String k) {
+            if (MIMETYPE_VIDEO_HEVC.equals(mime)) {
+                if (!k.equals("csd-0")) return null;
+                return java.nio.ByteBuffer.wrap(new byte[]{0,0,1,64,1, 0,0,1,66,1, 0,0,1,68,1});
+            }
             return java.nio.ByteBuffer.wrap(new byte[]{0,0,1,(byte)(k.equals("csd-0") ? 103 : 104),1});
         }
     """,
@@ -83,7 +92,12 @@ ENCODER = {
         public boolean isHardwareAccelerated() { return true; }
         public String getName() { return name; }
         public String[] getSupportedTypes() { return new String[]{"avc","hevc"}; }
-        public CodecCapabilities getCapabilitiesForType(String type) { return new CodecCapabilities(); }
+        public CodecCapabilities getCapabilitiesForType(String type) {
+            CodecCapabilities c = new CodecCapabilities();
+            if (name.equals("flexonly")) c.colorFormats = new int[]{CodecCapabilities.COLOR_FormatYUV420Flexible};
+            else if (name.equals("none")) c.colorFormats = new int[0];
+            return c;
+        }
     """,
     "android.media.MediaCodecList": """
         public static final int REGULAR_CODECS = 0;
@@ -135,9 +149,14 @@ ENCODER = {
             return 0;
         }
         public MediaFormat getOutputFormat() {
-            return name.equals("missing") ? new MediaFormat() {
-                public java.nio.ByteBuffer getByteBuffer(String k) { return null; }
-            } : new MediaFormat();
+            if (name.equals("missing")) {
+                return new MediaFormat() {
+                    public java.nio.ByteBuffer getByteBuffer(String k) { return null; }
+                };
+            }
+            MediaFormat out = new MediaFormat();
+            out.mime = input != null ? input.mime : MediaFormat.MIMETYPE_VIDEO_AVC;
+            return out;
         }
         public java.nio.ByteBuffer getOutputBuffer(int i) { return java.nio.ByteBuffer.allocate(1); }
         public void releaseOutputBuffer(int i, boolean render) {}
@@ -160,37 +179,60 @@ public class Probe {
     static void serve(int mode, String expected, int bytes, String... names) throws Exception {
         LocalSocket socket = new LocalSocket();
         socket.screen = mode == 9;
-        socket.failWrite = bytes == 1;
+        boolean partial = bytes == 1 || (mode == 9 && bytes == 5);
+        socket.failAt = partial ? bytes : -1;
         SystemClock.now = 0;
         MediaCodecList.names = names;
         MediaCodec.attempts = "";
         try {
             VideoEncoderLink.serve(socket, mode);
-            check(mode == 8 && bytes != 1, "expected I/O failure");
+            check(!partial, "expected I/O failure");
         } catch (java.io.IOException e) {
-            if (mode == 8 && bytes != 1) throw e;
+            if (!partial) throw e;
         } finally {
             check(MediaCodec.live == 0, "unreleased codec");
         }
         check(expected.equals(MediaCodec.attempts), "wrong codec order");
-        check(bytes == socket.bytes.size(), "unexpected handshake length");
-        if (bytes == 12) check(Arrays.equals(socket.bytes.toByteArray(), new byte[]{0,0,0,2,0,0,0,2,103,1,104,1}),
+        check(bytes == socket.bytes.size(), "unexpected handshake length: " + socket.bytes.size());
+        if (mode != 9 && bytes == 12) check(Arrays.equals(socket.bytes.toByteArray(), new byte[]{0,0,0,2,0,0,0,2,103,1,104,1}),
                 "expected exactly one pair of parameter sets");
+        if (mode == 9 && bytes == 22) check(Arrays.equals(socket.bytes.toByteArray(),
+                new byte[]{0,0,0,1, 0,0,0,2, 0,0,0,2, 0,0,0,2, 64,1, 66,1, 68,1}),
+                "expected HEVC readiness word and VPS/SPS/PPS");
     }
 
     public static void main(String[] args) throws Exception {
+        // Mode 8: Camera AVC
         serve(8, "layoutNlayoutF", 12, "layout");
+        serve(8, "flexonlyF", 12, "flexonly");
         serve(8, "layoutNlateNmissingNokN", 12, "layout", "late", "missing", "ok");
         serve(8, "missingNmissingF", 0, "missing");
         serve(8, "shortNokN", 12, "short", "ok");
         serve(8, "stallNokN", 12, "stall", "ok");
         serve(8, "okN", 1, "ok", "other");
         serve(8, "stallNstallNstallN", 0, "stall", "stall", "stall", "ok");
-        check(SystemClock.now == 1500, "dequeues exceeded the camera deadline");
+        check(SystemClock.now == 1500, "dequeues exceeded the probe deadline");
         serve(8, "formatN", 0, "format", "ok");
         check(SystemClock.now == 1500, "repeated format changes extended the deadline");
-        serve(9, "layoutN", 4, "layout", "other"); // screen readiness word
-        serve(11, "layoutN", 0, "layout", "other");
+        serve(8, "", 0, "none");
+
+        // Mode 11: CarPlay / AirPlay H.264
+        serve(11, "flexonlyF", 12, "flexonly");
+        serve(11, "layoutNlayoutF", 12, "layout");
+        serve(11, "layoutNlateNmissingNokN", 12, "layout", "late", "missing", "ok");
+        serve(11, "okN", 1, "ok", "other");
+        serve(11, "stallNstallNstallN", 0, "stall", "stall", "stall", "ok");
+        check(SystemClock.now == 1500, "mode 11 dequeues exceeded the probe deadline");
+        serve(11, "", 0, "none");
+
+        // Mode 9: AirPlay HEVC
+        serve(9, "flexonlyF", 22, "flexonly");
+        serve(9, "layoutNlayoutF", 22, "layout");
+        serve(9, "layoutNlateNmissingNokN", 22, "layout", "late", "missing", "ok");
+        serve(9, "okN", 5, "ok", "other"); // 4-byte readiness word + 1 byte before write failure
+        serve(9, "stallNstallNstallN", 4, "stall", "stall", "stall", "ok");
+        check(SystemClock.now == 1500, "mode 9 dequeues exceeded the probe deadline");
+        serve(9, "", 0, "none");
     }
 }
 """
