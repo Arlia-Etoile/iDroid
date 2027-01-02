@@ -2681,7 +2681,7 @@ const char* mount_point(int32_t fsid);
 
 namespace {
 constexpr int kInodeWalkDepth = 8;
-enum class Walk { Tree, Apps, Bundle, Contents, Executables };
+enum class Walk { Tree, Apps, Services, Bundle, Contents, Executables };
 
 // The Mac's Preboot tree is sealed for the duration of a boot. Its two
 // cryptexes have ~11k entries, too many for the rotating inode hints. Index
@@ -2782,7 +2782,8 @@ bool preboot_path(int32_t fsid, uint64_t ino, char* out, size_t cap) {
 
 bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, uint64_t ino,
                    char* out, size_t cap, int depth, int* budget,
-                   const char* const* skip_roots, size_t n_skip, Walk walk = Walk::Tree) {
+                   const char* const* skip_roots, size_t n_skip, Walk walk = Walk::Tree,
+                   int* service_budget = nullptr) {
   if (depth > kInodeWalkDepth || *budget <= 0) return false;
   // One volume's tree only: an object number names a file within the volume it was given for,
   // and the same number names another file on another volume. A mount met below a root is
@@ -2811,6 +2812,7 @@ bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, ui
       // every candidate, unknown type and directory before using its path.
       if (de->d_ino && de->d_ino != ino && de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) continue;
       const size_t nlen = strlen(de->d_name);
+      if (walk == Walk::Services && (nlen <= 4 || strcmp(de->d_name + nlen - 4, ".xpc"))) continue;
       if (hbase + nlen >= sizeof h || gbase + nlen >= sizeof g) continue;
       memcpy(h + hbase, de->d_name, nlen + 1);
       memcpy(g + gbase, de->d_name, nlen + 1);
@@ -2828,12 +2830,14 @@ bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, ui
         break;
       }
       if (S_ISDIR(st.st_mode) && depth < kInodeWalkDepth) {
-        // Stay on the .app/Contents/MacOS path. A single Resources or
-        // Frameworks directory could exhaust the entire search budget.
+        // Stay on the paths to the app's executable and its bundled services.
+        // A single Resources or Frameworks directory could exhaust the budget.
         Walk next = walk;
         switch (walk) {
           case Walk::Apps:
             if (nlen <= 4 || strcmp(de->d_name + nlen - 4, ".app")) continue;
+            [[fallthrough]];
+          case Walk::Services:
             next = Walk::Bundle;
             break;
           case Walk::Bundle:
@@ -2841,8 +2845,9 @@ bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, ui
             next = Walk::Contents;
             break;
           case Walk::Contents:
-            if (strcmp(de->d_name, "MacOS")) continue;
-            next = Walk::Executables;
+            if (!strcmp(de->d_name, "MacOS")) next = Walk::Executables;
+            else if (service_budget && *service_budget > 0 && !strcmp(de->d_name, "XPCServices")) next = Walk::Services;
+            else continue;
             break;
           case Walk::Executables: continue;
           case Walk::Tree: break;
@@ -2854,10 +2859,18 @@ bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, ui
             break;
           }
         }
-        if (!skipped && find_inode_at(h, g, fsid, ino, out, cap, depth + 1, budget, skip_roots, n_skip, next)) {
-          found = true;
-          break;
+        if (skipped) continue;
+        if (next == Walk::Services) {
+          // Leave room for other apps' services. A service is a bundle too,
+          // but gets no budget for a further XPCServices inside it.
+          const int share = std::min(*service_budget, 128);
+          int left = share;
+          found = find_inode_at(h, g, fsid, ino, out, cap, depth + 1, &left, skip_roots, n_skip, next);
+          *service_budget -= share - left;
+        } else {
+          found = find_inode_at(h, g, fsid, ino, out, cap, depth + 1, budget, skip_roots, n_skip, next, service_budget);
         }
+        if (found || *budget <= 0) break;
       }
     }
   }
@@ -2965,7 +2978,11 @@ bool find_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap, const ch
       int n = snprintf(out, cap, "%s", r);
       return n > 0 && static_cast<size_t>(n) < cap;
     }
-    return find_inode_at(h, r, fsid, ino, out, cap, start_depth, budget, skip, n_skip, walk);
+    // Private services of installed apps share a separate limit. Their entries
+    // must not use up the walk that finds the apps' main executables.
+    int services = 512;
+    return find_inode_at(h, r, fsid, ino, out, cap, start_depth, budget, skip, n_skip, walk,
+                         walk == Walk::Apps && !strcmp(r, "/Applications") ? &services : nullptr);
   };
 
   if (d::g_macos_ssv) {

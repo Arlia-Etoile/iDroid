@@ -888,6 +888,51 @@ int main() {
     check(!rename((root3_s + deep).c_str(), (root3_s + deep + ".old").c_str()) && touch(root3_s + deep) &&
               !trap::find_inode_path(kPreboot, prior.st_ino, out, sizeof out),
           "the Preboot index never returns a replacement under a stale name");
+
+    // A cold reference can name an app's private service.
+    // Fill the first app in directory order so its services cannot hide the second app.
+    const std::string apps = "/Applications/";
+    const std::string a = apps + "A.app/Contents", b = apps + "B.app/Contents";
+    bool made = mkdir_p(root3_s + a + "/XPCServices") && mkdir_p(root3_s + b + "/XPCServices");
+    std::string first;
+    if (DIR* dir = opendir((root3_s + apps).c_str())) {
+      while (dirent* e = readdir(dir)) {
+        if (strcmp(e->d_name, "A.app") && strcmp(e->d_name, "B.app")) continue;
+        first = e->d_name;
+        break;
+      }
+      closedir(dir);
+    }
+    const std::string& busy = first == "A.app" ? a : b;
+    const std::string& app = first == "A.app" ? b : a;
+    for (int i = 0; made && i < 2100; ++i)
+      made = touch(root3_s + busy + "/XPCServices/" + std::to_string(i));
+    const std::string services = app + "/XPCServices";
+    const std::string xpc = services + "/Worker.xpc";
+    const std::string contents = xpc + "/Contents";
+    const std::string binary = contents + "/MacOS/Helper";
+    const std::string other = app + "/Resources/Other.xpc";
+    check(made && !first.empty() && mkdir_p(root3_s + app + "/MacOS") && touch(root3_s + app + "/MacOS/Main") &&
+              mkdir_p(root3_s + contents + "/MacOS") && touch(root3_s + binary) &&
+              touch(root3_s + contents + "/Info.plist") &&
+              mkdir_p(root3_s + other + "/Contents/MacOS") && touch(root3_s + other + "/Contents/MacOS/Other") &&
+              !symlink("../Resources/Other.xpc", (root3_s + services + "/Link.xpc").c_str()),
+          "create Mac app with a private service after a crowded XPCServices folder");
+    check(recover(kData, app + "/MacOS/Main"), "a crowded XPCServices does not hide the next app's executable");
+    check(recover(kSystem, xpc), "cold reference to an app's XPC bundle");
+    check(recover(kData, contents + "/Info.plist"), "cold reference to an XPC service's Info.plist");
+    check(recover(kData, binary), "cold reference to an XPC service's executable");
+    struct stat helper{};
+    check(!lstat((root3_s + binary).c_str(), &helper) &&
+              trap::lookup_inode_path(kSystem, helper.st_ino, out, sizeof out) && binary == out &&
+              !trap::find_inode_path(kPreboot, helper.st_ino, out, sizeof out),
+          "cached service executable is on the joined volume only");
+    struct stat outside{};
+    check(recover(kData, services + "/Link.xpc") &&
+              !lstat((root3_s + other + "/Contents/MacOS/Other").c_str(), &outside) &&
+              !trap::find_inode_path(kData, outside.st_ino, out, sizeof out),
+          "the service walk names a symlink without entering it or Resources");
+
     // Use a fresh empty directory on hosts that support per-directory casefold.
     const std::string parent = "/Users/darwin/Documents", mount = parent + "/Games";
     const std::string folder = root3_s + mount, doc = mount + "/tracked";
