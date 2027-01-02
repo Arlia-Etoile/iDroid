@@ -304,6 +304,9 @@ struct Table {
   std::atomic<MemoryPressure> pressure;  // shared percentage and sample validity
   std::atomic<int64_t> panel_hidden_since_ns;  // steady_clock ns when last panel client disconnected (0 if visible)
   std::atomic<bool> panel_hidden;              // shared cancel flag for shell resume-warm threads
+  // Packed (generation << 1) | visible (starts at gen=1, visible=true; never gen=0).
+  std::atomic<uint32_t> panel_vis_state;
+  std::atomic<uint32_t> panel_vis_wake;        // futex wake counter for wait_panel_visible()
   std::atomic<long> boot_swap_used_kb;         // host ZRAM baseline observed before guest daemons start
   std::atomic<uint32_t> panel_resume_gen;      // bumped and futex-woken on qualifying panel resume
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
@@ -1081,6 +1084,7 @@ void init_first(int32_t pid) {
   // Keep orphaned host children in this guest system, so its first process can reap
   // them and release their tasks even when their original parent has already exited.
   g = shm::make<Table>();
+  g->panel_vis_state.store((1u << 1) | 1u, std::memory_order_relaxed);
   shm::g_spin_suppressed = &g->panel_hidden;
   // Snapshot host ZRAM usage before iOS daemons start so pre-existing Android swap does not
   // falsely trigger guest daemon shedding while ample ZRAM headroom remains.
@@ -2909,6 +2913,14 @@ bool is_sheddable_suspended_helper_app(const char* path, bool held, int64_t held
                                           /*want_helper=*/true);
 }
 
+namespace {
+int64_t panel_boottime_ns() {
+  timespec ts{};
+  clock_gettime(CLOCK_BOOTTIME, &ts);
+  return int64_t{ts.tv_sec} * 1000000000LL + ts.tv_nsec;
+}
+}  // namespace
+
 void set_panel_visible(bool visible) {
   if (!g) return;
   if (visible) {
@@ -2921,6 +2933,61 @@ void set_panel_visible(bool visible) {
                             .count();
     g->panel_hidden_since_ns.store(now > 0 ? now : 1, std::memory_order_release);
   }
+  uint32_t cur = g->panel_vis_state.load(std::memory_order_acquire);
+  for (;;) {
+    if (((cur & 1u) != 0) == visible) break;
+    uint32_t next_gen = (cur >> 1) + 1u;
+    if (next_gen == 0 || (next_gen & 0x80000000u)) next_gen = 1u;
+    const uint32_t next = (next_gen << 1) | (visible ? 1u : 0u);
+    if (g->panel_vis_state.compare_exchange_weak(cur, next, std::memory_order_acq_rel)) {
+      g->panel_vis_wake.fetch_add(1, std::memory_order_acq_rel);
+      shm::futex_wake_all(&g->panel_vis_wake);
+      break;
+    }
+  }
+}
+
+bool panel_visible(uint32_t* generation) {
+  if (!g) {
+    if (generation) *generation = 1u;
+    return true;
+  }
+  const uint32_t state = g->panel_vis_state.load(std::memory_order_acquire);
+  const uint32_t gen = state >> 1;
+  if (generation) *generation = gen ? gen : 1u;
+  return (state & 1u) != 0;
+}
+
+bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
+                        uint32_t* generation, std::atomic<uint32_t>** wait_word_slot,
+                        bool (*has_signal)(void*), void* sig_ctx) {
+  if (!g) {
+    if (seen_generation == 1u) return false;
+    if (visible) *visible = true;
+    if (generation) *generation = 1u;
+    return true;
+  }
+  if (timeout_ms != 0) {
+    auto* word = &g->panel_vis_wake;
+    if (wait_word_slot) __atomic_store_n(wait_word_slot, word, __ATOMIC_RELEASE);
+    const int64_t deadline = timeout_ms < 0 ? -1 : panel_boottime_ns() + int64_t{timeout_ms} * 1000000LL;
+    for (;;) {
+      const uint32_t seq = word->load(std::memory_order_acquire);
+      const uint32_t cur_gen = g->panel_vis_state.load(std::memory_order_acquire) >> 1;
+      if (cur_gen != seen_generation || (has_signal && has_signal(sig_ctx))) break;
+      const int64_t left = deadline < 0 ? -1 : deadline - panel_boottime_ns();
+      if (deadline >= 0 && left <= 0) break;
+      bool interrupted = false;
+      if (!shm::wait(word, seq, left, &interrupted) || interrupted) break;
+    }
+    if (wait_word_slot) __atomic_store_n(wait_word_slot, nullptr, __ATOMIC_RELEASE);
+  }
+  const uint32_t state = g->panel_vis_state.load(std::memory_order_acquire);
+  const uint32_t gen = state >> 1;
+  if (gen == seen_generation) return false;
+  if (visible) *visible = (state & 1u) != 0;
+  if (generation) *generation = gen;
+  return true;
 }
 
 void notify_panel_resume(pid_t skip_host_pid) {

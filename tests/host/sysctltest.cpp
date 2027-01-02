@@ -37,6 +37,19 @@ namespace idroid::proc {
 bool g_packages_enabled = false;
 bool g_tweaks_enabled = false;
 bool safe_mode_active() { return false; }
+static bool g_stub_panel_vis = true;
+static uint32_t g_stub_panel_gen = 1;
+bool panel_visible(uint32_t* generation) {
+  if (generation) *generation = g_stub_panel_gen;
+  return g_stub_panel_vis;
+}
+bool wait_panel_visible(uint32_t seen_generation, int, bool* visible, uint32_t* generation,
+                        std::atomic<uint32_t>**, bool (*)(void*), void*) {
+  if (g_stub_panel_gen == seen_generation) return false;
+  if (visible) *visible = g_stub_panel_vis;
+  if (generation) *generation = g_stub_panel_gen;
+  return true;
+}
 static Cred caller{};
 static Info target{};
 static char executable[path::kMax];
@@ -843,6 +856,53 @@ int main() {
   check_name_and_format();
   test_resolve6();
   test_grade_cputype();
+
+  // 7. kern.idroid.panel_visible and kern.idroid.panel_visible.wait sysctls.
+  {
+    const uint64_t old_hi = idroid::vm::g_guest_hi;
+    idroid::vm::g_guest_hi = UINT64_MAX;
+    idroid::trap::Ctx ctx{};
+    const char kVisName[] = "kern.idroid.panel_visible";
+    const char kWaitName[] = "kern.idroid.panel_visible.wait";
+    idroid::proc::g_stub_panel_vis = true;
+    idroid::proc::g_stub_panel_gen = 3;
+
+    uint32_t v = 0;
+    uint64_t len = sizeof v;
+    uint64_t a[6] = {reinterpret_cast<uint64_t>(kVisName), sizeof(kVisName) - 1,
+                     reinterpret_cast<uint64_t>(&v), reinterpret_cast<uint64_t>(&len), 0, 0};
+    auto r = idroid::trap::sysctlbyname(ctx, a);
+    check(r.err == 0 && len == sizeof v && v == 1, "kern.idroid.panel_visible reads 1 when visible");
+
+    // Read-only: write returns EPERM.
+    uint32_t wv = 0;
+    a[4] = reinterpret_cast<uint64_t>(&wv);
+    a[5] = sizeof wv;
+    check(idroid::trap::sysctlbyname(ctx, a).err == d::EPERM_, "kern.idroid.panel_visible rejects writes");
+
+    // Blocking wait returns generation+visible when seen != current, and EAGAIN when unchanged.
+    struct { uint32_t gen, vis; } st{};
+    uint64_t slen = sizeof st;
+    uint32_t req[2] = {0, 0};
+    uint64_t wa[6] = {reinterpret_cast<uint64_t>(kWaitName), sizeof(kWaitName) - 1,
+                      reinterpret_cast<uint64_t>(&st), reinterpret_cast<uint64_t>(&slen),
+                      reinterpret_cast<uint64_t>(req), sizeof req};
+    idroid::proc::g_stub_panel_vis = false;
+    auto wr = idroid::trap::sysctlbyname(ctx, wa);
+    check(wr.err == 0 && slen == sizeof st && st.gen == 3 && st.vis == 0,
+          "kern.idroid.panel_visible.wait returns updated state");
+
+    req[0] = 3;
+    check(idroid::trap::sysctlbyname(ctx, wa).err == d::EAGAIN_,
+          "kern.idroid.panel_visible.wait returns EAGAIN when generation matches");
+
+    // Invalid negative timeout < -1 returns EINVAL.
+    req[1] = static_cast<uint32_t>(-2);
+    check(idroid::trap::sysctlbyname(ctx, wa).err == d::EINVAL_,
+          "kern.idroid.panel_visible.wait rejects invalid timeout");
+    idroid::vm::g_guest_hi = old_hi;
+  }
+
   if (failures) return 1;
   printf("all sysctltest checks passed\n");
   return 0;

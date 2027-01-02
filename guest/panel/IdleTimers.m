@@ -3,12 +3,18 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
 #include <math.h>
 #include <os/lock.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <time.h>
 
-// SpringBoard keeps two CADisplayLinks running continuously on an unlocked idle Home Screen:
+// SpringBoard keeps three idle timers running continuously on an unlocked Home Screen:
 // 1. SBUIPreciseClockTimer polls NSCalendar at 15 Hz (and 60 Hz near the minute boundary) just
 //    to fire minute-rollover handlers once per minute. Pause its CADisplayLink while more than
 //    600 ms remain before the next minute and wake it 500 ms before rollover with a dispatch timer.
@@ -16,6 +22,10 @@
 //    CADisplayLink, even when the device lies flat or the host pauses sensors while backgrounded.
 //    Pause its CADisplayLink after sustained stillness (after UIKit's own slow-mode step-down)
 //    and resume immediately when updateWithEvent: observes real motion again.
+// 3. SBHClockApplicationIconImageView schedules a 1 Hz second-hand tick even while the Android
+//    display panel is detached/backgrounded, triggering a backboardd + GPU composite every second.
+//    Watch kern.idroid.panel_visible.wait on a dedicated thread and pause the clock icon ticks
+//    while hidden, snapping to the current time and resuming immediately when the panel returns.
 // Every private class, ivar and method encoding is verified at startup before installing hooks.
 
 #define SEND(type, ...) ((type(*)(id, SEL, ##__VA_ARGS__))objc_msgSend)
@@ -290,15 +300,116 @@ static void installMotionIdleHook(void) {
   g_origMotionUpdateEvent = (void *)method_setImplementation(update, (IMP)motionUpdateWithEvent);
 }
 
+// --- SBHClockApplicationIconImageView pause while panel is hidden -----------------------------
+
+struct PanelVisibleState {
+  uint32_t generation;
+  uint32_t visible;
+};
+_Static_assert(sizeof(struct PanelVisibleState) == 8, "kern.idroid.panel_visible.wait layout");
+
+static _Atomic bool g_panelVisible = true;
+static BOOL (*g_origClockShouldAnimate)(id, SEL);
+static void (*g_origClockResetTickTimer)(id, SEL);
+static SEL g_selReevaluateAnimation;
+static SEL g_selUpdateUnanimated;
+static NSHashTable *g_clockIcons;  // main thread only
+
+static void trackClockIcon(id icon) {
+  if (!icon || ![NSThread isMainThread]) return;
+  if (!g_clockIcons) g_clockIcons = [[NSHashTable weakObjectsHashTable] retain];
+  [g_clockIcons addObject:icon];
+}
+
+static BOOL clockShouldAnimate(id self, SEL cmd) {
+  trackClockIcon(self);
+  if (!atomic_load_explicit(&g_panelVisible, memory_order_acquire)) return NO;
+  return g_origClockShouldAnimate(self, cmd);
+}
+
+static void clockResetTickTimer(id self, SEL cmd) {
+  trackClockIcon(self);
+  if (!atomic_load_explicit(&g_panelVisible, memory_order_acquire)) return;
+  g_origClockResetTickTimer(self, cmd);
+}
+
+static void applyClockPanelVisibilityOnMain(void) {
+  if (!g_clockIcons) return;
+  const bool visible = atomic_load_explicit(&g_panelVisible, memory_order_acquire);
+  NSArray *icons = [g_clockIcons allObjects];
+  for (id icon in icons) {
+    if (visible) SEND(void)(icon, g_selUpdateUnanimated);
+    SEND(void)(icon, g_selReevaluateAnimation);
+  }
+}
+
+static void *panelVisibilityWatcherMain(void *arg) {
+  (void)arg;
+  pthread_setname_np("idroid.panel-vis");
+  uint32_t seen = 0;
+  for (;;) {
+    struct PanelVisibleState state = {0, 0};
+    uint32_t req[2] = {seen, (uint32_t)-1};
+    size_t len = sizeof state;
+    errno = 0;
+    if (sysctlbyname("kern.idroid.panel_visible.wait", &state, &len, req, sizeof req) != 0) {
+      if (errno == EAGAIN || errno == EINTR) continue;
+      break;
+    }
+    // Older kernels treat unknown sysctlbyname writes as no-ops and leave state zeroed.
+    if (len != sizeof state || state.generation == 0) break;
+    if (state.generation == seen) continue;
+    seen = state.generation;
+    const bool vis = state.visible != 0;
+    if (atomic_exchange_explicit(&g_panelVisible, vis, memory_order_acq_rel) != vis) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        applyClockPanelVisibilityOnMain();
+      });
+    }
+  }
+  // Leave the clock ticking if the watcher exits on an older kernel.
+  if (!atomic_exchange_explicit(&g_panelVisible, true, memory_order_acq_rel)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      applyClockPanelVisibilityOnMain();
+    });
+  }
+  return NULL;
+}
+
+static void startPanelVisibilityWatcher(void) {
+  pthread_t tid;
+  pthread_attr_t attr;
+  if (pthread_attr_init(&attr) != 0) return;
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  (void)pthread_create(&tid, &attr, panelVisibilityWatcherMain, NULL);
+  pthread_attr_destroy(&attr);
+}
+
+static void installClockIconPauseHook(void) {
+  Class clockIcon = NSClassFromString(@"SBHClockApplicationIconImageView");
+  Method shouldAnimate = typedMethod(clockIcon, "_shouldAnimateClock", "B16@0:8");
+  Method resetTick = typedMethod(clockIcon, "_resetTickTimer", "v16@0:8");
+  if (!shouldAnimate || !resetTick ||
+      !typedMethod(clockIcon, "_reevaluateAnimationState", "v16@0:8") ||
+      !typedMethod(clockIcon, "updateUnanimated", "v16@0:8"))
+    return;
+  g_selReevaluateAnimation = sel_registerName("_reevaluateAnimationState");
+  g_selUpdateUnanimated = sel_registerName("updateUnanimated");
+  g_origClockShouldAnimate = (void *)method_setImplementation(shouldAnimate, (IMP)clockShouldAnimate);
+  g_origClockResetTickTimer = (void *)method_setImplementation(resetTick, (IMP)clockResetTickTimer);
+  startPanelVisibilityWatcher();
+}
+
 __attribute__((constructor)) static void installSpringBoardIdleTimers(void) {
   @autoreleasepool {
     Class displayLink = NSClassFromString(@"CADisplayLink");
-    if (!typedMethod(displayLink, "isPaused", "B16@0:8") ||
-        !typedMethod(displayLink, "setPaused:", "v20@0:8B16"))
-      return;
-    g_selIsPaused = sel_registerName("isPaused");
-    g_selSetPaused = sel_registerName("setPaused:");
-    installClockTimerHook();
-    installMotionIdleHook();
+    if (typedMethod(displayLink, "isPaused", "B16@0:8") &&
+        typedMethod(displayLink, "setPaused:", "v20@0:8B16")) {
+      g_selIsPaused = sel_registerName("isPaused");
+      g_selSetPaused = sel_registerName("setPaused:");
+      installClockTimerHook();
+      installMotionIdleHook();
+    }
+    installClockIconPauseHook();
   }
 }
