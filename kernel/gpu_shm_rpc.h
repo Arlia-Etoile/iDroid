@@ -242,22 +242,44 @@ bool shm_rpc_enqueue(ShmRpc* rpc, const Request& rq, const void* struct_in, uint
 template <typename Stopping>
 bool shm_rpc_exchange(ShmRpc* rpc, const Request& rq, const void* struct_in, Reply& rp,
                       std::vector<uint8_t>& struct_out, bool* submitted, Stopping stopping,
-                      int peer_fd = -1) {
+                      int peer_fd = -1, bool allow_spin = true) {
   uint32_t seq = 0;
   if (!shm_rpc_enqueue(rpc, rq, struct_in, &seq, stopping, peer_fd)) return false;
   if (submitted) *submitted = true;
 
-  // Brief active spin to avoid kernel wakeup on fast ~15 us host calls.
-  uint64_t spin_start = 0;
-  for (uint32_t i = 0;; ++i) {
-    if (rpc->reply_seq.load(std::memory_order_acquire) == seq) break;
-    if (rpc->closed.load(std::memory_order_acquire) || stopping()) return false;
-    if ((i & 63u) == 63u) {
-      const uint64_t now = shm_rpc_now_ns();
-      if (!spin_start) spin_start = now;
-      else if (now - spin_start >= kShmRpcClientSpinNs) break;
+  // Brief active spin to avoid kernel wakeup on fast ~15 us host calls while visible.
+  // Skip spinning when the panel is hidden (allow_spin == false) or after repeated slow calls
+  // that had to sleep in futex, probing periodically so fast bursts recover promptly.
+  static thread_local uint8_t miss_streak = 0;
+  static thread_local uint8_t skip_rem = 0;
+  bool do_spin = allow_spin;
+  if (do_spin && miss_streak >= 2) {
+    if (skip_rem > 0) {
+      --skip_rem;
+      do_spin = false;
+    } else {
+      skip_rem = 15;
     }
-    shm_rpc_pause();
+  }
+  if (do_spin) {
+    uint64_t spin_start = 0;
+    for (uint32_t i = 0;; ++i) {
+      if (rpc->reply_seq.load(std::memory_order_acquire) == seq) {
+        miss_streak = 0;
+        skip_rem = 0;
+        break;
+      }
+      if (rpc->closed.load(std::memory_order_acquire) || stopping()) return false;
+      if ((i & 63u) == 63u) {
+        const uint64_t now = shm_rpc_now_ns();
+        if (!spin_start) spin_start = now;
+        else if (now - spin_start >= kShmRpcClientSpinNs) {
+          if (miss_streak < 255) ++miss_streak;
+          break;
+        }
+      }
+      shm_rpc_pause();
+    }
   }
 
   // Fallback to cross-process FUTEX_WAIT for slower calls (e.g. SurfaceBlock),

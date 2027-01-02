@@ -498,7 +498,7 @@ void restore_metal_compositor() {
 // this process's copy of the pages. Nothing of the firmware is in ikernel for it. The file
 // must be this cache's, by the UUID in the cache's header; a root without one (prepared
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
-// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
+// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), a watch's words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
 // With software compositing, idroid-cpu supplies this cache's fallbacks;
 // for a phone process without Metal, idroid-cpu-apps supplies app fallbacks. idroid-always is
@@ -1296,9 +1296,12 @@ void map_shared_cache(const char* guest_dir) {
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
+    if (identity::ios() && !identity::older()) restore_metal_compositor();
+    // needs_metal() leaves iOS's own window server out where it is kept from the GPU; the
+    // programs that are not need CAMetalContextCreate back, one of its two patches.
     else if (!identity::mac())
-      apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+      apply_cache_words(host, gpu::kept_from("backboardd") && !identity::ios() ? "idroid-restore-apps"
+                                                                               : "idroid-restore");
   }
   // Even GPU-backed extensions send their snapshots to the CPU window server.
   if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {

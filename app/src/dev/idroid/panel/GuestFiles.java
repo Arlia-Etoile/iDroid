@@ -59,6 +59,7 @@ final class GuestFiles {
             boolean islandFill, boolean lockScreen) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
+            MicLink.prepare(c, device, root.getParentFile());
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copyCached(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
             appCryptex(c, root, device);
@@ -87,11 +88,11 @@ final class GuestFiles {
             registry(c, root);
             return;
         }
-        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
+        if (device.iphone()) MicLink.prepare(c, device, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing
             // here ensures turning cellular off removes stale overrides.
@@ -111,7 +112,7 @@ final class GuestFiles {
         // fwprep job still cleans up any legacy synthetic entries from older boots.
         boolean jobsReady = daemonJobs(c, root, false,
                 device == Device.PHONE ? (islandFill ? "yes" : "no") : null,
-                device == Device.PHONE ? (lockScreen ? "yes" : "no") : null);
+                device.iphone() ? (lockScreen ? "yes" : "no") : null);
         if (!jobsReady && CarPlay.enabled(c)) {
             Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
             CarPlay.stop();

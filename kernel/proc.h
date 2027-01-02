@@ -427,7 +427,7 @@ struct SwapPressurePolicy {
 };
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
-                                        int live_procs = 0);
+                                        int live_procs = 0, long host_baseline_swap_kb = 0);
 // True when a process is a user-facing .app suspended in the background via pid_suspend long
 // enough to be safely jetsam'd (never foreground/active apps, never /System/Library/*, never
 // PosterBoard/InputUI/Spotlight/SpringBoard/Carousel, and never non-user UI helper .apps).
@@ -486,8 +486,16 @@ class IdleExitHistory {
   static uint64_t hash(const char* path);
   Entry entries_[kCap] = {};
 };
-// Notify jetsam whether the Android panel is currently attached/visible.
+// Notify jetsam and panel-visibility watchers whether the Android panel is attached/visible.
 void set_panel_visible(bool visible);
+// Current shared panel visibility (starts true at boot; preserved across listener restarts).
+bool panel_visible(uint32_t* generation = nullptr);
+// Block until panel visibility generation differs from `seen_generation`, timeout_ms expires
+// (< 0: indefinite, 0: non-blocking poll), or `has_signal(sig_ctx)` returns true.
+bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
+                        uint32_t* generation,
+                        std::atomic<uint32_t>** wait_word_slot = nullptr,
+                        bool (*has_signal)(void*) = nullptr, void* sig_ctx = nullptr);
 // Notify resident shell UI processes (e.g. SpringBoard) that the display panel resumed after
 // being hidden in the background so they can asynchronously warm their swapped-out pages.
 // `skip_host_pid` excludes the calling process when it already runs a local panel warm pass.

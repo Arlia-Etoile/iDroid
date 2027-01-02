@@ -484,6 +484,25 @@ int main() {
             calls == 5 && child.killed_by == p::kKilledByJetsam);
     child.hold.held = 0;
     child.held_since_ns = 0;
+    child.killed_by = 0;
+    // A widget picked while idle gets a request before the kill.
+    snprintf(child.path, sizeof child.path, "/Applications/Clock.app/PlugIns/ClockWidget.appex/ClockWidget");
+    chk("idle widget picked", p::process_shed_tier(child, 16, levels, kNow) == 0);
+    auto assert_widget = [&](int priority) {
+      mpp.priority = priority;
+      return p::memorystatus_control(M::kCmdSetPriorityProperties, 2, M::kFlagSetPriorityAssertion,
+                                     reinterpret_cast<uint64_t>(&mpp), sizeof mpp).err == 0;
+    };
+    chk("widget assertion", assert_widget(40));
+    chk("asserted widget spared at selection", p::process_shed_tier(child, 16, levels, kNow) == -1);
+    chk("asserted widget spared at recheck",
+        !p::shed_picked(2, host, 0, levels.interactive_pct, levels, kNow) &&
+            !p::shed_picked(2, host, 0, 20, levels, kNow) && calls == 5 && !child.killed_by);
+    chk("asserted widget under low memory",
+        p::shed_picked(2, host, 0, levels.interactive_pct - 1, levels, kNow) && calls == 6);
+    child.killed_by = 0;
+    chk("widget after assertion release",
+        assert_widget(0) && p::shed_picked(2, host, 0, 16, levels, kNow) && calls == 7);
     child.memstat = {};
     child.dirty = dirty_before;
     child.killed_by = 0;

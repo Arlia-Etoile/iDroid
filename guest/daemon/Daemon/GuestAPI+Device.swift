@@ -481,17 +481,30 @@ extension GuestAPI {
         var ran = false
         if moves { _ = vp_hinge_set(angle, 0) }
         defer { if moves, !ran, let current { _ = vp_hinge_set(current, 0) } }
-        let deadline = Date().addingTimeInterval(10 + max(seconds, 0))
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let budgetSeconds = 10.0 + (seconds.isFinite && seconds > 0 ? seconds : 0.0)
+        let deadlineNs: UInt64
+        if budgetSeconds >= 1_000_000_000 {
+            deadlineNs = UInt64.max
+        } else {
+            let budgetNs = UInt64(budgetSeconds * 1_000_000_000)
+            deadlineNs = startNs > UInt64.max - budgetNs ? UInt64.max : startNs + budgetNs
+        }
         while true {
-            let started = Date()
-            switch vp_display_swap(angle / 180, seconds, orientation, profile, max(1, deadline.timeIntervalSinceNow)) {
+            let attemptStartNs = DispatchTime.now().uptimeNanoseconds
+            let remaining = attemptStartNs >= deadlineNs
+                ? 0.0
+                : Double(deadlineNs - attemptStartNs) / 1_000_000_000
+            switch vp_display_swap(angle / 180, seconds, orientation, profile, max(1, remaining)) {
             case -1, 0:
                 return false
             default:
-                ran = !moves || seconds == 0 || Date().timeIntervalSince(started) >= 0.3
+                let nowNs = DispatchTime.now().uptimeNanoseconds
+                let elapsedNs = nowNs >= attemptStartNs ? nowNs - attemptStartNs : 0
+                ran = !moves || seconds == 0 || elapsedNs >= 300_000_000
                 if ran { return true }
             }
-            guard Date() < deadline else {
+            guard DispatchTime.now().uptimeNanoseconds < deadlineNs else {
                 throw GuestAPIError.operationFailed("SpringBoard kept refusing the fold; another fold is still running")
             }
             Thread.sleep(forTimeInterval: 0.25)

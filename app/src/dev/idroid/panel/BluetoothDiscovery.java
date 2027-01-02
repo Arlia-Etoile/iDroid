@@ -87,13 +87,20 @@ final class BluetoothDiscovery {
 
     // Serialize starts across panel sessions without holding the lock used
     // by input and pause on the UI thread during the Android service call.
-    boolean tryStart(long now, BooleanSupplier start) {
+    // null means that this request started the radio. A refused start
+    // leaves the slot available for the next foreground request.
+    String startFailure(long now, BooleanSupplier start) {
         synchronized (available) {
-            if (now < available[next] || !start.getAsBoolean()) return false;
+            if (now < available[next]) return "rate limited";
+            if (!start.getAsBoolean()) return "startDiscovery refused";
             available[next] = now + 30_000;
             next = (next + 1) % available.length;
-            return true;
+            return null;
         }
+    }
+
+    boolean tryStart(long now, BooleanSupplier start) {
+        return startFailure(now, start) == null;
     }
 
     // LE startScan has no synchronous acceptance result.

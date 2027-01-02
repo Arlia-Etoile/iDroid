@@ -19,6 +19,7 @@ for src in tests/guest/*.c tests/guest/*.m; do
   case "$name" in
     avcpreset) extra="-framework AVFoundation -framework CoreMedia" ;;
     bootfixes) extra="-lobjc" ;;
+    dnslookup) extra="-framework CoreFoundation -framework SystemConfiguration" ;;
     network) extra="-framework Network" ;;
     motionattitude) extra="-framework UIKit -framework CoreMotion -framework CoreLocation" ;;
     surfaceport) extra="-framework CoreFoundation -framework IOSurface" ;;
@@ -56,7 +57,11 @@ codesign -f -s - --entitlements tests/guest/fpdir-provider.entitlements build/gu
 mkdir -p build/abi/xnu
 for src in tests/abi/*.c; do
   name=$(basename "${src%.c}")
-  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g "$src" -o "build/guest/abi-$name"
-  xcrun -sdk macosx clang -arch arm64 -O1 -g "$src" -o "build/abi/xnu/$name"
+  extra=
+  case "$name" in
+    iomatch) extra="-framework IOKit -framework CoreFoundation" ;;
+  esac
+  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -O1 -g $extra "$src" -o "build/guest/abi-$name"
+  xcrun -sdk macosx clang -arch arm64 -O1 -g $extra "$src" -o "build/abi/xnu/$name"
 done
 ls build/guest

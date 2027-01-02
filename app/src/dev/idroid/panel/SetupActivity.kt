@@ -97,6 +97,9 @@ class SetupActivity : ScreenActivity() {
     private var startNext = false
     private var allSystems by mutableStateOf(false)
 
+    /** This phone is offered the older iOS in the place of the newer. */
+    private val olderFirst by lazy { Device.olderFirst(this) }
+
     /** The user asked for the way with a computer. */
     private var commands by mutableStateOf(false)
     private var copied by mutableStateOf<String?>(null)
@@ -114,9 +117,10 @@ class SetupActivity : ScreenActivity() {
     private val kernelOk by lazy { Setup.kernelOk(cpu.pauth) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val firmware = intent.getBooleanExtra(FIRMWARE_STEP, false)
+        if (!firmware) Device.offer(this)
         opened = Device.current(this)
         lastSeen = read(null)
-        val firmware = intent.getBooleanExtra(FIRMWARE_STEP, false)
         val s = seen
         if (savedInstanceState != null) {
             // By name, and not one of a version before the app's update.
@@ -333,18 +337,26 @@ class SetupActivity : ScreenActivity() {
     private fun welcome(): GuidePage {
         val s = seen
         val chosen = switching ?: s.device
-        val all = Device.listed().toList()
+        val newer = Device.PHONE
+        val older = Device.PHONE_18
+        val all = Device.listed().map {
+            if (!olderFirst) it else if (it == newer) older else if (it == older) newer else it
+        }
         val shown = if (allSystems || all.indexOf(chosen) >= FIRST) all else all.take(FIRST)
         val rows = shown.map { d ->
             RowItem(
                 "${d.system} ${d.version}",
-                "${d.name} · " + if (d in s.installed) getString(R.string.welcome_installed)
-                    else getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())),
+                "${d.name} · " + (if (d in s.installed) getString(R.string.welcome_installed)
+                    else getString(R.string.welcome_download, Setup.bytes(d.downloadTotal()))) +
+                    // In the row: below the whole list it would be under the button.
+                    if (olderFirst && d == newer && d == chosen) "\n" + getString(R.string.welcome_heavy) else "",
                 icon = d.tile(), selected = d == chosen,
             ) { if (d != chosen) choose(d) }
         }
         val more = RowItem(
-            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") { it.system },
+            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") {
+                if (it.iphone()) "${it.system} ${it.version}" else it.system
+            },
             icon = Tile(Signs.More, Hue.Grey), mark = Mark.NEXT,
         ) { allSystems = true }
         val note = getString(R.string.welcome_note)
@@ -471,7 +483,7 @@ class SetupActivity : ScreenActivity() {
             ).takeIf { hardware },
             storage(true).takeIf { !unsupported },
         )
-        val noCamera = s.device == Device.PHONE && hardware && s.cpuAllowed && !asking &&
+        val noCamera = s.device.iphone() && hardware && s.cpuAllowed && !asking &&
             verdict?.cpuRendering() != false && verdict != Gpu.Probe.SERVICES
         val again = {
             if (verdict == Gpu.Probe.FAILED) gpu = null
@@ -577,7 +589,7 @@ class SetupActivity : ScreenActivity() {
         val total = Setup.totalMemory(this)
         val sold = DeviceTier.soldMemoryGb(total)
         val size = "$sold GB"
-        val phone = sold == 6 && seen.device == Device.PHONE
+        val phone = sold == 6 && seen.device.iphone()
         val supported = DeviceTier.memorySupported(total)
         return RowItem(
             getString(R.string.device_memory),
@@ -618,7 +630,7 @@ class SetupActivity : ScreenActivity() {
         if (!seen.staging) return null
         return RowItem(getString(R.string.staging_clean), icon = Tile(Signs.Trash, Hue.Slate), action = true) {
             overlay.alert(
-                getString(R.string.staging_title, device.name), words(R.string.staging_detail),
+                getString(R.string.staging_title, device.title()), words(R.string.staging_detail),
                 AlertButton(getString(android.R.string.cancel)),
                 AlertButton(getString(R.string.staging_clean)) {
                     if (device == Device.current(this) && !DownloadService.running()) DownloadService.clean(this, device)

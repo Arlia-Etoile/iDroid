@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // iOS's name lookups through Android's resolver, which uses the active network's DNS
-// settings, including Private DNS (net.idroid.resolve4). Two ways in:
+// settings, including Private DNS (net.idroid.resolve4 and net.idroid.resolve6). Two ways in:
 // - DNS-SD getaddrinfo requests from Network.framework, on com.apple.dnssd.service;
 // - DNS queries from mDNSResponder, which answers libc's getaddrinfo (CFHost, C and C++
 //   HTTP clients; issue #210). It asks the servers of iOS's DNS configuration, which configd
@@ -50,16 +50,26 @@ static bool localhost_name(const char* name, size_t len) {
   return (!start || name[start - 1] == '.') && !strncasecmp(name + start, label, label_len);
 }
 
-static size_t resolve_ipv4(const char* name, size_t len, bool local, uint32_t addresses[16]) {
-  if (local) {
-    addresses[0] = htonl(INADDR_LOOPBACK);
+enum { kMaxAddresses = 16 };
+
+static size_t address_size(int type) {
+  return type == kTypeAAAA ? sizeof(struct in6_addr) : sizeof(struct in_addr);
+}
+
+static size_t resolve_addresses(const char* name, size_t len, int type, uint8_t* addresses) {
+  if (localhost_name(name, len)) {
+    const uint32_t loopback4 = htonl(INADDR_LOOPBACK);
+    if (type == kTypeAAAA) memcpy(addresses, &loopback6, sizeof loopback6);
+    else memcpy(addresses, &loopback4, sizeof loopback4);
     return 1;
   }
-  const size_t capacity = 16 * sizeof(*addresses);
+  const char* key = type == kTypeAAAA ? "net.idroid.resolve6" : "net.idroid.resolve4";
+  const size_t width = address_size(type);
+  const size_t capacity = kMaxAddresses * width;
   size_t bytes = capacity;
-  if (sysctlbyname("net.idroid.resolve4", addresses, &bytes, (void*)name, len) || bytes > capacity)
+  if (sysctlbyname(key, addresses, &bytes, (void*)name, len) || bytes > capacity || bytes % width)
     return 0;
-  return bytes / sizeof(*addresses);
+  return bytes / width;
 }
 
 static void answer(xpc_connection_t peer, xpc_object_t request);
@@ -165,29 +175,33 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   q.host_len = host_len;
   q.req_id = xpc_dictionary_get_uint64(request, "id");
   q.want_svcb = xpc_dictionary_get_value(params, "service_scheme") != NULL;
-  xpc_retain(peer);
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    uint32_t addresses[16];
-    bool local = localhost_name(q.host, q.host_len);
-    size_t count = resolve_ipv4(q.host, q.host_len, local, addresses);
-    xpc_object_t results = xpc_array_create(NULL, 0);
-    if (q.want_svcb) add_record(results, q.name, kTypeHTTPS, NULL, 0);
-    add_record(results, q.name, kTypeAAAA, local ? &loopback6 : NULL, local ? sizeof(loopback6) : 0);
-    if (!count) add_record(results, q.name, kTypeA, NULL, 0);
-    for (size_t i = 0; i < count; ++i)
-      add_record(results, q.name, kTypeA, &addresses[i], sizeof(addresses[i]));
-    xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
-    xpc_dictionary_set_uint64(event, "id", q.req_id);
-    xpc_dictionary_set_value(event, "results", results);
-    xpc_connection_send_message(peer, event);
-    xpc_release(results);
-    xpc_release(event);
-    xpc_release(peer);
-  });
+  // Send one event per family with the same request ID. A slow AAAA lookup
+  // must not delay a usable A answer, and vice versa.
+  for (int i = 0; i < 2; ++i) {
+    const int type = i ? kTypeAAAA : kTypeA;
+    xpc_retain(peer);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      uint8_t addresses[kMaxAddresses * sizeof(struct in6_addr)];
+      size_t count = resolve_addresses(q.host, q.host_len, type, addresses);
+      size_t width = address_size(type);
+      xpc_object_t results = xpc_array_create(NULL, 0);
+      if (q.want_svcb && type == kTypeA) add_record(results, q.name, kTypeHTTPS, NULL, 0);
+      if (!count) add_record(results, q.name, type, NULL, 0);
+      for (size_t j = 0; j < count; ++j)
+        add_record(results, q.name, type, addresses + j * width, width);
+      xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
+      xpc_dictionary_set_uint64(event, "id", q.req_id);
+      xpc_dictionary_set_value(event, "results", results);
+      xpc_connection_send_message(peer, event);
+      xpc_release(results);
+      xpc_release(event);
+      xpc_release(peer);
+    });
+  }
 }
 
 // DNS queries (RFC 1035) on 127.0.0.1:53, for mDNSResponder: both loopback families are local.
-// For other names, ask Android's resolver for A records, as for Network.framework's answers.
+// For other names, ask Android's resolver for A and AAAA records, as for Network.framework's answers.
 // The kernel keeps the port to iDroid (a local socket in the app's own directory).
 enum { kDnsHeader = 12, kDnsMax = 512, kDnsTtl = 60 };
 
@@ -249,18 +263,14 @@ static void reply(struct Query* q) {
   size_t len = rcode ? kDnsHeader : (size_t)qend;
   uint16_t type = rcode ? 0 : (uint16_t)(p[at + 1] << 8 | p[at + 2]);
   uint16_t qclass = rcode ? 0 : (uint16_t)(p[at + 3] << 8 | p[at + 4]);
-  if (!rcode && qclass == kClassIN && name_len) {
+  if (!rcode && qclass == kClassIN && name_len && (type == kTypeA || type == kTypeAAAA)) {
     name[name_len] = 0;
-    bool local = localhost_name(name, name_len);
-    if (type == kTypeA) {
-      uint32_t addresses[16];
-      size_t found = resolve_ipv4(name, name_len, local, addresses);
-      for (size_t i = 0; i < found; ++i) {
-        if (!append_address(out, &len, type, &addresses[i], sizeof(addresses[i]))) break;
-        ++count;
-      }
-    } else if (type == kTypeAAAA && local) {
-      count = append_address(out, &len, type, &loopback6, sizeof(loopback6));
+    uint8_t addresses[kMaxAddresses * sizeof(struct in6_addr)];
+    size_t found = resolve_addresses(name, name_len, type, addresses);
+    size_t width = address_size(type);
+    for (size_t i = 0; i < found; ++i) {
+      if (!append_address(out, &len, type, addresses + i * width, width)) break;
+      ++count;
     }
   }
   out[7] = (uint8_t)count;
@@ -310,14 +320,11 @@ static int serve_queries(void) {
   return 1;
 }
 
-// en0's service in configd's store: State:/Network/Service/<id>/IPv4 and DNS. IPMonitor
-// only marks a service routable and elects it primary when IPv4 carries a Router; without
-// a primary service, configd drops a lone supplemental DNS resolver and leaves mDNSResponder
-// with no DNS configuration. Direct routed links (cellular, 464XLAT CLAT, TUN VPNs) have no
-// next-hop IPv4 gateway, so publishing en0's own IPv4 address as Router tells IPMonitor the
-// default route is on-link. Looked at again every few seconds, as nothing tells this daemon
-// when Android's network changes; published again when it has, or when the store has lost
-// it (configd started again).
+// IPMonitor needs a primary service to give mDNSResponder a default resolver.
+// Publish DNS together with en0's active IP family and its Router. A direct
+// route uses en0's own address for Router. IPMonitor accepts the 127.0.0.1
+// loopback server even when IPv6 is the only routed family (configd's
+// Plugins/IPMonitor/ip_plugin.c, accumulate_dns_servers).
 //
 // The iOS SDK marks configd's store unavailable (it is the system's own interface there) and
 // has no <net/route.h>, so the store's functions, its key and property names, the routing
@@ -369,6 +376,8 @@ _Static_assert(sizeof(struct RouteMessage) == 92, "struct rt_msghdr");
 
 struct Lease {
   struct in_addr addr, mask, router;
+  struct in6_addr addr6;
+  int prefix6;
 };
 
 struct DnsServers {
@@ -474,20 +483,79 @@ static unsigned necp_result_routed_ifindex(const uint8_t* buf, size_t len) {
   return 0;
 }
 
-// 1 for a complete lease, 0 for no service. A failed snapshot (-1) must not
-// withdraw the working resolver while a link change is still being observed.
+static bool usable_ipv6(const struct in6_addr* addr) {
+  return !IN6_IS_ADDR_UNSPECIFIED(addr) && !IN6_IS_ADDR_LOOPBACK(addr) && !IN6_IS_ADDR_LINKLOCAL(addr) &&
+         !IN6_IS_ADDR_MULTICAST(addr) && !IN6_IS_ADDR_V4MAPPED(addr);
+}
+
+// A denied or unreachable route must withdraw a stale IPv4 lease. Retry
+// only interrupted probes and temporary resource failures with the old state.
+static int ipv6_probe_failure(int err) {
+  return err == EINTR || err == EAGAIN || err == ENOBUFS || err == ENOMEM ||
+         err == EMFILE || err == ENFILE ? -1 : 0;
+}
+
+// ikernel's NET_RT_DUMP only reports IPv4. As for its IPv4 source selection,
+// a UDP connect to a documentation address checks the route without sending
+// a packet. Only advertise a default if the chosen source belongs to en0.
+static int read_ipv6_lease(struct Lease* lease, const struct ifaddrs* list) {
+  int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+  if (fd < 0) return ipv6_probe_failure(errno);
+  struct sockaddr_in6 dst = {.sin6_family = AF_INET6, .sin6_port = htons(80)}, src = {0};
+  inet_pton(AF_INET6, "2001:db8::1", &dst.sin6_addr);
+  socklen_t len = sizeof src;
+  if (connect(fd, (struct sockaddr*)&dst, sizeof dst) || getsockname(fd, (struct sockaddr*)&src, &len)) {
+    int result = ipv6_probe_failure(errno);
+    close(fd);
+    return result;
+  }
+  close(fd);
+  if (len < sizeof src || src.sin6_family != AF_INET6 || !usable_ipv6(&src.sin6_addr)) return 0;
+  for (const struct ifaddrs* i = list; i; i = i->ifa_next) {
+    if (strcmp(i->ifa_name, "en0") || !i->ifa_addr || i->ifa_addr->sa_family != AF_INET6 ||
+        !i->ifa_netmask || i->ifa_netmask->sa_family != AF_INET6) continue;
+    const struct in6_addr* addr = &((const struct sockaddr_in6*)i->ifa_addr)->sin6_addr;
+    if (!IN6_ARE_ADDR_EQUAL(addr, &src.sin6_addr)) continue;
+    const struct in6_addr* mask = &((const struct sockaddr_in6*)i->ifa_netmask)->sin6_addr;
+    int prefix = 0;
+    for (int bit = 0; bit < 128; ++bit) {
+      if (!(mask->s6_addr[bit / 8] & (0x80 >> (bit % 8)))) continue;
+      if (bit != prefix) return 0;  // non-contiguous mask
+      ++prefix;
+    }
+    if (!prefix) return 0;
+    lease->addr6 = *addr;
+    lease->prefix6 = prefix;
+    return 1;
+  }
+  return 0;
+}
+
+// 1 for an IPv4 lease or IPv6-only service (addr == 0), 0 for no service.
+// A failed snapshot (-1) must not withdraw the working resolver during handover.
 static int read_lease(struct Lease* lease, unsigned necp_routed_ifindex) {
   memset(lease, 0, sizeof *lease);
   struct ifaddrs* list = NULL;
   if (getifaddrs(&list) != 0) return -1;
+  bool has_ipv6 = false;
   for (struct ifaddrs* i = list; i; i = i->ifa_next) {
-    if (strcmp(i->ifa_name, "en0") || !i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+    if (strcmp(i->ifa_name, "en0") || !i->ifa_addr) continue;
+    if (i->ifa_addr->sa_family == AF_INET6) {
+      if (usable_ipv6(&((const struct sockaddr_in6*)i->ifa_addr)->sin6_addr)) has_ipv6 = true;
+      continue;
+    }
+    if (i->ifa_addr->sa_family != AF_INET) continue;
     lease->addr = ((struct sockaddr_in*)i->ifa_addr)->sin_addr;
+    if (!lease->addr.s_addr) continue;
     if (i->ifa_netmask) lease->mask = ((struct sockaddr_in*)i->ifa_netmask)->sin_addr;
     break;
   }
+  if (!lease->addr.s_addr) {
+    int up = has_ipv6 ? read_ipv6_lease(lease, list) : 0;
+    freeifaddrs(list);
+    return up;
+  }
   freeifaddrs(list);
-  if (!lease->addr.s_addr) return 0;
   unsigned index = if_nametoindex("en0");
   int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, kNetRtDump, 0};
   size_t size = 0;
@@ -507,12 +575,20 @@ static int read_lease(struct Lease* lease, unsigned necp_routed_ifindex) {
   return 1;
 }
 
-static CFArrayRef one_address(struct in_addr addr) {
-  char text[INET_ADDRSTRLEN];
-  inet_ntop(AF_INET, &addr, text, sizeof text);
+static CFArrayRef one_address(int family, const void* addr) {
+  char text[INET6_ADDRSTRLEN];
+  inet_ntop(family, addr, text, sizeof text);
   CFStringRef s = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
   CFArrayRef array = CFArrayCreate(NULL, (const void**)&s, 1, &kCFTypeArrayCallBacks);
   CFRelease(s);
+  return array;
+}
+
+// SystemConfiguration's IPv6 PrefixLength is an array of numbers.
+static CFArrayRef one_prefix(int prefix) {
+  CFNumberRef n = CFNumberCreate(NULL, kCFNumberIntType, &prefix);
+  CFArrayRef array = CFArrayCreate(NULL, (const void**)&n, 1, &kCFTypeArrayCallBacks);
+  CFRelease(n);
   return array;
 }
 
@@ -540,41 +616,64 @@ static CFDictionaryRef dictionary(const void** keys, const void** values, CFInde
                             &kCFTypeDictionaryValueCallBacks);
 }
 
-// Sets en0's service (lease) or takes it away (NULL); 1 where the store took the change.
+static bool store_matches(SCDynamicStoreRef store, CFStringRef key, CFPropertyListRef expected) {
+  CFPropertyListRef current = store_copy(store, key);
+  if (!current) return !expected;
+  bool matches = expected && CFEqual(current, expected);
+  CFRelease(current);
+  return matches;
+}
+
+// Publish the current service and withdraw the other family in one transaction.
+// Recheck the actual dictionaries so configd restarts and lost routes are repaired.
 static int publish(SCDynamicStoreRef store, const struct Lease* lease, const struct DnsServers* dns_list) {
-  CFStringRef ipv4_key = CFSTR(SERVICE_KEY "IPv4"), dns_key = CFSTR(SERVICE_KEY "DNS");
+  CFStringRef ipv4_key = CFSTR(SERVICE_KEY "IPv4"), ipv6_key = CFSTR(SERVICE_KEY "IPv6");
+  CFStringRef dns_key = CFSTR(SERVICE_KEY "DNS");
   Boolean done;
   if (!lease) {
-    const void* keys[] = {ipv4_key, dns_key};
-    CFArrayRef gone = CFArrayCreate(NULL, keys, 2, &kCFTypeArrayCallBacks);
+    const void* keys[] = {ipv4_key, ipv6_key, dns_key};
+    CFArrayRef gone = CFArrayCreate(NULL, keys, 3, &kCFTypeArrayCallBacks);
     done = store_set(store, NULL, gone, NULL);
     CFRelease(gone);
   } else {
-    CFArrayRef addresses = one_address(lease->addr), masks = one_address(lease->mask),
-               router = one_address(lease->router), servers = server_addresses(dns_list);
-    const void* ipv4_keys[] = {CFSTR("Addresses"), CFSTR("SubnetMasks"), CFSTR("InterfaceName"), CFSTR("Router")};
-    const void* ipv4_values[] = {addresses, masks, CFSTR("en0"), CFArrayGetValueAtIndex(router, 0)};
-    // Routed links carry a Router (gateway or en0's own IPv4 for direct routes) so
-    // IPMonitor elects dev.idroid.en0 primary; fall back to a supplemental root-domain
-    // resolver only when no route is present.
+    const bool v6 = !lease->addr.s_addr;
+    const bool routed = v6 || lease->router.s_addr;
+    CFArrayRef servers = server_addresses(v6 ? NULL : dns_list);
     const void* root = CFSTR("");
     CFArrayRef domains = CFArrayCreate(NULL, &root, 1, &kCFTypeArrayCallBacks);
     const void* dns_keys[] = {CFSTR("ServerAddresses"), CFSTR("SupplementalMatchDomains")};
     const void* dns_values[] = {servers, domains};
-    CFDictionaryRef ipv4 = dictionary(ipv4_keys, ipv4_values, lease->router.s_addr ? 4 : 3);
-    CFDictionaryRef dns = dictionary(dns_keys, dns_values, lease->router.s_addr ? 1 : 2);
+    CFDictionaryRef dns = dictionary(dns_keys, dns_values, routed ? 1 : 2);
     CFRelease(domains);
-    const void* keys[] = {ipv4_key, dns_key};
-    const void* values[] = {ipv4, dns};
-    CFDictionaryRef both = dictionary(keys, values, 2);
-    done = store_set(store, both, NULL, NULL);
-    CFRelease(both);
-    CFRelease(dns);
-    CFRelease(ipv4);
     CFRelease(servers);
-    CFRelease(router);
+
+    CFArrayRef addresses = v6 ? one_address(AF_INET6, &lease->addr6) : one_address(AF_INET, &lease->addr);
+    CFArrayRef masks = v6 ? one_prefix(lease->prefix6) : one_address(AF_INET, &lease->mask);
+    CFArrayRef router = v6 ? addresses : one_address(AF_INET, &lease->router);
+    const void* ip_keys[] = {CFSTR("Addresses"), v6 ? CFSTR("PrefixLength") : CFSTR("SubnetMasks"),
+                             CFSTR("InterfaceName"), CFSTR("Router")};
+    const void* ip_values[] = {addresses, masks, CFSTR("en0"), CFArrayGetValueAtIndex(router, 0)};
+    CFDictionaryRef ip = dictionary(ip_keys, ip_values, routed ? 4 : 3);
+    if (!v6) CFRelease(router);
     CFRelease(masks);
     CFRelease(addresses);
+
+    CFStringRef active = v6 ? ipv6_key : ipv4_key;
+    CFStringRef stale = v6 ? ipv4_key : ipv6_key;
+    done = store_matches(store, active, ip) && store_matches(store, dns_key, dns) &&
+           store_matches(store, stale, NULL);
+    if (!done) {
+      const void* keys[] = {active, dns_key};
+      const void* values[] = {ip, dns};
+      CFDictionaryRef both = dictionary(keys, values, 2);
+      const void* remove = stale;
+      CFArrayRef gone = CFArrayCreate(NULL, &remove, 1, &kCFTypeArrayCallBacks);
+      done = store_set(store, both, gone, NULL);
+      CFRelease(gone);
+      CFRelease(both);
+    }
+    CFRelease(ip);
+    CFRelease(dns);
   }
   if (!done) fprintf(stderr, "idroid-dns: cannot publish en0's service: %s\n", sc_error_string(sc_error()));
   return done;
@@ -750,39 +849,6 @@ static int publish_proxy(SCDynamicStoreRef store) {
 
 #endif  // !defined(IDROID_DNS_MAC)
 
-// Whether the store still has en0's service with the expected DNS ServerAddresses.
-static int still_published(SCDynamicStoreRef store, const struct DnsServers* dns_list) {
-  CFPropertyListRef dns = store_copy(store, CFSTR(SERVICE_KEY "DNS"));
-  if (!dns) return 0;
-  int ok = 0;
-  if (CFGetTypeID(dns) == CFDictionaryGetTypeID()) {
-    CFArrayRef arr = (CFArrayRef)CFDictionaryGetValue((CFDictionaryRef)dns, CFSTR("ServerAddresses"));
-    CFIndex want_n = (CFIndex)(dns_list ? dns_list->count : 0) + 1;
-    if (arr && CFGetTypeID(arr) == CFArrayGetTypeID() && CFArrayGetCount(arr) == want_n) {
-      CFTypeRef last = CFArrayGetValueAtIndex(arr, want_n - 1);
-      if (last && CFEqual(last, CFSTR("127.0.0.1"))) {
-        ok = 1;
-        for (size_t i = 0; dns_list && i < dns_list->count; ++i) {
-          char text[INET_ADDRSTRLEN];
-          if (!inet_ntop(AF_INET, &dns_list->addrs[i], text, sizeof text)) { ok = 0; break; }
-          CFStringRef want = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
-          if (!want) { ok = 0; break; }
-          CFTypeRef got = CFArrayGetValueAtIndex(arr, (CFIndex)i);
-          if (!got || !CFEqual(got, want)) ok = 0;
-          CFRelease(want);
-          if (!ok) break;
-        }
-      }
-    }
-  }
-  CFRelease(dns);
-  if (!ok) return 0;
-  CFPropertyListRef ipv4 = store_copy(store, CFSTR(SERVICE_KEY "IPv4"));
-  if (!ipv4) return 0;
-  CFRelease(ipv4);
-  return 1;
-}
-
 static void publish_service(void) {
   dispatch_queue_t queue = dispatch_queue_create("dev.idroid.dns.service", NULL);
   // Subscribe to NECP route/DNS notifications before the first sync so network
@@ -803,11 +869,7 @@ static void publish_service(void) {
   // The session is the queue's: one that failed (configd gone, or back without it) is let go,
   // and the next look opens another and publishes again.
   __block SCDynamicStoreRef store = NULL;
-  __block struct Lease last;
-  __block struct DnsServers last_dns;
-  memset(&last, 0, sizeof last);
-  memset(&last_dns, 0, sizeof last_dns);
-  __block int have = -1;  // what the store has: -1 unknown, 0 nothing, 1 the lease in last
+  __block bool withdrawn = false;
   __block unsigned necp_routed_ifindex = 0;
   void (^sync_now)(void) = ^{
     if (necp_fd >= 0) {
@@ -823,31 +885,22 @@ static void publish_service(void) {
       return;
     }
 #if !defined(IDROID_DNS_MAC)
-    // Proxy publication is independent of IPv4/DNS publication. A rejected proxy write
+    // Proxy publication is independent of IP/DNS publication. A rejected proxy write
     // must not prevent the resolver from being registered; the next tick retries it.
     (void)publish_proxy(store);
 #endif
     struct Lease now;
     int up = read_lease(&now, necp_routed_ifindex);
-    if (up < 0) return;
-    struct DnsServers dns;
-    memset(&dns, 0, sizeof dns);
-    if (up) read_host_dns4(&dns);
-    if (up == have &&
-        (!up || (!memcmp(&now, &last, sizeof now) && !memcmp(&dns, &last_dns, sizeof dns) &&
-                 still_published(store, &dns)))) {
-      return;
-    }
-    // Remembered only once the store has it, so a refused change is made again next time.
+    if (up < 0 || (!up && withdrawn)) return;
+    struct DnsServers dns = {0};
+    if (now.addr.s_addr) read_host_dns4(&dns);
     if (!publish(store, up ? &now : NULL, &dns)) {
       CFRelease(store);
       store = NULL;
-      have = -1;
+      withdrawn = false;
       return;
     }
-    last = now;
-    last_dns = dns;
-    have = up;
+    withdrawn = !up;
   };
 
   dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);

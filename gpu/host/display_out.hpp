@@ -43,6 +43,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -62,6 +63,11 @@ class DisplayOut {
     width_ = width, height_ = height, relay_ = relay;
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
+    if (!media_.load()) {
+      const char* error = dlerror();
+      say_("the display: cannot load the image reader: %s", error ? error : "missing media NDK entry point");
+      return false;
+    }
     reader_ = make_reader(&window_);
     if (!reader_) return false;
     const pid_t parent = display_socket::direct_parent(getenv("IDROID_DISPLAY_DIRECT"), relay.c_str());
@@ -237,6 +243,39 @@ class DisplayOut {
   using GetId = int (*)(const AHardwareBuffer*, uint64_t*);
   const GetId get_id_ = reinterpret_cast<GetId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
 
+  // The setup probe and services-only host never start a display. They must
+  // still be able to open the GPU if the system cannot load libmediandk.
+  struct Media {
+    decltype(&AImageReader_newWithUsage) create = nullptr;
+    decltype(&AImageReader_getWindow) get_window = nullptr;
+    decltype(&AImageReader_setImageListener) set_listener = nullptr;
+    decltype(&AImageReader_setBufferRemovedListener) set_removed = nullptr;
+    decltype(&AImageReader_acquireNextImageAsync) acquire = nullptr;
+    decltype(&AImageReader_delete) destroy = nullptr;
+    decltype(&AImage_getTimestamp) timestamp = nullptr;
+    decltype(&AImage_getHardwareBuffer) buffer = nullptr;
+    decltype(&AImage_deleteAsync) release = nullptr;
+
+    bool load() {
+      // The display's callbacks use these functions for the life of the host.
+      static void* const lib = dlopen("libmediandk.so", RTLD_NOW | RTLD_LOCAL);
+      if (!lib) return false;
+      auto get = [](auto& fn, const char* name) {
+        fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(dlsym(lib, name));
+        return fn != nullptr;
+      };
+      return get(create, "AImageReader_newWithUsage") &&
+             get(get_window, "AImageReader_getWindow") &&
+             get(set_listener, "AImageReader_setImageListener") &&
+             get(set_removed, "AImageReader_setBufferRemovedListener") &&
+             get(acquire, "AImageReader_acquireNextImageAsync") &&
+             get(destroy, "AImageReader_delete") &&
+             get(timestamp, "AImage_getTimestamp") &&
+             get(buffer, "AImage_getHardwareBuffer") &&
+             get(release, "AImage_deleteAsync");
+    }
+  } media_;
+
   AImageReader* make_reader(ANativeWindow** window) {
     // On ARM Mali with PanVK over mali_kbase, COMPOSER_OVERLAY selects vendor AFBC/tiled
     // layouts that SurfaceFlinger shows black; linear uncompressed buffers stay zero-copy.
@@ -245,8 +284,8 @@ class DisplayOut {
            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
         : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
     AImageReader* reader = nullptr;
-    media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
-                                                      AIMAGE_FORMAT_RGBA_8888, usage, max_images_, &reader);
+    media_status_t result = media_.create(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
+                                          AIMAGE_FORMAT_RGBA_8888, usage, max_images_, &reader);
     if (result != AMEDIA_OK || !reader) {
       say_("the display: no image reader (%d)", result);
       return nullptr;
@@ -258,11 +297,11 @@ class DisplayOut {
         this, [](void* ctx, AImageReader* source, AHardwareBuffer* buffer) {
           static_cast<DisplayOut*>(ctx)->buffer_removed(source, buffer);
         }};
-    if (AImageReader_getWindow(reader, window) != AMEDIA_OK || !*window ||
-        AImageReader_setImageListener(reader, &listener) != AMEDIA_OK ||
-        (!get_id_ && AImageReader_setBufferRemovedListener(reader, &removed) != AMEDIA_OK)) {
+    if (media_.get_window(reader, window) != AMEDIA_OK || !*window ||
+        media_.set_listener(reader, &listener) != AMEDIA_OK ||
+        (!get_id_ && media_.set_removed(reader, &removed) != AMEDIA_OK)) {
       say_("the display: cannot set up the image reader");
-      AImageReader_delete(reader);
+      media_.destroy(reader);
       return nullptr;
     }
     ANativeWindow_setBuffersDataSpace(*window, ADATASPACE_SRGB);
@@ -297,9 +336,9 @@ class DisplayOut {
       image_released_.wait(hold, [&] { return panvk_polling_ == 0; });
       drop = take_fallback_buffers_locked(discard);
     }
-    if (!get_id_) AImageReader_setBufferRemovedListener(discard, nullptr);
+    if (!get_id_) media_.set_removed(discard, nullptr);
     release_buffers(drop);
-    AImageReader_delete(discard);
+    media_.destroy(discard);
     return replaced;
   }
 
@@ -682,7 +721,7 @@ class DisplayOut {
     if (source != next_reader_ && (source != reader_ || retired_)) return;
     AImage* image = nullptr;
     int fence = -1;
-    media_status_t r = AImageReader_acquireNextImageAsync(source, &image, &fence);
+    media_status_t r = media_.acquire(source, &image, &fence);
     if (r != AMEDIA_OK || !image) {
       if (++failures_ <= 5) say_("the display: no image of a presented frame (%d)", r);
       return;
@@ -693,24 +732,24 @@ class DisplayOut {
     // false), the swap is one to report as shown and no more. Of every image taken, before any
     // is dropped: the images are told apart by their order too (swap_images.hpp).
     int64_t queued_ns = 0;
-    AImage_getTimestamp(image, &queued_ns);
+    media_.timestamp(image, &queued_ns);
     uint64_t not_before_ns = 0;
     bool sure = false;
     DisplayColorState frame_color;
     const uint32_t swap = presents_.image(queued_ns, mono_ns(), &not_before_ns, &sure, &frame_color);
     if (!poll_panvk_fence_locked(hold, fence)) {
-      AImage_deleteAsync(image, fence);
+      media_.release(image, fence);
       ++dropped_;
       return;
     }
     if (source != next_reader_ && (source != reader_ || retired_)) {
-      AImage_deleteAsync(image, fence);
+      media_.release(image, fence);
       ++dropped_;
       return;
     }
     AHardwareBuffer* buffer = nullptr;
-    if (link_ < 0 || !showing_ || hidden_ || AImage_getHardwareBuffer(image, &buffer) != AMEDIA_OK || !buffer) {
-      AImage_deleteAsync(image, fence);
+    if (link_ < 0 || !showing_ || hidden_ || media_.buffer(image, &buffer) != AMEDIA_OK || !buffer) {
+      media_.release(image, fence);
       ++dropped_;
       return;
     }
@@ -718,7 +757,7 @@ class DisplayOut {
     if (!id) {
       // A transient platform error must not mix native and generated IDs.
       if (++failures_ <= 5) say_("the display: cannot get a buffer ID");
-      AImage_deleteAsync(image, fence);
+      media_.release(image, fence);
       ++dropped_;
       return;
     }
@@ -726,7 +765,7 @@ class DisplayOut {
     bool awaited = false;
     uint64_t sent_ns = 0;
     if (!send_frame_locked(id, buffer, fence, swap, not_before_ns, sure, frame_color, &seq, &awaited, &sent_ns)) {
-      AImage_deleteAsync(image, fence);
+      media_.release(image, fence);
       ++dropped_;
       return;
     }
@@ -852,7 +891,7 @@ class DisplayOut {
           if (released) {
             auto it = held_.find(p.a);
             if (it != held_.end()) {
-              AImage_deleteAsync(it->second, fence);
+              media_.release(it->second, fence);
               fence = -1;
               held_.erase(it);
               image_released_.notify_one();

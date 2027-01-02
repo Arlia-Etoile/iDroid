@@ -55,6 +55,8 @@ scripts/install-audio.sh
 # What the app's first-run guide would have the user do is done (the limit above, the
 # firmware): the app boots without it.
 dsh "touch $D/setup-by-script"
+# The iPhone with iOS 27, which this puts there: the guide may have chosen iOS 18 on a slower phone.
+dsh "printf %s iPhone14,7 > $D/device"
 adb shell am start -n $PKG/.MainActivity >/dev/null
 echo "The app is open and iOS is booting in it, up to the Home Screen (there is no lock screen)."
 echo "Log: adb shell run-as $PKG cat files/ikernel.log"

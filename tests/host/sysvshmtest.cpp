@@ -51,7 +51,7 @@ const char* shm_dir() { return g_shm_dir; }
 }  // namespace path
 
 namespace vm {
-uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
+uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool, bool) {
   if (!len || (len & (kPage - 1))) return 0;
   size_t need = len / kPage;
   for (size_t i = 0; i + need <= kArenaPages; ++i) {

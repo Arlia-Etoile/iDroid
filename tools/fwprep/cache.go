@@ -57,6 +57,7 @@ type codePatch struct {
 	always      bool   // apply privately on iOS with or without a GPU (alwaysFile), with cpuSubcache
 	phone       bool   // only on the known phone cache, plus the known pad if alsoPad
 	alsoPad     bool   // the same target verified in padCacheUUID
+	withGPU     bool   // made with a GPU as well: not kept in restoreFile, so ikernel leaves it
 	addr        uint64
 	expect      []uint32
 	words       []uint32
@@ -925,6 +926,28 @@ var watchCodePatches = []codePatch{
 	{addr: 0x1C3C03CFC, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
 }
 
+// iOS 18.6.2 (22G100, iPhone14,7): the window server's two, for a boot without a GPU, as the
+// watch's above, and two that are made with a GPU as well. None of codePatches' others has been
+// looked for in this cache.
+const phone18CacheUUID = "e8c275c2b8ac307592b611fa15d0b5c3"
+
+var phone18CodePatches = []codePatch{
+	{addr: 0x18476B7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
+	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
+	// CoreBrightness: no second light sensor on the back (CBU_DeviceHasGrimaldi answers false).
+	// backboardd reads that sensor through the camera's daemon, which is not run here (there is
+	// no ISP), and this version's client then ends its XPC connection on one queue while it
+	// sends on it from another: backboardd crashes now and then. iOS 27.2.1's client leaves the
+	// connection to the sender.
+	{addr: 0x1BA699294, withGPU: true, expect: []uint32{0xD503237F}, words: []uint32{0x52800000, 0xD65F03C0}},
+	// CameraUI: the shutter button's renderer puts the binary archive it just opened in an array
+	// of one without asking whether there is one, and Camera ends on the exception. The archive
+	// holds the code of Apple's GPU, and the Metal device here answers nil for it. An array of
+	// none (the count, mov w3, #0) has the pipeline made from the library, as the code after it
+	// does where the archive lacks it.
+	{addr: 0x1E512DA30, withGPU: true, expect: []uint32{0x52800023}, words: []uint32{0x52800003}},
+}
+
 // macOS 27.2.1 (26B131, MacBookAir10,1).
 const macCacheUUID = "c208f2eb29b03d9eba5645fd90e37b16"
 const macNativeGlyphAddr = 0x18F2F57EC
@@ -950,6 +973,17 @@ var macCodePatches = []codePatch{
 	// unfocused Finder window stay bright. Read the color from the graphics state, as the
 	// caller (emit_filter) does: ldr x8, [x19, #0x2d8]; ldr d1, [x8, #0x20].
 	{addr: 0x18DEB6E6C, sum: "8827bb009e0a8b6285424166efa0775023ce98505b067fdfddf8131cb9ad65ca", words: []uint32{0xF9416E68, 0xFD401101}},
+
+	// QuartzCore's non-SCL hardware cursor path (CA_DISABLE_SCL_CURSOR=1) caps cursorSize
+	// and set_cursor_surface to 128x128 px. Rapid back-and-forth pointer motion triggers
+	// macOS "Shake mouse pointer to locate", scaling the cursor past 128x128 so SkyLight
+	// drops the hardware cursor and falls back to 120+ fps full-desktop Metal compositing.
+	// Raise the limit to 512x512 (matching Apple's SCL upper tier; ikernel and Android
+	// DisplayLink support up to 1024x1024): mov x8, #0x4080000000000000 (512.0) and
+	// mov w8, #0x200 (512) at both non-privacy-indicator size stores.
+	{addr: 0x18E0C8A64, sum: "fd596f24f98f6177a769434a6086043b75f6e166d744ce242edce06f0c2f96f6", words: []uint32{0xD2E81008}},
+	{addr: 0x18E0B55EC, sum: "68f275b64a4fc9ed9daa096833e39bc07ae5f2829aa4853eb74ee29d6ffc0518", words: []uint32{0x52804008}},
+	{addr: 0x18E0B5600, sum: "68f275b64a4fc9ed9daa096833e39bc07ae5f2829aa4853eb74ee29d6ffc0518", words: []uint32{0x52804008}},
 }
 
 // visionOS 27.2.1 (24N124, N301AP). Display compatibility and simulated input
@@ -1024,12 +1058,29 @@ var patchesByCache = map[string][]codePatch{
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
+	phone18CacheUUID:                   phone18CodePatches,
 }
 
-// Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
-// present (via idroid-restore / idroid-restore-apps).
+// Caches whose own patches, but those marked withGPU, are CPU-only GPU disables that ikernel
+// restores when a GPU is present (via idroid-restore / idroid-restore-apps).
 var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
+	phone18CacheUUID:                   true,
+}
+
+// cacheUUID is the UUID, in hex, in the main file's header of the cache in dir; "" where there is
+// no cache.
+func cacheUUID(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var uuid [16]byte
+	if _, err := f.ReadAt(uuid[:], 0x58); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(uuid[:])
 }
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
@@ -1045,16 +1096,10 @@ func selectCodePatches(dir string) {
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.pending = nil
 	replaced.Unlock()
-	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
-	if err != nil {
+	id := cacheUUID(dir)
+	if id == "" {
 		return
 	}
-	defer f.Close()
-	uuid := make([]byte, 16)
-	if _, err := f.ReadAt(uuid, 0x58); err != nil {
-		return
-	}
-	id := fmt.Sprintf("%x", uuid)
 	if id == phoneCacheUUID {
 		activePatches = codePatches
 	} else if id == padCacheUUID {
@@ -1068,7 +1113,7 @@ func selectCodePatches(dir string) {
 		activePatches = p
 		if id == macCacheUUID {
 			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
-			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
+			if addrs, err := imageAddresses(filepath.Join(dir, "dyld_shared_cache_arm64e"), []string{audio}); err == nil && len(addrs) == 1 {
 				macBluetoothAudio = addrs[0]
 			}
 		}
@@ -1439,7 +1484,7 @@ func applyCodePatches(b []byte) (int, error) {
 	replaced.Lock()
 	for _, l := range todo {
 		for i, w := range l.p.words {
-			if replaced.uuid != "" {
+			if replaced.uuid != "" && !l.p.withGPU {
 				replaced.words[l.p.addr+uint64(i)*4] = le.Uint32(b[l.off+uint64(i)*4:])
 			}
 			le.PutUint32(b[l.off+uint64(i)*4:], w)
@@ -1753,6 +1798,7 @@ var syncCache = func(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
+	phone18PatchVersion    = "ios18-1\n"  // 1: no rear light sensor; Camera without its binary archive (an older fwprep wrote phoneCachePatchVersion here)
 	phoneCachePatchVersion = "phone-16\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off
 )
 
@@ -1781,6 +1827,9 @@ func refreshCachePatches(root string) error {
 	}
 	if dir == "" {
 		return nil // no cache yet: an install prepares it with this list
+	}
+	if cacheUUID(dir) == phone18CacheUUID {
+		version = phone18PatchVersion
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
@@ -1923,8 +1972,8 @@ func imageAddresses(main string, names []string) ([]uint64, error) {
 // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune;
 // mac-3: HW cursor (CAUseSWCursor=false); mac-4: admin group darwin; mac-5: native-size CoreUI symbols;
 // mac-6: opacity of vibrant text.
-// mac-7: back off BluetoothAudio HFP discovery.
-const macCachePatchVersion = "mac-7\n"
+// mac-7: back off BluetoothAudio HFP discovery; mac-8: 512x512 non-SCL HW cursor.
+const macCachePatchVersion = "mac-8\n"
 
 // The index still points at the old, empty symbols after upgrading CoreUI.
 // Drop only the generated indexes before login. IconServices reuses the shared
@@ -2120,7 +2169,7 @@ func refreshMacCachePatches(root string) error {
 	}
 	// mac-4 already has the data repairs. The code-only upgrades after it need not
 	// rewrite preferences or rebuild the launchd directories a second time.
-	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" {
+	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" && string(previous) != "mac-7\n" {
 		if err := repairMacOSData(root); err != nil {
 			return err
 		}
@@ -2138,7 +2187,7 @@ func refreshMacCachePatches(root string) error {
 				return nil // keep the old stamp so the retry state can be written next boot
 			}
 		}
-	case "mac-5\n":
+	case "mac-5\n", "mac-6\n", "mac-7\n":
 		// The indexes were invalidated by mac-5. Only retry a removal that failed then,
 		// as a boot without an upgrade does.
 		if _, err := refreshMacIconIndexes(root, false); err != nil {
@@ -2204,16 +2253,24 @@ func cloneCache(src, dir string) error {
 	return nil
 }
 
-func cacheCmd(args []string) error {
-	fl := flag.NewFlagSet("cache", flag.ExitOnError)
-	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
-	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+// optionFlags are the device features the cache's code is rewritten for, as flags whose
+// defaults are this machine's (HostOptions): to prepare a cache for another device, such as
+// the CPU an emulator gives the guest.
+func optionFlags(fl *flag.FlagSet) *Options {
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
 	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
 	fl.BoolVar(&o.NoLse, "nolse", o.NoLse, "give the atomics LL/SC loops, for a device without LSE (the default on such a device); also with -patch-only")
+	return &o
+}
+
+func cacheCmd(args []string) error {
+	fl := flag.NewFlagSet("cache", flag.ExitOnError)
+	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
+	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	o := optionFlags(fl)
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
@@ -2230,5 +2287,5 @@ func cacheCmd(args []string) error {
 			return err
 		}
 	}
-	return prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
+	return prepareCache(dir, *o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) })
 }

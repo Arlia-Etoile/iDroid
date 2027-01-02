@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../app/jni/display_rate.h"
 #include "../../gpu/host/display_pace.hpp"
 #include "../../kernel/display_link.h"
 
@@ -796,6 +797,104 @@ void test_display_pace() {
   }
 }
 
+void test_display_rate_vote() {
+  constexpr int64_t kMs = 1000000LL;
+  int8_t strat = -1;
+
+  // Non-seamless display holds target_hz continuously with ALWAYS (1) and never arms an idle timer.
+  DisplayRateVote legacy{};
+  display_rate_set_target(&legacy, 120.0f, /*seamless=*/0, 1000 * kMs);
+  check(display_rate_desired_hz(&legacy, 1000 * kMs, &strat) == 120.0f && strat == 1,
+        "non-seamless display requests target_hz with ALWAYS");
+  check(display_rate_desired_hz(&legacy, 60000 * kMs, &strat) == 120.0f && strat == 1,
+        "non-seamless display stays at target_hz after idle");
+  check(display_rate_idle_wait_ms(&legacy, 1000 * kMs) == -1,
+        "non-seamless display needs no idle wakeup");
+
+  // Seamless LTPO/ARR display starts boosted on attach, then drops to 0 Hz when idle.
+  DisplayRateVote v{};
+  int64_t t = 10000 * kMs;
+  display_rate_set_target(&v, 120.0f, /*seamless=*/1, t);
+  check(display_rate_desired_hz(&v, t, &strat) == 120.0f && strat == 0,
+        "seamless target set starts boosted with ONLY_IF_SEAMLESS");
+  check(display_rate_idle_wait_ms(&v, t) == 1500,
+        "seamless attach hold reports 1500 ms wait");
+  t += 1500 * kMs;
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f && strat == 0,
+        "seamless vote clears to 0 Hz once attach hold expires");
+  check(display_rate_idle_wait_ms(&v, t) == -1,
+        "idle seamless vote disables poll timeout");
+
+  // 1 Hz Home Screen clock ticks and 2 Hz cursor blinks never wake from idle.
+  for (int i = 0; i < 5; ++i) {
+    t += 1000 * kMs;
+    display_rate_on_frame(&v, t);
+    check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+          "1 Hz idle clock ticks keep LTPO vote cleared");
+  }
+  for (int i = 0; i < 4; ++i) {
+    t += 500 * kMs;
+    display_rate_on_frame(&v, t);
+  }
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "2 Hz blinking cursor keeps LTPO vote cleared");
+
+  // 24 fps (42 ms) and 30 fps (33 ms) video stay at 0 Hz so ContentDetection matches native rate.
+  for (int i = 0; i < 10; ++i) {
+    t += 33 * kMs;
+    display_rate_on_frame(&v, t);
+  }
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "30 fps video keeps LTPO vote cleared");
+  for (int i = 0; i < 10; ++i) {
+    t += 42 * kMs;
+    display_rate_on_frame(&v, t);
+  }
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "24 fps video keeps LTPO vote cleared");
+
+  // Single isolated short gap does not wake; 2 consecutive fast gaps (60-120 fps) wake immediately.
+  t += 500 * kMs;
+  display_rate_on_frame(&v, t);
+  t += 10 * kMs;
+  display_rate_on_frame(&v, t);
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "isolated 2-frame burst does not wake");
+  t += 100 * kMs;
+  display_rate_on_frame(&v, t);  // resets streak
+  t += 16 * kMs;
+  display_rate_on_frame(&v, t);  // streak=1
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "first fast gap after slow gap waits for second gap");
+  t += 16 * kMs;
+  display_rate_on_frame(&v, t);  // streak=2 -> wake!
+  check(display_rate_desired_hz(&v, t, &strat) == 120.0f && strat == 0,
+        "sustained 60+ fps stream boosts to 120 Hz");
+  check(display_rate_idle_wait_ms(&v, t) == 1000,
+        "fast frame hold lasts 1000 ms");
+  t += 1000 * kMs;
+  check(display_rate_desired_hz(&v, t, &strat) == 0.0f,
+        "fast frame boost releases after 1000 ms of silence");
+
+  // Touch input wakes immediately with 0 ms delay and holds for 1500 ms.
+  display_rate_on_input(&v, t, kDisplayRateInputHoldNs);
+  check(display_rate_desired_hz(&v, t, &strat) == 120.0f && strat == 0,
+        "touch input immediately boosts to 120 Hz");
+  check(display_rate_idle_wait_ms(&v, t + 500 * kMs) == 1000,
+        "touch hold counts down accurately");
+  check(display_rate_desired_hz(&v, t + 1500 * kMs, &strat) == 0.0f,
+        "touch hold clears after 1500 ms");
+
+  // Surface detach clears hold and streak; re-attach boosts again.
+  display_rate_on_input(&v, t + 2000 * kMs, kDisplayRateInputHoldNs);
+  display_rate_reset(&v);
+  check(display_rate_desired_hz(&v, t + 2000 * kMs, &strat) == 0.0f,
+        "surface detach clears active boost");
+  display_rate_on_surface_attach(&v, t + 3000 * kMs);
+  check(display_rate_desired_hz(&v, t + 3000 * kMs, &strat) == 120.0f && strat == 0,
+        "surface re-attach boosts to 120 Hz");
+}
+
 }  // namespace
 
 int main() {
@@ -806,6 +905,7 @@ int main() {
   test_packet_encoding_and_validation();
   test_period_clamping();
   test_display_pace();
+  test_display_rate_vote();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

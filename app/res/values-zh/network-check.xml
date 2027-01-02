@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="net_lan">局域网</string>
+    <string name="net_lan_ports">允许局域网访问的 TCP 端口</string>
+    <string name="net_lan_ports_detail">仅此处列出的 TCP 端口允许同一局域网内的设备连接（例如 SSH 的 2222 或微信验证的 8050），其余服务仍仅限本机访问。开放的端口可被同一 Wi-Fi 下的其他设备访问。</string>
+    <string name="net_lan_ports_dialog">输入 1024 至 65535 之间的 TCP 端口（逗号或空格分隔，最多 16 个），留空则仅限本机访问。</string>
+    <string name="net_lan_ports_invalid">请输入最多 16 个 1024 至 65535 之间的有效 TCP 端口，以逗号或空格分隔。</string>
     <string name="net_check">网络诊断</string>
     <string name="net_host">安卓 · %s</string>
     <string name="net_validated">已验证互联网连接</string>

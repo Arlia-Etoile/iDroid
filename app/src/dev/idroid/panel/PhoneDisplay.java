@@ -109,9 +109,8 @@ final class PhoneDisplay {
         return fillTall || ratio <= 21f / 9;
     }
 
-    /** A rectangle in the panel's top edge is a window from this many times its width deep. The
-     * drops drawn square that are known are 1.2 to 1.4 times as deep, the window 2.1 times. */
-    private static final float WINDOW_DEPTH = 1.75f;
+    /** The lowest camera centre the guest's StatusBar.m accepts, in points from the top. */
+    private static final float MAX_CAMERA_CENTRE = 36f;
 
     /**
      * The camera hole in the middle of the panel's top edge as "centre,width,height" in the
@@ -149,13 +148,12 @@ final class PhoneDisplay {
         if (area - height * ratio > 2 * point || panelWidth - width * ratio > 2 * point) return null;
         float across = right - left;
         if (across <= 0) return null;
-        // The camera is a circle as wide as the hole. A hole that reaches the panel's top edge
-        // otherwise ends at the camera's bottom, so the camera is the round end of it: that is what
-        // the rectangle Android reports and a notch both say. A cutout whose own outline is a
-        // rectangle may be that as well, a drop drawn square (116 x 140 px, #5884). Only one much
-        // deeper than it is wide (68 x 144 px, #5583) is a window in the edge, with its camera in
-        // the middle of its depth.
-        boolean window = rectangle && bottom > WINDOW_DEPTH * across;
+        // For a cutout reaching the top edge, put the camera circle at the bottom of the
+        // cutout, even when the outline is rectangular (116 x 140 px in #5884, 58 x 103 px
+        // in #6012). Only use a rectangular path's midpoint when it is at least two camera
+        // diameters deep (68 x 144 px in #5583) or the lower centre would exceed the guest limit.
+        boolean window = rectangle && (bottom >= 2 * across
+                || bottom - across / 2 > MAX_CAMERA_CENTRE * point);
         float cameraTop = top > 0 ? top : (window ? (bottom - across) / 2 : bottom - across);
         float cameraBottom = top > 0 ? bottom : cameraTop + across;
         float centrePt = (cameraTop + cameraBottom) / 2 / point;

@@ -248,7 +248,7 @@ int main(void) {
   close(sv[0]);
   close(sv[1]);
 
-  // 9. Slow partial drains recompute remaining SO_SNDTIMEO instead of extending the deadline.
+  // 9. Slow partial drains respect the shared monotonic deadline via non-blocking poll().
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
   (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
   fill_socket_nonblocking(sv[0]);
@@ -271,6 +271,50 @@ int main(void) {
   assert(errno == ETIMEDOUT);
   close(sv[1]);
   assert(!mac_input_send_all(sv[0], frame, sizeof(frame), mac_input_deadline_us(500)));
+  close(sv[0]);
+
+  // 11. Receive preserves caller-configured SO_RCVTIMEO and restores O_NONBLOCK.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  struct timeval preset = {.tv_sec = 5, .tv_usec = 0};
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &preset, sizeof(preset)) == 0);
+  int fl_before = fcntl(sv[0], F_GETFL, 0);
+  assert(fl_before >= 0 && (fl_before & O_NONBLOCK) == 0);
+  errno = 0;
+  ok = mac_input_recv_all(sv[0], b, sizeof(b), mac_input_deadline_us(120));
+  int recv_err = errno;
+  struct timeval rcv_after;
+  memset(&rcv_after, 0, sizeof(rcv_after));
+  socklen_t tv_len = sizeof(rcv_after);
+  assert(getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &rcv_after, &tv_len) == 0);
+  int fl_after = fcntl(sv[0], F_GETFL, 0);
+  assert(!ok && recv_err == ETIMEDOUT);
+  assert(rcv_after.tv_sec == 5 && rcv_after.tv_usec == 0);
+  assert(fl_after >= 0 && (fl_after & O_NONBLOCK) == 0);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 12. Receive polls cleanly on an already O_NONBLOCK socket and leaves O_NONBLOCK set.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  int fl_nb = fcntl(sv[0], F_GETFL, 0);
+  assert(fl_nb >= 0 && fcntl(sv[0], F_SETFL, fl_nb | O_NONBLOCK) == 0);
+  struct SenderArgs nb_sa = {sv[1], frame, sizeof(frame)};
+  assert(pthread_create(&th, NULL, fragmented_sender, &nb_sa) == 0);
+  memset(got, 0, sizeof(got));
+  ok = mac_input_recv_all(sv[0], got, sizeof(got), mac_input_deadline_us(1500));
+  assert(pthread_join(th, NULL) == 0);
+  fl_after = fcntl(sv[0], F_GETFL, 0);
+  assert(ok);
+  assert(memcmp(got, frame, sizeof(frame)) == 0);
+  assert(fl_after >= 0 && (fl_after & O_NONBLOCK) != 0);
+  close(sv[0]);
+  close(sv[1]);
+
+  // 13. Clean EOF during recv leaves errno == 0.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  close(sv[1]);
+  errno = EAGAIN;
+  assert(!mac_input_recv_all(sv[0], b, sizeof(b), mac_input_deadline_us(500)));
+  assert(errno == 0);
   close(sv[0]);
 
   puts("mac_input_io: ok");

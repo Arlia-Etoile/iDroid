@@ -141,6 +141,26 @@ discards it. On an older kernel without `OWNERSHIP_KNOWN`, the provider keeps
 the original 500 ms behavior and does not retain expired intent. Earlier camera
 providers ignore the new flags.
 
+### Device motion stationary flag
+
+The 48-byte `IDDM` record on the panel link (`kernel/hostlink.h`) carries a
+trailing `u32` flags word (previously always `0`). Bit 0
+(`kDeviceMotionStationary`) tells `ikernel` that the host suspended idle-rate
+motion fusion (`ReportInterval >= 200000 us`) while the device is stationary
+and will resume live `IDDM` samples on movement.
+
+While `kDeviceMotionStationary` is set and the active `ReportInterval` remains
+at or above `200000 us`, `ikernel` retains the cached stationary sample across
+FastPath reads with monotonically advancing Mach timestamps. Any `DeviceMotion`
+`ReportInterval` change (including stop or switch to an active `< 200000 us`
+rate), owning panel disconnect, or subsequent non-stationary `IDDM` clears
+stationary retention; if intermediate `DeviceMotion` rate changes coalesce back
+to the previously sent non-zero rate (`200000 -> 0 -> 200000` or
+`200000 -> 16667 -> 200000`), the panel link emits `IDSR(0)` before re-emitting
+the rate so a sleeping host resets. Older kernels that ignore the trailing `u32`
+continue to treat `IDDM` as a normal sample (expiring after the FastPath window
+until movement resumes); older hosts always send `0` and keep live delivery.
+
 ### Unknown records
 
 - **L10. On the panel link, a record a peer does not know is passed over** and the

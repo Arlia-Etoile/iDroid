@@ -20,6 +20,7 @@
     <string name="welcome_choose">Виберіть, що запускати. Інші системи можна додати пізніше в Налаштуваннях.</string>
     <string name="welcome_download">%1$s для завантаження</string>
     <string name="welcome_installed">установлено</string>
+    <string name="welcome_heavy">На цьому телефоні може працювати повільно й ривками</string>
 
     <string name="device_title">Цей пристрій</string>
     <string name="device_body">iOS працює безпосередньо на процесорі цього пристрою. Потрібно:</string>
@@ -309,6 +310,8 @@
     <string name="about_releases">Усі випуски</string>
     <string name="about_firmware">Прошивка iOS є програмним забезпеченням Apple, завантажується із серверів Apple і використовується за ліцензією Apple; iDroid не містить її. iDroid не пов’язаний з Apple чи Google.</string>
     <string name="about_trademark">Назва iDroid і її зображення належать проєкту: ліцензія на код не надає на них жодних прав (TRADEMARKS.md у вихідному коді).</string>
+    <string name="about_friends">Дружні проєкти</string>
+    <string name="about_pocketnt">Запуск програм Windows на Android</string>
     <string name="licenses_body">iDroid — вільне програмне забезпечення: ви можете поширювати та змінювати його згідно з GNU General Public License версії 3 або (на ваш вибір) будь-якої пізнішої версії. Воно надається без жодних гарантій.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Повідомлення про компоненти</string>

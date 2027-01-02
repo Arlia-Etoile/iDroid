@@ -38,6 +38,7 @@ enum class End {
   BeforeClaim,
   BetweenPlanes,
   Timeout,
+  SendTimeoutInterrupted,
   Fork
 };
 
@@ -86,7 +87,7 @@ static bool wait_thread_sleeping(int tid) {
 
 static void transfer(End end) {
   const bool intr = end == End::AckInterrupted || end == End::AckSplitInterrupted ||
-                    end == End::AckTimeoutInterrupted;
+                    end == End::AckTimeoutInterrupted || end == End::SendTimeoutInterrupted;
   const bool want_complete =
       end == End::Normal || end == End::AckInterrupted || end == End::AckSplitInterrupted;
   struct sigaction old_sa{};
@@ -95,11 +96,22 @@ static void transfer(End end) {
     struct sigaction sa{};
     sa.sa_handler = on_sigusr1;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;  // omit SA_RESTART so recv returns EINTR
+    sa.sa_flags = 0;  // omit SA_RESTART so recv/send/poll return EINTR
     assert(!sigaction(SIGUSR1, &sa, &old_sa));
   }
   int link[2];
   assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, link));
+  if (end == End::SendTimeoutInterrupted) {
+    int buf_sz = 4096;
+    setsockopt(link[0], SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
+    setsockopt(link[1], SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof buf_sz);
+    // Fill link[0]'s send queue so write_surface()'s sendmsg() must wait for space.
+    uint8_t filler[1024]{};
+    while (send(link[0], filler, sizeof filler, MSG_DONTWAIT | MSG_NOSIGNAL) > 0) {}
+    assert(errno == EAGAIN || errno == EWOULDBLOCK);
+    timeval timeout{0, 100000};
+    assert(!setsockopt(link[0], SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout));
+  }
   int ram = static_cast<int>(syscall(SYS_memfd_create, "test", 1));
   assert(ram >= 0 && !ftruncate(ram, 16));
   std::atomic<bool> reused{false};
@@ -122,11 +134,39 @@ static void transfer(End end) {
             std::chrono::steady_clock::now() - start)
             .count(),
         std::memory_order_release);
-    assert(result == (want_complete ? Transfer::Complete : Transfer::Failed));
+    const Transfer expected =
+        end == End::SendTimeoutInterrupted
+            ? Transfer::Fallback
+            : (want_complete ? Transfer::Complete : Transfer::Failed);
+    assert(result == expected);
     assert(pwrite(ram, "new", 3, 4) == 3 && pwrite(ram, "new", 3, 12) == 3);
     reused = true;
   });
   while (!tid_ready.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  if (end == End::SendTimeoutInterrupted) {
+    const int tid = guest_linux_tid.load(std::memory_order_acquire);
+    assert(tid > 0 && wait_thread_sleeping(tid));
+    // Repeatedly interrupt a 100ms send timeout; retries must not reset the deadline.
+    for (int i = 0; i < 12 && !reused; ++i) {
+      usleep(35000);
+      if (reused) break;
+      pthread_kill(guest_tid.load(std::memory_order_acquire), SIGUSR1);
+    }
+    assert(wait_for_signals(1));
+    guest.join();
+    assert(elapsed_ms.load(std::memory_order_acquire) >= 80);
+    assert(elapsed_ms.load(std::memory_order_acquire) < 250);
+    timeval after{};
+    socklen_t len = sizeof after;
+    assert(!getsockopt(link[0], SOL_SOCKET, SO_SNDTIMEO, &after, &len));
+    assert(after.tv_sec == 0 && after.tv_usec == 100000);
+    assert(!sigaction(SIGUSR1, &old_sa, nullptr));
+    close(ram);
+    close(link[0]);
+    close(link[1]);
+    return;
+  }
 
   // Fork after sendmsg but before recvmsg, so only the guest's pipe ends
   // exist in our fd table. Keep the child alive until the transfer returns.
@@ -268,7 +308,7 @@ int main() {
   }
   for (End end : {End::Normal, End::AckInterrupted, End::AckSplitInterrupted,
                   End::AckPartialTimeout, End::AckTimeoutInterrupted, End::BeforeClaim,
-                  End::BetweenPlanes, End::Timeout, End::Fork})
+                  End::BetweenPlanes, End::Timeout, End::SendTimeoutInterrupted, End::Fork})
     transfer(end);
   puts("ok video surface cancellation");
 }

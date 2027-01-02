@@ -323,7 +323,7 @@ void clear_ready_hook(uint32_t name, uint64_t cookie);
 // --- mk_timer ----------------------------------------------------------------------
 uint32_t mk_timer_create();
 int mk_timer_destroy(uint32_t name);
-int mk_timer_arm(uint32_t name, uint64_t deadline_abs);
+int mk_timer_arm(uint32_t name, uint64_t deadline_abs, uint64_t leeway_abs = 0);
 int mk_timer_cancel(uint32_t name, uint64_t* result_time);
 
 }  // namespace idroid::ipc

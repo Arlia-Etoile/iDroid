@@ -142,14 +142,20 @@ int user_client_trap(const uint64_t*) { return -1; }
 namespace trap {
 int32_t audit_auid_of(int32_t) { return -1; }
 AuditIdentity audit_identity_of_pid(int32_t) { return {}; }
-bool entitlement(const char*, const char*, char*, size_t) { return false; }
+bool g_entitled = false;
+bool entitlement(const char*, const char*, char*, size_t) { return g_entitled; }
 const char* mach_name(int) { return "?"; }
 uint32_t received_persona(uint32_t sent) { return sent; }
 void task_counters(int, uint8_t (&)[96], bool) {}
 }
 namespace proc {
 int32_t asid() { return 0; }
-bool cred_of_pid(int, Cred*) { return false; }
+Cred g_target_cred{};
+bool cred_of_pid(int32_t pid, Cred* out) {
+  if (pid != g_other_pid) return false;
+  *out = g_target_cred;
+  return true;
+}
 bool dyld_info_of_pid(int, uint64_t*, uint64_t*) { return false; }
 bool host_mem_available_bytes(uint64_t*) { return false; }
 int32_t host_pid_of(int32_t) { return -1; }
@@ -182,15 +188,36 @@ static void check(bool ok, const char* what) {
 
 // Guest memory for the out-parameter, the way tests/host/msgtest.cpp finds it.
 static uint64_t guest_word() {
+  // One page for the whole run: the three hints below run out, and a call that then got no
+  // memory would look exactly like a call the kernel refused.
+  static uint64_t page = 0;
+  if (page) return page;
   const uint64_t hints[] = {vm::kGuestLo, 0x200000000ull, 0x300000000ull};
   for (uint64_t hint : hints) {
     void* p = mmap(reinterpret_cast<void*>(hint), 4096, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) continue;
-    if (vm::range_in_guest(reinterpret_cast<uint64_t>(p), 4096)) return reinterpret_cast<uint64_t>(p);
+    if (vm::range_in_guest(reinterpret_cast<uint64_t>(p), 4096)) {
+      page = reinterpret_cast<uint64_t>(p);
+      return page;
+    }
     munmap(p, 4096);
   }
   return 0;
+}
+
+// What M_task_name_for_pid answered, and the name it wrote.
+static uint64_t task_name_for_pid(uint32_t pid, uint32_t* name) {
+  const uint64_t out = guest_word();
+  if (!out) { *name = 0xdeadbeefu; return ~uint64_t{0}; }
+  *reinterpret_cast<uint32_t*>(out) = 0xffffffffu;
+  // A real task port as the first argument, as a caller sends: XNU validates it before it looks
+  // at credentials, so these cases stay applicable if that check is added here.
+  uint64_t a[3] = {ipc::kTaskName, pid, out};
+  Ctx c{nullptr, nullptr};
+  const uint64_t kr = mach(c, gen::M_task_name_for_pid, a);
+  *name = *reinterpret_cast<uint32_t*>(out);
+  return kr;
 }
 
 // What M_task_for_pid answered, and the name it wrote.
@@ -233,6 +260,43 @@ int main() {
   kr = task_for_pid(static_cast<uint32_t>(g_other_pid), &name);
   check(kr == KERN_SUCCESS && name != 0 && name != 0xffffffffu,
         "the superuser takes another process's task port");
+
+  // XNU's task_name_for_pid rule (bsd/kern/kern_proc.c:5886-5894): the task itself, root, a
+  // target whose effective and real uids both match the caller's, or the name-safe entitlement.
+  proc::g_cred.euid = 501;
+  proc::g_cred.ruid = 501;
+  proc::g_target_cred.euid = 502;
+  proc::g_target_cred.ruid = 502;
+  kr = task_name_for_pid(static_cast<uint32_t>(g_other_pid), &name);
+  check(kr == KERN_FAILURE && name == 0,
+        "another process's task_name port is refused when neither uid matches");
+
+  proc::g_target_cred.euid = 501;
+  kr = task_name_for_pid(static_cast<uint32_t>(g_other_pid), &name);
+  check(kr == KERN_FAILURE && name == 0,
+        "and refused when only the effective uid matches");
+
+  proc::g_target_cred.ruid = 501;
+  kr = task_name_for_pid(static_cast<uint32_t>(g_other_pid), &name);
+  check(kr == KERN_SUCCESS && name != 0 && name != 0xffffffffu,
+        "both uids matching takes another process's task_name port");
+
+  proc::g_target_cred.euid = 502;
+  proc::g_target_cred.ruid = 502;
+  trap::g_entitled = true;
+  kr = task_name_for_pid(static_cast<uint32_t>(g_other_pid), &name);
+  check(kr == KERN_SUCCESS && name != 0 && name != 0xffffffffu,
+        "the name-safe entitlement takes another process's task_name port");
+  trap::g_entitled = false;
+
+  kr = task_name_for_pid(static_cast<uint32_t>(g_self_pid), &name);
+  check(kr == KERN_SUCCESS && name != 0 && name != 0xffffffffu,
+        "a process takes its own task_name port");
+
+  proc::g_cred.euid = 0;
+  kr = task_name_for_pid(static_cast<uint32_t>(g_other_pid), &name);
+  check(kr == KERN_SUCCESS && name != 0 && name != 0xffffffffu,
+        "the superuser takes another process's task_name port");
 
   proc::g_cred.euid = 501;
   check(ipc::task_port_name(g_other_task, g_self_pid) == 0,

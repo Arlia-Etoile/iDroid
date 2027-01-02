@@ -295,13 +295,14 @@ const maxPBZBlock = 64 << 20
 // pbzReader unpacks a pbz stream: up to so many blocks at once, read in order. That many are
 // also all it holds, those done and not yet read among them.
 type pbzReader struct {
-	blocks chan chan pbzBlock
-	held   chan struct{} // a place for each block from its reading until the next one's turn
-	stop   chan struct{}
-	wg     sync.WaitGroup
-	last   bool // a block is out: its place is given back with the next
-	cur    []byte
-	err    error
+	blocks    chan chan pbzBlock
+	held      chan struct{} // a place for each block from its reading until the next one's turn
+	stop      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	last      bool // a block is out: its place is given back with the next
+	cur       []byte
+	err       error
 }
 
 type pbzBlock struct {
@@ -409,8 +410,10 @@ func (p *pbzReader) Read(b []byte) (int, error) {
 // Close ends the reading ahead and waits for in-flight block decoders. What it reads from is not
 // to be used until it has ended.
 func (p *pbzReader) Close() {
-	close(p.stop)
-	for range p.blocks {
-	}
-	p.wg.Wait()
+	p.closeOnce.Do(func() {
+		close(p.stop)
+		for range p.blocks {
+		}
+		p.wg.Wait()
+	})
 }

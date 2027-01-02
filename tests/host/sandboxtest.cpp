@@ -179,6 +179,18 @@ static void test_paths_and_containers() {
         !sb::extract_app_container_root("/private/var/mobile/Containers/Shared/AppGroup/G1/file", out, sizeof out));
   check("PluginKitPlugin is not an app Data container",
         !sb::extract_app_container_root("/private/var/mobile/Containers/Data/PluginKitPlugin/P1/x", out, sizeof out));
+  check("extract iOS system group container",
+        sb::extract_shared_container_root("/var/mobile/Containers/Shared/SystemGroup/SG1/Library/x", out, sizeof out) &&
+            strcmp(out, "/private/var/mobile/Containers/Shared/SystemGroup/SG1") == 0);
+  check("extract iOS app group container",
+        sb::extract_shared_container_root("/private/var/mobile/Containers/Shared/AppGroup/G1/File Provider Storage",
+                                          out, sizeof out) &&
+            strcmp(out, "/private/var/mobile/Containers/Shared/AppGroup/G1") == 0);
+  check("Shared dir is not a shared container",
+        !sb::extract_shared_container_root("/private/var/mobile/Containers/Shared", out, sizeof out));
+  check("a Data container is not a shared container",
+        !sb::extract_shared_container_root("/private/var/mobile/Containers/Data/Application/UUID-A/x", out,
+                                           sizeof out));
 
   check("classify read-only extension",
         sb::classify_extension("com.apple.app-sandbox.read", 0, "/a") == sb::Access::kReadOnly);
@@ -223,6 +235,46 @@ static void test_extension_table_and_policy() {
   check("Keychains dir denied", sb::should_deny_path(ctx, "/private/var/Keychains/keychain-2.db", false));
   check("Keychains via /var denied", sb::should_deny_path(ctx, "/var/Keychains", false));
   check("keybags denied", sb::should_deny_path(ctx, "/private/var/keybags/systembag.kb", false));
+
+  // The user's own data, which iOS keeps outside every container: the message store, contacts,
+  // call history, calendars, notes, mail, browser data, accounts, the photo library and the
+  // shared preferences domain. No app opens these by path; the service that owns each answers on
+  // its behalf.
+  check("sms.db denied", sb::should_deny_path(ctx, "/private/var/mobile/Library/SMS/sms.db", false));
+  check("sms.db via /var denied", sb::should_deny_path(ctx, "/var/mobile/Library/SMS/sms.db", false));
+  check("AddressBook denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Library/AddressBook/AddressBook.sqlitedb", false));
+  check("CallHistoryDB denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Library/CallHistoryDB/CallHistory.storedata", false));
+  check("Calendar denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Library/Calendar/Calendar.sqlitedb", false));
+  check("Notes denied", sb::should_deny_path(ctx, "/private/var/mobile/Library/Notes/notes.sqlite", false));
+  check("Mail denied", sb::should_deny_path(ctx, "/private/var/mobile/Library/Mail/m.emlx", false));
+  check("Safari denied", sb::should_deny_path(ctx, "/private/var/mobile/Library/Safari/History.db", false));
+  check("Accounts denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Library/Accounts/Accounts3.sqlite", false));
+  check("shared Preferences denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Library/Preferences/com.apple.x.plist", false));
+  check("photo library denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Media/DCIM/100APPLE/IMG_0001.HEIC", false));
+  check("Library sibling prefix not denied",
+        !sb::should_deny_path(ctx, "/private/var/mobile/Library/SMSX/a", false));
+  check("own container Preferences still allowed",
+        !sb::should_deny_path(ctx, "/private/var/mobile/Containers/Data/Application/UUID-A/Library/Preferences/p.plist",
+                              true));
+  check("root is never denied the message store",
+        [&] {
+          sb::PolicyContext root = ctx;
+          root.euid = 0;
+          return !sb::should_deny_path(root, "/private/var/mobile/Library/SMS/sms.db", false);
+        }());
+
+  // A system group container belongs to no app.
+  check("system group denied",
+        sb::should_deny_path(
+            ctx, "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/x", false));
+  check("system group (mobile) denied",
+        sb::should_deny_path(ctx, "/private/var/mobile/Containers/Shared/SystemGroup/SG1/x", false));
 
   // An app's bundle is the app's own: its executable and the frameworks it loads are not another
   // app's to write, though a bundle is not a Data container.

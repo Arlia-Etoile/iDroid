@@ -317,6 +317,7 @@ class NativeStopwatchStopTest(unittest.TestCase):
             driver.parent.mkdir(parents=True, exist_ok=True)
             driver.write_text(DRIVER, encoding="utf-8")
             java_files = [str(p) for p in src.rglob("*.java")]
+            java_files.append(str(PANEL / "ClockLink.java"))
             java_files.append(str(PANEL / "NativeStopwatch.java"))
             java_files.append(str(PANEL / "StopwatchPair.java"))
             comp = subprocess.run(

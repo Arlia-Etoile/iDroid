@@ -462,12 +462,24 @@ Sys open_haptic(int flags) {
   return host(fd);
 }
 
+// On macOS 15+, CoreAudio hosts third-party HAL plug-ins out-of-process in
+// com.apple.audio.Core-Audio-Driver-Service.helper.
+bool audio_server_allowed() {
+  static constexpr const char* kMacDriverHelper =
+      "/System/Library/Frameworks/CoreAudio.framework/Versions/A/XPCServices/"
+      "com.apple.audio.Core-Audio-Driver-Service.helper.xpc/Contents/MacOS/"
+      "com.apple.audio.Core-Audio-Driver-Service.helper";
+  if (identity::mac())
+    return !strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper);
+  return !strcmp(g_exe_path, "/usr/libexec/audiomxd");
+}
+
 // Guest processes share the host UID. Keep both FIFOs outside the guest root and
-// restrict the device nodes to the iPhone audio service.
+// restrict the device nodes to the iPhone or macOS audio service.
 Sys open_microphone(int dflags, bool demand) {
   // Keep a reader on the demand pipe even when the panel loses focus. PCM is read-only.
   const int mode = demand ? d::O_RDWR_ : d::O_RDONLY_;
-  if (!identity::phone() || strcmp(g_exe_path, "/usr/libexec/audiomxd") ||
+  if (!(identity::phone() || identity::mac()) || !audio_server_allowed() ||
       dflags != (mode | d::O_NONBLOCK_ | d::O_CLOEXEC_))
     return Sys::fail(d::EACCES_);
   char fifo[path::kMax];
@@ -1384,16 +1396,8 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);
   if (!strcmp(host_path, hostlink::kAudioDevice)) {
     // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
-    // so nothing else may hold it first. On macOS 15+, CoreAudio hosts third-party HAL plug-ins
-    // out-of-process in com.apple.audio.Core-Audio-Driver-Service.helper.
-    static constexpr const char* kMacDriverHelper =
-        "/System/Library/Frameworks/CoreAudio.framework/Versions/A/XPCServices/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper.xpc/Contents/MacOS/"
-        "com.apple.audio.Core-Audio-Driver-Service.helper";
-    bool allowed = identity::mac()
-                       ? (!strcmp(g_exe_path, "/usr/sbin/coreaudiod") || !strcmp(g_exe_path, kMacDriverHelper))
-                       : !strcmp(g_exe_path, "/usr/libexec/audiomxd");
-    if (!allowed) return Sys::fail(d::EPERM_);
+    // so nothing else may hold it first.
+    if (!audio_server_allowed()) return Sys::fail(d::EPERM_);
     return host(hostlink::audio_open(lflags & O_CLOEXEC));
   }
   if (!strcmp(host_path, hostlink::kVolumeDevice)) return host(hostlink::volume_open(lflags & O_CLOEXEC));
@@ -1771,10 +1775,14 @@ Sys do_mmap(const uint64_t* a) {
       return Sys::fail(d::ENOMEM_);
     if (!vm::range_in_guest(addr, len)) return Sys::fail(d::EINVAL_);
     vm::note_ro_cache_write(addr, len);
-  } else if (!(addr && !(addr & (vm::kPage - 1)) && vm::claim_if_free(addr, len))) {
+  } else {
     bool heap = anon && vm::is_heap_tag(static_cast<uint32_t>(fd) >> 24);
-    addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint), vm::kPage, heap);
-    if (!addr) return Sys::fail(d::ENOMEM_);
+    const bool preserve_oilpan = vm::preserve_oilpan_reservation(len, prot, heap, anon);
+    if (!(addr && !(addr & (vm::kPage - 1)) && vm::claim_reservation(addr, len, preserve_oilpan))) {
+      addr = vm::allocate(len, heap ? vm::kHeapRangeLo : (addr ? addr : vm::kAllocHint), vm::kPage,
+                          heap, preserve_oilpan);
+      if (!addr) return Sys::fail(d::ENOMEM_);
+    }
   }
   // JavaScriptCore remaps MAP_JIT pages into a writable alias. A private
   // executable mapping would be copied by remap, leaving the code view empty.
@@ -4500,6 +4508,20 @@ static int sendfile_push(SendFile& f, iovec* iov, int count) {
   }
 }
 
+// XNU's read and write do not look at the buffer when the length is 0: a zero-length
+// iovec is skipped before the address is checked, and copyio returns before the copy.
+// Linux read(2) and write(2) still return EFAULT when that pointer is outside the
+// address space. A zero-length call therefore uses this byte, which the host can name,
+// and the descriptor checks still run.
+static void* unexamined_io_buf() {
+  static char byte;
+  return &byte;
+}
+
+static void* io_buf(uint64_t addr, size_t len) {
+  return len ? gp<void>(addr) : unexamined_io_buf();
+}
+
 // Copy and validate a guest iovec array into host storage before passing it to host I/O.
 // Returns 0 on success, or a Darwin errno (EINVAL_ / EFAULT_).
 static int copy_guest_iovecs(uint64_t addr, int count, iovec* out, int max_count) {
@@ -4508,6 +4530,7 @@ static int copy_guest_iovecs(uint64_t addr, int count, iovec* out, int max_count
   for (int i = 0; i < count; ++i) {
     uint64_t base = reinterpret_cast<uint64_t>(out[i].iov_base);
     if (out[i].iov_len && !vm::range_in_guest(base, out[i].iov_len)) return d::EFAULT_;
+    if (!out[i].iov_len) out[i].iov_base = unexamined_io_buf();
   }
   return 0;
 }
@@ -4756,7 +4779,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const int fd = static_cast<int>(a[0]);
       threads::BlockingGuard bg(threads::fd_may_block(fd));
       if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
-      const iovec iov{gp<void>(a[1]), a[2]};
+      void* buf = io_buf(a[1], a[2]);
+      const iovec iov{buf, a[2]};
       if (!prepare_datagram(fd, &iov, 1, 0)) return Sys::fail(d::EAGAIN_);
       if (a[2] && dataless::pending(static_cast<int>(a[0]))) {
         const int flags = fcntl(static_cast<int>(a[0]), F_GETFL);
@@ -4767,8 +4791,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       auto do_read = [&] {
         return pthread_cancel::use_cancel_syscall()
                    ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
-                         SYS_read, fd, static_cast<long>(a[1]), static_cast<long>(a[2])))
-                   : read(fd, gp<void>(a[1]), a[2]);
+                         SYS_read, fd, reinterpret_cast<long>(buf), static_cast<long>(a[2])))
+                   : read(fd, buf, a[2]);
       };
       WaitingCall call(fd);
       ssize_t r;
@@ -4785,8 +4809,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (g_carplay && stale_carplay_socket(fd)) return Sys::fail(d::err(ENETUNREACH));
       bool guarded = n == B_guarded_write_np;
       const uint64_t* args = a + (guarded ? 2 : 1);  // skip guard*
-      void* buf = gp<void>(args[0]);
       size_t len = args[1];
+      void* buf = io_buf(args[0], len);
       bool dgram = local_dgram(fd);
       if (dgram && net_route_fd(fd)) return net_route_write(fd, args[0], len);
       if (dgram && net_ctl_fd(fd)) {
@@ -4840,7 +4864,8 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     }
     case B_pread: case B_pread_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
-      const iovec iov{gp<void>(a[1]), a[2]};
+      void* buf = io_buf(a[1], a[2]);
+      const iovec iov{buf, a[2]};
       const off_t offset = static_cast<off_t>(a[3]);
       if (a[2] && dataless::pending(static_cast<int>(a[0]))) {
         const int flags = fcntl(static_cast<int>(a[0]), F_GETFL);
@@ -4849,9 +4874,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::EAGAIN_);
       }
       prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
-      ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+      ssize_t r = pread(static_cast<int>(a[0]), buf, a[2], static_cast<off_t>(a[3]));
       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
-        r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+        r = pread(static_cast<int>(a[0]), buf, a[2], static_cast<off_t>(a[3]));
       if (dataless::missing_read(static_cast<int>(a[0]), r, a[2])) return Sys::fail(d::EAGAIN_);
       return transfer(a[0], false, host(r));
     }
@@ -4859,7 +4884,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       if (a[2] && dataless::pending(static_cast<int>(a[0])))
         return Sys::fail(d::EBUSY_);
-      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]))));
+      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]))));
     case B_preadv: case B_preadv_nocancel: {
       int cnt = static_cast<int>(a[2]);
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
@@ -4898,7 +4923,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
       if (a[3] && dataless::pending(static_cast<int>(a[0])))
         return Sys::fail(d::EBUSY_);
-      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), gp<void>(a[2]), a[3], static_cast<off_t>(a[4]))));
+      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]))));
     case B_readv: case B_readv_nocancel: {
       const int fd = static_cast<int>(a[0]);
       int cnt = static_cast<int>(a[2]);

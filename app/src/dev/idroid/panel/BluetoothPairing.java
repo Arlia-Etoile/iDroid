@@ -295,7 +295,7 @@ final class BluetoothPairing extends BroadcastReceiver {
     }
 
     private boolean current() {
-        return Kernel.generation() == boot && Device.current(activity) == Device.PHONE
+        return Kernel.generation() == boot && Device.current(activity).iphone()
                 && !activity.isFinishing() && !activity.isDestroyed() && !activity.isInPictureInPictureMode();
     }
 
@@ -472,7 +472,13 @@ final class BluetoothPairing extends BroadcastReceiver {
         handler.removeCallbacks(start);
         handler.removeCallbacks(route);
         handler.removeCallbacks(timeout);
-        if (window != null) activity.unregisterReceiver(this);
+        if (window != null) {
+            try {
+                activity.unregisterReceiver(this);
+            } catch (IllegalArgumentException ignored) {
+                // Already unregistered during teardown; finish releasing listener and state.
+            }
+        }
         queue.removeOnFileDescriptorEventListener(peer.getFileDescriptor());
         peer = null;
         resume = offered = false;

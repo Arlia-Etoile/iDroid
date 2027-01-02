@@ -10,8 +10,11 @@ int main(int argc, char** argv) {
   const char* group = argv[3];
   struct AdhocSignInfo info = {identifier, "IDROIDAPPS", NULL, 0, NULL, 0, true};
   uint8_t *xml = NULL, *der = NULL;
-  if (!adhoc_app_entitlements_with_group(info.team_id, identifier, group, /*keychain=*/NULL, &xml,
-                                          &info.ents_xml_len, &der, &info.ents_der_len))
+  // No Siri entitlement here: this signs an app group onto an unsigned executable, and the
+  // installer's own path is the one that decides com.apple.developer.siri (signBinary).
+  if (!adhoc_app_entitlements_with_group(info.team_id, identifier, group, /*keychain=*/NULL,
+                                          /*siri=*/false, &xml, &info.ents_xml_len, &der,
+                                          &info.ents_der_len))
     return 1;
   info.ents_xml = xml;
   info.ents_der = der;

@@ -57,6 +57,10 @@ final class HostSocket implements Closeable {
         return socket.getOutputStream();
     }
 
+    FileDescriptor getFileDescriptor() {
+        return socket.getFileDescriptor();
+    }
+
     /** How long a read waits before SocketTimeoutException, in milliseconds; 0: for ever. */
     void setSoTimeout(int ms) {
         timeoutMs = Math.max(0, ms);

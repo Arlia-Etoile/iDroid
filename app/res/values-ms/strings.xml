@@ -20,6 +20,7 @@
     <string name="welcome_choose">Pilih apa yang hendak dijalankan. Yang lain boleh ditambah kemudian, dalam Tetapan.</string>
     <string name="welcome_download">%1$s untuk dimuat turun</string>
     <string name="welcome_installed">dipasang</string>
+    <string name="welcome_heavy">Mungkin perlahan dan tersekat-sekat pada telefon ini</string>
 
     <string name="device_title">Peranti ini</string>
     <string name="device_body">iOS berjalan terus pada pemproses peranti ini. Ia memerlukan:</string>
@@ -309,6 +310,8 @@
     <string name="about_releases">Semua keluaran</string>
     <string name="about_firmware">Perisian tegar iOS ialah perisian Apple, dimuat turun dari pelayan Apple dan digunakan di bawah lesen Apple; iDroid tidak mengandungi apa-apa daripadanya. iDroid tidak bersekutu dengan Apple atau Google.</string>
     <string name="about_trademark">Nama iDroid dan gambarnya adalah milik projek: lesen kod tidak memberikan sebarang hak ke atasnya (TRADEMARKS.md dalam sumber).</string>
+    <string name="about_friends">Projek berkaitan</string>
+    <string name="about_pocketnt">Jalankan program Windows pada Android</string>
     <string name="licenses_body">iDroid ialah perisian bebas: anda boleh mengedarkannya semula dan mengubahnya di bawah Lesen Awam Am GNU, versi 3 atau (mengikut pilihan anda) mana-mana versi yang lebih baharu. Ia datang tanpa sebarang waranti.</string>
     <string name="licenses_gpl">Lesen Awam Am GNU</string>
     <string name="licenses_notices">Notis bahagian</string>

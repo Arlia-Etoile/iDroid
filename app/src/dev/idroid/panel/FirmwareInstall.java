@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.FileDescriptor;
+import java.util.Collections;
 import java.util.UUID;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
@@ -131,6 +132,7 @@ final class FirmwareInstall {
             // fwprep would delete the images before the root is in place: an app ended there would
             // have neither, and download them again. They go below, once it is.
             b.command().add("-keep");
+            if (!device.latest()) Collections.addAll(b.command(), "-version", device.version);
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
                 catch (android.system.ErrnoException e) { throw new IOException("Select a local, seekable IPSW file", e); }

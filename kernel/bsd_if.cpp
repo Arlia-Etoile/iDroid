@@ -471,7 +471,10 @@ Sys net_route_write(int fd, uint64_t buf, size_t len) {
   int32_t pid = proc::self_pid();
   memcpy(packet.data() + 16, &pid, 4);
   memset(packet.data() + 24, 0, 4);
-  ssize_t n = send(fd, packet.data(), len, MSG_DONTWAIT | MSG_NOSIGNAL);
+  ssize_t n;
+  do {
+    n = send(fd, packet.data(), len, MSG_DONTWAIT | MSG_NOSIGNAL);
+  } while (n < 0 && errno == EINTR);
   return n < 0 ? Sys::fail(d::err(errno)) : Sys::ok(n);
 }
 
@@ -545,7 +548,11 @@ Sys connection_info(int fd, uint64_t arg) {
   if (src.ss_family != AF_INET && src.ss_family != AF_INET6) return Sys::fail(d::ENOTSUP_);
   if (getpeername(fd, reinterpret_cast<sockaddr*>(&dst), &dlen)) return Sys::fail(d::err(errno));
   pollfd pending{fd, 0, 0};
-  if (poll(&pending, 1, 0) < 0) return Sys::fail(d::err(errno));
+  int polled;
+  do {
+    polled = poll(&pending, 1, 0);
+  } while (polled < 0 && errno == EINTR);
+  if (polled < 0) return Sys::fail(d::err(errno));
   if (pending.revents & POLLERR) return Sys::fail(d::ENOTSUP_);
   if (net_multipath(fd)) {
     unmap_ipv4(src, slen);

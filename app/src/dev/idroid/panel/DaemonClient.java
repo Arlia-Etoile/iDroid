@@ -4,6 +4,10 @@ package dev.idroid.panel;
 
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -16,10 +20,12 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringReader;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -34,6 +40,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -979,6 +986,118 @@ final class DaemonClient {
         return -1;
     }
 
+    // ---- Shared monotonic deadline helpers (pure Java so host tests can exercise them) ----
+
+    private static final int WRITE_CHUNK_BYTES = 16 * 1024;
+
+    interface TimeoutSetter {
+        void set(int timeoutMs) throws IOException;
+    }
+
+    interface PollWait {
+        void await(int timeoutMs) throws IOException;
+    }
+
+    interface RawWriter {
+        int write(byte[] data, int off, int len) throws IOException;
+    }
+
+    static int remainingTimeoutMs(long nowNs, long deadlineNs) {
+        long leftNs = deadlineNs - nowNs;
+        if (leftNs <= 0L) return 0;
+        if (leftNs > Long.MAX_VALUE - 999_999L) return Integer.MAX_VALUE;
+        long ms = (leftNs + 999_999L) / 1_000_000L;
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
+    }
+
+    private static SocketTimeoutException timeoutException(String message, IOException cause) {
+        SocketTimeoutException e = new SocketTimeoutException(message);
+        if (cause != null) e.initCause(cause);
+        return e;
+    }
+
+    static void writeWithDeadline(byte[] data, long deadlineNs, TimeoutSetter setTimeout,
+            PollWait awaitWritable, RawWriter writer, LongSupplier clockNs) throws IOException {
+        int off = 0;
+        while (off < data.length) {
+            int left = remainingTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw timeoutException("Timed out writing to idroid-daemon", null);
+            awaitWritable.await(left);
+            left = remainingTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw timeoutException("Timed out writing to idroid-daemon", null);
+            setTimeout.set(left);
+            int n;
+            try {
+                n = writer.write(data, off, Math.min(WRITE_CHUNK_BYTES, data.length - off));
+            } catch (IOException e) {
+                if (!(e instanceof SocketTimeoutException)
+                        && remainingTimeoutMs(clockNs.getAsLong(), deadlineNs) <= 0) {
+                    throw timeoutException("Timed out writing to idroid-daemon", e);
+                }
+                throw e;
+            }
+            if (n < 0) throw new IOException("Write failed to idroid-daemon");
+            off += n;
+        }
+    }
+
+    static final class DeadlineInputStream extends InputStream {
+        private final InputStream in;
+        private final long deadlineNs;
+        private final TimeoutSetter setTimeout;
+        private final PollWait awaitReadable;
+        private final LongSupplier clockNs;
+
+        DeadlineInputStream(InputStream in, long deadlineNs, TimeoutSetter setTimeout,
+                PollWait awaitReadable, LongSupplier clockNs) {
+            this.in = in;
+            this.deadlineNs = deadlineNs;
+            this.setTimeout = setTimeout;
+            this.awaitReadable = awaitReadable;
+            this.clockNs = clockNs;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            while (true) {
+                int n = read(one, 0, 1);
+                if (n < 0) return -1;
+                if (n > 0) return one[0] & 0xff;
+            }
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len == 0) return 0;
+            int left = remainingTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw timeoutException("Timed out reading from idroid-daemon", null);
+            awaitReadable.await(left);
+            left = remainingTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw timeoutException("Timed out reading from idroid-daemon", null);
+            setTimeout.set(left);
+            int n;
+            try {
+                n = in.read(b, off, len);
+            } catch (IOException e) {
+                if (!(e instanceof SocketTimeoutException)
+                        && remainingTimeoutMs(clockNs.getAsLong(), deadlineNs) <= 0) {
+                    throw timeoutException("Timed out reading from idroid-daemon", e);
+                }
+                throw e;
+            }
+            if (remainingTimeoutMs(clockNs.getAsLong(), deadlineNs) <= 0) {
+                throw timeoutException("Timed out reading from idroid-daemon", null);
+            }
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            in.close();
+        }
+    }
+
     // ---- Android LocalSocket transport (kept isolated so host tests never load Android stubs) ----
 
     private static final class LocalSocketTransport implements Transport {
@@ -989,21 +1108,70 @@ final class DaemonClient {
             this.socketPath = socketPath;
         }
 
+        private static void pollEvents(StructPollfd[] fds, short events, long deadlineNs, String op)
+                throws IOException {
+            fds[0].events = events;
+            while (true) {
+                int left = remainingTimeoutMs(System.nanoTime(), deadlineNs);
+                if (left <= 0) throw timeoutException("Timed out " + op + " idroid-daemon", null);
+                fds[0].revents = 0;
+                try {
+                    if (Os.poll(fds, left) > 0) return;
+                } catch (ErrnoException e) {
+                    if (e.errno == OsConstants.EINTR) continue;
+                    throw new IOException(e);
+                }
+            }
+        }
+
+        private static int writeOnce(FileDescriptor fd, byte[] data, int off, int len, long deadlineNs)
+                throws IOException {
+            try {
+                return Os.write(fd, data, off, len);
+            } catch (ErrnoException e) {
+                if ((e.errno == OsConstants.EINTR || e.errno == OsConstants.EAGAIN)
+                        && remainingTimeoutMs(System.nanoTime(), deadlineNs) > 0) {
+                    return 0;
+                }
+                throw new IOException(e);
+            }
+        }
+
         @Override
         public byte[] exchange(byte[] request, int timeoutMs) throws IOException {
             LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_STREAM);
             try {
                 socket.connect(new LocalSocketAddress(
                         socketPath.getPath(), LocalSocketAddress.Namespace.FILESYSTEM));
-                if (timeoutMs > 0) {
-                    socket.setSoTimeout(timeoutMs);
+                if (timeoutMs <= 0) {
+                    OutputStream out = socket.getOutputStream();
+                    out.write(request);
+                    out.flush();
+                    // Do NOT call shutdownOutput(): SwiftNIO closes channels on remote EOF
+                    // before flushing the HTTP response when allowRemoteHalfClosure is false.
+                    return readHttpMessage(new BufferedInputStream(socket.getInputStream(), 8192));
                 }
-                OutputStream out = socket.getOutputStream();
-                out.write(request);
-                out.flush();
+                final long deadlineNs = System.nanoTime() + (long) timeoutMs * 1_000_000L;
+                final FileDescriptor fd = socket.getFileDescriptor();
+                StructPollfd p = new StructPollfd();
+                p.fd = fd;
+                final StructPollfd[] poll = new StructPollfd[]{p};
+                writeWithDeadline(
+                        request,
+                        deadlineNs,
+                        socket::setSoTimeout,
+                        ignored -> pollEvents(poll, (short) OsConstants.POLLOUT, deadlineNs, "writing to"),
+                        (data, off, len) -> writeOnce(fd, data, off, len, deadlineNs),
+                        System::nanoTime);
                 // Do NOT call shutdownOutput(): SwiftNIO closes channels on remote EOF
                 // before flushing the HTTP response when allowRemoteHalfClosure is false.
-                return readHttpMessage(new BufferedInputStream(socket.getInputStream(), 8192));
+                InputStream timed = new DeadlineInputStream(
+                        socket.getInputStream(),
+                        deadlineNs,
+                        socket::setSoTimeout,
+                        ignored -> pollEvents(poll, (short) OsConstants.POLLIN, deadlineNs, "reading from"),
+                        System::nanoTime);
+                return readHttpMessage(new BufferedInputStream(timed, 8192));
             } finally {
                 try {
                     socket.close();

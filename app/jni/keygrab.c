@@ -41,6 +41,9 @@
 #define MAX_DEVICES 16
 #define BITS(n) (((n) + 7) / 8)
 #define TEST(bits, n) (((bits)[(n) / 8] >> ((n) % 8)) & 1)
+#ifndef REL_HWHEEL_HI_RES
+#define REL_HWHEEL_HI_RES 0x0c
+#endif
 
 struct device {
   int fd;
@@ -56,13 +59,52 @@ static struct device devices[MAX_DEVICES];
 static long session;  // the current session, 0 between sessions
 static int reported = -1;
 
+// Linux's hid-input merges HID Consumer Control and System Control onto a keyboard's input_dev
+// (common on BLE HOGP keyboards), which can set REL_HWHEEL / REL_HWHEEL_HI_RES (AC Pan 0x238)
+// and ABS_VOLUME (0x0E0), ABS_MISC, or ABS_HAT0X / ABS_HAT0Y. Any other relative or absolute
+// axis belongs to a mouse, touchpad, touchscreen, stylus or controller that must not be grabbed.
+static int keyboard_rel(const unsigned char rel[BITS(REL_CNT)]) {
+  for (int code = 0; code < REL_CNT; ++code)
+    if (code != REL_HWHEEL && code != REL_HWHEEL_HI_RES && TEST(rel, code)) return 0;
+  return 1;
+}
+
+static int keyboard_abs(const unsigned char abs[BITS(ABS_CNT)]) {
+  for (int code = 0; code < ABS_CNT; ++code) {
+    if (code == ABS_VOLUME || code == ABS_MISC || code == ABS_HAT0X || code == ABS_HAT0Y) continue;
+    if (TEST(abs, code)) return 0;
+  }
+  return 1;
+}
+
+// Require the alphabetic keys and reject mouse, joystick, gamepad, digitizer, wheel and D-pad
+// button ranges so a pointing device or controller (including a digital-only controller whose
+// only axes are ABS_HAT0X / ABS_HAT0Y) is never grabbed. BTN_MISC (0x100) stays allowed because
+// Linux hid-input maps HID Consumer Control usage 0x036 onto it on keyboards.
+static int keyboard_keys(const unsigned char keys[BITS(KEY_CNT)]) {
+  if (!TEST(keys, KEY_A) || !TEST(keys, KEY_Z) || !TEST(keys, KEY_SPACE) || !TEST(keys, KEY_ENTER))
+    return 0;
+  for (int code = BTN_MOUSE; code <= BTN_GEAR_UP; ++code)
+    if (TEST(keys, code)) return 0;
+  for (int code = BTN_DPAD_UP; code <= BTN_DPAD_RIGHT; ++code)
+    if (TEST(keys, code)) return 0;
+  return 1;
+}
+
 static int has_keys(int fd) {
   unsigned char ev[BITS(EV_CNT)] = {0}, keys[BITS(KEY_CNT)] = {0};
   if (ioctl(fd, EVIOCGBIT(0, sizeof ev), ev) < 0 || !TEST(ev, EV_KEY)) return 0;
-  // A mouse, touchpad or stylus behind the same node would go with the keyboard.
-  if (TEST(ev, EV_REL) || TEST(ev, EV_ABS)) return 0;
+  // A mouse, touchpad, stylus or controller behind the same node would go with the keyboard.
+  if (TEST(ev, EV_REL)) {
+    unsigned char rel[BITS(REL_CNT)] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_REL, sizeof rel), rel) < 0 || !keyboard_rel(rel)) return 0;
+  }
+  if (TEST(ev, EV_ABS)) {
+    unsigned char abs[BITS(ABS_CNT)] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_ABS, sizeof abs), abs) < 0 || !keyboard_abs(abs)) return 0;
+  }
   if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0) return 0;
-  return TEST(keys, KEY_A) && TEST(keys, KEY_Z) && TEST(keys, KEY_SPACE) && TEST(keys, KEY_ENTER);
+  return keyboard_keys(keys);
 }
 
 // The M367FC exposes its detachable keyboard on BUS_VIRTUAL. Only the

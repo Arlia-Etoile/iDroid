@@ -130,6 +130,42 @@ public final class MacDesktopTest {
         checkEq(MacDesktop.selectedLocalResolutionIndex(narrowChoices, 1600, 800, 1280, 240), 1,
                 "saved 1600 on 1280x800 maps to 1280");
 
+        // Native local resolution across aspect ratios, portrait, clamping, isolation, and deduplication
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 2512, 3840, 480)),
+                "3840x2512@480", "native 3840x2512 tablet keeps full pixels and DPI");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 2512, 3840, 480, true)),
+                "2512x3840@480", "native portrait swaps dimensions and keeps DPI");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 2136, 3200, 320)),
+                "3200x2136@320", "native 3:2 tablet keeps full pixels");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 1848, 2960, 240)),
+                "2960x1848@240", "native 16:10 tablet keeps full pixels");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 1440, 3168, 560)),
+                "3168x1440@560", "native tall 2K+ phone keeps full pixels");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 2880, 5120, 320)),
+                "4096x2304@320", "native display above 4096 clamps proportionally with even alignment");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolveLocalGeometry(MacDesktop.LOCAL_NATIVE_CAP, 1345, 2999, 460)),
+                "2998x1344@460", "native odd dimensions round down to even pixels");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(localOff, true, MacDesktop.LOCAL_NATIVE_CAP, 3840, 2160, 300)),
+                "2560x1440@300", "external monitor ignores local Native choice");
+        checkEq(MacDesktop.panelSpec(MacDesktop.resolvePanelGeometry(desktopOn, false, MacDesktop.LOCAL_NATIVE_CAP, 2512, 3840, 480)),
+                "1920x1080@160", "desktop mode overrides local Native choice");
+
+        int[] allCapsWithNative = {0, MacDesktop.LOCAL_NATIVE_CAP, 1920, 1600, 1440, 1280};
+        int[] hiResChoices = MacDesktop.localResolutionChoiceCaps(allCapsWithNative, 2512, 3840, 480);
+        checkEq(hiResChoices.length, 6, "3840x2512 tablet exposes Auto, Native, and 4 downward caps");
+        check(hiResChoices[0] == 0 && hiResChoices[1] == MacDesktop.LOCAL_NATIVE_CAP && hiResChoices[2] == 1920,
+                "Auto stays first, Native second, then downward caps");
+        checkEq(MacDesktop.selectedLocalResolutionIndex(hiResChoices, MacDesktop.LOCAL_NATIVE_CAP, 2512, 3840, 480), 1,
+                "saved Native selects index 1 on >2560 display");
+        int[] qhdChoices = MacDesktop.localResolutionChoiceCaps(allCapsWithNative, 1600, 2560, 264);
+        checkEq(qhdChoices.length, 5, "2560x1600 omits duplicate Native option");
+        check(qhdChoices[0] == 0 && qhdChoices[1] == 1920, "2560x1600 keeps Auto then 1920");
+        checkEq(MacDesktop.selectedLocalResolutionIndex(qhdChoices, MacDesktop.LOCAL_NATIVE_CAP, 1600, 2560, 264), 0,
+                "saved Native falls back to Auto on <=2560 display");
+        int[] fhdChoices = MacDesktop.localResolutionChoiceCaps(allCapsWithNative, 1080, 2400, 420);
+        checkEq(fhdChoices.length, 5, "2400x1080 phone omits duplicate Native option");
+        check(fhdChoices[0] == 0 && fhdChoices[1] == 1920, "2400x1080 keeps Auto then 1920");
+
         // Fixed presets
         cfg.preset = MacDesktop.Preset.FHD_16_9;
         checkEq(MacDesktop.panelSpec(MacDesktop.resolveGeometry(cfg, 1080, 2400, 420)),

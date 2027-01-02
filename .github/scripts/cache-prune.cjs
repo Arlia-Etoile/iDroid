@@ -5,7 +5,9 @@ const HOUR_MS = 60 * 60 * 1000;
 const MAIN_GRACE_MS = 15 * 60 * 1000;
 
 // Rules are matched in order (more specific prefixes first).
-// Unmatched prefixes (e.g. buildkit-blob-*, setup-go-*) are left untouched.
+// Unmatched prefixes (e.g. setup-go-*) are left untouched.
+// maxUnusedHours is for caches that hold no version in their key: on any branch, one not read for
+// that long goes. Each Docker build of main reads or writes every layer it still has.
 const RULES = [
     { prefix: 'gpu-linux-', group: 'gpu-linux', keepMain: 2, maxNonMainAgeHours: 12 },
     { prefix: 'gpu-patches-metal2vulkan-', group: 'gpu-patches-metal2vulkan', keepMain: 2, maxNonMainAgeHours: 12 },
@@ -18,6 +20,10 @@ const RULES = [
     { prefix: 'ios-', group: 'ios', keepMain: 4, maxNonMainAgeHours: 48 },
     { prefix: 'bundle-', group: 'bundle', keepMain: 4, maxNonMainAgeHours: 48 },
     { prefix: 'guest-', group: 'guest', keepMain: 4, maxNonMainAgeHours: 48 },
+    { prefix: 'daemon-', group: 'daemon', keepMain: 4, maxNonMainAgeHours: 48 },
+    { prefix: 'gradle-deps-', group: 'gradle-deps', keepMain: 1, maxNonMainAgeHours: 12 },
+    { prefix: 'gradle-build-', group: 'gradle-build', keepMain: 3, maxNonMainAgeHours: 12 },
+    { prefix: 'buildkit-blob-', group: 'buildkit-blob', maxUnusedHours: 48 },
 ];
 
 function classifyCache(key) {
@@ -72,6 +78,14 @@ function selectCachesToDelete(caches, options = {}) {
             if (ready) {
                 for (const c of [...main, ...other]) {
                     del.push({ cache: c, group: groupName, reason: 'legacy prefix' });
+                }
+            }
+        } else if (rule.maxUnusedHours) {
+            const cutoffMs = nowMs - rule.maxUnusedHours * HOUR_MS;
+            for (const c of [...main, ...other]) {
+                const lastUsedMs = parseTimeMs(c.last_accessed_at) || parseTimeMs(c.created_at);
+                if (lastUsedMs > 0 && lastUsedMs < cutoffMs) {
+                    del.push({ cache: c, group: groupName, reason: `unused >${rule.maxUnusedHours}h` });
                 }
             }
         } else {

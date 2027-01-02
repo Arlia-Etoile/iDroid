@@ -296,7 +296,7 @@ typedef struct Command {
     VkPipeline bound_real;  // the variant bound last, or 0
     State state;
     uint32_t changed;  // D_* set since the last successful variant lookup
-    VkResult failed;   // first deferred pipeline failure in this recording
+    VkResult failed;   // first deferred failure in this recording
     int rendering;
     struct PassEntry* begun;  // the render pass the current rendering began, or 0
     VkFramebuffer* framebuffers;
@@ -807,7 +807,7 @@ typedef struct {
     } ds;
 } PassKey;
 
-static PassEntry* pass_for(Device* d, const PassKey* k) {
+static PassEntry* pass_for(Device* d, const PassKey* k, VkResult* failure) {
     pthread_mutex_lock(&d->lock);
     for (PassEntry* e = d->pass_list; e; e = e->next)
         if (!memcmp(e->key, k, sizeof *k)) {
@@ -893,6 +893,7 @@ static PassEntry* pass_for(Device* d, const PassKey* k) {
     VkResult r = d->CreateRenderPass2(d->handle, &info, NULL, &pass);
     if (r != VK_SUCCESS) {
         say("a render pass for dynamic rendering: vkCreateRenderPass2 %d", r);
+        if (failure) *failure = r;
     } else {
         e = malloc(sizeof *e);
         e->key = malloc(sizeof *k);
@@ -931,7 +932,7 @@ static VkRenderPass compat_pass(Device* d, const VkPipelineRenderingCreateInfo* 
         k.ds.store = k.ds.sstore = VK_ATTACHMENT_STORE_OP_STORE;
         k.ds.layout = VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
     }
-    PassEntry* e = pass_for(d, &k);
+    PassEntry* e = pass_for(d, &k, NULL);
     return e ? e->pass : VK_NULL_HANDLE;
 }
 
@@ -951,6 +952,7 @@ static void drop_framebuffers(Command* c) {
 
 static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingInfo* ri) {
     Command* c = command_of(cb);
+    if (c->failed != VK_SUCCESS) return;
     Device* d = c->device;
     if (ri->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT))
         ONCE("a rendering suspends or resumes: begun as a render pass of its own");
@@ -1010,7 +1012,9 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
             fb[n++] = ds->resolveImageView;
         }
     }
-    PassEntry* e = pass_for(d, &k);
+    // The Vulkan begin command cannot return errors. Keep failures for EndCommandBuffer
+    // and prevent the intercepted draws from recording outside a render pass.
+    PassEntry* e = pass_for(d, &k, &c->failed);
     if (!e) return;
     VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                   NULL,
@@ -1025,6 +1029,7 @@ static void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderingIn
     VkResult r = d->CreateFramebuffer(d->handle, &fi, NULL, &framebuffer);
     if (r != VK_SUCCESS) {
         say("a framebuffer for dynamic rendering: vkCreateFramebuffer %d", r);
+        c->failed = r;
         return;
     }
     keep_framebuffer(c, framebuffer);
@@ -2243,6 +2248,30 @@ static int adaptable_api(uint32_t api) {
     return api >= VK_API_VERSION_1_1 && api < VK_API_VERSION_1_3;
 }
 
+// The adapter this physical device is, named in the probe log: a device the runtime then
+// refuses cannot otherwise be told from one below the floor, and a report carries no other
+// place where the GPU is named (#5847).
+static void say_adapter(const Physical* p, const VkPhysicalDeviceProperties* props) {
+    char name[VK_MAX_DRIVER_NAME_SIZE] = "";
+    char info[VK_MAX_DRIVER_INFO_SIZE] = "";
+    // VK_KHR_driver_properties is core in 1.2; below that the extension may not be enabled.
+    if (p->api >= VK_API_VERSION_1_2 && p->instance->GetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceDriverProperties drv = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        };
+        VkPhysicalDeviceProperties2 props2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &drv,
+        };
+        p->instance->GetPhysicalDeviceProperties2(p->handle, &props2);
+        snprintf(name, sizeof name, "%s", drv.driverName);
+        snprintf(info, sizeof info, "%s", drv.driverInfo);
+    }
+    if (name[0]) say("adapter %s (%s %s)", props->deviceName, name, info);
+    else say("adapter %s (Vulkan %u.%u, driver 0x%x)", props->deviceName,
+             VK_API_VERSION_MAJOR(p->api), VK_API_VERSION_MINOR(p->api), props->driverVersion);
+}
+
 static Physical* learn_physical(Instance* in, VkPhysicalDevice pd) {
     Physical* p = map_get(&physicals, H(pd));
     if (p) return p;
@@ -2257,6 +2286,7 @@ static Physical* learn_physical(Instance* in, VkPhysicalDevice pd) {
     in->EnumerateDeviceExtensionProperties(pd, NULL, &p->next, p->exts);
     p->adapted = enabled() && adaptable_api(p->api);
     if (p->adapted) __atomic_store_n(&in->has_adapted, 1, __ATOMIC_RELEASE);
+    say_adapter(p, &props);
     const int maleoon = enabled() && verified_maleoon_driver(&props);
     if ((p->adapted && verified_arm_int64_driver(&props)) || maleoon) {
         VkPhysicalDeviceFeatures f;

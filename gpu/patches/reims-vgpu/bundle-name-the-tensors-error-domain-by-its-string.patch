@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: weishu <twsxtd@gmail.com>
+Date: Fri, 1 Jan 2027 00:36:20 -0800
+Subject: [PATCH] bundle: name the tensors' error domain by its string
+
+MTLTensorDomain is newer than iOS 18. iDroid builds the bundle for iOS 27, so it
+was imported strongly, and dyld refused the whole bundle on 18.6.2 ("Symbol not
+found"): no Metal at all, for the domain of an error of two calls that are not
+supported anyway. It was the one import 18.6.2 does not export. A macOS
+before 26 does not have it either: there, where the bundle loads from 11 on, the
+import is weak and the domain would be read at address 0.
+
+Name it as MTLDeviceErrorDomain is named in this file. The string is the symbol's
+value on macOS 27.2.1.
+
+Upstream-Status: Pending
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ guest/bundle/src/RgfxMetalDevice+Unsupported.mm | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+index 81a2ed6df134854e3b808298c5fd3e71ff05ef6b..11c437d82d5822b74ab765fd27eb7e0fe4e28825 100644
+--- a/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
++++ b/guest/bundle/src/RgfxMetalDevice+Unsupported.mm
+@@ -24,6 +24,10 @@ NSError *metal4Refusal()
+ 	                           code:1 // MTLDeviceErrorNotSupported
+ 	                       userInfo:@{NSLocalizedDescriptionKey : @"Device does not support Metal 4."}];
+ }
++
++// MTLTensorDomain by its string too: the symbol is iOS 26's and macOS 26's. Built for a later iOS
++// the bundle would import it strongly, and dyld would refuse the whole bundle on an older one.
++NSErrorDomain const kTensorDomain = @"MTLTensorDomain";
+ } // namespace
+ 
+ @implementation RgfxMetalDevice (Unsupported)
+@@ -93,7 +97,7 @@ NSError *metal4Refusal()
+ - (id<MTLTensor>)newTensorWithDescriptor:(MTLTensorDescriptor *)descriptor
+                                    error:(NSError **)error
+ {
+-	RGFX_UNSUPPORTED_ERROR_IN(error, "tensors", MTLTensorDomain, MTLTensorErrorInternalError);
++	RGFX_UNSUPPORTED_ERROR_IN(error, "tensors", kTensorDomain, MTLTensorErrorInternalError);
+ 	return nil;
+ }
+ 
+@@ -101,7 +105,7 @@ NSError *metal4Refusal()
+                              attachments:(MTLTensorBufferAttachments *)attachments
+                                    error:(NSError **)error
+ {
+-	RGFX_UNSUPPORTED_ERROR_IN(error, "tensors", MTLTensorDomain, MTLTensorErrorInternalError);
++	RGFX_UNSUPPORTED_ERROR_IN(error, "tensors", kTensorDomain, MTLTensorErrorInternalError);
+ 	return nil;
+ }
+ 

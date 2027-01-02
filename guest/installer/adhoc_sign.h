@@ -2378,6 +2378,7 @@ typedef struct AdhocFrameworkEntry {
   char* needle;
   AdhocDylibList dylibs;
   bool links_cloudkit;
+  bool links_intents;
 } AdhocFrameworkEntry;
 
 typedef struct AdhocFrameworkScan {
@@ -2399,7 +2400,8 @@ static inline void adhoc_fw_scan_free(AdhocFrameworkScan* scan) {
 }
 
 static inline bool adhoc_fw_scan_push(AdhocFrameworkScan* scan, const char* needle,
-                                      AdhocDylibList* dylibs, bool links_cloudkit) {
+                                      AdhocDylibList* dylibs, bool links_cloudkit,
+                                      bool links_intents) {
   if (!scan) return false;
   if (scan->count == scan->cap) {
     size_t ncap = scan->cap ? scan->cap * 2u : 16u;
@@ -2420,6 +2422,7 @@ static inline bool adhoc_fw_scan_push(AdhocFrameworkScan* scan, const char* need
   e->needle = ncopy;
   e->dylibs = *dylibs;
   e->links_cloudkit = links_cloudkit;
+  e->links_intents = links_intents;
   dylibs->names = NULL;
   dylibs->count = 0;
   dylibs->cap = 0;
@@ -2434,7 +2437,8 @@ static inline bool adhoc_fw_scan_add(AdhocFrameworkScan* scan, const char* path,
   AdhocDylibList dylibs;
   if (!adhoc_macho_read_dylibs(path, &dylibs)) return false;
   bool ck = adhoc_dylib_list_contains(&dylibs, "/CloudKit.framework/");
-  if (!adhoc_fw_scan_push(scan, needle, &dylibs, ck)) {
+  bool si = adhoc_dylib_list_contains(&dylibs, "/Intents.framework/");
+  if (!adhoc_fw_scan_push(scan, needle, &dylibs, ck, si)) {
     adhoc_dylib_list_free(&dylibs);
     return false;
   }
@@ -2517,7 +2521,7 @@ static inline bool adhoc_binary_needs_cloudkit_cached(const char* exe_path,
         adhoc_dylib_list_free(&exe_dylibs);
         return true;
       }
-      if (!adhoc_fw_scan_push(&local_scan, local_needles[i], &dylibs, false)) {
+      if (!adhoc_fw_scan_push(&local_scan, local_needles[i], &dylibs, false, false)) {
         adhoc_dylib_list_free(&dylibs);
       }
     }
@@ -2559,7 +2563,7 @@ static inline bool adhoc_binary_needs_cloudkit(const char* exe_path, const char*
       adhoc_dylib_list_free(&exe_dylibs);
       return true;
     }
-    if (!adhoc_fw_scan_push(&local_scan, fw_needles[i], &dylibs, false)) {
+    if (!adhoc_fw_scan_push(&local_scan, fw_needles[i], &dylibs, false, false)) {
       adhoc_dylib_list_free(&dylibs);
     }
   }
@@ -2569,6 +2573,143 @@ static inline bool adhoc_binary_needs_cloudkit(const char* exe_path, const char*
     adhoc_fw_scan_add(&shared_scan, fw_paths[i], fw_needles[i]);
   }
   bool result = adhoc_binary_needs_cloudkit_scans(&exe_dylibs, &shared_scan, &local_scan);
+  adhoc_fw_scan_free(&shared_scan);
+  adhoc_fw_scan_free(&local_scan);
+  adhoc_dylib_list_free(&exe_dylibs);
+  return result;
+}
+
+// The same three, for the Siri entitlement: Intents' INPreferences raises
+// NSInternalInconsistencyException ("requires the entitlement com.apple.developer.siri") in a
+// process whose signature lacks it, and the uncaught exception ends the app.
+static inline bool adhoc_binary_needs_siri_scans(const AdhocDylibList* exe_dylibs,
+                                                     const AdhocFrameworkScan* shared_scan,
+                                                     const AdhocFrameworkScan* local_scan) {
+  size_t shared_n = shared_scan ? shared_scan->count : 0;
+  size_t local_n = local_scan ? local_scan->count : 0;
+  size_t total = shared_n + local_n;
+  if (!exe_dylibs || total == 0) return false;
+  bool* ck = (bool*)calloc(total, sizeof(bool));
+  size_t* queue = (size_t*)malloc(total * sizeof(size_t));
+  if (!ck || !queue) {
+    free(ck);
+    free(queue);
+    return false;
+  }
+  size_t qhead = 0, qtail = 0;
+  bool result = false;
+  for (size_t i = 0; i < total; ++i) {
+    const AdhocFrameworkEntry* e =
+        i < shared_n ? &shared_scan->items[i] : &local_scan->items[i - shared_n];
+    if (!e->links_intents) continue;
+    if (i >= shared_n || (e->needle && adhoc_dylib_list_contains(exe_dylibs, e->needle))) {
+      result = true;
+      break;
+    }
+    ck[i] = true;
+    queue[qtail++] = i;
+  }
+  while (!result && qhead < qtail) {
+    size_t u = queue[qhead++];
+    const AdhocFrameworkEntry* ue =
+        u < shared_n ? &shared_scan->items[u] : &local_scan->items[u - shared_n];
+    if (!ue->needle || !ue->needle[0]) continue;
+    for (size_t v = 0; v < total; ++v) {
+      if (ck[v]) continue;
+      const AdhocFrameworkEntry* ve =
+          v < shared_n ? &shared_scan->items[v] : &local_scan->items[v - shared_n];
+      if (!adhoc_dylib_list_contains(&ve->dylibs, ue->needle)) continue;
+      if (v >= shared_n || (ve->needle && adhoc_dylib_list_contains(exe_dylibs, ve->needle))) {
+        result = true;
+        break;
+      }
+      ck[v] = true;
+      queue[qtail++] = v;
+    }
+  }
+  free(ck);
+  free(queue);
+  return result;
+}
+
+// Cached Intents check for an app extension (or app) reusing an already-parsed
+// `shared_scan` of the containing app's Frameworks/ directory.
+static inline bool adhoc_binary_needs_siri_cached(const char* exe_path,
+                                                      const AdhocFrameworkScan* shared_scan,
+                                                      const char* const* local_paths,
+                                                      const char* const* local_needles,
+                                                      size_t local_count) {
+  if (!exe_path) return false;
+  AdhocDylibList exe_dylibs;
+  if (!adhoc_macho_read_dylibs(exe_path, &exe_dylibs)) return false;
+  if (adhoc_dylib_list_contains(&exe_dylibs, "/Intents.framework/")) {
+    adhoc_dylib_list_free(&exe_dylibs);
+    return true;
+  }
+  AdhocFrameworkScan local_scan = {NULL, 0, 0};
+  if (local_paths && local_needles) {
+    for (size_t i = 0; i < local_count; ++i) {
+      if (!local_paths[i]) continue;
+      AdhocDylibList dylibs;
+      if (!adhoc_macho_read_dylibs(local_paths[i], &dylibs)) continue;
+      if (adhoc_dylib_list_contains(&dylibs, "/Intents.framework/")) {
+        adhoc_dylib_list_free(&dylibs);
+        adhoc_fw_scan_free(&local_scan);
+        adhoc_dylib_list_free(&exe_dylibs);
+        return true;
+      }
+      if (!adhoc_fw_scan_push(&local_scan, local_needles[i], &dylibs, false, false)) {
+        adhoc_dylib_list_free(&dylibs);
+      }
+    }
+  }
+  bool result = adhoc_binary_needs_siri_scans(&exe_dylibs, shared_scan, &local_scan);
+  adhoc_fw_scan_free(&local_scan);
+  adhoc_dylib_list_free(&exe_dylibs);
+  return result;
+}
+
+// Determines whether an app or extension executable `exe_path` needs Intents entitlements,
+// accounting for direct Intents linkage, embedded frameworks inside its own bundle
+// (`fw_local[i] == true`), and shared frameworks loaded from the containing app
+// (`fw_local[i] == false`), including transitive framework-to-framework dependencies.
+// Each Mach-O candidate is read at most once, non-Mach-O resources are discarded on their
+// header bytes, and direct local-framework Intents linkage returns immediately.
+static inline bool adhoc_binary_needs_siri(const char* exe_path, const char* const* fw_paths,
+                                               const char* const* fw_needles, const bool* fw_local,
+                                               size_t fw_count) {
+  if (!exe_path) return false;
+  AdhocDylibList exe_dylibs;
+  if (!adhoc_macho_read_dylibs(exe_path, &exe_dylibs)) return false;
+  if (adhoc_dylib_list_contains(&exe_dylibs, "/Intents.framework/")) {
+    adhoc_dylib_list_free(&exe_dylibs);
+    return true;
+  }
+  if (!fw_paths || !fw_needles || !fw_local || fw_count == 0) {
+    adhoc_dylib_list_free(&exe_dylibs);
+    return false;
+  }
+  AdhocFrameworkScan local_scan = {NULL, 0, 0};
+  for (size_t i = 0; i < fw_count; ++i) {
+    if (!fw_local[i] || !fw_paths[i]) continue;
+    AdhocDylibList dylibs;
+    if (!adhoc_macho_read_dylibs(fw_paths[i], &dylibs)) continue;
+    if (adhoc_dylib_list_contains(&dylibs, "/Intents.framework/")) {
+      adhoc_dylib_list_free(&dylibs);
+      adhoc_fw_scan_free(&local_scan);
+      adhoc_dylib_list_free(&exe_dylibs);
+      return true;
+    }
+    if (!adhoc_fw_scan_push(&local_scan, fw_needles[i], &dylibs, false, false)) {
+      adhoc_dylib_list_free(&dylibs);
+    }
+  }
+  AdhocFrameworkScan shared_scan = {NULL, 0, 0};
+  for (size_t i = 0; i < fw_count; ++i) {
+    if (fw_local[i] || !fw_paths[i]) continue;
+    adhoc_fw_scan_add(&shared_scan, fw_paths[i], fw_needles[i]);
+  }
+  bool result = adhoc_binary_needs_siri_scans(&exe_dylibs, &shared_scan, &local_scan);
   adhoc_fw_scan_free(&shared_scan);
   adhoc_fw_scan_free(&local_scan);
   adhoc_dylib_list_free(&exe_dylibs);
@@ -2585,7 +2726,7 @@ static inline bool adhoc_binary_needs_cloudkit(const char* exe_path, const char*
 // Returns the XML plist and its DER encoding (malloc'd) or false.
 static inline bool adhoc_app_entitlements_full(const char* team, const char* bundle_id,
                                                const char* group, const char* const* keychain,
-                                               int keychain_count, bool cloudkit, uint8_t** xml,
+                                               int keychain_count, bool cloudkit, bool siri, uint8_t** xml,
                                                size_t* xml_len, uint8_t** der, size_t* der_len) {
   *xml = *der = NULL;
   *xml_len = *der_len = 0;
@@ -2631,6 +2772,8 @@ static inline bool adhoc_app_entitlements_full(const char* team, const char* bun
                     "\t<key>com.apple.developer.icloud-services</key>\n"
                     "\t<array>\n\t\t<string>CloudKit</string>\n\t</array>\n");
   }
+
+  if (siri) adhoc_bytes_str(&x, "\t<key>com.apple.developer.siri</key>\n\t<true/>\n");
   adhoc_bytes_str(&x, "\t<key>com.apple.developer.team-identifier</key>\n\t<string>");
   adhoc_bytes_xml_text(&x, team);
   adhoc_bytes_str(&x, "</string>\n");
@@ -2669,6 +2812,12 @@ static inline bool adhoc_app_entitlements_full(const char* team, const char* bun
     if (groups.failed) v.failed = true;
     adhoc_bytes_der_entry(&dict, "com.apple.developer.icloud-services", &v);
     groups.len = 0;
+  }
+  if (siri) {
+    static const uint8_t kTrue[] = {0x01u, 0x01u, 0xFFu};  // BOOLEAN true
+    v.len = 0;
+    adhoc_bytes_put(&v, kTrue, sizeof kTrue);
+    adhoc_bytes_der_entry(&dict, "com.apple.developer.siri", &v);
   }
   v.len = 0;
   adhoc_bytes_der_string(&v, team);
@@ -2713,16 +2862,17 @@ static inline bool adhoc_app_entitlements_full(const char* team, const char* bun
 
 static inline bool adhoc_app_entitlements_with_group(const char* team, const char* bundle_id,
                                                      const char* group, const char* keychain,
-                                                     uint8_t** xml, size_t* xml_len, uint8_t** der,
-                                                     size_t* der_len) {
+                                                     bool siri, uint8_t** xml, size_t* xml_len,
+                                                     uint8_t** der, size_t* der_len) {
   const char* const one = keychain;
   return adhoc_app_entitlements_full(team, bundle_id, group, keychain ? &one : NULL,
-                                     keychain ? 1 : 0, false, xml, xml_len, der, der_len);
+                                     keychain ? 1 : 0, false, siri, xml, xml_len, der, der_len);
 }
 
-static inline bool adhoc_app_entitlements(const char* team, const char* bundle_id, uint8_t** xml,
-                                          size_t* xml_len, uint8_t** der, size_t* der_len) {
-  return adhoc_app_entitlements_with_group(team, bundle_id, NULL, NULL, xml, xml_len, der,
+static inline bool adhoc_app_entitlements(const char* team, const char* bundle_id, bool siri,
+                                          uint8_t** xml, size_t* xml_len, uint8_t** der,
+                                          size_t* der_len) {
+  return adhoc_app_entitlements_with_group(team, bundle_id, NULL, NULL, siri, xml, xml_len, der,
                                            der_len);
 }
 
@@ -2732,8 +2882,8 @@ static inline bool adhoc_app_entitlements(const char* team, const char* bundle_i
 // group is read through its application-identifier, which XNU takes as its default keychain group.
 static inline bool adhoc_update_entitlements(const char* team, const char* bundle_id,
                                              const char* installed_path, const char* group,
-                                             bool cloudkit, uint8_t** xml, size_t* xml_len,
-                                             uint8_t** der, size_t* der_len) {
+                                             bool cloudkit, bool siri, uint8_t** xml,
+                                             size_t* xml_len, uint8_t** der, size_t* der_len) {
   // Every group the installed copy names is kept, however many there are: the list is sized from
   // what the file carries, and a list that cannot be held whole is an error, not a shorter set.
   const size_t cap = 1u << 20;
@@ -2755,7 +2905,7 @@ static inline bool adhoc_update_entitlements(const char* team, const char* bundl
   }
   int n = 0;
   for (const char* g = buf; buf && n < count && *g; g += strlen(g) + 1) list[n++] = g;
-  const bool ok = adhoc_app_entitlements_full(team, bundle_id, group, list, n, cloudkit, xml,
+  const bool ok = adhoc_app_entitlements_full(team, bundle_id, group, list, n, cloudkit, siri, xml,
                                               xml_len, der, der_len);
   free(list);
   free(buf);

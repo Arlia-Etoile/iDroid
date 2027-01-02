@@ -19,6 +19,7 @@
     <string name="welcome_choose">اختر ما تريد تشغيله. يمكن إضافة الأنظمة الأخرى لاحقًا من الإعدادات.</string>
     <string name="welcome_download">%1$s للتنزيل</string>
     <string name="welcome_installed">مثبَّت</string>
+    <string name="welcome_heavy">قد يعمل ببطء ويتقطع على هذا الهاتف</string>
 
     <string name="device_title">هذا الجهاز</string>
     <string name="device_body">يعمل iOS مباشرة على معالج هذا الجهاز. ويحتاج إلى:</string>
@@ -298,6 +299,8 @@
     <string name="about_releases">جميع الإصدارات</string>
     <string name="about_firmware">البرامج الثابتة لنظام iOS هي برمجيات Apple، تُنزَّل من خوادم Apple وتُستخدم وفق ترخيص Apple؛ ولا يحتوي iDroid على أي جزء منها. لا يرتبط iDroid بشركة Apple أو Google.</string>
     <string name="about_trademark">اسم iDroid وصورته ملك للمشروع: ترخيص الشيفرة لا يمنح أي حقوق فيهما (انظر TRADEMARKS.md في الشيفرة المصدرية).</string>
+    <string name="about_friends">مشاريع ذات صلة</string>
+    <string name="about_pocketnt">تشغيل برامج Windows على Android</string>
     <string name="licenses_body">iDroid برنامج حر: يمكنك إعادة توزيعه وتعديله وفق رخصة جنو العمومية العامة (GNU General Public License)، الإصدار 3 أو (حسب اختيارك) أي إصدار لاحق. ويأتي دون أي ضمان.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">إشعارات المكونات</string>

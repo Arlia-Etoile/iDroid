@@ -398,15 +398,7 @@ bool fault_is_protection(int si_code, uint64_t addr) {
 }
 
 bool claim_if_free(uint64_t addr, uint64_t len) {
-  if ((addr & (kPage - 1)) || len > UINT64_MAX - (kPage - 1)) return false;
-  uint64_t rlen = round_up(len);
-  if (!range_in_guest(addr, rlen)) return false;
-  Guard g;
-  uint64_t p = addr / kPage, n = rlen / kPage;
-  if (n == 0) return true;
-  if (first_used_in_range(p, n) != UINT64_MAX) return false;
-  set_range(p, n, true);
-  return true;
+  return claim_reservation(addr, len, false);
 }
 
 uint64_t mapped_bytes() {
@@ -480,7 +472,47 @@ uint64_t find_free_run_high_locked(uint64_t from, uint64_t to, uint64_t n, uint6
   return UINT64_MAX;
 }
 
-uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
+// Blink's Oilpan cage asks for 32 GiB after Chromium's V8 partial sandbox. The sandbox
+// reservations that reach here are 128 GiB and larger. Keep one 32 GiB run free while
+// such a sandbox is placed, so the later cage can still be reserved. The cage is a
+// 32 GiB non-heap map_anon, which cannot fit the default range and searches
+// [kHeapRangeHi, g_guest_hi).
+constexpr uint64_t kMacSandbox = 128ull << 30;
+constexpr uint64_t kMacOilpan = 32ull << 30;
+
+bool oilpan_run_free_locked() {
+  const uint64_t n = kMacOilpan / kPage;
+  const uint64_t step = (16ull << 30) / kPage;  // Oilpan's cage is 16 GiB aligned
+  const uint64_t top = g_guest_hi / kPage;
+  const uint64_t from = kHeapRangeHi / kPage;
+  return find_free_run_locked(from, top, n, step, /*claim=*/false) != UINT64_MAX;
+}
+
+bool keep_oilpan_after_claim_locked(uint64_t p, uint64_t n, bool had_oilpan) {
+  if (!had_oilpan || oilpan_run_free_locked()) return true;
+  set_range(p, n, false);
+  return false;
+}
+
+bool claim_reservation(uint64_t addr, uint64_t len, bool preserve_oilpan) {
+  if ((addr & (kPage - 1)) || len > UINT64_MAX - (kPage - 1)) return false;
+  uint64_t rlen = round_up(len);
+  if (!range_in_guest(addr, rlen)) return false;
+  Guard g;
+  uint64_t p = addr / kPage, n = rlen / kPage;
+  if (n == 0) return true;
+  if (first_used_in_range(p, n) != UINT64_MAX) return false;
+  const bool had_oilpan = preserve_oilpan && oilpan_run_free_locked();
+  set_range(p, n, true);
+  return keep_oilpan_after_claim_locked(p, n, had_oilpan);
+}
+
+bool preserve_oilpan_reservation(uint64_t len, int prot, bool heap, bool anon) {
+  return identity::mac() && g_guest_hi >= kGuestHiMacFallback && anon && !heap &&
+         prot == PROT_NONE && round_up(len) >= kMacSandbox;
+}
+
+uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap, bool preserve_oilpan) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
   uint64_t top = g_guest_hi / kPage;
@@ -489,6 +521,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
   uint64_t step = align / kPage;
   Guard g;
+  const bool had_oilpan = preserve_oilpan && oilpan_run_free_locked();
   auto search_any = [&](uint64_t from, uint64_t to) -> uint64_t {
     return find_free_run_locked(from, to, n, step);
   };
@@ -540,6 +573,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
   if (r == UINT64_MAX && h > bottom) r = search(bottom, h + n < top ? h + n : top);
   if (r == UINT64_MAX && avoid_heap) r = search_any(bottom, top);
   if (r == UINT64_MAX) return 0;
+  if (!keep_oilpan_after_claim_locked(r / kPage, n, had_oilpan)) return 0;
   if (cur) {
     uint64_t end_p = r / kPage + n;
     if (end_p >= h && end_p <= pref_hi) *cur = end_p;
@@ -574,7 +608,8 @@ namespace {
 // within [r2_lo, r2_hi), without transiently marking pages outside the allowed bounds.
 uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64_t r1_hi,
                             uint64_t r1_hint, uint64_t* r1_cur, uint64_t r2_lo, uint64_t r2_hi,
-                            uint64_t r2_hint, bool r1_high_to_low = false) {
+                            uint64_t r2_hint, bool r1_high_to_low = false,
+                            bool preserve_oilpan = false) {
   if (len == 0 || len > UINT64_MAX - (kPage - 1)) return 0;
   uint64_t n = round_up(len) / kPage;
   uint64_t top = g_guest_hi / kPage;
@@ -583,6 +618,7 @@ uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64
   if ((align & (align - 1)) != 0 || align >= g_guest_hi) return 0;
   uint64_t step = align / kPage;
   Guard g;
+  const bool had_oilpan = preserve_oilpan && oilpan_run_free_locked();
   auto search = [&](uint64_t from, uint64_t to) -> uint64_t {
     return find_free_run_locked(from, to, n, step);
   };
@@ -608,15 +644,24 @@ uint64_t allocate_in_ranges(uint64_t len, uint64_t align, uint64_t r1_lo, uint64
       uint64_t wrap_hi = h + n < hi_p ? h + n : hi_p;
       r = search(lo_p, wrap_hi);
     }
-    if (r != UINT64_MAX && cur) {
-      uint64_t end_p = r / kPage + n;
-      if (end_p >= h && end_p <= hi_p) *cur = end_p;
-    }
     return r;
   };
   uint64_t r = search_subrange(r1_lo, r1_hi, r1_hint, r1_cur, r1_high_to_low);
-  if (r == UINT64_MAX && r2_hi > r2_lo) r = search_subrange(r2_lo, r2_hi, r2_hint, nullptr, false);
-  return r == UINT64_MAX ? 0 : r;
+  uint64_t* cur = r1_cur;
+  uint64_t h = r1_hint <= r1_lo ? (r1_lo <= kGuestLo ? kGuestLo / kPage : round_up(r1_lo) / kPage)
+                                : r1_hint / kPage;
+  uint64_t hi_p = r1_hi >= g_guest_hi ? top : r1_hi / kPage;
+  if (r == UINT64_MAX && r2_hi > r2_lo) {
+    r = search_subrange(r2_lo, r2_hi, r2_hint, nullptr, false);
+    cur = nullptr;
+  }
+  if (r == UINT64_MAX) return 0;
+  if (!keep_oilpan_after_claim_locked(r / kPage, n, had_oilpan)) return 0;
+  if (cur) {
+    uint64_t end_p = r / kPage + n;
+    if (end_p >= h && end_p <= hi_p) *cur = end_p;
+  }
+  return r;
 }
 
 // Places a macOS non-heap reservation hinted above g_guest_hi without splitting an available
@@ -679,7 +724,8 @@ uint64_t allocate_folded_mac(uint64_t len, uint64_t align, uint64_t raw_hint,
 }  // namespace
 
 static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, int prot,
-                      void* staged, PrepareMapping prepare = nullptr, void* context = nullptr) {
+                      void* staged, PrepareMapping prepare = nullptr, void* context = nullptr,
+                      bool guest_anon = false) {
   if (size == 0 || size > UINT64_MAX - (kPage - 1)) return 4;  // KERN_INVALID_ARGUMENT
   uint64_t len = round_up(size);
   if (!len) return 4;
@@ -696,6 +742,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
   bool claimed = false;
   if (flags & 1) {  // VM_FLAGS_ANYWHERE
     const bool heap = is_heap_tag(flags >> 24);
+    const bool preserve_oilpan = guest_anon && preserve_oilpan_reservation(len, prot, heap, true);
     if (heap) {
       if (identity::mac() && !heap_fits_range(len, align)) {
         // On macOS, heap-tagged reservations whose size or alignment can never fit in
@@ -741,7 +788,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
             addr = allocate_in_ranges(len, align, kHeapRangeHi, g_guest_hi, g_guest_hi, nullptr,
                                       can_fit_default ? kGuestLo : 0,
                                       can_fit_default ? kDefaultRangeEnd : 0, kAllocHint,
-                                      /*r1_high_to_low=*/true);
+                                      /*r1_high_to_low=*/true, preserve_oilpan);
           }
         } else if (addr >= g_guest_hi && len < (64ull << 30)) {
           addr = allocate_folded_mac(len, align, addr, can_fit_default);
@@ -751,7 +798,8 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
                             : kHeapRangeHi;
           addr = allocate_in_ranges(len, align, kHeapRangeHi, g_guest_hi, h1, nullptr,
                                     can_fit_default ? kGuestLo : 0,
-                                    can_fit_default ? kDefaultRangeEnd : 0, kAllocHint);
+                                    can_fit_default ? kDefaultRangeEnd : 0, kAllocHint,
+                                    /*r1_high_to_low=*/false, preserve_oilpan);
         }
       } else {
         uint64_t h1 = (addr >= kGuestLo && addr < kDefaultRangeEnd) ? addr : kAllocHint;
@@ -797,9 +845,13 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t 
 }
 
 int map_anon(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot) {
-  const int kr = map_region(addr, size, mask, flags, prot, nullptr);
+  const int kr = map_region(addr, size, mask, flags, prot, nullptr, nullptr, nullptr, true);
   if (kr == 0 && prot == (PROT_READ | PROT_WRITE)) memobj::note_fresh(*addr, size);
   return kr;
+}
+
+int map_placeholder(uint64_t* addr, uint64_t size, uint64_t mask, uint32_t flags, int prot) {
+  return map_region(addr, size, mask, flags, prot, nullptr);
 }
 
 int map_staged(uint64_t* addr, uint64_t len, uint64_t mask, uint32_t flags, int prot, void* staged) {

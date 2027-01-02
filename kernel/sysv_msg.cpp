@@ -114,8 +114,23 @@ Queue* lookup_active(int id) {
 
 bool permitted(const Info& i, const proc::Cred& c, int mask) {
   if (!c.euid) return true;
-  int shift = c.euid == i.uid || c.euid == i.cuid ? 6 : c.egid == i.gid || c.egid == i.cgid ? 3 : 0;
+  const bool is_owner = c.euid == i.uid || c.euid == i.cuid;
+  const bool is_group =
+      !is_owner && (proc::in_group(c, i.gid, c.egid) || proc::in_group(c, i.cgid, c.egid));
+  int shift = is_owner ? 6 : is_group ? 3 : 0;
   return ((i.mode >> shift) & mask) == mask;
+}
+
+proc::Cred snapshot_cred(const proc::Cred& live) {
+  proc::Cred snap{};
+  uint32_t list[16];
+  const uint32_t n = proc::group_list(live, list);
+  snap.euid = __atomic_load_n(&live.euid, __ATOMIC_RELAXED);
+  snap.egid = list[0];
+  snap.ngroups = n > 1 ? n - 1 : 0;
+  for (uint32_t i = 1; i < n; ++i) snap.groups[i - 1] = list[i];
+  snap.groups_seq = 0;
+  return snap;
 }
 
 void release_resources() {
@@ -183,7 +198,7 @@ void release(int32_t pid) {
 }
 
 Sys get(int32_t key, int flags) {
-  const auto cred = proc::cred();
+  const proc::Cred cred = snapshot_cred(proc::cred());
   shm::Hold h(table->lock);
   if (proc::ending()) return Sys::fail(d::EINTR_);
   int empty = -1;
@@ -228,7 +243,7 @@ Sys send(int id, uint64_t msgp, uint64_t msgsz, int flags) {
   uint8_t data[kMaxMsg];
   if (msgsz && !trap::copy_in(data, msgp + sizeof type, static_cast<size_t>(msgsz)))
     return Sys::fail(d::EFAULT_);
-  const auto cred = proc::cred();
+  const proc::Cred cred = snapshot_cred(proc::cred());
   const int32_t pid = proc::self_pid();
   ThreadHost* th = current_thread();
   Waiter* waiter = nullptr;
@@ -311,7 +326,7 @@ Sys send(int id, uint64_t msgp, uint64_t msgsz, int flags) {
 
 Sys receive(int id, uint64_t msgp, uint64_t msgsz, int64_t msgtyp, int flags) {
   if (msgtyp == INT64_MIN) return Sys::fail(d::EINVAL_);
-  const auto cred = proc::cred();
+  const proc::Cred cred = snapshot_cred(proc::cred());
   const int32_t pid = proc::self_pid();
   ThreadHost* th = current_thread();
   Waiter* waiter = nullptr;
@@ -379,7 +394,7 @@ Sys receive(int id, uint64_t msgp, uint64_t msgsz, int64_t msgtyp, int flags) {
 }
 
 Sys control(int id, int command, uint64_t arg) {
-  const auto cred = proc::cred();
+  const proc::Cred cred = snapshot_cred(proc::cred());
   shm::Hold h(table->lock);
   if (proc::ending()) return Sys::fail(d::EINTR_);
   Queue* q = lookup_active(id);

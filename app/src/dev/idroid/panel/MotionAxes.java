@@ -294,7 +294,7 @@ final class MotionAxes {
         private final RateGate gate = new RateGate();
         private final float[] suppressedQ = new float[4], deferredQ = new float[4];
         private long lastAttitudeNs = -1, lastSentNs = -1, suppressedNs, deferredNs;
-        private boolean hasSuppressed, flushArmed, hasDeferred, coalesceArmed, dropInitialIdentity;
+        private boolean hasSuppressed, flushArmed, hasDeferred, coalesceArmed, dropInitialIdentity, cancelled;
 
         MotionPacer(int us, RawAcceleration raw, Callback callback) {
             this(us, raw, callback, false);
@@ -325,7 +325,7 @@ final class MotionAxes {
         }
 
         void onAttitude(long ns, long nowNs, float[] quaternion, float g) {
-            if (us == 0 || ns < 0 || (lastAttitudeNs >= 0 && ns <= lastAttitudeNs)) return;
+            if (cancelled || us == 0 || ns < 0 || (lastAttitudeNs >= 0 && ns <= lastAttitudeNs)) return;
             lastAttitudeNs = ns;
             if (dropInitialIdentity) {
                 dropInitialIdentity = false;
@@ -349,7 +349,10 @@ final class MotionAxes {
                 return;
             }
             clearSuppressed();
-            if (hasDeferred) emitDeferred(g);
+            if (hasDeferred) {
+                emitDeferred(g);
+                if (cancelled) return;
+            }
             if (raw != null && !raw.hasUsable(ns, COALESCE_NS)) {
                 long budgetNs = lastSentNs >= 0
                         ? Math.min(COALESCE_NS, lastSentNs + FRESH_LIMIT_NS - nowNs)
@@ -368,7 +371,7 @@ final class MotionAxes {
         }
 
         void onRawAcceleration(long at, float[] values, float g) {
-            if (raw == null) return;
+            if (cancelled || raw == null) return;
             raw.record(at, values);
             if (hasDeferred && raw.hasUsable(deferredNs, COALESCE_NS)) {
                 emitDeferred(g);
@@ -377,21 +380,26 @@ final class MotionAxes {
 
         void onCoalesceTimeout(float g) {
             coalesceArmed = false;
-            if (hasDeferred) emitDeferred(g);
+            if (!cancelled && hasDeferred) emitDeferred(g);
         }
 
         void onFlushTimeout(float g) {
             flushArmed = false;
-            flushSuppressed(g);
+            if (!cancelled) flushSuppressed(g);
         }
 
         void cancel() {
+            cancelled = true;
             clearSuppressed();
             clearDeferred();
         }
 
         private void flushSuppressed(float g) {
-            if (hasDeferred) emitDeferred(g);
+            if (cancelled) return;
+            if (hasDeferred) {
+                emitDeferred(g);
+                if (cancelled) return;
+            }
             if (!hasSuppressed) return;
             hasSuppressed = false;
             long ns = suppressedNs;
@@ -401,10 +409,11 @@ final class MotionAxes {
 
         private void emitDeferred(float g) {
             clearDeferred();
-            emitNow(deferredNs, deferredQ, g);
+            if (!cancelled) emitNow(deferredNs, deferredQ, g);
         }
 
         private void emitNow(long ns, float[] quaternion, float g) {
+            if (cancelled) return;
             float[] acceleration = raw == null ? null : raw.sample(ns, quaternion, g, COALESCE_NS);
             lastSentNs = ns;
             callback.emit(ns, quaternion, acceleration);
@@ -509,5 +518,172 @@ final class MotionAxes {
         if (Float.isFinite(headingAccuracyRad) && headingAccuracyRad > 0f) return 0;
         outAccDeg[0] = rotationAccuracy >= 3 ? 15f : 25f;
         return rotationAccuracy >= 3 ? 4 : 2;
+    }
+
+    /**
+     * Computes Android's expected stationary TYPE_ACCELEROMETER reading (m/s^2, proper
+     * acceleration along world +Z in natural device axes) from a [w, x, y, z] attitude quaternion.
+     */
+    static boolean expectedNaturalGravity(float[] q, float g, float[] out) {
+        if (q == null || q.length < 4 || out == null || out.length < 3
+                || !Float.isFinite(g) || g <= 0f) {
+            return false;
+        }
+        float w = q[0], x = q[1], y = q[2], z = q[3];
+        float scale = 2f / (w * w + x * x + y * y + z * z);
+        if (!Float.isFinite(scale)) return false;
+        float gx = g * (scale * (x * z - w * y));
+        float gy = g * (scale * (y * z + w * x));
+        float gz = g * (1f - scale * (x * x + y * y));
+        if (!Float.isFinite(gx) || !Float.isFinite(gy) || !Float.isFinite(gz)) return false;
+        out[0] = gx;
+        out[1] = gy;
+        out[2] = gz;
+        return true;
+    }
+
+    /**
+     * Resolves the wake accelerometer baseline when entering stationary sleep for an attitude
+     * sampled at {@code attitudeNs} with natural quaternion {@code q} ([w, x, y, z]).
+     *
+     * Never adopts an accelerometer reading newer than {@code attitudeNs} as the baseline: if a
+     * newer reading already differs from expected gravity by more than
+     * {@link StillnessDetector#WAKE_ACCEL_DELTA}, returns {@code null} so the caller aborts
+     * stationary sleep instead of masking a tilt that happened after a delayed attitude.
+     */
+    static float[] resolveSleepWakeBaseline(
+            long attitudeNs, float[] q, float g,
+            long accelNs, float[] accel, float[] out) {
+        boolean hasExpected = expectedNaturalGravity(q, g, out);
+        boolean validAccel = accel != null && accel.length >= 3
+                && Float.isFinite(accel[0]) && Float.isFinite(accel[1]) && Float.isFinite(accel[2]);
+        if (accelNs >= 0 && validAccel) {
+            if (accelNs > attitudeNs) {
+                if (!hasExpected) return null;
+                float dx = accel[0] - out[0];
+                float dy = accel[1] - out[1];
+                float dz = accel[2] - out[2];
+                float limit = StillnessDetector.WAKE_ACCEL_DELTA;
+                if (dx * dx + dy * dy + dz * dz > limit * limit) {
+                    return null;
+                }
+                return out;
+            }
+            if ((attitudeNs - accelNs) < 1_000_000_000L) {
+                if (!hasExpected) {
+                    System.arraycopy(accel, 0, out, 0, 3);
+                    return out;
+                }
+                float dx = accel[0] - out[0];
+                float dy = accel[1] - out[1];
+                float dz = accel[2] - out[2];
+                if (dx * dx + dy * dy + dz * dz <= 1.0f) {
+                    System.arraycopy(accel, 0, out, 0, 3);
+                    return out;
+                }
+            }
+        }
+        return hasExpected ? out : null;
+    }
+
+    /**
+     * Detects sustained stillness on idle-rate DeviceMotion (us >= IDLE_US) so MotionSensors can
+     * power down the hardware gyroscope and 6-axis sensor fusion DSP, waking immediately on any
+     * raw accelerometer movement.
+     */
+    static final class StillnessDetector {
+        static final long STILL_ENTER_NS = 5_000_000_000L;
+        static final float STILL_RATE_MAX = 0.03f;       // rad/s (~1.7 deg/s)
+        static final float STILL_ACCEL_MAX = 0.06f;      // g (~0.6 m/s^2)
+        static final float STILL_DOT_MIN = 0.99997f;     // ~0.89 deg cumulative attitude drift
+        static final float WAKE_ACCEL_DELTA = 0.25f;     // m/s^2 (~0.025 g)
+
+        private final float[] anchorQ = new float[4];
+        private final float[] wakeBaseline = new float[3];
+        private long stillSinceNs = -1L;
+        private boolean sleeping, hasWakeBaseline;
+
+        boolean isSleeping() {
+            return sleeping;
+        }
+
+        void reset() {
+            stillSinceNs = -1L;
+            sleeping = false;
+            hasWakeBaseline = false;
+        }
+
+        /**
+         * Feeds an emitted DeviceMotion sample m[0..9] (attitude xyzw, rate rad/s, userAccel g).
+         * Returns true when stillness has lasted at least STILL_ENTER_NS and the caller may
+         * transition into stationary sleep via {@link #enterSleep(float[])} once the stationary
+         * notification is queued.
+         */
+        boolean onSample(long ns, float[] m) {
+            if (sleeping || ns < 0) return false;
+            float rx = m[4], ry = m[5], rz = m[6];
+            float ax = m[7], ay = m[8], az = m[9];
+            float rate2 = rx * rx + ry * ry + rz * rz;
+            float accel2 = ax * ax + ay * ay + az * az;
+            if (!Float.isFinite(rate2) || !Float.isFinite(accel2)
+                    || rate2 > STILL_RATE_MAX * STILL_RATE_MAX
+                    || accel2 > STILL_ACCEL_MAX * STILL_ACCEL_MAX) {
+                stillSinceNs = -1L;
+                return false;
+            }
+            if (stillSinceNs < 0 || ns < stillSinceNs) {
+                System.arraycopy(m, 0, anchorQ, 0, 4);
+                stillSinceNs = ns;
+                return false;
+            }
+            float dot = Math.abs(m[0] * anchorQ[0] + m[1] * anchorQ[1]
+                    + m[2] * anchorQ[2] + m[3] * anchorQ[3]);
+            if (!Float.isFinite(dot) || dot < STILL_DOT_MIN) {
+                System.arraycopy(m, 0, anchorQ, 0, 4);
+                stillSinceNs = ns;
+                return false;
+            }
+            return ns - stillSinceNs >= STILL_ENTER_NS;
+        }
+
+        /**
+         * Enters stationary sleep, optionally pre-seeding the raw accelerometer wake baseline
+         * (m/s^2 in natural device axes) so a tilt occurring before the first wake callback is
+         * detected immediately rather than absorbed as the baseline.
+         */
+        void enterSleep(float[] baseline) {
+            sleeping = true;
+            if (baseline != null && baseline.length >= 3
+                    && Float.isFinite(baseline[0]) && Float.isFinite(baseline[1])
+                    && Float.isFinite(baseline[2])) {
+                System.arraycopy(baseline, 0, wakeBaseline, 0, 3);
+                hasWakeBaseline = true;
+            } else {
+                hasWakeBaseline = false;
+            }
+        }
+
+        /**
+         * Feeds raw accelerometer values (m/s^2) while sleeping. Returns true on motion above
+         * WAKE_ACCEL_DELTA and resets back to active state.
+         */
+        boolean onWakeAccel(float[] accel) {
+            if (!sleeping || accel == null || accel.length < 3) return false;
+            if (!Float.isFinite(accel[0]) || !Float.isFinite(accel[1]) || !Float.isFinite(accel[2]))
+                return false;
+            if (!hasWakeBaseline) {
+                System.arraycopy(accel, 0, wakeBaseline, 0, 3);
+                hasWakeBaseline = true;
+                return false;
+            }
+            float dx = accel[0] - wakeBaseline[0];
+            float dy = accel[1] - wakeBaseline[1];
+            float dz = accel[2] - wakeBaseline[2];
+            if (dx * dx + dy * dy + dz * dz > WAKE_ACCEL_DELTA * WAKE_ACCEL_DELTA) {
+                reset();
+                return true;
+            }
+            return false;
+        }
     }
 }

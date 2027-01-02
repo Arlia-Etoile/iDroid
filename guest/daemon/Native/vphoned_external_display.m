@@ -4,10 +4,19 @@
 #import <ImageIO/ImageIO.h>
 #include <dlfcn.h>
 #include <notify.h>
+#include <time.h>
 #include <unistd.h>
 
 static NSString *const requestPath = @"/var/mobile/Library/Caches/vphone-external-display.request.plist";
 static NSString *const statusPath = @"/var/mobile/Library/Caches/vphone-external-display.status.plist";
+
+static BOOL monotonicNow(struct timespec *out) {
+    return clock_gettime(CLOCK_MONOTONIC, out) == 0;
+}
+
+static NSTimeInterval monotonicElapsed(struct timespec start, struct timespec now) {
+    return (double)(now.tv_sec - start.tv_sec) + (double)(now.tv_nsec - start.tv_nsec) / 1e9;
+}
 
 NSDictionary<NSString *, id> *vp_external_display_status(void) {
     return [NSDictionary dictionaryWithContentsOfFile:statusPath] ?: @{@"enabled": @NO, @"ok": @NO, @"error": @"External display component not connected"};
@@ -35,9 +44,12 @@ static NSDictionary<NSString *, id> *waitForExternalDisplayNotification(
         if (status == NOTIFY_STATUS_OK && token >= 0) notify_cancel(token);
         return result;
     }
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds];
+    struct timespec start = {0};
+    BOOL haveClock = monotonicNow(&start);
     while (!result) {
-        NSTimeInterval remaining = [deadline timeIntervalSinceNow];
+        struct timespec now = {0};
+        if (!haveClock || !monotonicNow(&now)) break;
+        NSTimeInterval remaining = timeoutSeconds - monotonicElapsed(start, now);
         if (remaining <= 0) break;
         if (status == NOTIFY_STATUS_OK) {
             dispatch_time_t waitTime = dispatch_time(
@@ -46,7 +58,8 @@ static NSDictionary<NSString *, id> *waitForExternalDisplayNotification(
             );
             dispatch_semaphore_wait(sem, waitTime);
         } else {
-            usleep(50000);
+            useconds_t delay = (useconds_t)(MIN(remaining, 0.05) * 1e6);
+            usleep(delay > 0 ? delay : 1);
         }
         result = checkBlock();
     }

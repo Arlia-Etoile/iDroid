@@ -13,14 +13,19 @@ import android.system.Os;
 import android.system.OsConstants;
 import android.widget.Toast;
 
-import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+import java.util.function.LongSupplier;
 
 /** User-initiated text transfers only. Never reads a URI, listens or runs in the background. */
 final class GuestClipboard {
@@ -37,6 +42,7 @@ final class GuestClipboard {
     private static final int HEADER = 9, LIMIT = 4096;
     // The Mac stream has a 16-bit byte count. Reserve 0xffff for oversized text.
     private static final int MAC_LIMIT = 65534;
+    private static final int MAC_TIMEOUT_MS = 3000;
     private static final byte WAKE_OPEN = 'C', WAKE_RESTORE = 'c';
 
     static void menu(Activity a) {
@@ -160,21 +166,65 @@ final class GuestClipboard {
         if (!StandardCharsets.UTF_8.newEncoder().canEncode(text)) return 0;
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAC_LIMIT) return -1;
-        boolean get = bytes.length == 0;
         try (HostSocket socket = MacInputSource.connect(home)) {
-            socket.setSoTimeout(3000);
-            if (get) socket.getOutputStream().write('G');
-            else socket.getOutputStream().write(ByteBuffer.allocate(3 + bytes.length)
-                    .put((byte) 'P').putShort((short) bytes.length).put(bytes).array());
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            int len = in.readUnsignedShort();
-            if (len == 0) return 0;
-            if (len > MAC_LIMIT) return -1;
-            if (!get) return len == bytes.length ? 1 : 0;
-            if (len > reply.length - HEADER) return -1;
-            in.readFully(reply, HEADER, len);
-            StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply, HEADER, len));
-            return HEADER + len;
+            return exchangeMacStream(socket.getInputStream(), socket.getOutputStream(),
+                    bytes, reply, socket::setSoTimeout, System::nanoTime, MAC_TIMEOUT_MS);
+        }
+    }
+
+    static int exchangeMacStream(InputStream input, OutputStream output, byte[] bytes, byte[] reply,
+            IntConsumer setTimeout, LongSupplier nanoTime, int timeoutMs) throws IOException {
+        if (bytes.length > MAC_LIMIT) return -1;
+        boolean get = bytes.length == 0;
+        long deadlineNs = deadlineAfter(nanoTime.getAsLong(), timeoutMs);
+        applyTimeout(deadlineNs, setTimeout, nanoTime);
+        if (get) output.write('G');
+        else output.write(ByteBuffer.allocate(3 + bytes.length)
+                .put((byte) 'P').putShort((short) bytes.length).put(bytes).array());
+        byte[] lenBuf = new byte[2];
+        readFully(input, lenBuf, 0, 2, deadlineNs, setTimeout, nanoTime);
+        int len = ((lenBuf[0] & 0xff) << 8) | (lenBuf[1] & 0xff);
+        if (len == 0) return 0;
+        if (len > MAC_LIMIT) return -1;
+        if (!get) return len == bytes.length ? 1 : 0;
+        if (len > reply.length - HEADER) return -1;
+        readFully(input, reply, HEADER, len, deadlineNs, setTimeout, nanoTime);
+        StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(reply, HEADER, len));
+        return HEADER + len;
+    }
+
+    static long deadlineAfter(long nowNs, int timeoutMs) {
+        if (timeoutMs <= 0) return nowNs;
+        return nowNs + timeoutMs * 1_000_000L;
+    }
+
+    static int remainingMs(long deadlineNs, long nowNs) {
+        long leftNs = deadlineNs - nowNs;
+        if (leftNs <= 0L) return 0;
+        long ms = leftNs > Long.MAX_VALUE - 999_999L
+                ? Long.MAX_VALUE / 1_000_000L : (leftNs + 999_999L) / 1_000_000L;
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
+    }
+
+    private static void applyTimeout(long deadlineNs, IntConsumer setTimeout,
+            LongSupplier nanoTime) throws SocketTimeoutException {
+        int left = remainingMs(deadlineNs, nanoTime.getAsLong());
+        if (left <= 0) throw new SocketTimeoutException("Timed out waiting for macOS clipboard");
+        setTimeout.accept(left);
+    }
+
+    private static void readFully(InputStream in, byte[] dst, int off, int len,
+            long deadlineNs, IntConsumer setTimeout, LongSupplier nanoTime) throws IOException {
+        int got = 0;
+        while (got < len) {
+            applyTimeout(deadlineNs, setTimeout, nanoTime);
+            int n = in.read(dst, off + got, len - got);
+            if (n < 0) throw new EOFException("Unexpected end of clipboard stream");
+            if (n == 0) throw new IOException("Empty clipboard read");
+            if (remainingMs(deadlineNs, nanoTime.getAsLong()) <= 0) {
+                throw new SocketTimeoutException("Timed out waiting for macOS clipboard");
+            }
+            got += n;
         }
     }
 
@@ -210,8 +260,23 @@ final class GuestClipboard {
 
     private static void wake(File inbox, byte command) throws ErrnoException, IOException {
         FileDescriptor fd = pipe(inbox, ".wake", OsConstants.O_WRONLY);
-        try { Os.write(fd, new byte[]{command}, 0, 1); }
+        try { writeAll(fd, new byte[]{command}); }
         finally { Os.close(fd); }
+    }
+
+    private static boolean writeAll(FileDescriptor fd, byte[] data)
+            throws ErrnoException, java.io.InterruptedIOException {
+        int off = 0;
+        while (off < data.length) {
+            try {
+                int n = Os.write(fd, data, off, data.length - off);
+                if (n <= 0) return false;
+                off += n;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+            }
+        }
+        return true;
     }
 
     private static FileDescriptor pipe(File dir, String name, int mode) throws ErrnoException, IOException {
@@ -232,7 +297,7 @@ final class GuestClipboard {
         try {
             FileDescriptor output = pipe(dir, "idroid-clip-in", OsConstants.O_WRONLY);
             try {
-                if (Os.write(output, packet, 0, packet.length) != packet.length) return 0;
+                if (!writeAll(output, packet)) return 0;
             } finally { Os.close(output); }
             long deadline = SystemClock.elapsedRealtime() + 15000;
             while (SystemClock.elapsedRealtime() < deadline) {
@@ -241,7 +306,9 @@ final class GuestClipboard {
                     int n = Os.read(input, reply, 0, reply.length);
                     if (n >= HEADER && ByteBuffer.wrap(reply).getLong(1) == token)
                         return reply[0] == 1 ? n : reply[0] == 2 ? -1 : reply[0] == 3 ? -2 : 0;
-                } catch (ErrnoException e) { if (e.errno != OsConstants.EAGAIN) throw e; }
+                } catch (ErrnoException e) {
+                    if (e.errno != OsConstants.EAGAIN && e.errno != OsConstants.EINTR) throw e;
+                }
             }
             return 0;
         } finally { Os.close(input); }

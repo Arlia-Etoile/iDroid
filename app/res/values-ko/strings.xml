@@ -147,6 +147,8 @@
     <string name="about_releases">모든 릴리스</string>
     <string name="about_firmware">iOS 펌웨어는 Apple의 소프트웨어이며, Apple 서버에서 내려받아 Apple의 라이선스에 따라 사용합니다. iDroid에는 펌웨어가 들어 있지 않습니다. iDroid는 Apple이나 Google과 관련이 없습니다.</string>
     <string name="about_trademark">iDroid라는 이름과 이미지는 프로젝트의 것입니다. 코드의 라이선스는 이에 대한 권리를 주지 않습니다(소스의 TRADEMARKS.md 참고).</string>
+    <string name="about_friends">관련 프로젝트</string>
+    <string name="about_pocketnt">Android에서 Windows 프로그램 실행</string>
     <string name="licenses_body">iDroid는 자유 소프트웨어입니다. GNU 일반 공중 사용 허가서(GPL) 3판 또는 (선택에 따라) 그 이후 버전에 따라 배포하고 수정할 수 있습니다. 보증은 없습니다.</string>
     <string name="licenses_gpl">GNU 일반 공중 사용 허가서</string>
     <string name="licenses_notices">구성 요소 고지 사항</string>
@@ -174,6 +176,7 @@
     <string name="welcome_choose">실행할 시스템을 선택하세요. 나머지는 나중에 설정에서 추가할 수 있습니다.</string>
     <string name="welcome_download">내려받을 용량 %1$s</string>
     <string name="welcome_installed">설치됨</string>
+    <string name="welcome_heavy">이 휴대전화에서는 느리거나 끊길 수 있습니다</string>
     <string name="welcome_more">다른 시스템</string>
     <string name="device_kernel_bad_pac">필요한 PAC 기능을 갖춘 커널을 찾지 못했습니다.</string>
     <string name="device_memory_supported">%1$s 메모리는 지원됩니다. 8GB를 권장합니다.</string>

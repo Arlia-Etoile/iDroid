@@ -57,8 +57,14 @@ xcodebuild \
 IOS_BIN="$DERIVED_DATA/Build/Products/${CONFIGURATION}-iphoneos/idroid-daemon"
 TVOS_BIN="$DERIVED_DATA/Build/Products/${CONFIGURATION}-appletvos/idroid-daemon"
 
-# Guard against Swift 6.4 strongly importing _swift_initBorrow, missing on 26.x guests.
+# Guard against Swift 6.4 strongly importing _swift_initBorrow, missing on 26.x guests, and
+# libswiftCompatibilitySpan, missing on iOS 18: swift-collections and SwiftNIO name Span in code
+# the daemon does not call, so the project links the library weakly.
 for bin in "$IOS_BIN" "$TVOS_BIN"; do
+  if otool -l "$bin" | grep -B3 libswiftCompatibilitySpan | grep -q 'LC_LOAD_DYLIB$'; then
+    echo "build-daemon.sh: $bin does not start without libswiftCompatibilitySpan" >&2
+    exit 1
+  fi
   if nm -u "$bin" | grep -q '_swift_initBorrow'; then
     echo "build-daemon.sh: $bin requires _swift_initBorrow" >&2
     exit 1

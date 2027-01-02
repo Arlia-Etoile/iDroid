@@ -113,7 +113,9 @@ static void confirm_layout(CFRunLoopTimerRef timer, void *info) {
     return;
   }
   int fd = CFFileDescriptorGetNativeDescriptor(client);
-  if (write(fd, "U", 1) != 1) {
+  static const uint8_t ready = 'U';
+  int64_t send_deadline_us = mac_input_deadline_us(1000);
+  if (send_deadline_us < 0 || !mac_input_send_all(fd, &ready, 1, send_deadline_us)) {
     finish();
     return;
   }
@@ -219,7 +221,8 @@ static void menu_bar(int fd) {
   CFRelease(windows);
   if (count > 0) {
     uint8_t reply[2] = {h >> 8, h & 255};
-    (void)write(fd, reply, sizeof(reply));
+    int64_t send_deadline_us = mac_input_deadline_us(1000);
+    if (send_deadline_us >= 0) (void)mac_input_send_all(fd, reply, sizeof(reply), send_deadline_us);
   }
 }
 

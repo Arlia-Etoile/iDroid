@@ -26,7 +26,7 @@ app and links are structured, and where everything lives in the repository.
   cache is rebased at slide 0 with thread-pointer reads rewritten. `arm64e` code runs with
   pointer-authentication keys switched off, so signed pointers behave as plain pointers.
   CPUs with PAuth need Linux 5.13+ or a kernel with PAC key control backported, such as
-  Android 5.10 GKI. The minimum without PAuth is Linux 4.19. Where a processor lacks
+  Android 5.10 GKI. The minimum without PAuth is Linux 4.14. Where a processor lacks
   Armv8.3 features (RCpc, JSCVT, PAuth), authenticated branches and loads
   are rewritten to plain forms (and `LDAPR` to `LDAR` when RCpc is absent, atomics to
   branches to LL/SC loops when LSE is); remaining
@@ -190,6 +190,27 @@ The watch's panel is drawn a whole number of times its
 own pixels inside a case (`WatchCase`), whose Digital Crown turns under a finger: the panel
 link's `IDCR` message, which ikernel hands on as a scroll event.
 
+### An older iOS: 18.6.2
+
+`fwprep install -version 18.6.2` makes a root out of iOS 18.6.2 (22G100) for the same
+iPhone. It skips activation by the fuse state in the device tree, as 27.2.1 does; its
+MobileGestalt finds that state through `IORegistryEntryPropertyKeys`. The root's identity
+file gives `ikernel` the version, and `identity::older()` selects what differs:
+`kern.grade_cputype`, and HID reports with one header and 16.16 numbers (`hid_report_ios18`
+in `kernel/iokit.cpp`). Its shared cache has code patches of its own (`phone18CodePatches`):
+the two for a boot without a GPU, which are the only ones ported from 27.2.1, and two that are
+made with a GPU as well (`withGPU`), for crashes of `backboardd` and of Camera.
+
+In the app it is a `Device` of its own, `PHONE_18` (`files/phone18/`), beside the iPhone with
+27.2.1 and its data. Both have the same model, so `files/device` and kept settings name it by
+`Device.key()`. `Device.iphone()` takes both; `Device.latest()` leaves it out where iDroid works
+inside 27's own programs: Bluetooth, CarPlay, the watch's link, AirDrop, the
+Dynamic Island, and screen sizes other than the iPhone 14's.
+
+On a fresh install the setup guide selects it where the iPhone's picture is the lighter one too
+(`DeviceTier`, 2x and 60 Hz): `Device.offer()`. Once a system was chosen, downloaded or set up,
+the guide selects none by itself.
+
 ### A third device: iPad (experimental)
 
 `fwprep install -device iPad14,1` makes a root out of iPadOS 27.2.1 (24B156) for an iPad mini
@@ -346,7 +367,12 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   keeps its own size (full screen, the size a window opened or arrived at, and the app's own
   shape are not taken for one), and a switch to another system from Settings opens a new
   window in that system's shape where the old one was. iOS stays upright in it: the panel
-  does not turn with the monitor.
+  does not turn with the monitor. Its mouse (an iPhone's or iPad's) is not captured, so it
+  can leave the window as from any other and reach the caption: over the panel Android's
+  arrow is shown, and a press, its drag and release are a touch there. iOS's own pointer
+  does not follow the cursor there, nor does the wheel scroll: an absolute pointer is placed
+  as iOS's interface is turned, which an app may turn inside the window, and the panel does
+  not know that way yet.
 - **Mac shortcuts.** Tap **⌘** to show editing actions such as Select All, Copy, Undo
   and Save. **Full Screen** sends **⌃⌘F** to enter or leave full screen in supported apps.
   These use the foreground Mac app's keyboard shortcuts and its own clipboard.
@@ -388,8 +414,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   termination notifications as devices come and go. Mouse reports carry timestamped relative
   motion, an eight-button mask and both scroll axes. The registry advertises the five
   standard Android button positions, extra positions as observed, and wheel axes
-  reported by the device. The panel never turns mouse input
-  into touches; iOS handles the pointer and clicks.
+  reported by the device. Outside a desktop window (above), the panel never turns mouse
+  input into touches; iOS handles the pointer and clicks.
 - **Stylus.** What an Android stylus means is decided in one place, `PenState` (plain Java,
   `tests/android/PenStateTest.java`); `PanelView` feeds it the pen's samples and carries out
   what it says. It reads Android's stylus tool types, buttons (including Android 14+
@@ -581,16 +607,26 @@ devices can be ambiguous. The controller constructs the HCI events locally, incl
 the name in Extended Inquiry Result. Inquiry Cancel, Reset, the response
 limit and the guest's deadline all close the inquiry socket.
 
-Android Classic discovery is system-wide. The panel skips it during another
-discovery or a reported A2DP, headset or GATT connection. On API 37+ it also
-checks bonded devices for active links. It stops its own request when Android
-reports a connection. With one active A2DP output on Android 17 or later,
-the panel can instead report just that encrypted output to the guest, with
-a local RSSI placeholder of zero. It waits one inquiry interval so Settings
-can subscribe on its first visit. Closing the socket cancels the wait.
+Android Classic discovery is system-wide. A foreground search can run with
+an existing watch, HID or GATT connection. Another discovery, a call, a
+changing audio profile or Bluetooth playback (including hearing aids) keeps
+it from starting. A new Classic connection ends the search. An LE reconnect
+can proceed alongside it.
+Visibility offers and new outgoing bonds still require an idle adapter.
+With one active A2DP output on Android 17 or later, the panel reports
+that encrypted output separately, with a local RSSI placeholder of zero.
+It waits one inquiry interval so Settings can subscribe on its first visit.
+The radio can search for other accessories during that interval. The panel
+checks the route again before sending it and suppresses radio duplicates.
+If Android reports A2DP connected before the output is ready, the panel
+holds early results for that interval and then forwards the other devices.
+A pending CarPlay candidate waits for the same check.
+Closing the socket cancels the wait.
 To test radio discovery, put an accessory in discoverable mode before
-opening **Settings → Bluetooth** with Android idle. Look for its name under
-Devices. Leave and reopen the page for another scan. After each radio search,
+opening **Settings → Bluetooth**. Close Android's Bluetooth settings first.
+Keep a band and a phone sync service connected and look for the accessory
+under Devices. Leave and reopen the page for another scan. A skipped
+search logs its reason under `iDroidBluetooth`. After each radio search,
 the `iDroidBluetooth` log counts discovery broadcasts, Classic or dual-mode
 results, those missing RSSI and records sent to the guest. It omits names
 and addresses.
@@ -885,28 +921,41 @@ the app's network access:
 - A socket's low-water marks (`SO_SNDLOWAT`, `SO_RCVLOWAT`) are kept as XNU keeps them, at
   most the buffer's size. Linux refuses to set the send mark, which `Network.framework` sets to
   a datagram's size when the datagram would block, before it waits to send it again.
-- The optional `idroid-dns` daemon uses Android's resolver for IPv4 lookups. It answers
-  `Network.framework` on `com.apple.dnssd.service`. For libc's `getaddrinfo`, it answers
+- The optional `idroid-dns` daemon uses Android's resolver for A and AAAA lookups
+  through `net.idroid.resolve4` and `net.idroid.resolve6`. It sends the two families
+  independently to `Network.framework` on `com.apple.dnssd.service`, so a slow query
+  does not delay the other family. The bridge omits link-local IPv6 answers because
+  its address list carries no interface index. For libc's `getaddrinfo`, it answers
   `mDNSResponder` on the guest's private UDP port `127.0.0.1:53`. It starts at boot so a
   libc lookup can be the first request. If the private UDP listener fails to start,
   the daemon retries it every 10 seconds while continuing to serve DNS-SD over XPC.
-- Once that socket is listening, the daemon publishes `en0`'s IPv4 and DNS service keys
+- Once that socket is listening, the daemon publishes `en0`'s IP and DNS service keys
   in configd's store. On iOS it also publishes the real en0 service's enabled proxy
   settings from `preferences.plist` to `State:/Network/Global/Proxies` for CFNetwork.
   When the user clears the proxy, `fwprep` mirrors the disabled dictionary to the
   synthetic service and `idroid-dns` removes the global key. A failed read or invalid
   service order leaves the previous value in place. The daemon's entitlement allows
-  writes to all three keys. With a gateway, configd can select the primary service. On a
-  direct default route (cellular, 464XLAT CLAT, full-tunnel VPN) or an NECP-routed
-  split-exclusion VPN, the daemon publishes `en0`'s own IPv4 address as `Router` so
-  configd still elects `dev.idroid.en0` primary and builds a default DNS configuration;
-  it falls back to a supplemental root-domain resolver only when no route is present. It
-  checks the link, IPv4, DNS and proxy keys every 10 seconds, including after a configd
-  restart. Proxy publication is independent of IPv4/DNS publication. The macOS daemon
-  leaves proxy management to macOS.
+  writes to the IPv4, IPv6, DNS and proxy keys. With an IPv4 gateway, configd can
+  select the primary service. On a direct default route (cellular, 464XLAT CLAT,
+  full-tunnel VPN) or an NECP-routed split-exclusion VPN, the daemon publishes
+  `en0`'s own IPv4 address as `Router` so configd can elect `dev.idroid.en0` primary.
+  An IPv4 lease without a default route keeps a supplemental root-domain resolver.
+- Without an IPv4 lease, a UDP connect to `2001:db8::1` checks which IPv6 source
+  the host would use without sending a packet. If the source belongs to `en0`, the
+  daemon publishes its IPv6 address, prefix length and on-link `Router` together
+  with the local resolver. This lets configd elect an IPv6 primary and use the
+  loopback server at `127.0.0.1`. The same transaction removes the stale IPv4
+  service. Returning to IPv4 removes the IPv6 service. Going offline removes both
+  families and DNS. NECP reachability remains IPv4-based. The daemon rechecks the
+  service every 10 seconds, including after configd restarts. Proxy publication
+  is independent of IP and DNS. The macOS daemon leaves proxy management to macOS.
 - Listening sockets accept connections from the device itself only (loopback), so firmware
   services that bind every interface (`lockdownd`, remote pairing) are not exposed on the
-  Android device's network.
+  Android device's network. On macOS, `--lan-listen-ports` optionally allowlists specific
+  TCP ports (CLI: up to 32 ports in `1–65535`; Settings UI: up to 16 ports in
+  `1024–65535`) for peers on the receiving non-cellular, non-VPN interface's on-link
+  prefix, while keeping every other listener loopback-only and preserving CarPlay
+  callback restrictions.
 - A UDP socket bound to `127.0.0.1` at a port below 1024 (which Android does not let an app
   bind) is a local datagram socket in the boot's shared memory directory (`udp<port>`, beside
   the root or under `--scratch`), so other apps on the phone cannot reach it, as nothing
@@ -936,8 +985,18 @@ To check DNS on a booted test system, build `tests/guest/dnslookup.c` with
 a one-boot launchd job like the one in `scripts/test-audio.sh`, with arguments
 `/usr/local/bin/dnslookup example.com. 20`. The last argument delays the test by
 20 seconds for configd. With network access it should print an IPv4 address and
-`done`. It calls libc first, then checks the local DNS server's empty AAAA answer
-and malformed names. A standalone guest does not run the system daemons.
+`done`. To require an IPv6 answer, use a hostname with an AAAA record and append
+`6` after the delay. The test calls libc before checking the local DNS server's
+AAAA answer for `localhost.` and malformed names.
+
+To test an IPv4-to-IPv6-only transition, switch the host to a routed IPv6-only
+network without CLAT. After the next service refresh, run
+`/usr/local/bin/dnslookup example.com. 0 6-only` with an uncached AAAA hostname.
+This mode requires configd's global IPv6 primary to be `dev.idroid.en0` and
+only `127.0.0.1` in the global resolver. It fails if an IPv4 primary is present
+or an IPv4 lease remains on that service.
+It then requires a non-loopback IPv6 result from libc. Switch back and repeat the
+IPv4 check. A standalone guest does not run the system daemons.
 
 ## Host links (panel & audio)
 
@@ -984,7 +1043,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/daemon/` | unified root guest daemon (`idroid-daemon`) for iOS, iPadOS, and tvOS: HTTP/WebSocket RPC API, Irisin RootHide/Rootless bootstrap management, and embedded DNS/location/cellular/installer bridges (`scripts/build-daemon.sh`) |
 | `guest/hooks/` | `launchdhook-idroid.dylib` and `SystemHook-idroid.dylib` for PID 1 / process-tree hook injection, RootHide loader links, and `kern.idroid.tweaks`-gated tweak loading (`scripts/build-hooks.sh`) |
-| `guest/dns/` | IPv4 DNS bridge (`idroid-dns-mac` standalone on macOS, embedded in `idroid-daemon` on iOS/tvOS; `scripts/build-dns.sh`) |
+| `guest/dns/` | IPv4 and IPv6 DNS bridge (`idroid-dns-mac` standalone on macOS, embedded in `idroid-daemon` on iOS/tvOS; `scripts/build-dns.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
 | `guest/carplay/` | [Wireless CarPlay](../guest/carplay/README.md) `ftvc` display encoder helpers (built into `H264H7.videoencoder` by `scripts/build-airplay.sh`) |

@@ -22,18 +22,18 @@ final class BootedSettings {
         Map<String, String> now = new TreeMap<>();
         SharedPreferences panel = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         Device device = Device.current(c);
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             SharedPreferences display = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int width = display.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
-            now.put("width", "" + width);
+            if (device.latest()) now.put("width", "" + width);
             now.put("scale", "" + display.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
             // The iPhone 14's own size stays as it is (PhoneDisplay).
-            if (width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
-            now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
+            if (device.latest() && width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
+            if (device.latest()) now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
             now.put("lock", "" + panel.getBoolean(LockScreen.LOCK_PREF, false));
             // iOS has the microphone at once, but its camera only as the boot describes it (GuestFiles).
             now.put("camera", !panel.getBoolean(CameraLink.ENABLED, true) ? "off" : MicLink.enabled(c) ? "sound" : "silent");
-            now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
+            if (device.latest()) now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
             now.put("home_cores", "" + panel.getBoolean(Kernel.HOME_CORES, false));
         } else if (device == Device.MAC) {
             now.put("orientation", Device.MacOrientation.current(c).name());
@@ -41,9 +41,10 @@ final class BootedSettings {
             MacDesktop.Config desktop = MacDesktopPrefs.load(c);
             now.put("desktop", !desktop.enabled ? "off"
                     : desktop.preset + " " + desktop.customWidth + "x" + desktop.customHeight);
+            now.put("lan_listen_ports", Kernel.lanListenPorts(c));
         }
         if (device.ios()) now.put("language", AppLanguage.guest(c));
-        now.put("tweaks", "" + panel.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false));
+        now.put("tweaks", "" + panel.getBoolean(DaemonClient.TWEAKS_ENABLED + device.key(), false));
         now.put("serial", String.valueOf(Kernel.serial(c)));  // the user's own: the first boot makes the default
         if (device != Device.VISION) now.put("refresh", Gpu.RefreshMode.current(c).name());
         now.put("driver", Gpu.DriverMode.current(c).name());
@@ -53,7 +54,7 @@ final class BootedSettings {
     }
 
     private static String key(Context c, String name) {
-        return Device.current(c).model + "/" + name;
+        return Device.current(c).key() + "/" + name;
     }
 
     /** Called as a boot begins, before it reads any of them. */
@@ -73,7 +74,7 @@ final class BootedSettings {
         SharedPreferences booted = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         // Asked for once, and forgotten by the boot that does it.
         boolean icons = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                .getBoolean(IconCache.REBUILD + Device.current(c).model, false);
+                .getBoolean(IconCache.REBUILD + Device.current(c).key(), false);
         int waiting = icons && Kernel.rebuildsIcons(c) ? 1 : 0;
         for (Map.Entry<String, String> setting : now(c).entrySet()) {
             String then = booted.getString(key(c, setting.getKey()), null);

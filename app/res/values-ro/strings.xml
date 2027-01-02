@@ -20,6 +20,7 @@
     <string name="welcome_choose">Alege ce să rulezi. Celelalte pot fi adăugate ulterior, în Setări.</string>
     <string name="welcome_download">%1$s de descărcat</string>
     <string name="welcome_installed">instalat</string>
+    <string name="welcome_heavy">Poate fi lent și sacadat pe acest telefon</string>
 
     <string name="device_title">Acest dispozitiv</string>
     <string name="device_body">iOS rulează direct pe procesorul acestui dispozitiv. Are nevoie de:</string>
@@ -315,6 +316,8 @@
     <string name="about_releases">Toate versiunile</string>
     <string name="about_firmware">Firmware-ul iOS este software Apple, descărcat de pe serverele Apple și utilizat sub licența Apple; iDroid nu conține nicio parte din el. iDroid nu este afiliat cu Apple sau Google.</string>
     <string name="about_trademark">Numele iDroid și sigla sa aparțin proiectului: licența codului nu acordă drepturi asupra lor (TRADEMARKS.md în codul sursă).</string>
+    <string name="about_friends">Proiecte înrudite</string>
+    <string name="about_pocketnt">Rulează programe Windows pe Android</string>
     <string name="licenses_body">iDroid este software liber: îl poți redistribui și modifica sub licența GNU General Public License, versiunea 3 sau (la alegerea ta) orice versiune ulterioară. Este furnizat fără nicio garanție.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Notele de licență ale componentelor</string>

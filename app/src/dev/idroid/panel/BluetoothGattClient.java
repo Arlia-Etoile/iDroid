@@ -16,6 +16,7 @@ import android.os.ParcelUuid;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import android.system.StructPollfd;
 
 import java.io.FileDescriptor;
@@ -69,7 +70,7 @@ final class BluetoothGattClient extends BluetoothGattCallback {
             if (manager == null || manager.getConnectedDevices(BluetoothProfile.GATT).contains(device)
                     || manager.getConnectedDevices(BluetoothProfile.GATT_SERVER).contains(device)) return;
             synchronized (this) {
-                if (Os.poll(fds, 0) != 0 || !BluetoothLink.permitted(context)) return;
+                if (pollZero(fds) != 0 || !BluetoothLink.permitted(context)) return;
                 deadline = SystemClock.elapsedRealtime() + 12_000;
                 client = device.connectGatt(context, false, this, BluetoothDevice.TRANSPORT_LE);
                 if (client == null) return;
@@ -78,8 +79,22 @@ final class BluetoothGattClient extends BluetoothGattCallback {
             while (true) {
                 long left = deadline - SystemClock.elapsedRealtime();
                 if (left <= 0) return;
-                if (Os.poll(fds, (int) left) == 0) continue;
-                int n = Os.read(fd, packet, 0, packet.length);
+                int readyFds;
+                try {
+                    fds[0].revents = 0;
+                    readyFds = Os.poll(fds, (int) left);
+                } catch (ErrnoException e) {
+                    if (e.errno == OsConstants.EINTR) continue;
+                    throw e;
+                }
+                if (readyFds == 0) continue;
+                int n;
+                try {
+                    n = Os.read(fd, packet, 0, packet.length);
+                } catch (ErrnoException e) {
+                    if (e.errno == OsConstants.EINTR) continue;
+                    throw e;
+                }
                 if (n <= 0 || n == packet.length || !BluetoothLink.permitted(context)) return;
                 synchronized (this) {
                     if (!ready || operation != 0 || SystemClock.elapsedRealtime() >= deadline) return;
@@ -102,11 +117,29 @@ final class BluetoothGattClient extends BluetoothGattCallback {
         BluetoothLink.shutdown(fd);
     }
 
+    private static int pollZero(StructPollfd[] fds) throws ErrnoException {
+        while (true) {
+            fds[0].revents = 0;
+            try {
+                return Os.poll(fds, 0);
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+            }
+        }
+    }
+
     private void send(byte[] p) {
         if (p == null) return;
         try {
-            if (Os.write(fd, p, 0, p.length) != p.length) stop();
-            else if (operation == 0) deadline = SystemClock.elapsedRealtime() + 60_000;
+            while (!stopped) {
+                try {
+                    if (Os.write(fd, p, 0, p.length) != p.length) stop();
+                    else if (operation == 0) deadline = SystemClock.elapsedRealtime() + 60_000;
+                    return;
+                } catch (ErrnoException e) {
+                    if (e.errno != OsConstants.EINTR) throw e;
+                }
+            }
         } catch (ErrnoException | IOException | RuntimeException e) {
             stop();
         }

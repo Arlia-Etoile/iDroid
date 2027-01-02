@@ -149,6 +149,26 @@ public final class AmbientLightTest {
         float[] expAfterNeg = daylightXyz(100f);
         check(afterNeg != null && close(afterNeg[0], expAfterNeg[0]) && close(afterNeg[1], expAfterNeg[1])
                 && close(afterNeg[2], expAfterNeg[2]), "restart after negative rate must use reset daylight Kelvin");
+
+        // Continuous CCT stream rate-gating and deadband: first valid CCT emits immediately,
+        // subsequent unchanged or faster-than-interval CCT events are suppressed, significant changes emit.
+        AmbientLight contAl = new AmbientLight(port, lux, other, true, sink, h);
+        contAl.rate(400_000);
+        check(contAl.acceptEvent(false, 1_000_000_000L, 100f) != null, "initial lux must emit");
+        check(contAl.acceptEvent(true, 1_100_000_000L, 4500f) != null, "first valid CCT must emit immediately");
+        check(contAl.acceptEvent(true, 1_200_000_000L, 5000f) == null, "continuous CCT faster than interval must be rate-gated");
+        check(contAl.acceptEvent(true, 1_600_000_000L, 4510f) == null, "unchanged continuous CCT within deadband must be suppressed");
+        check(contAl.acceptEvent(true, 1_600_000_000L, 5000f) != null, "significant continuous CCT change past interval must emit");
+        check(contAl.acceptEvent(false, 1_650_000_000L, 120f) != null, "on-change lux must emit immediately");
+        contAl.off();
+
+        // On-change CCT sensor must NOT be rate-gated, so a colour shift within the interval is never dropped.
+        AmbientLight onChangeAl = new AmbientLight(port, lux, other, false, sink, h);
+        onChangeAl.rate(400_000);
+        check(onChangeAl.acceptEvent(false, 1_000_000_000L, 100f) != null, "initial lux must emit (on-change CCT)");
+        check(onChangeAl.acceptEvent(true, 1_100_000_000L, 4500f) != null, "first on-change CCT must emit");
+        check(onChangeAl.acceptEvent(true, 1_200_000_000L, 5000f) != null, "on-change CCT within interval must not be dropped");
+        onChangeAl.off();
         al.off();
     }
 

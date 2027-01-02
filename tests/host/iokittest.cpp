@@ -126,6 +126,7 @@ static bool g_test_homeview = false;
 
 static identity::Identity g_test_identity;
 static bool g_test_model_overridden = false;
+static bool g_test_older = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
@@ -135,6 +136,7 @@ bool homeview() { return g_test_homeview; }
 bool tv() { return g_test_tv || homeview(); }
 bool phone() { return !g_test_mac && !tv(); }
 bool ios() { return !g_test_mac && !tv(); }
+bool older() { return g_test_older; }
 bool model_overridden() { return g_test_model_overridden; }
 const Identity& get() { return g_test_identity; }
 }  // namespace identity
@@ -366,6 +368,11 @@ void cursor_pos(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t pw, uint3
   g_cursor_rec.ph = ph;
   g_cursor_rec.visible = vis;
 }
+void cursor_update(uint32_t img_w, uint32_t img_h, const uint8_t* rgba, int32_t x, int32_t y,
+                   uint32_t w, uint32_t h, uint32_t pw, uint32_t ph, bool vis) {
+  cursor_image(img_w, img_h, rgba);
+  cursor_pos(x, y, w, h, pw, ph, vis);
+}
 }  // namespace hostlink
 
 namespace battery {
@@ -383,9 +390,14 @@ namespace wifi {
 bool enabled() { return false; }
 }  // namespace wifi
 
-static uint8_t g_fake_cursor_bgra[128 * 128 * 4];
+static uint8_t g_fake_cursor_bgra[512 * 512 * 4];
 static uint32_t g_fake_cursor_format = 0x42475241u;  // 'BGRA'
 static uint32_t g_fake_cursor_width = 128;
+static uint32_t g_fake_cursor_height = 128;
+static uint32_t g_fake_cursor_bpr = 128 * 4;
+static uint32_t g_fake_cursor_seed = 0;
+static bool g_fake_cursor_on_gpu = false;
+static int g_fake_cpu_reads_calls = 0;
 static uint8_t g_fake_desktop_bgra[64 * 64 * 4];
 static uint8_t g_fake_desktop_xr10[64 * 64 * 5];
 
@@ -399,13 +411,15 @@ bool hold(uint32_t id, Props* out, void** base) {
   if (id == 9) {
     *out = Props{};
     out->width = g_fake_cursor_width;
-    out->height = 128;
-    out->bytes_per_row = 128 * 4;
+    out->height = g_fake_cursor_height;
+    out->bytes_per_row = g_fake_cursor_bpr;
     out->bytes_per_element = 4;
     out->element_width = 1;
     out->element_height = 1;
-    out->alloc_size = sizeof g_fake_cursor_bgra;
+    out->alloc_size = size_t{g_fake_cursor_bpr} * g_fake_cursor_height;
     out->pixel_format = g_fake_cursor_format;
+    out->seed = g_fake_cursor_seed;
+    out->on_gpu = g_fake_cursor_on_gpu;
     *base = g_fake_cursor_bgra;
     return true;
   }
@@ -469,7 +483,7 @@ void unhold(uint32_t id) {
     g_swap_test_cv.notify_all();
   }
 }
-void cpu_reads(uint32_t) {}
+void cpu_reads(uint32_t) { ++g_fake_cpu_reads_calls; }
 void cpu_writes(uint32_t) {}
 static int g_surface_create_calls = 0;
 static Props g_last_surface_props{};
@@ -917,6 +931,14 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
   expect("side buttons preserve a drag, ignore unknown bits and release on unplug", mouse_masks({25, 17, 1, 0}), 1);
 
+  // For iOS 18 a move is in 16.16: one that does not fit ends at the limit.
+  g_test_older = true;
+  const uint32_t* far = mouse + 3 + mouse[2] / 4;
+  hostlink::deliver_input({.kind = Input::kMouse, .slot = 1, .source = -1, .motion = {1e6f, -1e6f}});
+  expect("iOS 18 mouse's x at its limit", far[1 + 28 / 4 + 4], 0x7fffffff);
+  expect("iOS 18 mouse's y at its limit", far[1 + 28 / 4 + 5], 0x80000000);
+  g_test_older = false;
+
   // A stalled reader: the mouse's own reports (a boot mouse's, no connection's) and the host
   // pointer's (kPointer) wait in the same slot. Past the burst the mouse's release must not
   // merge into the pointer's report, nor the pointer's into the mouse's (submit_report).
@@ -959,6 +981,46 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   expect("the pointer's report behind it arrives as its own", pen_hover, 1);
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 5});
+}
+
+// iOS 18 reads a report as one header and then the events' data, with 16.16 numbers.
+static void test_ios18_reports(const uint32_t* touch, const uint32_t* pointer) {
+  using Input = hostlink::Input;
+  auto send = [](Input::Kind kind, uint32_t phase, uint64_t time_ns) {
+    hostlink::deliver_input({.kind = kind, .source = kind == Input::kTouch ? 1 : 2, .a = 0, .b = phase,
+                             .x = .5f, .y = .25f, .time_ns = time_ns});
+  };
+  constexpr uint32_t kHeader = 28, kTouchData = 104, kPointerData = 32, kButtonData = 32;
+  g_test_older = true;
+  const uint32_t* e = touch + 3 + touch[2] / 4;
+  uint32_t tail = touch[2];
+  send(Input::kTouch, 0, 0);
+  expect("iOS 18 touch report's size", e[0], kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report fills its entry", touch[2] - tail, 4 + kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report counts both events", e[1 + 6], 2);
+  const uint32_t* hand = e + 1 + kHeader / 4;
+  const uint32_t* finger = hand + kTouchData / 4;
+  expect("iOS 18 hand's data size", hand[0], kTouchData);
+  expect("iOS 18 finger follows the hand", finger[0], kTouchData);
+  expect("iOS 18 finger is a digitizer event", finger[1], 11);
+  expect("iOS 18 finger x", finger[4], 0x8000);
+  expect("iOS 18 finger y", finger[5], 0x4000);
+  expect("iOS 18 finger index", finger[7], 1);
+  expect("iOS 18 finger identity", finger[9], 2);
+  expect("iOS 18 finger orientation type", finger[16], 2);
+  expect("iOS 18 finger quality", finger[17], 0x10000);
+  expect("iOS 18 finger major radius", finger[20], 5 << 16);
+  send(Input::kTouch, 2, 0);
+
+  // A tap of the trackpad presses the button as it ends: the pointer and its button child.
+  e = pointer + 3 + pointer[2] / 4;
+  send(Input::kTrackpad, 0, 9'000'000'000);
+  send(Input::kTrackpad, 2, 9'050'000'000);
+  expect("iOS 18 click report's size", e[0], kHeader + kPointerData + kButtonData);
+  expect("iOS 18 pointer's data size", e[1 + kHeader / 4], kPointerData);
+  expect("iOS 18 pointer's button mask", e[1 + kHeader / 4 + 7], 1);
+  expect("iOS 18 button follows the pointer", e[1 + (kHeader + kPointerData) / 4 + 1], 2);
+  g_test_older = false;
 }
 
 static void test_touch_startup() {
@@ -1045,6 +1107,7 @@ static void test_touch_startup() {
            commpage::time_reads, trace ? 4 : 3);
   }
   g_log_mask = saved;
+  test_ios18_reports(touch, pointer);
 }
 
 // A request that answers with one port: what it names.
@@ -3761,7 +3824,7 @@ int main() {
       {"id", Val(1)},
       {"planes", Val(3)},
       {"props", Val::dictOf({})},
-      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs, hid_node("als", 23, 0xFF00, 0x04)})},
+      {"children", Val::arrOf({service, mouse, pad, hid_node("pointer", 3, 1, 2), hid_node("touchscreen", 4, 0xD, 4), fb, camera, powerSource, platform, dtRoot, surfaceRoot, keystore, resources, scaler, hid_node("compassmotion", 20, 0xFF0C, 0x04), hid_node("compassmotionaccessory", 21, 0xFF0C, 0x08), hid_node("devicemotion", 24, 0xFF0C, 0x05), physicalDisk, hid_node("buttons", 22, 0x0C, 1), apfs, hid_node("als", 23, 0xFF00, 0x04)})},
   });
   std::string registry = std::string("\xd3\x00\x00\x00", 4);
   encode(rootVal, true, registry);
@@ -3954,6 +4017,39 @@ int main() {
                call_method(cont_conn, 44, {}, req, 16, 108).ret, bad_arg);
         expect("selector 44 short output -> BadArgument",
                call_method(cont_conn, 44, {}, req, sizeof req, 107).ret, bad_arg);
+        // Unlock-record selectors 55, 14, and 13 report unencrypted volumes (0 unlock records).
+        const uint8_t vol0[4] = {0, 0, 0, 0};
+        const uint8_t vol99[4] = {99, 0, 0, 0};
+        const auto r55 = call_method(cont_conn, 55, {}, vol0, sizeof vol0, 8);
+        expect("selector 55 unlock record count -> 8-byte 0",
+               r55.ret == 0 && inbandFrom(std::string(r55.payload.begin(), r55.payload.end())) == std::string(8, '\0'),
+               1);
+        expect("selector 55 out-of-range volume -> NotFound",
+               call_method(cont_conn, 55, {}, vol99, sizeof vol99, 8).ret, not_found);
+        expect("selector 55 short input -> BadArgument",
+               call_method(cont_conn, 55, {}, vol0, 3, 8).ret, bad_arg);
+        expect("selector 55 short output -> BadArgument",
+               call_method(cont_conn, 55, {}, vol0, sizeof vol0, 7).ret, bad_arg);
+        const uint8_t list_req[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        const uint8_t list_req99[8] = {99, 0, 0, 0, 0, 0, 0, 0};
+        const auto r14 = call_method(cont_conn, 14, {}, list_req, sizeof list_req, 8);
+        expect("selector 14 unlock record list -> 8-byte 0",
+               r14.ret == 0 && inbandFrom(std::string(r14.payload.begin(), r14.payload.end())) == std::string(8, '\0'),
+               1);
+        expect("selector 14 out-of-range volume -> NotFound",
+               call_method(cont_conn, 14, {}, list_req99, sizeof list_req99, 8).ret, not_found);
+        expect("selector 14 short input -> BadArgument",
+               call_method(cont_conn, 14, {}, list_req, 7, 8).ret, bad_arg);
+        expect("selector 14 short output -> BadArgument",
+               call_method(cont_conn, 14, {}, list_req, sizeof list_req, 7).ret, bad_arg);
+        uint8_t get_req[24] = {};
+        expect("selector 13 get unlock record -> unix_err(ENOENT)",
+               call_method(cont_conn, 13, {}, get_req, sizeof get_req, 0).ret, 0x0000c002);
+        expect("selector 13 short input -> BadArgument",
+               call_method(cont_conn, 13, {}, get_req, 23, 0).ret, bad_arg);
+        get_req[0] = 99;
+        expect("selector 13 out-of-range volume -> NotFound",
+               call_method(cont_conn, 13, {}, get_req, sizeof get_req, 0).ret, not_found);
       }
       fflush(stdout);
       _exit(failures ? 1 : 0);
@@ -4050,6 +4146,20 @@ int main() {
   putCStr(miss, "Missing");
   put32(miss, 16);
   expect("get_property_bytes missing", ask(2812, 1, miss), kIOReturnNoResources);
+  {
+    // io_registry_entry_get_property by name (XML): the names of the entry's own properties,
+    // an array XNU makes when asked and lists nowhere. The bytes of it there are not.
+    std::string names, listed;
+    putCStr(names, "IORegistryEntryPropertyKeys");
+    expect("property names", ask(2805, 1, names, nullptr, mig::Kobj::kIoObject, nullptr, &listed), 0);
+    expect("property names are an array", listed.find("<array>") != std::string::npos, 1);
+    for (const char* own : {"display-scale", "Numeric", "Flag", "Text", "Blob"})
+      expect(own, listed.find("<string>" + std::string(own) + "</string>") != std::string::npos, 1);
+    expect("property names do not name themselves",
+           listed.find("IORegistryEntryPropertyKeys") == std::string::npos, 1);
+    put32(names, 4096);
+    expect("property names have no bytes", ask(2812, 1, names), kIOReturnNoResources);
+  }
   {
     std::string match;
     putCStr(match, "<dict><key>IONameMatch</key><string>product</string></dict>");
@@ -4231,13 +4341,15 @@ int main() {
   expect("SwapEnd cursor-only (no --panel)", sendSwap(c_ids, c_dst1, 2), 0);
   expect("cursor-only swap skipped present", g_changed_calls, 0);
   expect("cursor_image called once", g_cursor_rec.img_calls, 1);
-  expect("cursor width", static_cast<int32_t>(g_cursor_rec.img_w), 128);
+  expect("cursor cropped width", static_cast<int32_t>(g_cursor_rec.img_w), 1);
+  expect("cursor cropped height", static_cast<int32_t>(g_cursor_rec.img_h), 1);
   expect("cursor pixel BGRA->RGBA",
          (g_cursor_rec.img_px0[0] == 0x33 && g_cursor_rec.img_px0[1] == 0x22 &&
           g_cursor_rec.img_px0[2] == 0x11 && g_cursor_rec.img_px0[3] == 0x44) ? 1 : 0,
          1);
   expect("cursor_pos x", g_cursor_rec.x, 100);
   expect("cursor_pos y", g_cursor_rec.y, 200);
+  expect("cursor_pos cropped w", static_cast<int32_t>(g_cursor_rec.w), 1);
   expect("cursor_pos fallback panel width", static_cast<int32_t>(g_cursor_rec.pw), 1170);
   expect("cursor_pos visible", g_cursor_rec.visible ? 1 : 0, 1);
 
@@ -4255,9 +4367,10 @@ int main() {
   expect("cursor move skipped unchanged image", g_cursor_rec.img_calls, 1);
   expect("cursor_pos updated x", g_cursor_rec.x, 120);
 
-  g_fake_cursor_bgra[sizeof g_fake_cursor_bgra - 1] ^= 1;
+  g_fake_cursor_bgra[128 * 128 * 4 - 1] ^= 1;
   expect("cursor redrawn in place", sendSwap(move_ids, c_dst2, 2), 0);
   expect("last pixel changed", g_cursor_rec.img_calls, 2);
+  expect("full 128x128 bounds when opposite corners non-zero", static_cast<int32_t>(g_cursor_rec.img_w), 128);
   g_fake_cursor_format = 0x52474241u;
   expect("same bytes as RGBA", sendSwap(move_ids, c_dst2, 2), 0);
   expect("cursor format changed", g_cursor_rec.img_calls, 3);
@@ -4270,6 +4383,115 @@ int main() {
   expect("padding ignored", g_cursor_rec.img_calls, 4);
   g_fake_cursor_width = 128;
   g_fake_cursor_format = 0x42475241u;
+
+  // 512x512 cursor surface: tight crop transmits only the visible glyph, edge-clamped
+  // shifts of the same glyph reuse the image with updated position, seed fast-path skips
+  // re-scanning unchanged CPU surfaces, and an all-transparent surface hides the cursor.
+  memset(g_fake_cursor_bgra, 0, sizeof g_fake_cursor_bgra);
+  g_fake_cursor_width = 512;
+  g_fake_cursor_height = 512;
+  g_fake_cursor_bpr = 512 * 4;
+  g_fake_cursor_seed = 10;
+  auto put_cursor_px = [&](uint32_t x, uint32_t y, uint8_t b, uint8_t g, uint8_t r, uint8_t a) {
+    size_t off = size_t{y} * g_fake_cursor_bpr + size_t{x} * 4;
+    g_fake_cursor_bgra[off] = b;
+    g_fake_cursor_bgra[off + 1] = g;
+    g_fake_cursor_bgra[off + 2] = r;
+    g_fake_cursor_bgra[off + 3] = a;
+  };
+  put_cursor_px(40, 60, 0x10, 0x20, 0x30, 0xFF);
+  put_cursor_px(43, 64, 0x40, 0x50, 0x60, 0xFF);
+  const int32_t c_dst512_a[4] = {1000, 500, 512, 512};
+  expect("512x512 cursor tight crop", sendSwap(move_ids, c_dst512_a, 2), 0);
+  expect("512x512 cursor image sent", g_cursor_rec.img_calls, 5);
+  expect("512x512 cropped width", static_cast<int32_t>(g_cursor_rec.img_w), 4);
+  expect("512x512 cropped height", static_cast<int32_t>(g_cursor_rec.img_h), 5);
+  expect("512x512 cropped x", g_cursor_rec.x, 1040);
+  expect("512x512 cropped y", g_cursor_rec.y, 560);
+  expect("512x512 cropped pos w", static_cast<int32_t>(g_cursor_rec.w), 4);
+  expect("512x512 cropped pos h", static_cast<int32_t>(g_cursor_rec.h), 5);
+
+  // Same seed: mutating pixels behind the back without bumping seed hits O(1) cache.
+  put_cursor_px(40, 60, 0xAA, 0xBB, 0xCC, 0xFF);
+  const int32_t c_dst512_b[4] = {1010, 505, 512, 512};
+  expect("512x512 unchanged seed fast-path", sendSwap(move_ids, c_dst512_b, 2), 0);
+  expect("seed fast-path skipped image upload", g_cursor_rec.img_calls, 5);
+  expect("seed fast-path moved cropped x", g_cursor_rec.x, 1050);
+  expect("seed fast-path moved cropped y", g_cursor_rec.y, 565);
+
+  // Edge-clamped shift: same glyph shifted inside 512x512 with bumped seed skips IDCB.
+  memset(g_fake_cursor_bgra, 0, sizeof g_fake_cursor_bgra);
+  put_cursor_px(200, 300, 0x10, 0x20, 0x30, 0xFF);
+  put_cursor_px(203, 304, 0x40, 0x50, 0x60, 0xFF);
+  g_fake_cursor_seed = 11;
+  expect("512x512 edge-clamped glyph shift", sendSwap(move_ids, c_dst512_a, 2), 0);
+  expect("edge-clamped identical glyph skipped image upload", g_cursor_rec.img_calls, 5);
+  expect("edge-clamped shifted x", g_cursor_rec.x, 1200);
+  expect("edge-clamped shifted y", g_cursor_rec.y, 800);
+
+  // GPU-backed surface with unchanged nonzero seed must bypass the CPU seed cache and upload.
+  const int cpu_reads_before_cpu = g_fake_cpu_reads_calls;
+  expect("CPU-only cursor skipped cpu_reads", sendSwap(move_ids, c_dst512_a, 2), 0);
+  expect("cpu_reads not called for CPU-only cursor", g_fake_cpu_reads_calls, cpu_reads_before_cpu);
+  g_fake_cursor_on_gpu = true;
+  put_cursor_px(200, 300, 0x55, 0x66, 0x77, 0xFF);
+  const int pos_before_gpu = g_cursor_rec.pos_calls;
+  expect("512x512 GPU-backed unchanged seed bypasses cache", sendSwap(move_ids, c_dst512_a, 2), 0);
+  expect("GPU-backed cursor called cpu_reads", g_fake_cpu_reads_calls, cpu_reads_before_cpu + 1);
+  expect("GPU-backed pixel change uploaded image", g_cursor_rec.img_calls, 6);
+  expect("GPU-backed pixel change emitted matching pos", g_cursor_rec.pos_calls, pos_before_gpu + 1);
+  expect("GPU-backed pixel BGRA->RGBA", g_cursor_rec.img_px0[0], 0x77);
+  g_fake_cursor_on_gpu = false;
+
+  // Padded-row tight crop with odd width and dirty padding bytes, plus negative dst coords.
+  g_fake_cursor_width = 127;
+  g_fake_cursor_height = 64;
+  g_fake_cursor_bpr = 520;  // 127*4 = 508 + 12 dirty padding bytes per row
+  g_fake_cursor_seed = 12;
+  memset(g_fake_cursor_bgra, 0, sizeof g_fake_cursor_bgra);
+  for (uint32_t y = 0; y < 64; ++y) {
+    memset(g_fake_cursor_bgra + y * 520 + 127 * 4, 0xEE, 12);
+  }
+  put_cursor_px(10, 5, 0x21, 0x43, 0x65, 0xFF);
+  put_cursor_px(126, 7, 0x87, 0xA9, 0xCB, 0xFF);
+  const int32_t c_dst_pad_neg[4] = {-5, -3, 127, 64};
+  expect("padded odd-width tight crop", sendSwap(move_ids, c_dst_pad_neg, 2), 0);
+  expect("padded tight crop width ignores row padding", static_cast<int32_t>(g_cursor_rec.img_w), 117);
+  expect("padded tight crop height", static_cast<int32_t>(g_cursor_rec.img_h), 3);
+  expect("padded tight crop negative dst x", g_cursor_rec.x, 5);
+  expect("padded tight crop negative dst y", g_cursor_rec.y, 2);
+
+  // Toggling crop true <-> false with identical (sid, seed) must invalidate the cropped cache.
+  const int img_before_scale = g_cursor_rec.img_calls;
+  const int32_t c_dst_scaled[4] = {20, 30, 254, 128};
+  expect("scaled cursor with same seed disables crop", sendSwap(move_ids, c_dst_scaled, 2), 0);
+  expect("scaled cursor uploaded full uncropped bitmap", g_cursor_rec.img_calls, img_before_scale + 1);
+  expect("scaled cursor full width", static_cast<int32_t>(g_cursor_rec.img_w), 127);
+  expect("scaled cursor full height", static_cast<int32_t>(g_cursor_rec.img_h), 64);
+  expect("scaled cursor dst w", static_cast<int32_t>(g_cursor_rec.w), 254);
+  expect("scaled cursor dst h", static_cast<int32_t>(g_cursor_rec.h), 128);
+  expect("returning to 1:1 with same seed re-crops", sendSwap(move_ids, c_dst_pad_neg, 2), 0);
+  expect("re-cropped cursor uploaded tight bitmap", g_cursor_rec.img_calls, img_before_scale + 2);
+  expect("re-cropped cursor width", static_cast<int32_t>(g_cursor_rec.img_w), 117);
+
+  // All-transparent cursor surface hides the hardware cursor.
+  g_fake_cursor_width = 512;
+  g_fake_cursor_height = 512;
+  g_fake_cursor_bpr = 512 * 4;
+  memset(g_fake_cursor_bgra, 0, sizeof g_fake_cursor_bgra);
+  g_fake_cursor_seed = 13;
+  expect("512x512 empty cursor hides", sendSwap(move_ids, c_dst512_a, 2), 0);
+  expect("empty cursor hidden", g_cursor_rec.visible ? 1 : 0, 0);
+
+  g_fake_cursor_width = 128;
+  g_fake_cursor_height = 128;
+  g_fake_cursor_bpr = 128 * 4;
+  g_fake_cursor_seed = 0;
+  g_fake_cursor_on_gpu = false;
+  g_fake_cursor_bgra[0] = 0x11;
+  g_fake_cursor_bgra[1] = 0x22;
+  g_fake_cursor_bgra[2] = 0x33;
+  g_fake_cursor_bgra[3] = 0x44;
 
   const uint32_t both_ids[5] = {4, 7, 9, 0, 0};
   expect("SwapEnd desktop and cursor", sendSwap(both_ids, c_dst1, 3), 0);
@@ -5998,6 +6220,135 @@ auto test_compass_motion = []() {
   munmap(rate_buf, 4096);
 };
   test_compass_motion();
+
+  // Stationary DeviceMotion FastPath test: a stationary sample stays fresh past max_age_ns while
+  // ReportInterval > 0 and clears on ReportInterval=0 or matching panel disconnect.
+  auto test_device_motion_stationary = [&]() {
+    std::string dm_match;
+    putCStr(dm_match, "<dict><key>IONameMatch</key><string>devicemotion</string></dict>");
+    const uint64_t dm = ask_port(2873, mig::Kobj::kIoMain, 0, dm_match);
+    expect("devicemotion 0x05 found", dm != ~0ull, 1);
+    if (dm == ~0ull) return;
+    void* dm_buf = mmap(reinterpret_cast<void*>(0x313000000ull), 4096,
+                        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    expect("devicemotion map rate page", dm_buf != MAP_FAILED, 1);
+    if (dm_buf == MAP_FAILED) return;
+    uint64_t dm_page = reinterpret_cast<uint64_t>(dm_buf);
+    auto set_dm_rate = [&](uint32_t us) {
+      std::string xml = std::string("<dict><key>ReportInterval</key><integer>") +
+                        std::to_string(us) + "</integer></dict>";
+      memcpy(dm_buf, xml.c_str(), xml.size() + 1);
+      uint8_t body[20] = {};
+      const uint32_t count = 1, sz = static_cast<uint32_t>(xml.size() + 1);
+      memcpy(body, &count, 4);
+      memcpy(body + 4, &dm_page, 8);
+      body[4 + 11] = 1;
+      memcpy(body + 4 + 12, &sz, 4);
+      mig::Request rq{};
+      rq.id = 2828;
+      rq.kobj_data = dm;
+      rq.bits = 0x80000000u;
+      rq.size = 24 + 4 + 16;
+      rq.body = body;
+      mig::ReplySpec out;
+      return iokit::serve(mig::Kobj::kIoObject, rq, out) ? out.ret : 0x7fffffff;
+    };
+    expect("devicemotion set ReportInterval 200000", set_dm_rate(200000), 0);
+    auto fp_open = hid_request(2862, mig::Kobj::kIoObject, dm, 2);
+    expect("devicemotion fastpath open", fp_open.ret == 0 && fp_open.ports.size() == 1, 1);
+    if (fp_open.ret == 0 && fp_open.ports.size() == 1) {
+      uint64_t fp_conn = 0;
+      ipc::kobject_of(fp_open.ports[0], &fp_conn);
+      auto fp_map = hid_request(2863, mig::Kobj::kIoConnect, fp_conn);
+      expect("devicemotion fastpath map", fp_map.ret == 0 && fp_map.payload.size() >= 16, 1);
+      if (fp_map.ret == 0 && fp_map.payload.size() >= 16) {
+        uint64_t fp_addr = 0;
+        memcpy(&fp_addr, fp_map.payload.data(), 8);
+        auto* fp = reinterpret_cast<uint32_t*>(fp_addr);
+        auto read_fp = [&](const char* label) {
+          auto r = call_method(fp_conn, 2, {}, nullptr, 0, 0);
+          expect(label, r.ret, 0);
+          return __atomic_load_n(fp, __ATOMIC_ACQUIRE);
+        };
+        auto read_fp_ts = [&]() {
+          uint64_t ev_ts = 0;
+          memcpy(&ev_ts, fp + 1, sizeof ev_ts);
+          return ev_ts;
+        };
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const uint64_t mono_now = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
+                                  static_cast<uint64_t>(ts.tv_nsec);
+        auto send_dm = [&](uint64_t t_ns, uint32_t flags, int src) {
+          hostlink::Input in{};
+          in.kind = hostlink::Input::kDeviceMotion;
+          in.source = src;
+          in.b = flags;
+          in.time_ns = t_ns;
+          in.motion[3] = 1.0f;
+          hostlink::deliver_input(in);
+        };
+        auto send_dc = [&](int src) {
+          hostlink::Input dc{};
+          dc.kind = hostlink::Input::kDisconnected;
+          dc.source = src;
+          hostlink::deliver_input(dc);
+        };
+        // Normal delayed sample expires to 0.
+        send_dm(mono_now - 5'000'000'000ULL, 0u, 77);
+        expect("devicemotion delayed normal sample expires to 0", read_fp("dm delayed normal"), 0);
+        // Stationary sample stays valid past max_age_ns while ReportInterval > 0.
+        send_dm(mono_now - 5'000'000'000ULL, hostlink::kDeviceMotionStationary, 77);
+        expect("devicemotion stationary sample stays valid past max_age_ns",
+               read_fp("dm stationary kept") > 0, 1);
+        const uint64_t ts_stationary = read_fp_ts();
+        // A delayed live sample upon wakeup must not regress below the refreshed stationary timestamp.
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const uint64_t wake_now = static_cast<uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
+                                  static_cast<uint64_t>(ts.tv_nsec);
+        send_dm(wake_now - 200'000'000ULL, 0u, 77);
+        expect("devicemotion delayed live wake sample valid",
+               read_fp("dm live wake") > 0, 1);
+        expect("devicemotion live wake timestamp stays monotonic",
+               read_fp_ts() >= ts_stationary, 1);
+        // Re-arm stationary before testing disconnect and ReportInterval=0 clearing.
+        send_dm(mono_now - 5'000'000'000ULL, hostlink::kDeviceMotionStationary, 77);
+        expect("devicemotion stationary re-armed for dc",
+               read_fp("dm stationary kept dc") > 0, 1);
+        // Disconnect of a different source leaves stationary intact; matching source clears it.
+        send_dc(88);
+        expect("devicemotion stationary survives unrelated disconnect",
+               read_fp("dm stationary unrelated dc") > 0, 1);
+        send_dc(77);
+        expect("devicemotion stationary clears on owning panel disconnect",
+               read_fp("dm stationary cleared on dc"), 0);
+        // ReportInterval = 0 also clears stationary.
+        send_dm(mono_now - 5'000'000'000ULL, hostlink::kDeviceMotionStationary, 77);
+        expect("devicemotion stationary re-armed", read_fp("dm stationary re-armed") > 0, 1);
+        // Redundant same-rate 200000 keeps stationary intact.
+        expect("devicemotion set same ReportInterval 200000", set_dm_rate(200000), 0);
+        expect("devicemotion stationary survives same rate 200000",
+               read_fp("dm stationary same rate") > 0, 1);
+        // Switching from idle 200000 to an active rate (< 200000) clears stationary immediately
+        // and rejects stationary retention if an in-flight stationary packet arrives afterwards.
+        expect("devicemotion set active ReportInterval 16667", set_dm_rate(16667), 0);
+        expect("devicemotion stationary clears on active rate 16667",
+               read_fp("dm stationary cleared on active rate"), 0);
+        send_dm(mono_now - 5'000'000'000ULL, hostlink::kDeviceMotionStationary, 77);
+        expect("devicemotion active rate ignores stale stationary packet",
+               read_fp("dm active ignores stationary"), 0);
+        // Re-enable idle 200000 and verify ReportInterval = 0 clears stationary.
+        expect("devicemotion restore ReportInterval 200000", set_dm_rate(200000), 0);
+        send_dm(mono_now - 5'000'000'000ULL, hostlink::kDeviceMotionStationary, 77);
+        expect("devicemotion stationary re-armed before 0", read_fp("dm stationary re-armed 0") > 0, 1);
+        expect("devicemotion set ReportInterval 0", set_dm_rate(0), 0);
+        expect("devicemotion stationary clears on ReportInterval=0",
+               read_fp("dm stationary cleared on rate 0"), 0);
+      }
+    }
+    munmap(dm_buf, 4096);
+  };
+  test_device_motion_stationary();
 
   test_scaler_host_fallbacks();
   test_package_exchange_eof();

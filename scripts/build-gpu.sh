@@ -258,7 +258,7 @@ build_bundle() {
     echo "built $B (wire $WIRE)"
     # The watch's: the same objects linked once more and marked as watchOS's. The watchOS SDK
     # has no Metal, IOKit or IOSurface to build against; the watch's firmware has all three
-    # under the same names, less two constants of Metal that compat/watch defines.
+    # under the same names, less a constant of Metal that compat/watch defines.
     local W=$GPU_OUT/bundle-watch/reims-graphics.bundle
     rm -rf "$W"; mkdir -p "$W"
     xcrun clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min="$MIN" -fobjc-arc -Os -Wall -Werror \
@@ -302,9 +302,23 @@ build_host() {
     cp "$DIST/LICENSES.txt" "$H/LICENSES.txt"
     "$CXX_aarch64_linux_android" -std=c++17 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter \
         -I "$wire_inc" -I "$DIST/include" -I "$kext_inc" \
-        -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/bin/gpu-host" \
-        -L "$DIST/lib" -lreims_vgpu -lmediandk -lnativewindow -landroid -static-libstdc++ \
+        -I "$REPO/kernel" "$REPO/gpu/host/gpu-host.cpp" -o "$H/bin/gpu-host.tmp" \
+        -L "$DIST/lib" -lreims_vgpu -ldl -lnativewindow -landroid -static-libstdc++ \
         -Wl,-rpath,'$ORIGIN/../lib:$ORIGIN'
+
+    # The GPU probe runs without a display. A direct media dependency can
+    # keep the Android linker from reaching main on some devices.
+    local dynamic
+    dynamic=$("$NDK_BIN/llvm-readelf" -d "$H/bin/gpu-host.tmp")
+    if ! grep -Fq '(NEEDED)' <<<"$dynamic"; then
+        echo "build-gpu.sh: no DT_NEEDED entries found in gpu-host" >&2
+        exit 1
+    fi
+    if grep -Eq '\(NEEDED\).*\[libmediandk\.so\]' <<<"$dynamic"; then
+        echo "build-gpu.sh: gpu-host must load libmediandk.so on demand, found it in DT_NEEDED" >&2
+        exit 1
+    fi
+    mv "$H/bin/gpu-host.tmp" "$H/bin/gpu-host"
     echo "built $H/bin/gpu-host"
 }
 

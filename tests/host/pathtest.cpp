@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <filesystem>
 #include <string>
 #include <sys/stat.h>
@@ -1144,10 +1145,13 @@ int main() {
     at("/NetworkCache", p); mkdir(p, 0700);
     at("/NetworkCache/Blobs", p); mkdir(p, 0700);
     std::string wk_tmp = std::string(root) + "/NetworkCache/Blobs/hash.1.tmp";
+    std::string wk_hidden = std::string(root) + "/NetworkCache/Blobs/.crychic-123456789";
     std::string wk_dst = std::string(root) + "/NetworkCache/Blobs/hash";
-    ok_stage = ok_stage && write_file_str(wk_tmp, "b", 1) &&
-               path::link_fallback(wk_tmp.c_str(), wk_dst.c_str(), EACCES) == EACCES;
+    ok_stage = ok_stage && write_file_str(wk_tmp, "b", 1) && write_file_str(wk_hidden, "b", 1) &&
+               path::link_fallback(wk_tmp.c_str(), wk_dst.c_str(), EACCES) == EACCES &&
+               path::link_fallback(wk_hidden.c_str(), wk_dst.c_str(), EACCES) == EACCES;
     unlink(wk_tmp.c_str());
+    unlink(wk_hidden.c_str());
     at("/NetworkCache/Blobs", p); rmdir(p);
     at("/NetworkCache", p); rmdir(p);
 
@@ -1158,6 +1162,225 @@ int main() {
       ++failures;
     } else {
       printf("ok staged .tmp link_fallback checks\n");
+    }
+  }
+
+  // Target-independent hidden sibling temp publication: os.CreateTemp(dir, ".<prefix>-*")
+  // creates a hidden temp name and publishes it with link(tmp, dst) + unlink(tmp), like
+  // Crychic's secrets.id. Copy single-link regular files atomically with RENAME_NOREPLACE,
+  // keep the source until the caller removes it, and never replace an existing destination.
+  // Persistent dotfiles, ordinary hard links, multi-linked, symlink, directory, cross-dir,
+  // out-of-root, and WebKit cache sources keep the original denial.
+  {
+    std::string hidden_dir = std::string(root) + "/dir/hidden-stage";
+    mkdir(hidden_dir.c_str(), 0755);
+    auto write_at = [](const std::string& path, const std::string& data) {
+      int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (fd < 0) return false;
+      bool ok = write(fd, data.data(), data.size()) == static_cast<ssize_t>(data.size());
+      return close(fd) == 0 && ok;
+    };
+    auto read_at = [](const std::string& path, std::string& out) {
+      int fd = open(path.c_str(), O_RDONLY);
+      if (fd < 0) return false;
+      char buf[128];
+      ssize_t n = read(fd, buf, sizeof buf);
+      close(fd);
+      if (n < 0) return false;
+      out.assign(buf, static_cast<size_t>(n));
+      return true;
+    };
+    auto no_link_temps = [&] {
+      DIR* d = opendir(hidden_dir.c_str());
+      if (!d) return false;
+      bool clean = true;
+      while (dirent* de = readdir(d)) {
+        if (strncmp(de->d_name, ".idroid-link-", 13) == 0) {
+          clean = false;
+          break;
+        }
+      }
+      closedir(d);
+      return clean;
+    };
+
+    std::string secrets = hidden_dir + "/secrets.id";
+    std::string tmp = hidden_dir + "/.crychic-123456789";
+    bool ok_hidden = write_at(tmp, "crychic-secret") &&
+                     darwin::set_guest_mode(tmp.c_str(), -1, 0600) == 0;
+    int r1 = ok_hidden ? path::link_fallback(tmp.c_str(), secrets.c_str(), EACCES) : -1;
+    struct stat src_st{}, dst_st{};
+    std::string got;
+    ok_hidden = ok_hidden && r1 == 0 && read_at(secrets, got) && got == "crychic-secret" &&
+                lstat(tmp.c_str(), &src_st) == 0 && stat(secrets.c_str(), &dst_st) == 0 &&
+                src_st.st_nlink == 1 && dst_st.st_nlink == 1 &&
+                src_st.st_ino != dst_st.st_ino;
+    if (ok_hidden) {
+      darwin::apply_guest_mode(dst_st, secrets.c_str(), -1);
+      ok_hidden = (dst_st.st_mode & 07777) == 0600;
+    }
+    // The caller removes the staged source after publication; the destination remains.
+    ok_hidden = ok_hidden && unlink(tmp.c_str()) == 0 && access(secrets.c_str(), F_OK) == 0 &&
+                read_at(secrets, got) && got == "crychic-secret";
+
+    // EPERM (the other Android hard-link denial) takes the same fallback path.
+    std::string perm_src = hidden_dir + "/.crychic-perm-123456789";
+    std::string perm_dst = hidden_dir + "/perm.id";
+    ok_hidden = ok_hidden && write_at(perm_src, "perm") &&
+                path::link_fallback(perm_src.c_str(), perm_dst.c_str(), EPERM) == 0 &&
+                read_at(perm_dst, got) && got == "perm";
+    unlink(perm_src.c_str());
+    unlink(perm_dst.c_str());
+
+    // An existing destination is never overwritten; the source stays intact.
+    std::string tmp_dup = hidden_dir + "/.crychic-987654321";
+    ok_hidden = ok_hidden && write_at(tmp_dup, "replacement") &&
+                path::link_fallback(tmp_dup.c_str(), secrets.c_str(), EACCES) == EEXIST &&
+                read_at(secrets, got) && got == "crychic-secret" &&
+                lstat(tmp_dup.c_str(), &src_st) == 0 && read_at(tmp_dup, got) &&
+                got == "replacement";
+    unlink(tmp_dup.c_str());
+
+    auto check_hidden = [&](const std::string& s, const std::string& d) {
+      if (!write_at(s, "ok")) return false;
+      int rc = path::link_fallback(s.c_str(), d.c_str(), EACCES);
+      std::string body;
+      bool ok = rc == 0 && read_at(d, body) && body == "ok";
+      unlink(s.c_str());
+      unlink(d.c_str());
+      return ok;
+    };
+    ok_hidden = ok_hidden &&
+                check_hidden(hidden_dir + "/.tmp-0141A7CB-DB86-459C-8C8F-C36D9E8B43E4",
+                             hidden_dir + "/download.dat") &&
+                check_hidden(hidden_dir + "/.prefix-123456789", hidden_dir + "/config.json") &&
+                check_hidden(hidden_dir + "/.tmp-123456789", hidden_dir + "/scratch.out") &&
+                check_hidden(hidden_dir + "/.work.part", hidden_dir + "/final.bin") &&
+                check_hidden(hidden_dir + "/.backup.tmp", hidden_dir + "/backup") &&
+                check_hidden(hidden_dir + "/.save~", hidden_dir + "/save");
+
+    // Persistent dotfiles and ordinary names keep shared-inode hard-link semantics.
+    for (const char* name : {".profile", ".config", ".state-v2.db", ".template", ".partitions"}) {
+      std::string dot = hidden_dir + "/" + name;
+      std::string alias = hidden_dir + "/alias-" + std::string(name + 1);
+      ok_hidden = ok_hidden && write_at(dot, "dotfile") &&
+                  path::link_fallback(dot.c_str(), alias.c_str(), EACCES) == EACCES &&
+                  lstat(alias.c_str(), &src_st) != 0 && errno == ENOENT;
+      unlink(dot.c_str());
+    }
+
+    // Multi-linked hidden temp files, symlinks, directories, cross-dir and out-of-root keep
+    // their original errors.
+    std::string shared_src = hidden_dir + "/.crychic-shared-123456789";
+    std::string shared_alias = hidden_dir + "/.crychic-shared-alias-123456789";
+    std::string shared_dst = hidden_dir + "/shared.id";
+    ok_hidden = ok_hidden && write_at(shared_src, "shared");
+    if (link(shared_src.c_str(), shared_alias.c_str()) == 0) {
+      ok_hidden = ok_hidden &&
+                  path::link_fallback(shared_src.c_str(), shared_dst.c_str(), EACCES) == EACCES &&
+                  lstat(shared_dst.c_str(), &src_st) != 0 && errno == ENOENT;
+      unlink(shared_alias.c_str());
+    }
+    unlink(shared_src.c_str());
+
+    std::string sym_src = hidden_dir + "/.crychic-sym-123456789";
+    std::string sym_dst = hidden_dir + "/sym.id";
+    ok_hidden = ok_hidden && write_at(hidden_dir + "/sym-target", "sym") &&
+                symlink("sym-target", sym_src.c_str()) == 0 &&
+                path::link_fallback(sym_src.c_str(), sym_dst.c_str(), EACCES) == EACCES &&
+                lstat(sym_dst.c_str(), &src_st) != 0 && errno == ENOENT;
+    unlink(sym_src.c_str());
+    unlink((hidden_dir + "/sym-target").c_str());
+
+    std::string dir_src = hidden_dir + "/.crychic-dir-123456789";
+    std::string dir_dst = hidden_dir + "/dir.id";
+    ok_hidden = ok_hidden && mkdir(dir_src.c_str(), 0700) == 0 &&
+                path::link_fallback(dir_src.c_str(), dir_dst.c_str(), EACCES) == EPERM &&
+                lstat(dir_dst.c_str(), &src_st) != 0 && errno == ENOENT;
+    rmdir(dir_src.c_str());
+
+    std::string cross_src = hidden_dir + "/.crychic-cross-123456789";
+    std::string cross_dst = std::string(root) + "/other/cross.id";
+    ok_hidden = ok_hidden && write_at(cross_src, "cross") &&
+                path::link_fallback(cross_src.c_str(), cross_dst.c_str(), EACCES) == EACCES &&
+                lstat(cross_dst.c_str(), &src_st) != 0 && errno == ENOENT;
+    unlink(cross_src.c_str());
+
+    std::string outside = std::string(root) + "-hidden-outside";
+    std::string outside_src = hidden_dir + "/.crychic-out-123456789";
+    ok_hidden = ok_hidden && write_at(outside_src, "out") &&
+                path::link_fallback(outside_src.c_str(), outside.c_str(), EACCES) == EACCES &&
+                lstat(outside.c_str(), &src_st) != 0 && errno == ENOENT;
+    unlink(outside_src.c_str());
+
+    // Metadata failure aborts publication, keeps the source, and cleans up `.idroid-link-*`.
+    std::string fail_src = hidden_dir + "/.crychic-fail-123456789";
+    std::string fail_dst = hidden_dir + "/failed.id";
+    ok_hidden = ok_hidden && write_at(fail_src, "important");
+    auto saved_ro = darwin::g_on_attached_volume;
+    darwin::g_on_attached_volume = [](const char* hp) -> bool {
+      return hp && strstr(hp, "/.idroid-link-") != nullptr;
+    };
+    int r_fail = ok_hidden ? path::link_fallback(fail_src.c_str(), fail_dst.c_str(), EACCES) : -1;
+    darwin::g_on_attached_volume = saved_ro;
+    ok_hidden = ok_hidden && r_fail == EROFS && lstat(fail_dst.c_str(), &src_st) != 0 &&
+                errno == ENOENT && lstat(fail_src.c_str(), &src_st) == 0 &&
+                src_st.st_nlink == 1 && read_at(fail_src, got) && got == "important" &&
+                no_link_temps();
+    unlink(fail_src.c_str());
+
+    // Concurrent publishers of the same destination: exactly one wins, the rest see EEXIST,
+    // the destination holds the winner's complete content, and no temp files remain.
+    std::string race_dst = hidden_dir + "/race-secrets.id";
+    constexpr int kRacers = 8;
+    std::atomic<int> start{0}, success{0}, exists{0}, other{0};
+    std::string winner_body[kRacers];
+    std::vector<std::string> race_tmps(kRacers);
+    for (int i = 0; i < kRacers; ++i)
+      race_tmps[i] = hidden_dir + "/.crychic-race-" + std::to_string(100000000 + i);
+    std::vector<std::thread> racers;
+    for (int i = 0; i < kRacers; ++i) {
+      racers.emplace_back([&, i] {
+        std::string body = "winner-" + std::to_string(i);
+        if (!write_at(race_tmps[i], body)) {
+          ++other;
+          return;
+        }
+        while (start.load() == 0) std::this_thread::yield();
+        int rc = path::link_fallback(race_tmps[i].c_str(), race_dst.c_str(), EACCES);
+        if (rc == 0) {
+          ++success;
+          winner_body[i] = body;
+        } else if (rc == EEXIST) {
+          ++exists;
+        } else {
+          ++other;
+        }
+        unlink(race_tmps[i].c_str());
+      });
+    }
+    start.store(1);
+    for (auto& t : racers) t.join();
+    std::string race_content;
+    bool race_ok = success.load() == 1 && exists.load() == kRacers - 1 && other.load() == 0 &&
+                   read_at(race_dst, race_content);
+    if (race_ok) {
+      int winner = -1;
+      for (int i = 0; i < kRacers; ++i) {
+        if (!winner_body[i].empty()) winner = i;
+      }
+      race_ok = winner >= 0 && race_content == winner_body[winner];
+    }
+    ok_hidden = ok_hidden && race_ok && no_link_temps();
+    unlink(race_dst.c_str());
+
+    unlink(secrets.c_str());
+    ok_hidden = ok_hidden && rmdir(hidden_dir.c_str()) == 0;
+    if (!ok_hidden) {
+      fprintf(stderr, "FAIL hidden temp link_fallback checks\n");
+      ++failures;
+    } else {
+      printf("ok hidden temp link_fallback checks\n");
     }
   }
 

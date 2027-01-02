@@ -402,6 +402,13 @@ public final class TvRemoteTest {
         phys.releaseAll(keySink);
         check(keys.size(), 1);
 
+        // Select uses Consumer Menu Pick (0x0C/0x41) rather than Keyboard Return (0x07/0x28)
+        // so tapping a focused key on tvOS text-input screens types it instead of submitting.
+        check(TvRemote.SELECT, 0xc0041);
+        check(TvRemote.key(KeyEvent.KEYCODE_DPAD_CENTER), 0xc0041);
+        check(TvRemote.key(KeyEvent.KEYCODE_ENTER), 0xc0041);
+        check(TvRemote.key(KeyEvent.KEYCODE_NUMPAD_ENTER), 0xc0041);
+
         // Hardware D-pad and keyboard keys remain discrete HID keys.
         check(TvRemote.key(KeyEvent.KEYCODE_DPAD_RIGHT), 0x7004f);
         check(TvRemote.key(KeyEvent.KEYCODE_DPAD_LEFT), 0x70050);

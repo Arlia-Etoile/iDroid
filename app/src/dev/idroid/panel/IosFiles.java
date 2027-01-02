@@ -186,6 +186,12 @@ public final class IosFiles extends DocumentsProvider {
         return c;
     }
 
+    /** A root's name, which says the version too where the other iPhone has the same one. */
+    private static String title(Device d, String text) {
+        String name = d.words(text).toString();
+        return d.latest() ? name : name + " (" + d.system + " " + d.version + ")";
+    }
+
     private void addRoot(MatrixCursor c, Device d, String kind, int title, int summary, File dir) {
         if (!dir.isDirectory()) return;
         String id = rootId(d, kind);
@@ -193,7 +199,7 @@ public final class IosFiles extends DocumentsProvider {
         MatrixCursor.RowBuilder row = c.newRow();
         row.add(Root.COLUMN_ROOT_ID, id);
         row.add(Root.COLUMN_DOCUMENT_ID, id + ":");
-        row.add(Root.COLUMN_TITLE, d.words(text.getString(title)).toString());
+        row.add(Root.COLUMN_TITLE, title(d, text.getString(title)));
         row.add(Root.COLUMN_SUMMARY, d.words(text.getString(summary)).toString());
         row.add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE | Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_ICON, R.mipmap.ic_launcher);
@@ -250,8 +256,8 @@ public final class IosFiles extends DocumentsProvider {
                 name = text.getString(R.string.files_mac_downloads);
             } else {
                 Device d = iosDevice(root);
-                name = (d != null ? d : Device.PHONE).words(text.getString(
-                        root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile)).toString();
+                name = title(d != null ? d : Device.PHONE, text.getString(
+                        root.endsWith("." + FILES) ? R.string.files_root_files : R.string.files_root_mobile));
             }
         }
         row.add(Document.COLUMN_DISPLAY_NAME, name);

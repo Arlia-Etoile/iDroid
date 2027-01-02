@@ -63,6 +63,7 @@ struct IoArgs {
   size_t len;
   int delay_ms;
   size_t chunk;
+  int steps;
 };
 
 static void block_alarm_on_thread(void) {
@@ -91,15 +92,25 @@ static void *delayed_reader(void *arg) {
   block_alarm_on_thread();
   struct IoArgs *a = (struct IoArgs *)arg;
   size_t off = 0;
-  while (off < a->len) {
+  int steps = 0;
+  while (off < a->len && (a->steps <= 0 || steps < a->steps)) {
     usleep((useconds_t)a->delay_ms * 1000);
     size_t step = a->len - off < a->chunk ? a->len - off : a->chunk;
     ssize_t r = read(a->fd, a->buf + off, step);
     if (r <= 0)
       break;
     off += (size_t)r;
+    steps++;
   }
   return NULL;
+}
+
+static struct timeval get_socket_timeout(int fd, int opt) {
+  struct timeval tv;
+  memset(&tv, 0, sizeof(tv));
+  socklen_t len = sizeof(tv);
+  assert(getsockopt(fd, SOL_SOCKET, opt, &tv, &len) == 0);
+  return tv;
 }
 
 static size_t fill_socket_buffer(int fd) {
@@ -147,7 +158,7 @@ int main(void) {
     expected[i] = (uint8_t)(0x30 + i);
   uint8_t got[8];
   memset(got, 0, sizeof(got));
-  struct IoArgs wargs = {sv[1], expected, sizeof(expected), 20, 1};
+  struct IoArgs wargs = {sv[1], expected, sizeof(expected), 20, 1, 0};
   pthread_t th;
   g_alarms = 0;
   set_alarm_every_ms(15);
@@ -183,7 +194,7 @@ int main(void) {
   uint8_t dribble_src[10];
   uint8_t dribble_dst[10];
   memset(dribble_src, 0x42, sizeof(dribble_src));
-  struct IoArgs dargs = {sv[1], dribble_src, sizeof(dribble_src), 55, 1};
+  struct IoArgs dargs = {sv[1], dribble_src, sizeof(dribble_src), 55, 1, 0};
   t0 = clock_socket_monotonic_us();
   assert(pthread_create(&th, NULL, delayed_writer, &dargs) == 0);
   errno = 0;
@@ -210,7 +221,7 @@ int main(void) {
   assert(drain_buf != NULL && send_buf != NULL);
   for (size_t i = 0; i < payload_len; i++)
     send_buf[i] = (uint8_t)(i & 0xff);
-  struct IoArgs rargs = {sv[1], drain_buf, total_len, 15, prefill / 3 + 1024};
+  struct IoArgs rargs = {sv[1], drain_buf, total_len, 15, prefill / 3 + 1024, 0};
   g_alarms = 0;
   set_alarm_every_ms(15);
   assert(pthread_create(&th, NULL, delayed_reader, &rargs) == 0);
@@ -260,6 +271,55 @@ int main(void) {
   close(sv[1]);
   assert(!clock_socket_transfer_all(sv[0], got, sizeof(got), false, 500));
   close(sv[0]);
+
+  // 9. Slowly draining large send cannot reset the shared deadline, and
+  //    existing SO_SNDTIMEO / O_NONBLOCK settings are preserved.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  (void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+  (void)fill_socket_buffer(sv[0]);
+  struct timeval preset = {.tv_sec = 5, .tv_usec = 0};
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &preset, sizeof(preset)) == 0);
+  int flags_before = fcntl(sv[0], F_GETFL, 0);
+  assert(flags_before >= 0 && (flags_before & O_NONBLOCK) == 0);
+  size_t large_len = 512 * 1024;
+  size_t slow_sink_len = 1024 * 20;
+  uint8_t *large_send = (uint8_t *)malloc(large_len);
+  uint8_t *slow_sink = (uint8_t *)malloc(slow_sink_len);
+  assert(large_send != NULL && slow_sink != NULL);
+  memset(large_send, 0x33, large_len);
+  struct IoArgs slow_rargs = {sv[1], slow_sink, slow_sink_len, 50, 1024, 20};
+  t0 = clock_socket_monotonic_us();
+  assert(pthread_create(&th, NULL, delayed_reader, &slow_rargs) == 0);
+  errno = 0;
+  ok = clock_socket_transfer_all(sv[0], large_send, large_len, true, 150);
+  err = errno;
+  ms = elapsed_ms_since(t0);
+  struct timeval snd_after = get_socket_timeout(sv[0], SO_SNDTIMEO);
+  int flags_after = fcntl(sv[0], F_GETFL, 0);
+  close(sv[0]);
+  pthread_join(th, NULL);
+  close(sv[1]);
+  free(large_send);
+  free(slow_sink);
+  assert(!ok && err == ETIMEDOUT);
+  assert(ms >= 120 && ms < 320);
+  assert(snd_after.tv_sec == 5 && snd_after.tv_usec == 0);
+  assert(flags_after >= 0 && (flags_after & O_NONBLOCK) == 0);
+
+  // 10. Successful receive preserves existing SO_RCVTIMEO and O_NONBLOCK.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &preset, sizeof(preset)) == 0);
+  flags_before = fcntl(sv[0], F_GETFL, 0);
+  assert(flags_before >= 0 && (flags_before & O_NONBLOCK) == 0);
+  assert(send(sv[1], expected, sizeof(expected), 0) == (ssize_t)sizeof(expected));
+  assert(clock_socket_transfer_all(sv[0], got, sizeof(got), false, 150));
+  assert(memcmp(got, expected, sizeof(expected)) == 0);
+  struct timeval rcv_after = get_socket_timeout(sv[0], SO_RCVTIMEO);
+  flags_after = fcntl(sv[0], F_GETFL, 0);
+  assert(rcv_after.tv_sec == 5 && rcv_after.tv_usec == 0);
+  assert(flags_after >= 0 && (flags_after & O_NONBLOCK) == 0);
+  close(sv[0]);
+  close(sv[1]);
 
   puts("clock_socket_io: ok");
   return 0;

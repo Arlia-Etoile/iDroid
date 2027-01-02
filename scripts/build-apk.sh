@@ -85,12 +85,13 @@ if command -v go >/dev/null; then
   cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
   # The licenses of what it links, Go's and the modules' (the module cache writes a capital
   # as "!" and the small letter), for the settings' license page (AboutPage.kt).
+  # Go is asked in tools/fwprep: the toolchain line of its go.mod chooses the Go that built it.
   MODS="$(go env GOMODCACHE)"
   mkdir -p "$O/assets"
   {
-    echo "== Go $(go env GOVERSION)"
+    echo "== Go $(go -C tools/fwprep env GOVERSION)"
     go_lic=""
-    for cand in "$(go env GOROOT)/LICENSE" /usr/share/licenses/golang/LICENSE /usr/share/doc/golang/copyright; do
+    for cand in "$(go -C tools/fwprep env GOROOT)/LICENSE" /usr/share/licenses/golang/LICENSE /usr/share/doc/golang/copyright; do
       if [ -f "$cand" ]; then go_lic="$cand"; break; fi
     done
     if [ -n "$go_lic" ]; then cat "$go_lic"; else echo "(Go BSD-3-Clause license: https://go.dev/LICENSE)"; fi

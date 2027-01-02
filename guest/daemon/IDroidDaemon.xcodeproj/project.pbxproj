@@ -251,6 +251,8 @@
 				ONLY_ACTIVE_ARCH = NO;
 				TVOS_DEPLOYMENT_TARGET = 15.0;
 				OTHER_LDFLAGS = (
+					"-weak_library",
+					"$(DT_TOOLCHAIN_DIR)/usr/lib/swift-6.2/$(PLATFORM_NAME)/libswiftCompatibilitySpan.dylib",
 					"-framework",
 					SystemConfiguration,
 					"-weak_framework",
@@ -279,6 +281,8 @@
 				ONLY_ACTIVE_ARCH = NO;
 				TVOS_DEPLOYMENT_TARGET = 15.0;
 				OTHER_LDFLAGS = (
+					"-weak_library",
+					"$(DT_TOOLCHAIN_DIR)/usr/lib/swift-6.2/$(PLATFORM_NAME)/libswiftCompatibilitySpan.dylib",
 					"-framework",
 					SystemConfiguration,
 					"-weak_framework",

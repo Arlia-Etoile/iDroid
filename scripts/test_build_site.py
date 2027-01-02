@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -225,6 +227,21 @@ class Notes(unittest.TestCase):
 
 
 class SiteBuild(unittest.TestCase):
+    def test_fallback_digest_requires_the_full_apk(self):
+        apk = {"name": "iDroid.apk", "size": 4, "browser_download_url": "https://example.org/iDroid.apk"}
+        releases = [{"tag_name": "v1", "published_at": "2026-12-19T10:00:00Z",
+                     "html_url": "https://example.org/v1", "assets": [apk]}]
+        with tempfile.TemporaryDirectory() as d, patch.object(site, "fetch_releases", return_value=releases), \
+                patch.object(sys, "argv", ["build-site.py", "--out", d]), \
+                patch.object(site, "git_date", return_value="2026-12-19"):
+            with patch.object(site.urllib.request, "urlopen", return_value=io.BytesIO(b"abc")):
+                with self.assertRaisesRegex(SystemExit, "expected 4 bytes, got 3"):
+                    site.main()
+            with patch.object(site.urllib.request, "urlopen", return_value=io.BytesIO(b"abcd")):
+                site.main()
+            download = (Path(d) / "download/index.html").read_text(encoding="utf-8")
+            self.assertIn(hashlib.sha256(b"abcd").hexdigest(), download)
+
     def test_newest_release_without_an_apk_offers_the_newest_one_with(self):
         release_url = "https://github.com/tiann/iDroid/releases"
         apk_url = f"{release_url}/download/v0.10/iDroid.apk"

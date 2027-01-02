@@ -62,15 +62,17 @@ final class DisplayLink {
         if (view == owner) setAlpha(alpha);
     }
 
-    /** Hardware cursor overlay pixels (RGBA8888). */
-    static synchronized void cursorImage(PanelView view, int width, int height, byte[] rgba) {
-        if (LOADED && view == owner) setCursorImage(width, height, rgba);
+    /** Hardware cursor overlay pixels (RGBA8888, optional) and rectangle in one synchronized step. */
+    static synchronized void cursor(
+            PanelView view, int imgW, int imgH, byte[] rgba,
+            int x, int y, int w, int h, int panelW, int panelH, boolean visible) {
+        if (LOADED && view == owner) setCursor(imgW, imgH, rgba, x, y, w, h, panelW, panelH, visible);
     }
 
     /** Hardware cursor overlay rectangle in panel pixels and whether it shows. */
     static synchronized void cursorPos(
             PanelView view, int x, int y, int w, int h, int panelW, int panelH, boolean visible) {
-        if (LOADED && view == owner) setCursorPos(x, y, w, h, panelW, panelH, visible);
+        if (LOADED && view == owner) setCursor(0, 0, null, x, y, w, h, panelW, panelH, visible);
     }
 
     /**
@@ -144,9 +146,14 @@ final class DisplayLink {
 
     static native boolean commitNativeTx(long nativeCtx, SurfaceControl.Transaction tx);
 
-    /** How many pictures a second the layer gets at most: what it asks the screen to refresh at. */
-    static synchronized void frameRate(PanelView view, float hz) {
-        if (view == owner) setFrameRate(hz);
+    /** How many pictures a second the layer gets at most, and whether seamless LTPO idle drop is allowed. */
+    static synchronized void frameRate(PanelView view, float hz, boolean seamless) {
+        if (LOADED && view == owner) setFrameRate(hz, seamless);
+    }
+
+    /** Wakes or extends the active refresh-rate hold on user input (lock-free fast path in native). */
+    static void activity(PanelView view) {
+        if (LOADED && view == owner) noteActivity();
     }
 
     static synchronized void press(PanelView view, int guestHz) {
@@ -178,7 +185,9 @@ final class DisplayLink {
 
     private static native void setSurface(Surface surface, SurfaceControl parent, boolean companion);
 
-    private static native void setFrameRate(float hz);
+    private static native void setFrameRate(float hz, boolean seamless);
+
+    private static native void noteActivity();
 
     private static native void setAlpha(float alpha);
 
@@ -194,9 +203,8 @@ final class DisplayLink {
 
     private static native void setPanel(int left, int top, int width, int height, int quarterTurns, boolean on);
 
-    private static native void setCursorImage(int width, int height, byte[] rgba);
-
-    private static native void setCursorPos(
+    private static native void setCursor(
+            int imgW, int imgH, byte[] rgba,
             int x, int y, int w, int h, int panelW, int panelH, boolean visible);
 
     private static native void setDisplayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped);

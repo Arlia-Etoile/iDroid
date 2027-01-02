@@ -219,9 +219,11 @@ struct CpuIdleTrack {
   uint64_t credited_busy = 0;  // busy time observed since baseline that excess_idle may reclaim
   uint64_t acc_busy = 0;
   uint64_t acc_idle = 0;
+  uint64_t slow_khz = 0;  // the core counts as at its slowest clock up to here; 0: not read yet
 };
 std::mutex g_cpuidle_mu;
 std::vector<CpuIdleTrack> g_cpuidle_track;
+uint64_t g_cpuidle_at = 0;  // when the cores were last read, as elapsed below
 
 void processor_load(uint32_t* ticks, int count) {
   if (FILE* stat = fopen("/proc/stat", "re")) {
@@ -280,16 +282,20 @@ void processor_load(uint32_t* ticks, int count) {
     uint64_t online = 1;
     return read_u64(path, &online) && online == 0;
   };
-  auto cpu_at_min_freq = [&](int cpu) -> bool {
+  // The limits are read once. Asking for cpuinfo_max_freq makes the kernel of a Snapdragon 8 Elite
+  // go through the process's mappings: up to a millisecond for one of iOS's.
+  auto cpu_at_min_freq = [&](int cpu, CpuIdleTrack& tr) -> bool {
     char path[128];
     uint64_t cur = 0, min_f = 0, max_f = 0;
     snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
     if (!read_u64(path, &cur)) return false;
+    if (tr.slow_khz) return cur <= tr.slow_khz;
     snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", cpu);
     if (!read_u64(path, &min_f)) return false;
     snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
     if (!read_u64(path, &max_f) || max_f <= min_f) return false;
-    return cur <= min_f + (max_f - min_f) / 10;
+    tr.slow_khz = min_f + (max_f - min_f) / 10;
+    return cur <= tr.slow_khz;
   };
   auto nudge_cpu = [](int cpu, int total_cpus) -> bool {
     if (cpu < 0 || total_cpus <= 0) return false;
@@ -326,7 +332,18 @@ void processor_load(uint32_t* ticks, int count) {
 
   if (static_cast<int>(g_cpuidle_track.size()) != count) {
     g_cpuidle_track.assign(static_cast<size_t>(count), CpuIdleTrack{});
+  } else if (elapsed - g_cpuidle_at < 10000) {
+    // Less than a tick later: the same answer. iOS asks several times in a row, and each reading
+    // may have to wake cores.
+    for (int cpu = 0; cpu < count; ++cpu) {
+      const auto& tr = g_cpuidle_track[static_cast<size_t>(cpu)];
+      if (!tr.init) continue;
+      ticks[cpu * 4] = static_cast<uint32_t>(tr.acc_busy / 10000);
+      ticks[cpu * 4 + 2] = static_cast<uint32_t>(tr.acc_idle / 10000);
+    }
+    return;
   }
+  g_cpuidle_at = elapsed;
   auto apply_confirmed_idle = [](CpuIdleTrack& tr, uint64_t dt, uint64_t d_raw) -> uint64_t {
     uint64_t avail_idle = tr.excess_idle + d_raw;
     if (avail_idle >= tr.virtual_idle) {
@@ -400,7 +417,7 @@ void processor_load(uint32_t* ticks, int count) {
       uint64_t net_idle = 0;
       if (dt > 0) {
         if (raw_idle == tr.prev_raw_idle && raw_usage == tr.prev_raw_usage) {
-          if (cpu_at_min_freq(cpu)) {
+          if (cpu_at_min_freq(cpu, tr)) {
             // Core's cluster is at minimum frequency: assume deep idle without waking it.
             net_idle = dt;
             if (tr.excess_idle >= dt) {
@@ -1196,7 +1213,12 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case gen::MIG_host_get_special_port_from_user: {
-      // (node, which): a send right moved into the reply
+      // (node, which): a send right moved into the reply. XNU's host port or host_priv port,
+      // never whatever kernel object the request happened to be sent to.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
       uint32_t name = 0, disp = MACH_MSG_TYPE_MOVE_SEND;
       int which = arg<int32_t>(rq, 4);
       int kr = 0;
@@ -1445,6 +1467,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
       return 0;
     }
     case gen::MIG_host_get_io_main: {
+      // (host): XNU answers this from the host port, as host_get_clock_service below does.
+      if (kind != Kobj::kHost && kind != Kobj::kHostPriv) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
       uint32_t name = ipc::io_main_port(), disp = MACH_MSG_TYPE_MOVE_SEND;
       n = r.ports(&name, &disp, 1);
       return 0;
@@ -1529,6 +1556,13 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
     }
     case gen::MIG_host_set_special_port_from_user:
       // (which, port descriptor)
+      // XNU serves this from the host_priv port, which it gives to root alone. Every task here
+      // is handed that port (ipc.cpp, new_task), so its type says nothing about the caller: a
+      // set is a root caller's, as the routines above take the task the request was sent to.
+      if ((kind != Kobj::kHost && kind != Kobj::kHostPriv) || proc::cred().euid != 0) {
+        n = r.simple(KERN_INVALID_ARGUMENT);
+        return 0;
+      }
       n = r.simple(ipc::host_special_set(arg<int32_t>(rq, 0), rq.nports ? rq.ports[0] : 0));
       return 0;
     case gen::MIG_mach_ports_register: {  // _kernelrpc_mach_ports_register3: three ports

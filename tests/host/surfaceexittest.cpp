@@ -22,6 +22,9 @@
 
 namespace idroid {
 char g_exe_path[1024] = "surfaceexittest";
+namespace identity {
+bool older() { return false; }
+}  // namespace identity
 namespace path {
 static char g_dir[256];
 const char* shm_dir() { return g_dir; }
@@ -30,7 +33,7 @@ namespace vm {
 // As in the kernel, a released range is reserved still, and a later allocation gets it: here the next
 // of its length. (Both are called with the mappings' lock, or by a process's only thread.)
 std::vector<std::pair<uint64_t, uint64_t>> g_released;
-uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool) {
+uint64_t allocate(uint64_t len, uint64_t, uint64_t, bool, bool) {
   for (size_t i = g_released.size(); i-- > 0;)
     if (g_released[i].second == len) {
       const uint64_t addr = g_released[i].first;

@@ -135,14 +135,16 @@ STUBS.update({
         public LocalSocket accept() throws java.io.IOException { throw new java.io.IOException(); }
         public void close() throws java.io.IOException {}
     """,
-    "android.system.OsConstants": "public static final int ENOENT=2, SHUT_RDWR=2; public static boolean S_ISSOCK(int m){return false;}",
+    "android.system.OsConstants": "public static final int ENOENT=2, EINTR=4, POLLIN=1, POLLOUT=4, SHUT_RDWR=2; public static boolean S_ISSOCK(int m){return false;}",
     "android.system.ErrnoException": "public int errno = OsConstants.ENOENT;",
     "android.system.StructStat": "public int st_mode, st_uid;",
+    "android.system.StructPollfd": "public java.io.FileDescriptor fd; public short events; public short revents;",
     "android.system.Os": """
         public static StructStat lstat(String p) throws ErrnoException { throw new ErrnoException(); }
         public static StructStat fstat(java.io.FileDescriptor fd) throws ErrnoException { throw new AssertionError(); }
         public static void close(java.io.FileDescriptor fd) throws ErrnoException { throw new AssertionError(); }
         public static void shutdown(java.io.FileDescriptor fd, int how) throws ErrnoException {}
+        public static int poll(StructPollfd[] fds, int timeoutMs) throws ErrnoException { return 1; }
     """,
 })
 STUBS["android.content.Context"] = STUBS["android.content.Context"].replace(
@@ -709,6 +711,7 @@ class CarPlayRequestTest(unittest.TestCase):
                 android.net.LocalServerSocket l = android.net.LocalServerSocket.lastListener;
                 if (l != null && l.fd == fd && how == OsConstants.SHUT_RDWR) l.woken.countDown();
             }
+            public static int poll(StructPollfd[] fds, int timeoutMs) throws ErrnoException { return 1; }
         """
         driver = """package dev.idroid.panel;
 import android.content.Context;
@@ -950,3 +953,107 @@ public class FailedJoinReplay {
             subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
                             *folder.glob("*.java"), *sources], check=True)
             subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.FailedJoinReplay"], check=True, timeout=15)
+
+    def test_bind_request_shared_deadline(self):
+        driver = """
+package dev.idroid.panel;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+public final class BindDeadlineReplay {
+    private static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // Wraparound-safe remaining timeout math.
+        check(CarPlay.remainingBindTimeoutMs(-10_000_000L, 40_000_000L) == 50, "across zero");
+        check(CarPlay.remainingBindTimeoutMs(0L, 1_000_001L) == 2, "rounds up");
+        check(CarPlay.remainingBindTimeoutMs(100L, 100L) == 0, "at deadline");
+        check(CarPlay.remainingBindTimeoutMs(200L, 100L) == 0, "past deadline");
+
+        // Complete 1-byte op + 4-byte little-endian session id under one budget.
+        long[] clockNs = {0L};
+        InputStream full = new ByteArrayInputStream(new byte[]{'B', 0x78, 0x56, 0x34, 0x12});
+        byte[] op = new byte[1];
+        byte[] id = new byte[4];
+        List<Integer> timeouts = new ArrayList<>();
+        CarPlay.readBindFully(full, op, 500_000_000L, timeouts::add, ms -> {}, () -> clockNs[0]);
+        CarPlay.readBindFully(full, id, 500_000_000L, timeouts::add, ms -> {}, () -> clockNs[0]);
+        int parsed = (id[0] & 0xff) | ((id[1] & 0xff) << 8) | ((id[2] & 0xff) << 16) | ((id[3] & 0xff) << 24);
+        check(op[0] == 'B' && parsed == 0x12345678, "unexpected parsed request");
+        check(Arrays.asList(500, 500).equals(timeouts), "unexpected timeouts: " + timeouts);
+
+        // Slow-drip peer sending 1 byte every 80 ms against a 150 ms budget must time out before
+        // completing all 5 bytes, instead of resetting SO_RCVTIMEO on each read.
+        clockNs[0] = 0L;
+        timeouts.clear();
+        byte[] msg = {'B', 1, 0, 0, 0};
+        int[] idx = {0};
+        InputStream drip = new InputStream() {
+            @Override public int read() { throw new AssertionError("must use byte-array read"); }
+            @Override public int read(byte[] dst, int off, int len) {
+                clockNs[0] += 80_000_000L;
+                dst[off] = msg[idx[0]++];
+                return 1;
+            }
+        };
+        boolean timedOut = false;
+        try {
+            CarPlay.readBindFully(drip, op, 150_000_000L, timeouts::add, ms -> {}, () -> clockNs[0]);
+            CarPlay.readBindFully(drip, id, 150_000_000L, timeouts::add, ms -> {}, () -> clockNs[0]);
+        } catch (SocketTimeoutException expected) {
+            timedOut = true;
+        }
+        check(timedOut, "slow-drip bind request must throw SocketTimeoutException");
+        check(idx[0] == 2 && clockNs[0] == 160_000_000L, "stopped at wrong point: idx=" + idx[0] + " t=" + clockNs[0]);
+        check(Arrays.asList(150, 70).equals(timeouts), "expected shrinking timeouts [150, 70], got " + timeouts);
+
+        // EOF mid-session-id fails with EOFException.
+        clockNs[0] = 0L;
+        boolean sawEof = false;
+        try {
+            CarPlay.readBindFully(new ByteArrayInputStream(new byte[]{1, 2}), id, 500_000_000L,
+                    ms -> {}, ms -> {}, () -> clockNs[0]);
+        } catch (EOFException expected) {
+            sawEof = true;
+        }
+        check(sawEof, "truncated session id must throw EOFException");
+
+        // Reply write is skipped when deadline is already exhausted, and bounded when remaining.
+        ByteArrayOutputStream reply = new ByteArrayOutputStream();
+        List<Integer> writeTimeouts = new ArrayList<>();
+        clockNs[0] = 150_000_000L;
+        check(!CarPlay.writeBindReply(reply, '1', 150_000_000L, writeTimeouts::add, ms -> {}, () -> clockNs[0]),
+                "expired deadline must skip reply write");
+        check(reply.size() == 0 && writeTimeouts.isEmpty(), "expired reply must not touch socket");
+
+        clockNs[0] = 110_000_000L;
+        check(CarPlay.writeBindReply(reply, '1', 150_000_000L, writeTimeouts::add, ms -> {}, () -> clockNs[0]),
+                "remaining deadline must write reply");
+        check(reply.toByteArray().length == 1 && reply.toByteArray()[0] == '1'
+                && Arrays.asList(40).equals(writeTimeouts), "unexpected reply write behavior");
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            base = {"ErrnoException": " extends Exception", "LocalSocket": " implements java.io.Closeable"}
+            for qualified, body in STUBS.items():
+                package, name = qualified.rsplit(".", 1)
+                decl = f"package {package}; public class {name}{base.get(name, '')} {{{body}}}\n"
+                (folder / (name + ".java")).write_text(decl)
+            (folder / "BindDeadlineReplay.java").write_text(driver)
+            sources = [PANEL / (name + ".java") for name in
+                       ("CarPlay", "CarPlayRoute", "BluetoothHandoff", "LocalSocketInput")]
+            subprocess.run(["javac", "--release", "8", "-Xlint:-options", "-d", tmp,
+                            *folder.glob("*.java"), *sources], check=True)
+            subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.BindDeadlineReplay"], check=True, timeout=15)

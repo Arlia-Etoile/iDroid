@@ -757,6 +757,130 @@ public final class MotionAxesTest {
               "early rate change before first attitude preserves pending identity filter");
     }
 
+    private static void testStillnessDetector() {
+        // expectedNaturalGravity matches Android's proper acceleration along world +Z and yields
+        // zero userAcceleration across flat, upright, rolled, and arbitrary 3D attitudes.
+        float[] grav = new float[3], ua = new float[3];
+        float[][] attitudes = {
+            {1f, 0f, 0f, 0f},                       // flat face-up: (0, 0, +g)
+            {0f, 1f, 0f, 0f},                       // flat face-down: (0, 0, -g)
+            {S2, S2, 0f, 0f},                       // upright portrait: (0, +g, 0)
+            {S2, 0f, S2, 0f},                       // rolled +90 deg around Y: (-g, 0, 0)
+            {0.8535534f, 0.3535534f, 0.3535534f, 0.1464466f},
+        };
+        for (float[] q : attitudes) {
+            check(MotionAxes.expectedNaturalGravity(q, G, grav), "expectedNaturalGravity succeeds");
+            check(MotionAxes.userAcceleration(q, q, 0f, grav, G, ua), "userAcceleration succeeds");
+            check(near(ua[0], 0f) && near(ua[1], 0f) && near(ua[2], 0f),
+                    "expectedNaturalGravity cancels gravity to zero userAcceleration");
+        }
+        check(MotionAxes.expectedNaturalGravity(attitudes[0], G, grav)
+                && near(grav[0], 0f) && near(grav[1], 0f) && near(grav[2], G),
+                "flat face-up expected gravity is (0, 0, +G)");
+        check(MotionAxes.expectedNaturalGravity(attitudes[2], G, grav)
+                && near(grav[0], 0f) && near(grav[1], G) && near(grav[2], 0f),
+                "upright portrait expected gravity is (0, +G, 0)");
+
+        MotionAxes.StillnessDetector d = new MotionAxes.StillnessDetector();
+        float[] still = {0f, 0f, 0f, 1f, 0.005f, -0.004f, 0.002f, 0.01f, -0.01f, 0.005f};
+        long t = 1_000_000_000L;
+
+        // First 4.8 s of stillness stay active.
+        for (int i = 0; i < 25; i++) {
+            boolean ready = d.onSample(t + i * 200_000_000L, still);
+            check(!ready && !d.isSleeping(), "stillness must wait full 5 s before sleep (i=" + i + ")");
+        }
+        // At +5.0 s, onSample signals readiness without latching sleeping until caller queues IDDM.
+        check(d.onSample(t + 5_000_000_000L, still) && !d.isSleeping(),
+                "5 s continuous stillness signals readiness without latching before queue send");
+        // Simulated full outbox: caller skips enterSleep and retries on the next sample.
+        check(d.onSample(t + 5_200_000_000L, still) && !d.isSleeping(),
+                "deferred enterSleep remains ready on next stationary sample");
+        // Pre-seeding expected gravity wakes immediately on the VERY FIRST accel callback if tilted.
+        check(MotionAxes.expectedNaturalGravity(new float[]{1f, 0f, 0f, 0f}, G, grav), "flat baseline");
+        d.enterSleep(grav);
+        check(d.isSleeping(), "enterSleep latches sleeping state");
+        check(!d.onSample(t + 5_400_000_000L, still), "repeated onSample while sleeping returns false");
+        check(d.onWakeAccel(new float[]{1.0f, 0f, 9.75f}) && !d.isSleeping(),
+                "tilt before first wake accel callback wakes immediately against seeded baseline");
+
+        // With seeded baseline matching stationary reading, noise below 0.25 m/s^2 stays asleep
+        // and pickup above 0.25 m/s^2 wakes immediately.
+        d.enterSleep(new float[]{0f, 0f, G});
+        check(!d.onWakeAccel(new float[]{0.05f, -0.05f, G + 0.01f}) && d.isSleeping(),
+                "tiny noise stays asleep against seeded baseline");
+        check(d.onWakeAccel(new float[]{0.30f, 0f, G}) && !d.isSleeping(),
+                "pickup delta wakes immediately against seeded baseline");
+
+        // Null baseline falls back to seeding on first accel callback.
+        d.enterSleep(null);
+        check(!d.onWakeAccel(new float[]{0f, 0f, 9.81f}) && d.isSleeping(), "null baseline seeds on first accel");
+        check(d.onWakeAccel(new float[]{0.30f, 0f, 9.81f}) && !d.isSleeping(), "null baseline wakes after seed");
+
+        // Rotation rate spike resets stillness timer.
+        t = 20_000_000_000L;
+        check(!d.onSample(t, still), "seed stillness");
+        check(!d.onSample(t + 4_000_000_000L, still), "4 s still");
+        float[] turning = {0f, 0f, 0f, 1f, 0.05f, 0f, 0f, 0f, 0f, 0f};
+        check(!d.onSample(t + 4_200_000_000L, turning), "gyro spike resets timer");
+        check(!d.onSample(t + 5_200_000_000L, still) && !d.isSleeping(), "stillness restarts after gyro spike");
+
+        // Slow cumulative attitude drift (> ~0.9 deg) resets stillness timer even with low instant gyro.
+        d.reset();
+        t = 30_000_000_000L;
+        check(!d.onSample(t, still), "seed drift anchor");
+        float[] drifted = {0f, 0f, 0.015f, (float) Math.sqrt(1.0 - 0.015 * 0.015), 0.005f, 0f, 0f, 0f, 0f, 0f};
+        check(!d.onSample(t + 5_000_000_000L, drifted) && !d.isSleeping(),
+                "cumulative attitude drift resets stillness anchor instead of sleeping");
+        check(d.onSample(t + 10_000_000_000L, drifted),
+                "5 s still at new attitude signals sleep readiness");
+
+        // resolveSleepWakeBaseline: a newer tilted accelerometer reading after a delayed/flushed
+        // attitude aborts sleep instead of absorbing the tilt as the wake baseline.
+        float[] flatQ = {1f, 0f, 0f, 0f};
+        float[] outBase = new float[3];
+        float[] biasedStill = {0.05f, -0.04f, G + 0.08f};
+        float[] tiltedAccel = {1.2f, 0f, 9.73f};
+        float[] preBase = MotionAxes.resolveSleepWakeBaseline(
+                10_000_000_000L, flatQ, G, 9_800_000_000L, biasedStill, outBase);
+        check(preBase != null && near(preBase[0], biasedStill[0]) && near(preBase[2], biasedStill[2]),
+                "older pre-sleep accel within 1 s matching attitude seeds hardware bias baseline");
+        float[] aborted = MotionAxes.resolveSleepWakeBaseline(
+                10_000_000_000L, flatQ, G, 10_050_000_000L, tiltedAccel, outBase);
+        check(aborted == null,
+                "newer tilted accel after delayed attitude aborts stationary sleep");
+        float[] newerStill = MotionAxes.resolveSleepWakeBaseline(
+                10_000_000_000L, flatQ, G, 10_050_000_000L, biasedStill, outBase);
+        check(newerStill != null && near(newerStill[0], 0f) && near(newerStill[2], G),
+                "newer still accel never replaces attitude expected gravity");
+
+        // MotionPacer burst: if a deferred emission triggers sleep (cancelling the pacer) inside
+        // onAttitude, the newer attitude in the same call must NOT emit a second sample.
+        final MotionAxes.MotionPacer[] pacerBox = new MotionAxes.MotionPacer[1];
+        final int[] burstEmits = {0};
+        MotionAxes.MotionPacer.Callback cancelOnEmit = new MotionAxes.MotionPacer.Callback() {
+            @Override public void emit(long ns, float[] q, float[] rawAcceleration) {
+                burstEmits[0]++;
+                if (burstEmits[0] == 1) pacerBox[0].cancel();
+            }
+            @Override public void scheduleFlush(long delayMs) {}
+            @Override public void cancelFlush() {}
+            @Override public void scheduleCoalesce(long delayMs) {}
+            @Override public void cancelCoalesce() {}
+        };
+        MotionAxes.MotionPacer burstPacer = new MotionAxes.MotionPacer(
+                MotionAxes.IDLE_US, new MotionAxes.RawAcceleration(), cancelOnEmit, false);
+        pacerBox[0] = burstPacer;
+        // First attitude has no raw accel yet -> deferred.
+        burstPacer.onAttitude(1_000_000_000L, 1_000_000_000L, flatQ, G);
+        check(burstEmits[0] == 0, "first attitude without raw accel is deferred");
+        // Second attitude arrives after IDLE_US with expired coalesce budget: emits deferred (which
+        // cancels the pacer on sleep entry) and must NOT emit the newer attitude afterwards.
+        burstPacer.onAttitude(1_200_000_000L, 1_450_000_000L, flatQ, G);
+        check(burstEmits[0] == 1,
+                "cancelling pacer during deferred emission suppresses the trailing attitude");
+    }
+
     public static void main(String[] args) {
         testVectorRemap();
         testFlatFromGravity();
@@ -769,6 +893,7 @@ public final class MotionAxesTest {
         testEnuToNwuAndCompassHeading();
         testGnssCourseAndSpeedFilter();
         testColdStartIdentityAndHandoff();
+        testStillnessDetector();
         if (failures > 0) {
             System.err.println(failures + " failed");
             System.exit(1);

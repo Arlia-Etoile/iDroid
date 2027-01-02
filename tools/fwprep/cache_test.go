@@ -373,6 +373,44 @@ func TestPlainLdapr(t *testing.T) {
 	}
 }
 
+// An OTA's cache is prepared for the device the options name, not for this machine.
+func TestOTACacheTakesTheOptions(t *testing.T) {
+	le := binary.LittleEndian
+	for _, o := range []Options{{}, {Ldar: true}} {
+		b, m := pauthImage("/usr/lib/libexample.dylib")
+		copy(b, "dyld_v1  arm64e")
+		le.PutUint32(b[0x10:], 0x200)
+		le.PutUint32(b[0x14:], 1)
+		le.PutUint64(b[0x200:], m.addr)
+		le.PutUint64(b[0x208:], m.size)
+		le.PutUint64(b[0x210:], m.foff)
+		le.PutUint32(b[0x21c:], m.initp)
+		le.PutUint32(b[m.foff+0x1004:], 0xF8BFC020) // ldapr x0, [x1]
+		root := t.TempDir()
+		path := filepath.Join(root, iosCacheDir, "dyld_shared_cache_arm64e")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := otaInstallOptions(root, o).afterWrite(path); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := uint32(0xF8BFC020)
+		if o.Ldar {
+			want = 0xC8DFFC20
+		}
+		if w := le.Uint32(got[m.foff+0x1004:]); w != want {
+			t.Fatalf("%+v: %#x, want %#x", o, w, want)
+		}
+	}
+}
+
 // LDAPR becomes LDAR only with Options.Ldar.
 func TestRewriteCodeLdar(t *testing.T) {
 	for _, o := range []Options{{}, {Ldar: true}} {
@@ -934,6 +972,82 @@ func TestMacVibrantTextUpgrade(t *testing.T) {
 				t.Errorf("the data repairs ran again: %v", err)
 			}
 		})
+	}
+}
+
+func TestMacHardwareCursorUpgrade(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old }()
+	const nop = 0xD503201F
+	digest := sha256.Sum256(le.AppendUint32(nil, nop))
+	nopSum := hex.EncodeToString(digest[:])
+
+	sites := []struct {
+		addr uint64
+		want uint32
+	}{
+		{0x18E0C8A64, 0xD2E81008},
+		{0x18E0B55EC, 0x52804008},
+		{0x18E0B5600, 0x52804008},
+	}
+	for _, s := range sites {
+		i := slices.IndexFunc(macCodePatches, func(p codePatch) bool { return p.addr == s.addr })
+		if i < 0 {
+			t.Fatalf("missing macCodePatches entry for %#x", s.addr)
+		}
+		origSum := macCodePatches[i].sum
+		defer func(idx int, sum string) { macCodePatches[idx].sum = sum }(i, origSum)
+		macCodePatches[i].sum = nopSum
+	}
+
+	root, index, _ := macIconRetryFixture(t)
+	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+	if err := os.WriteFile(stamp, []byte("mac-7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(root, "System/Library/dyld/dyld_shared_cache_arm64e")
+	const mapAddr = 0x18E0B5000
+	const mapSize = 0x15000
+	const mapOff = 0x1000
+	b := make([]byte, mapOff+mapSize)
+	orig, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(b, orig[:0x1000])
+	le.PutUint64(b[0x100:], mapAddr)
+	le.PutUint64(b[0x108:], mapSize)
+	le.PutUint64(b[0x110:], mapOff)
+	for _, s := range sites {
+		le.PutUint32(b[mapOff+(s.addr-mapAddr):], nop)
+	}
+	if err := os.WriteFile(cache, b, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := refreshMacCachePatches(root); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sites {
+		if w := le.Uint32(got[mapOff+(s.addr-mapAddr):]); w != s.want {
+			t.Fatalf("site %#x = %#08x, want %#08x", s.addr, w, s.want)
+		}
+	}
+	if st, err := os.ReadFile(stamp); err != nil || string(st) != macCachePatchVersion {
+		t.Fatalf("stamp = %q (%v), want %q", st, err, macCachePatchVersion)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Users")); !os.IsNotExist(err) {
+		t.Errorf("data repairs should not re-run on upgrade from mac-7")
+	}
+	if _, err := os.Stat(index); err != nil {
+		t.Errorf("non-pending store.index should be preserved on upgrade from mac-7: %v", err)
+	}
+	if err := refreshMacCachePatches(root); err != nil {
+		t.Fatalf("second refreshMacCachePatches at %q should be a no-op: %v", macCachePatchVersion, err)
 	}
 }
 

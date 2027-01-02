@@ -1895,3 +1895,65 @@ func TestScalerHDRCapabilityScopedToAppleTV(t *testing.T) {
 		t.Fatalf("AppleTV14,1 scaler: found=%v hdr=%v, want found=true hdr=true", found, hdr)
 	}
 }
+
+func TestExclaveAndSILPropertiesRemoved(t *testing.T) {
+	dt := &dtNode{
+		props: []dtProp{
+			{name: "name", value: []byte("device-tree\x00")},
+			{name: "model", value: []byte("iPad16,3\x00")},
+		},
+		children: []*dtNode{
+			{
+				props: []dtProp{
+					{name: "name", value: []byte("backlight\x00")},
+					{name: "sil-enabled", value: u32(1)},
+				},
+			},
+			{
+				props: []dtProp{
+					{name: "name", value: []byte("product\x00")},
+					{name: "has-exclaves", value: u32(1)},
+					{name: "exclaves-enabled", value: u32(1)},
+				},
+				children: []*dtNode{
+					{
+						props: []dtProp{
+							{name: "name", value: []byte("audio\x00")},
+							{name: "supports-secure-microphone", value: u32(1)},
+						},
+					},
+				},
+			},
+		},
+	}
+	reg := buildRegistry(dt, false)
+	var find func(n *regNode, name string) *regNode
+	find = func(n *regNode, name string) *regNode {
+		if n.name == name {
+			return n
+		}
+		for _, c := range n.children {
+			if r := find(c, name); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		node string
+		prop string
+	}{
+		{"backlight", "sil-enabled"},
+		{"product", "has-exclaves"},
+		{"product", "exclaves-enabled"},
+		{"audio", "supports-secure-microphone"},
+	} {
+		n := find(reg, tc.node)
+		if n == nil {
+			t.Fatalf("missing node %s", tc.node)
+		}
+		if _, i := n.props.get(tc.prop); i >= 0 {
+			t.Fatalf("%s still carries %s", tc.node, tc.prop)
+		}
+	}
+}

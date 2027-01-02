@@ -33,19 +33,17 @@ extern "C" int AHardwareBuffer_getId(const AHardwareBuffer* b, uint64_t* id) {
   return 0;
 }
 inline int ANativeWindow_setBuffersDataSpace(ANativeWindow*, int) { return 0; }
-inline media_status_t AImageReader_newWithUsage(int, int, int, uint64_t, int, AImageReader** r) {
-  *r = reinterpret_cast<AImageReader*>(8); return AMEDIA_OK;
+extern "C" {
+media_status_t AImageReader_newWithUsage(int, int, int, uint64_t, int, AImageReader** r);
+media_status_t AImageReader_getWindow(AImageReader*, ANativeWindow** w);
+media_status_t AImageReader_setImageListener(AImageReader*, AImageReader_ImageListener*);
+media_status_t AImageReader_setBufferRemovedListener(AImageReader*, AImageReader_BufferRemovedListener*);
+media_status_t AImageReader_acquireNextImageAsync(AImageReader*, AImage** i, int*);
+void AImageReader_delete(AImageReader*);
+void AImage_deleteAsync(AImage*, int);
+media_status_t AImage_getTimestamp(const AImage*, int64_t*);
+media_status_t AImage_getHardwareBuffer(const AImage*, AHardwareBuffer**);
 }
-inline media_status_t AImageReader_getWindow(AImageReader*, ANativeWindow** w) {
-  *w = reinterpret_cast<ANativeWindow*>(8); return AMEDIA_OK;
-}
-inline media_status_t AImageReader_setImageListener(AImageReader*, AImageReader_ImageListener*) { return AMEDIA_OK; }
-inline media_status_t AImageReader_setBufferRemovedListener(AImageReader*, AImageReader_BufferRemovedListener*) { return AMEDIA_OK; }
-inline media_status_t AImageReader_acquireNextImageAsync(AImageReader*, AImage** i, int*) { *i = nullptr; return AMEDIA_OK; }
-inline void AImageReader_delete(AImageReader*) {}
-inline void AImage_deleteAsync(AImage*, int) {}
-inline media_status_t AImage_getTimestamp(const AImage*, int64_t*) { return AMEDIA_OK; }
-inline media_status_t AImage_getHardwareBuffer(const AImage*, AHardwareBuffer**) { return AMEDIA_OK; }
 typedef void (*RvgAndroidAhbReleaseFn)(void*, int32_t, bool);
 struct RvgAndroidAhbSink {
   uint32_t struct_size; void* ctx; uint32_t width, height; uint64_t usage; uint32_t max_images;
@@ -53,6 +51,24 @@ struct RvgAndroidAhbSink {
   void (*retire_ring)(void*, const void*);
 };
 inline bool rvg_android_replace_native_window(void*) { return false; }
+'''
+MEDIA = r'''
+#include "ndk.h"
+media_status_t AImageReader_newWithUsage(int, int, int, uint64_t, int, AImageReader** r) {
+  *r = reinterpret_cast<AImageReader*>(8); return AMEDIA_OK;
+}
+media_status_t AImageReader_getWindow(AImageReader*, ANativeWindow** w) {
+  *w = reinterpret_cast<ANativeWindow*>(8); return AMEDIA_OK;
+}
+media_status_t AImageReader_setImageListener(AImageReader*, AImageReader_ImageListener*) { return AMEDIA_OK; }
+media_status_t AImageReader_setBufferRemovedListener(AImageReader*, AImageReader_BufferRemovedListener*) { return AMEDIA_OK; }
+media_status_t AImageReader_acquireNextImageAsync(AImageReader*, AImage** i, int*) { *i = nullptr; return AMEDIA_OK; }
+void AImageReader_delete(AImageReader*) {}
+#ifndef OMIT_DELETE
+void AImage_deleteAsync(AImage*, int) {}
+#endif
+media_status_t AImage_getTimestamp(const AImage*, int64_t*) { return AMEDIA_OK; }
+media_status_t AImage_getHardwareBuffer(const AImage*, AHardwareBuffer**) { return AMEDIA_OK; }
 '''
 HEADERS = ('android/data_space.h', 'android/hardware_buffer.h', 'android/native_window.h',
            'media/NdkImageReader.h', 'reims_vgpu.h')
@@ -159,6 +175,11 @@ static int run_fifo_test() {
 
 int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
+  if (argc >= 2 && strcmp(argv[1], "probe") == 0) {
+    // Gpu.probe starts the host without --display. It constructs DisplayOut but never starts it.
+    static DisplayOut display(say);
+    return dlopen("libmediandk.so", RTLD_NOLOAD | RTLD_NOW) ? 1 : 0;
+  }
   if (argc >= 2 && strcmp(argv[1], "fifo") == 0) _exit(run_fifo_test());
   if (argc >= 2 && strcmp(argv[1], "ram") == 0) {
     printf("%d %d %d %d %d %d\n",
@@ -203,14 +224,43 @@ class PresentPath(unittest.TestCase):
             (base / name).write_text('#pragma once\n#include "ndk.h"\n')
         (base / 'ndk.h').write_text(ANDROID)
         (base / 'main.cpp').write_text('#include <csignal>\n' + MAIN)
+        cxx = os.environ.get('CXX', 'c++')
+        (base / 'media.cpp').write_text(MEDIA)
+        media = [cxx, '-std=c++17', '-shared', '-fPIC', base / 'media.cpp', '-o']
+        subprocess.run([*media, base / 'libmediandk.so'], check=True)
+        # Model a ROM whose public media library has an unavailable dependency (#5377).
+        cls.broken = base / 'broken'
+        cls.broken.mkdir()
+        stage = base / 'libstagefright.so'
+        subprocess.run([cxx, '-shared', '-fPIC', '-x', 'c++', '/dev/null', '-o', stage], check=True)
+        subprocess.run([*media, cls.broken / 'libmediandk.so', '-Wl,--no-as-needed', '-L', base,
+                        '-lstagefright'], check=True)
+        stage.unlink()
+        cls.partial = base / 'partial'
+        cls.partial.mkdir()
+        subprocess.run([*media, cls.partial / 'libmediandk.so', '-DOMIT_DELETE'], check=True)
+        # --as-needed lets a direct reader call pull in the DSO and reproduce a pre-main failure.
         cls.program = base / 'present-path'
-        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++17', '-O1', '-pthread', '-rdynamic', '-I', base,
+        subprocess.run([cxx, '-std=c++17', '-O1', '-pthread', '-rdynamic', '-I', base,
                         '-I', ROOT / 'gpu/host', '-I', ROOT / 'kernel', base / 'main.cpp', '-o', cls.program,
-                        '-ldl'], check=True)
+                        '-Wl,-rpath,$ORIGIN', '-Wl,--as-needed', '-L', base, '-lmediandk', '-ldl'], check=True)
 
     @classmethod
     def tearDownClass(cls):
         cls.dir.cleanup()
+
+    def test_probe_never_loads_the_image_reader(self):
+        for lib in (self.broken, self.partial, self.program.parent):
+            with self.subTest(lib=lib.name):
+                env = dict(os.environ, LD_LIBRARY_PATH=str(lib))
+                subprocess.run([self.program, 'probe'], env=env, check=True, timeout=5)
+
+    def test_unavailable_reader_fails_only_display_start(self):
+        for lib in (self.broken, self.partial):
+            with self.subTest(lib=lib.name):
+                env = dict(os.environ, LD_LIBRARY_PATH=str(lib))
+                result = subprocess.run([self.program], env=env, timeout=5)
+                self.assertEqual(result.returncode, 2)  # DisplayOut::start returned false
 
     def way(self, driver=None, asked=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith('IDROID_')}

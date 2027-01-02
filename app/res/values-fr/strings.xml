@@ -19,6 +19,7 @@
     <string name="welcome_choose">Choisis ce que tu veux exécuter. Les autres peuvent être ajoutés plus tard, dans les paramètres.</string>
     <string name="welcome_download">%1$s à télécharger</string>
     <string name="welcome_installed">installé</string>
+    <string name="welcome_heavy">Peut être lent et saccadé sur ce téléphone</string>
 
     <string name="device_title">Cet appareil</string>
     <string name="device_body">iOS s’exécute directement sur le processeur de cet appareil. Il nécessite :</string>
@@ -302,6 +303,8 @@
     <string name="about_releases">Toutes les versions</string>
     <string name="about_firmware">Le firmware iOS est le logiciel d’Apple, téléchargé depuis les serveurs d’Apple et utilisé sous la licence d’Apple ; iDroid n’en contient aucune partie. iDroid n’est affilié ni à Apple ni à Google.</string>
     <string name="about_trademark">Le nom iDroid et son image appartiennent au projet : la licence du code n’accorde aucun droit sur eux (TRADEMARKS.md dans les sources).</string>
+    <string name="about_friends">Projets apparentés</string>
+    <string name="about_pocketnt">Exécuter des programmes Windows sur Android</string>
     <string name="licenses_body">iDroid est un logiciel libre : tu peux le redistribuer et le modifier sous la GNU General Public License, version 3 ou (à ton choix) toute version ultérieure. Il est fourni sans garantie.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Mentions des composants</string>

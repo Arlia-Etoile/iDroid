@@ -29,7 +29,7 @@ RUN cmake -S . -B /build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
  && cmake --build /build \
  && strip /build/ikernel
 
-FROM golang:1.26 AS fwprep-builder
+FROM golang:1.27 AS fwprep-builder
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends patch zlib1g-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /src/tools/fwprep
 COPY tools/fwprep/go.mod tools/fwprep/go.sum ./

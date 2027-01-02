@@ -26,6 +26,9 @@ static constexpr uint32_t kMachPortsRegister = 3403;
 static constexpr uint32_t kTaskResume = 3408;
 static constexpr uint32_t kTaskGetSpecialPort = 3409;
 static constexpr uint32_t kTaskSetSpecialPort = 3410;
+static constexpr uint32_t kHostGetIoMain = 205;
+static constexpr uint32_t kHostGetSpecialPort = 412;
+static constexpr uint32_t kHostSetSpecialPort = 413;
 // TASK_KERNEL_PORT: the one special_port_get answers with the task's task port for.
 static constexpr int32_t kTaskKernelPort = 1;
 static constexpr int32_t kKernInvalidArgument = 4;
@@ -57,14 +60,16 @@ static int32_t reply_ret(const Reply& reply) {
   return ret;
 }
 
-// One request sent to a port, carrying the data that port carries.
-static Reply send_raw(mig::Kobj kind, uint64_t kdata, uint32_t id, uint32_t arg, const char* what) {
+// One request sent to a port, carrying the words that port's routine reads: `count` of them, so a
+// routine that reads two (host_get_special_port's node and which) is given both.
+static Reply send_words(mig::Kobj kind, uint64_t kdata, uint32_t id, const uint32_t* words,
+                        uint32_t count, const char* what) {
   mig::Request rq{};
   rq.bits = 0;
-  rq.size = 24 + 8 + 4;
+  rq.size = 24 + 8 + 4 * count;
   rq.id = id;
-  rq.data = reinterpret_cast<const uint8_t*>(&arg);
-  rq.data_size = sizeof arg;
+  rq.data = reinterpret_cast<const uint8_t*>(words);
+  rq.data_size = 4 * count;
   rq.kobj_data = kdata;
   Reply reply;
   uint64_t notifier = 0;
@@ -82,6 +87,18 @@ static Reply send_raw(mig::Kobj kind, uint64_t kdata, uint32_t id, uint32_t arg,
            reply.size);
   }
   return reply;
+}
+
+// One request sent to a port, carrying one word.
+static Reply send_raw(mig::Kobj kind, uint64_t kdata, uint32_t id, uint32_t arg, const char* what) {
+  return send_words(kind, kdata, id, &arg, 1, what);
+}
+
+// One request sent to a port, carrying two words: host_get_special_port takes (node, which).
+static Reply send_two(mig::Kobj kind, uint64_t kdata, uint32_t id, uint32_t first, uint32_t second,
+                      const char* what) {
+  const uint32_t words[2] = {first, second};
+  return send_words(kind, kdata, id, words, 2, what);
 }
 
 // The RetCode of a request that is refused: a simple reply.
@@ -159,6 +176,58 @@ int main() {
   expect("task_resume to an eventlink end is refused",
          send_to(end_kind, end_data, kTaskResume, 0, "eventlink resume"), kKernInvalidArgument);
 
+  // The host's own routines: served from the host or host_priv port, never from whatever kernel
+  // object a request was sent to. XNU dispatches them by the port's kobject type, so a request
+  // sent elsewhere is no such request at all.
+  expect("host_get_special_port to an eventlink end is refused",
+         reply_ret(send_two(end_kind, end_data, kHostGetSpecialPort, 0, 3, "eventlink host get")),
+         kKernInvalidArgument);
+  expect("host_set_special_port to an eventlink end is refused",
+         send_to(end_kind, end_data, kHostSetSpecialPort, 3, "eventlink host set"),
+         kKernInvalidArgument);
+  expect("host_get_io_main to an eventlink end is refused",
+         send_to(end_kind, end_data, kHostGetIoMain, 0, "eventlink io main"), kKernInvalidArgument);
+
+  // Control: the same routine sent to the host port still answers, and the port it moves is the
+  // IOKit main port. A routine that refuses everything fails here.
+  const Reply io_main = send_raw(mig::Kobj::kHost, 0, kHostGetIoMain, 0, "host io main");
+  expect("control: host_get_io_main on the host port is answered with a port",
+         static_cast<long long>(io_main.complex()), 1);
+  uint32_t io_name = 0, io_disposition = 0;
+  const bool io_one = reply_port(io_main, &io_name, &io_disposition);
+  expect("control: the reply moves one port", static_cast<long long>(io_one), 1);
+  uint64_t io_data = 0;
+  expect("control: and it is the IOKit main port",
+         static_cast<long long>(io_name ? ipc::kobject_of(io_name, &io_data) : mig::Kobj::kNone),
+         static_cast<long long>(mig::Kobj::kIoMain));
+
+  // The same (node, which) on the host port is answered, so the two refusals above are the
+  // destination's and not a short request reading selector zero.
+  const Reply host_special =
+      send_two(mig::Kobj::kHost, 0, kHostGetSpecialPort, 0, 3, "host special get");
+  expect("control: host_get_special_port on the host port is answered with a port",
+         static_cast<long long>(host_special.complex()), 1);
+  uint32_t hs_name = 0, hs_disposition = 0;
+  const bool hs_one = reply_port(host_special, &hs_name, &hs_disposition);
+  expect("control: the reply moves one port", static_cast<long long>(hs_one), 1);
+  uint64_t hs_data = 0;
+  expect("control: and it is the IOKit main port",
+         static_cast<long long>(hs_name ? ipc::kobject_of(hs_name, &hs_data) : mig::Kobj::kNone),
+         static_cast<long long>(mig::Kobj::kIoMain));
+
+  // A set is a root caller's: XNU gives host_priv to root alone, and every task here is handed
+  // it (kernel/ipc.cpp, new_task), so the caller's uid is what decides. The uid the guard reads
+  // is the task's own credential, which this test's caller holds at 0; it is lowered for the
+  // call and put back, so the case runs wherever the test itself runs.
+  {
+    const uint32_t saved_euid = proc::cred().euid;
+    proc::cred().euid = 501;
+    expect("host_set_special_port on the host_priv port is refused to a non-root caller",
+           send_to(mig::Kobj::kHostPriv, 0, kHostSetSpecialPort, 3, "hostpriv set"),
+           kKernInvalidArgument);
+    proc::cred().euid = saved_euid;
+  }
+
   // A memory entry: the other object the send path hands a small number for, its own id.
   const uint64_t page = guest_pages(4096);
   uint64_t entry_size = 4096;
@@ -173,6 +242,12 @@ int main() {
            kKernInvalidArgument);
     expect("task_set_special_port to a memory entry is refused",
            send_to(entry_kind, entry_data, kTaskSetSpecialPort, 0, "mementry set"),
+           kKernInvalidArgument);
+    expect("host_get_special_port to a memory entry is refused",
+           reply_ret(send_two(entry_kind, entry_data, kHostGetSpecialPort, 0, 3, "mementry host get")),
+           kKernInvalidArgument);
+    expect("host_set_special_port to a memory entry is refused",
+           send_to(entry_kind, entry_data, kHostSetSpecialPort, 3, "mementry host set"),
            kKernInvalidArgument);
   } else {
     // Not a pass: a case this run could not build is said out loud, so a green run that skipped

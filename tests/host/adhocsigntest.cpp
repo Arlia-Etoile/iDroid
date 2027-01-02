@@ -170,6 +170,37 @@ static std::string install(const char* path, bool replace, const char* installer
   return signed_entitlements(path);
 }
 
+
+// The Siri entitlement (#6231): Intents' INPreferences raises NSInternalInconsistencyException in
+// a process whose signature lacks com.apple.developer.siri, and the uncaught exception ends the
+// app. An app that links Intents.framework gets it; one that does not is left as it was.
+static void test_siri_entitlement() {
+  uint8_t* xml = NULL;
+  uint8_t* der = NULL;
+  size_t xml_len = 0, der_len = 0;
+  check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", true, &xml, &xml_len, &der,
+                               &der_len),
+        "the installer's set with Siri builds");
+  const std::string text(xml ? reinterpret_cast<const char*>(xml) : "", xml ? xml_len : 0);
+  check(contains(text, "com.apple.developer.siri"),
+        "the XML set carries com.apple.developer.siri");
+  const std::string der_text(der ? reinterpret_cast<const char*>(der) : "", der ? der_len : 0);
+  check(contains(der_text, "com.apple.developer.siri"),
+        "the DER set carries com.apple.developer.siri");
+  free(xml);
+  free(der);
+  xml = der = NULL;
+  xml_len = der_len = 0;
+  check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", false, &xml, &xml_len, &der,
+                               &der_len),
+        "the installer's set without Siri builds");
+  const std::string plain(xml ? reinterpret_cast<const char*>(xml) : "", xml ? xml_len : 0);
+  check(!contains(plain, "com.apple.developer.siri"),
+        "an app that does not ask for Siri gets no Siri entitlement");
+  free(xml);
+  free(der);
+}
+
 int main() {
   char path[256];
   char payload[256];
@@ -214,7 +245,7 @@ int main() {
     uint8_t* der = NULL;
     size_t xml_len = 0, der_len = 0;
     bool built = group[0] && adhoc_app_entitlements_with_group("IDROIDAPPS", "com.example.app",
-                                                               /*group=*/NULL, group, &xml,
+                                                               /*group=*/NULL, group, false, &xml,
                                                                &xml_len, &der, &der_len);
     // The set the installer hands over names no application group, so the one the file keeps can
     // only have come from the installed copy: a set that named one would be the caller's to set.
@@ -264,7 +295,7 @@ int main() {
       uint8_t* xml = NULL;
       uint8_t* der = NULL;
       size_t xml_len = 0, der_len = 0;
-      if (adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &xml_len, &der, &der_len)) {
+      if (adhoc_app_entitlements("IDROIDAPPS", "com.example.app", false, &xml, &xml_len, &der, &der_len)) {
         // The XML slot parses and simply does not carry the key: that is the case the earlier
         // reader got wrong, and a signature with no XML at all would not show it.
         const char* other_xml =
@@ -333,7 +364,7 @@ int main() {
       uint8_t* der = NULL;
       size_t xml_len = 0, der_len = 0;
       const bool built = adhoc_update_entitlements("IDROIDAPPS", "com.example.app", path, NULL,
-                                                   false, &xml, &xml_len, &der, &der_len);
+                                                   false, false, &xml, &xml_len, &der, &der_len);
       const std::string text(xml ? reinterpret_cast<const char*>(xml) : "", xml_len);
       struct AdhocPlistVal* dict = NULL;
       char groups[512] = {0};
@@ -366,7 +397,7 @@ int main() {
       uint8_t* der = NULL;
       size_t xml_len = 0, der_len = 0;
       const bool built = adhoc_update_entitlements("IDROIDAPPS", "com.example.app", path, NULL,
-                                                   false, &xml, &xml_len, &der, &der_len);
+                                                   false, false, &xml, &xml_len, &der, &der_len);
       const std::string text(xml ? reinterpret_cast<const char*>(xml) : "", xml_len);
       struct AdhocPlistVal* dict = NULL;
       char groups[512] = {0};
@@ -404,7 +435,7 @@ int main() {
       uint8_t* der = NULL;
       size_t xml_len = 0, der_len = 0;
       const bool built = adhoc_update_entitlements("IDROIDAPPS", "com.example.app", path, NULL,
-                                                   false, &xml, &xml_len, &der, &der_len);
+                                                   false, false, &xml, &xml_len, &der, &der_len);
       const std::string text(xml ? reinterpret_cast<const char*>(xml) : "", xml_len);
       struct AdhocPlistVal* dict = NULL;
       char groups[4096] = {0};
@@ -445,7 +476,7 @@ int main() {
       uint8_t* der = NULL;
       size_t xml_len = 0, der_len = 0;
       const bool built = adhoc_update_entitlements("IDROIDAPPS", "com.example.app", path, NULL,
-                                                   false, &xml, &xml_len, &der, &der_len);
+                                                   false, false, &xml, &xml_len, &der, &der_len);
       free(xml);
       free(der);
       check(!built, "and an update stops rather than sign with a group the app never had");
@@ -482,6 +513,10 @@ int main() {
   }
   remove(path);
   remove(payload);
+
+  // Before the count, or its failures are printed and then walked past: a check that cannot fail
+  // the run is not a check.
+  test_siri_entitlement();
 
   if (failures) {
     printf("%d checks failed\n", failures);

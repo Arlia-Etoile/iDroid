@@ -29,7 +29,7 @@ internal class AppsPage(a: SettingsActivity) : SettingsPage(a) {
             listOfNotNull(
                 link(R.string.share_install, keywords = "helper share extension 助手 分享") { Installer.manageHelper(a, device) },
                 link(R.string.clip_title, keywords = "copy paste 复制 粘贴 同步") { GuestClipboard.menu(a) }
-                    .takeIf { device == Device.PHONE },
+                    .takeIf { device.iphone() },
             ),
             footer = text(if (device == Device.PAD) R.string.share_detail_pad else R.string.share_detail),
         ))

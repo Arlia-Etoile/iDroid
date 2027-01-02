@@ -22,6 +22,10 @@
 #include "vm.h"
 #include "gen/trap_names.inc"
 
+namespace idroid {
+extern char g_exe_path[1024];  // kernel/proc.cpp: the caller's executable
+}
+
 namespace idroid::trap {
 namespace {
 
@@ -141,6 +145,20 @@ uint64_t own_space_only(uint64_t task) {
 
 }  // namespace
 
+// XNU's rule for task_name_for_pid, in its own order: the task itself, then root, then a target
+// whose effective and real uids both match the caller's, then the entitlement. The caller's
+// credential is the thread's (kauth_cred_get), which is what proc::cred() returns.
+bool task_name_allowed(int t, int32_t pid) {
+  if (t == ipc::current_task()) return true;
+  const proc::Cred& me = proc::cred();
+  if (me.euid == 0) return true;
+  proc::Cred target{};
+  if (proc::cred_of_pid(pid, &target) && target.euid == me.euid && target.ruid == me.ruid)
+    return true;
+  char value[8];
+  return trap::entitlement(g_exe_path, "com.apple.system-task-ports.name.safe", value, sizeof value);
+}
+
 uint64_t mach(Ctx& c, int n, const uint64_t* a) {
   switch (n) {
     case M_task_self_trap: return ipc::kTaskName;
@@ -249,8 +267,11 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M_mk_timer_create_trap: return ipc::mk_timer_create();
     case M_mk_timer_destroy_trap: return static_cast<uint64_t>(ipc::mk_timer_destroy(static_cast<uint32_t>(a[0])));
     case M_mk_timer_arm_trap: return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[1]));
-    case M_mk_timer_arm_leeway_trap:  // (name, flags, deadline, leeway)
-      return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[2]));
+    case M_mk_timer_arm_leeway_trap: {  // (name, flags, deadline, leeway)
+      constexpr uint64_t kMkTimerCritical = 1;
+      const uint64_t leeway = (a[1] & kMkTimerCritical) ? 0 : a[3];
+      return static_cast<uint64_t>(ipc::mk_timer_arm(static_cast<uint32_t>(a[0]), a[2], leeway));
+    }
     case M_mk_timer_cancel_trap: {
       uint64_t t = 0;
       uint64_t kr = static_cast<uint64_t>(ipc::mk_timer_cancel(static_cast<uint32_t>(a[0]), &t));
@@ -376,10 +397,14 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       return name ? KERN_SUCCESS : KERN_FAILURE;
     }
     case M_task_name_for_pid: {
-      // Returns a restricted task_name port (disallows TASK_DYLD_INFO and control ops).
+      // Returns a restricted task_name port (disallows TASK_DYLD_INFO and control ops). XNU
+      // allows it for the task itself, for root, for a target whose effective and real uids
+      // both match the caller's, and for a caller holding the name-safe entitlement
+      // (bsd/kern/kern_proc.c:5886-5894, task_name_for_pid).
       int32_t pid = static_cast<int32_t>(a[1]);
       int t = proc::task_of_pid(pid);
-      uint32_t name = t >= 0 ? ipc::task_name_port_name(t, pid) : 0;
+      uint32_t name = 0;
+      if (t >= 0 && task_name_allowed(t, pid)) name = ipc::task_name_port_name(t, pid);
       // As XNU, a failed write is ignored.
       put<uint32_t>(a[2], name);
       return name ? KERN_SUCCESS : KERN_FAILURE;

@@ -3,7 +3,6 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import dev.idroid.panel.CountdownPair.Reading;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -27,7 +26,7 @@ final class NativeCountdown extends ClockLink {
                     .putDouble(desired.value).putDouble(desired.duration).putDouble(now() + 1);
         }
         socket.getOutputStream().write(b.array());
-        new DataInputStream(socket.getInputStream()).readFully(b.array());
+        readFully(socket, b.array(), TIMEOUT_MS);
         b.rewind();
         if (b.getLong() != MAGIC) throw new IOException("Unexpected countdown reply");
         return new Reading(b.getLong(), b.getLong(), b.getLong(), b.getDouble(), b.getDouble());

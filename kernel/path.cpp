@@ -928,6 +928,36 @@ bool target_derived_tmp_name(std::string_view src_name, std::string_view dst_nam
   return false;
 }
 
+// Matches target-independent hidden sibling temp files used for atomic no-clobber
+// publication: `os.CreateTemp(dir, ".<prefix>-*")` produces `.<prefix>-<decimal random>`,
+// UUID-templated hidden staging names end in `-<uuid>`, and temporary suffixes sit at a dot
+// boundary or trailing `~`. Persistent dotfiles (`.profile`, `.state-v2.db`, `.template`,
+// `.partitions`) keep shared-inode hard-link semantics.
+bool all_digits(std::string_view s) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
+}
+
+bool hidden_tmp_publish_name(std::string_view src_name, std::string_view dst_name) {
+  if (src_name.size() < 2 || src_name.front() != '.' || src_name == "..") return false;
+  if (dst_name.empty() || dst_name == "." || dst_name == "..") return false;
+  const size_t dash = src_name.rfind('-');
+  if (dash != std::string_view::npos && dash > 1 && dash + 1 < src_name.size()) {
+    std::string_view suffix = src_name.substr(dash + 1);
+    if (suffix.size() >= 6 && all_digits(suffix)) return true;
+  }
+  if (src_name.size() > 37 && src_name[src_name.size() - 37] == '-' &&
+      is_uuid_suffix(src_name.substr(src_name.size() - 36)))
+    return true;
+  return src_name.ends_with(".tmp") || src_name.ends_with(".temp") ||
+         src_name.ends_with(".part") || src_name.ends_with(".partial") ||
+         src_name.ends_with(".new") || src_name.ends_with(".download") ||
+         src_name.ends_with("~");
+}
+
 bool staged_tmp_publish_link(const char* src, const char* dst) {
   if (!in_guest_root(src) || !in_guest_root(dst)) return false;
   if (webkit_cache_dir(src + g_root_len)) return false;
@@ -937,7 +967,8 @@ bool staged_tmp_publish_link(const char* src, const char* dst) {
   const size_t dir_len = static_cast<size_t>(src_slash - src);
   if (dir_len != static_cast<size_t>(dst_slash - dst) || memcmp(src, dst, dir_len) != 0)
     return false;
-  return target_derived_tmp_name(src_slash + 1, dst_slash + 1);
+  return target_derived_tmp_name(src_slash + 1, dst_slash + 1) ||
+         hidden_tmp_publish_name(src_slash + 1, dst_slash + 1);
 }
 
 // Where a guest path sits inside one of the mobile Containers directories:
@@ -1092,8 +1123,9 @@ int copy_guest_xattrs(int in, int out) {
 
 // Android SELinux denies file:link / lnk_file:link on app_data_file (EACCES), which breaks
 // dpkg's status-old and .dpkg-tmp backup hard links under /private/var/jb, same-directory
-// staged `.tmp` atomic publication, an app publishing a tmp/ file into a Shared/AppGroup
-// container or within its own tmp/, and macOS BOMCopier `.BC.*` symlink/file publication.
+// staged `.tmp` or hidden-temp atomic publication, an app publishing a tmp/ file into a
+// Shared/AppGroup container or within its own tmp/, and macOS BOMCopier `.BC.*`
+// symlink/file publication.
 
 // Materialize an atomic sibling copy (or symlink) with preserved guest metadata/xattrs
 // and publish via RENAME_NOREPLACE so EEXIST semantics stay intact.
@@ -1260,6 +1292,9 @@ int link_fallback(const char* src, const char* dst, int error) {
   if (jb_bootstrap_path(src) && jb_bootstrap_path(dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/false, error);
   }
+  if (macos_bomcopier_link(src, dst)) {
+    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/true, error);
+  }
   if (staged_tmp_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
   }
@@ -1268,9 +1303,6 @@ int link_fallback(const char* src, const char* dst, int error) {
   }
   if (app_tmp_same_container_publish_link(src, dst)) {
     return copy_file_link(src, dst, /*allow_symlink=*/false, /*single_link_only=*/true, error);
-  }
-  if (macos_bomcopier_link(src, dst)) {
-    return copy_file_link(src, dst, /*allow_symlink=*/true, /*single_link_only=*/true, error);
   }
   return error;
 }

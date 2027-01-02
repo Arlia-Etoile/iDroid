@@ -101,17 +101,40 @@ STUBS = {
         public boolean quit() { ++quitCount; return true; }
     """,
     "android.os.Process": "public static int myUid() { return 1000; }",
-    "android.os.SystemClock": "public static long uptimeMillis() { return 0L; }",
-    "android.system.OsConstants": "public static final int SHUT_RDWR = 2, POLLIN = 1;",
-    "android.system.ErrnoException": "extends Exception",
+    "android.os.SystemClock": """
+        public static long fakeNow = -1L;
+        public static long uptimeMillis() { return fakeNow >= 0L ? fakeNow : 0L; }
+    """,
+    "android.system.OsConstants": "public static final int SHUT_RDWR = 2, POLLIN = 1, EINTR = 4, EIO = 5;",
+    "android.system.ErrnoException": """
+        extends Exception
+        public final int errno;
+        public ErrnoException(String functionName, int errno) {
+            super(functionName + ": errno " + errno);
+            this.errno = errno;
+        }
+    """,
     "android.system.StructPollfd": "public java.io.FileDescriptor fd; public short events, revents;",
     "android.system.Os": """
+        public interface Handler {
+            int poll(StructPollfd[] fds, int timeout) throws ErrnoException;
+            int read(java.io.FileDescriptor fd, byte[] b, int o, int l)
+                    throws ErrnoException, java.io.InterruptedIOException;
+        }
+        public static volatile Handler handler;
         public static void shutdown(java.io.FileDescriptor fd, int how) throws ErrnoException {
             android.net.LocalServerSocket srv = android.net.LocalServerSocket.byFd.get(fd);
             if (srv != null) srv.wake();
         }
-        public static int poll(StructPollfd[] fds, int timeout) throws ErrnoException { return 0; }
-        public static int read(java.io.FileDescriptor fd, byte[] b, int o, int l) throws ErrnoException, java.io.InterruptedIOException { return 0; }
+        public static int poll(StructPollfd[] fds, int timeout) throws ErrnoException {
+            Handler h = handler;
+            return h != null ? h.poll(fds, timeout) : 0;
+        }
+        public static int read(java.io.FileDescriptor fd, byte[] b, int o, int l)
+                throws ErrnoException, java.io.InterruptedIOException {
+            Handler h = handler;
+            return h != null ? h.read(fd, b, o, l) : 0;
+        }
     """,
     "android.util.Log": """
         public static int w(String t, String s) { return 0; }
@@ -129,7 +152,8 @@ STUBS = {
         static HapticDetector.Sink of(android.content.Context c) { return null; }
     """,
     "dev.idroid.panel.HomeReady": """
-        static boolean isSince(android.content.Context c, long ms) { return false; }
+        static boolean ready;
+        static boolean isSince(android.content.Context c, long ms) { return ready; }
     """,
 }
 
@@ -193,6 +217,118 @@ public class HapticLinkLifecycleTest {
         check(bound.closedLatch.await(2, TimeUnit.SECONDS), "bound closed");
         check(srv.closeCount == 1 && bound.closeCount == 1, "both sockets closed once");
         check(HandlerThread.quitCount == 1, "haptic-sync HandlerThread quit once");
+
+        // 4. play() retries EINTR in poll() with remaining monotonic deadline and in read(),
+        //    and reuses the poll array across cycles.
+        HapticLink playLink = HapticLink.open(ctx, () -> 0);
+        check(playLink != null, "HapticLink opened for play()");
+        try {
+            java.io.FileDescriptor peerFd = new java.io.FileDescriptor();
+            HomeReady.ready = true;
+            android.os.SystemClock.fakeNow = 1000L;
+            final int[] pollCalls = {0};
+            final int[] readCalls = {0};
+            final int[] pollTimeouts = new int[4];
+            final android.system.StructPollfd[][] pollArrays = new android.system.StructPollfd[4][];
+            android.system.Os.handler = new android.system.Os.Handler() {
+                @Override
+                public int poll(android.system.StructPollfd[] fds, int timeout)
+                        throws android.system.ErrnoException {
+                    int i = pollCalls[0]++;
+                    if (i < pollArrays.length) {
+                        pollArrays[i] = fds;
+                        pollTimeouts[i] = timeout;
+                    }
+                    if (i == 0) {
+                        // Ready for read after poll EINTR.
+                        throw new android.system.ErrnoException("poll", android.system.OsConstants.EINTR);
+                    }
+                    fds[0].revents = (short) android.system.OsConstants.POLLIN;
+                    return 1;
+                }
+
+                @Override
+                public int read(java.io.FileDescriptor fd, byte[] b, int o, int l)
+                        throws android.system.ErrnoException {
+                    int i = readCalls[0]++;
+                    if (i == 0) {
+                        throw new android.system.ErrnoException("read", android.system.OsConstants.EINTR);
+                    }
+                    if (i == 1) {
+                        // One silent PCM frame (no active vibration).
+                        return 512;
+                    }
+                    return 0;
+                }
+            };
+            playLink.play(peerFd);
+            check(pollCalls[0] == 3, "poll retried EINTR and continued next cycle: " + pollCalls[0]);
+            check(readCalls[0] == 3, "read retried EINTR then read frame and EOF: " + readCalls[0]);
+            check(pollArrays[0] == pollArrays[1] && pollArrays[1] == pollArrays[2],
+                    "poll array reused across retries and cycles");
+
+            // 5. Finite poll timeout counts down monotonically across EINTR retries.
+            HomeReady.ready = false;
+            android.os.SystemClock.fakeNow = 5000L;
+            final int[] guardPollCalls = {0};
+            final int[] guardTimeouts = new int[4];
+            android.system.Os.handler = new android.system.Os.Handler() {
+                @Override
+                public int poll(android.system.StructPollfd[] fds, int timeout)
+                        throws android.system.ErrnoException {
+                    int i = guardPollCalls[0]++;
+                    if (i < guardTimeouts.length) guardTimeouts[i] = timeout;
+                    if (i == 0) {
+                        android.os.SystemClock.fakeNow = 5075L;
+                        throw new android.system.ErrnoException("poll", android.system.OsConstants.EINTR);
+                    }
+                    if (i == 1) {
+                        android.os.SystemClock.fakeNow = 5200L;
+                        throw new android.system.ErrnoException("poll", android.system.OsConstants.EINTR);
+                    }
+                    // Second pollOnce cycle starts after the first timed out at 5200 ms;
+                    // advance past the 30 s guard deadline to exit play().
+                    android.os.SystemClock.fakeNow = 40_000L;
+                    return 0;
+                }
+
+                @Override
+                public int read(java.io.FileDescriptor fd, byte[] b, int o, int l) {
+                    throw new AssertionError("read should not be called on poll timeout");
+                }
+            };
+            playLink.play(peerFd);
+            check(guardPollCalls[0] == 3, "finite poll stopped retrying once deadline elapsed: "
+                    + guardPollCalls[0]);
+            check(guardTimeouts[0] == 200 && guardTimeouts[1] == 125 && guardTimeouts[2] == 200,
+                    "poll timeout decremented across EINTR: " + guardTimeouts[0] + ", "
+                            + guardTimeouts[1] + ", " + guardTimeouts[2]);
+
+            // 6. Non-EINTR ErrnoException still propagates out of play().
+            HomeReady.ready = true;
+            android.os.SystemClock.fakeNow = 0L;
+            android.system.Os.handler = new android.system.Os.Handler() {
+                @Override
+                public int poll(android.system.StructPollfd[] fds, int timeout)
+                        throws android.system.ErrnoException {
+                    throw new android.system.ErrnoException("poll", android.system.OsConstants.EIO);
+                }
+
+                @Override
+                public int read(java.io.FileDescriptor fd, byte[] b, int o, int l) { return 0; }
+            };
+            boolean gotEio = false;
+            try {
+                playLink.play(peerFd);
+            } catch (android.system.ErrnoException expected) {
+                gotEio = expected.errno == android.system.OsConstants.EIO;
+            }
+            check(gotEio, "non-EINTR poll error propagated");
+        } finally {
+            android.system.Os.handler = null;
+            android.os.SystemClock.fakeNow = -1L;
+            playLink.close();
+        }
     }
 }
 """

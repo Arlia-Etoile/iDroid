@@ -80,16 +80,19 @@ final class ColorTransform {
                 if (sc == appliedControl && Arrays.equals(action.columns, appliedColumns)) {
                     state.confirmApplied(!action.neutral);
                 } else {
+                    SurfaceControl.Transaction staged = null;
                     try {
-                        SurfaceControl.Transaction staged = new SurfaceControl.Transaction();
+                        staged = new SurfaceControl.Transaction();
                         HiddenApiBypass.invoke(SurfaceControl.Transaction.class, staged,
                                 "setColorTransform", sc, action.columns, NO_TRANSLATION);
                         HiddenApiBypass.invoke(SurfaceControl.Transaction.class, staged,
                                 "setCornerRadius", sc, action.neutral ? 0f : 1f);
                         tx = staged;
+                        staged = null;
                         pendingControl = sc;
                         pendingColumns = action.columns;
                     } catch (Throwable e) {
+                        if (staged != null) staged.close();
                         failed = true;
                         Log.w(TAG, "the layer's colour transform cannot be set", e);
                     }
@@ -142,8 +145,7 @@ final class ColorTransform {
         SurfaceControl sc = target.getSurfaceControl();
         if (sc == null || !sc.isValid()) return false;
         if (sc == appliedControl && Arrays.equals(columns, appliedColumns)) return true;
-        try {
-            SurfaceControl.Transaction t = new SurfaceControl.Transaction();
+        try (SurfaceControl.Transaction t = new SurfaceControl.Transaction()) {
             HiddenApiBypass.invoke(SurfaceControl.Transaction.class, t, "setColorTransform", sc, columns,
                     NO_TRANSLATION);
             // A hardware composer may take a layer's colour transform and not apply it (Qualcomm's

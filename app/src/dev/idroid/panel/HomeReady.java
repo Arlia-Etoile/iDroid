@@ -83,7 +83,7 @@ final class HomeReady {
     }
 
     private synchronized void checkRebootRequest() {
-        if (observer == null || activity == null || Device.current(activity) != Device.PHONE) return;
+        if (observer == null || activity == null || !Device.current(activity).iphone()) return;
         if (!new File(dir, REBOOT_REQUEST).delete()) return;
         int boot = Kernel.generation();
         Context app = activity.getApplicationContext();

@@ -63,6 +63,8 @@ struct IoArgs {
   size_t len;
   int delay_ms;
   size_t chunk;
+  int steps;
+  size_t total_read;
 };
 
 static void block_alarm_on_thread(void) {
@@ -91,13 +93,16 @@ static void *delayed_reader(void *arg) {
   block_alarm_on_thread();
   struct IoArgs *a = (struct IoArgs *)arg;
   size_t off = 0;
-  while (off < a->len) {
+  int step_no = 0;
+  while (off < a->len && (a->steps == 0 || step_no < a->steps)) {
     usleep((useconds_t)a->delay_ms * 1000);
     size_t step = a->len - off < a->chunk ? a->len - off : a->chunk;
     ssize_t r = read(a->fd, a->buf + off, step);
     if (r <= 0)
       break;
     off += (size_t)r;
+    a->total_read += (size_t)r;
+    step_no++;
   }
   return NULL;
 }
@@ -147,7 +152,7 @@ int main(void) {
     expected[i] = (uint8_t)(0x41 + i);
   uint8_t got[8];
   memset(got, 0, sizeof(got));
-  struct IoArgs wargs = {sv[1], expected, sizeof(expected), 20, 1};
+  struct IoArgs wargs = {sv[1], expected, sizeof(expected), 20, 1, 0, 0};
   pthread_t th;
   g_alarms = 0;
   set_alarm_every_ms(15);
@@ -183,7 +188,7 @@ int main(void) {
   uint8_t dribble_src[10];
   uint8_t dribble_dst[10];
   memset(dribble_src, 0x33, sizeof(dribble_src));
-  struct IoArgs dargs = {sv[1], dribble_src, sizeof(dribble_src), 55, 1};
+  struct IoArgs dargs = {sv[1], dribble_src, sizeof(dribble_src), 55, 1, 0, 0};
   t0 = folder_link_monotonic_us();
   assert(pthread_create(&th, NULL, delayed_writer, &dargs) == 0);
   errno = 0;
@@ -210,7 +215,7 @@ int main(void) {
   assert(drain_buf != NULL && send_buf != NULL);
   for (size_t i = 0; i < payload_len; i++)
     send_buf[i] = (uint8_t)(i & 0xff);
-  struct IoArgs rargs = {sv[1], drain_buf, total_len, 15, prefill / 3 + 1024};
+  struct IoArgs rargs = {sv[1], drain_buf, total_len, 15, prefill / 3 + 1024, 0, 0};
   g_alarms = 0;
   set_alarm_every_ms(15);
   assert(pthread_create(&th, NULL, delayed_reader, &rargs) == 0);
@@ -225,7 +230,7 @@ int main(void) {
   close(sv[1]);
 
   // 6. Stalled send on a full socket buffer with repeated EINTR times out
-  //    (proves SO_SNDTIMEO is enforced instead of blocking forever).
+  //    near the shared deadline.
   assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
   (void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
   (void)fill_socket_buffer(sv[0]);
@@ -261,6 +266,53 @@ int main(void) {
   close(sv[1]);
   assert(!folder_link_transfer_all(sv[0], got, sizeof(got), false, 500));
   close(sv[0]);
+
+  // 9. Slow partial socket drains cannot extend the shared send deadline
+  //    (verifies Linux SO_SNDTIMEO reset inside send() is avoided).
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  (void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small, sizeof(small));
+  struct timeval sentinel = {.tv_sec = 5, .tv_usec = 0};
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &sentinel, sizeof(sentinel)) == 0);
+  assert(setsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &sentinel, sizeof(sentinel)) == 0);
+  size_t slow_prefill = fill_socket_buffer(sv[0]);
+  size_t slow_len = 65536;
+  uint8_t *slow_src = (uint8_t *)malloc(slow_len);
+  uint8_t *slow_dst = (uint8_t *)calloc(1, slow_prefill + slow_len);
+  assert(slow_src != NULL && slow_dst != NULL);
+  memset(slow_src, 0x3c, slow_len);
+  struct IoArgs slow_args = {sv[1], slow_dst, slow_prefill + slow_len, 40, 4096, 12, 0};
+  t0 = folder_link_monotonic_us();
+  assert(pthread_create(&th, NULL, delayed_reader, &slow_args) == 0);
+  errno = 0;
+  ok = folder_link_transfer_all(sv[0], slow_src, slow_len, true, 150);
+  err = errno;
+  ms = elapsed_ms_since(t0);
+  struct timeval snd_after = {0, 0}, rcv_after = {0, 0};
+  socklen_t tv_len = sizeof(snd_after);
+  assert(getsockopt(sv[0], SOL_SOCKET, SO_SNDTIMEO, &snd_after, &tv_len) == 0);
+  tv_len = sizeof(rcv_after);
+  assert(getsockopt(sv[0], SOL_SOCKET, SO_RCVTIMEO, &rcv_after, &tv_len) == 0);
+  close(sv[0]);
+  pthread_join(th, NULL);
+  close(sv[1]);
+  size_t payload_bytes = slow_args.total_read > slow_prefill ? slow_args.total_read - slow_prefill : 0;
+  assert(!ok && err == ETIMEDOUT);
+  assert(ms >= 120 && ms < 320);
+  assert(payload_bytes > 0);
+  assert(snd_after.tv_sec == sentinel.tv_sec && snd_after.tv_usec == sentinel.tv_usec);
+  assert(rcv_after.tv_sec == sentinel.tv_sec && rcv_after.tv_usec == sentinel.tv_usec);
+  free(slow_src);
+  free(slow_dst);
+
+  // 10. Non-blocking flag on non-Linux callers is restored after transfer.
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+  int orig_flags = fcntl(sv[0], F_GETFL, 0);
+  assert(orig_flags >= 0 && (orig_flags & O_NONBLOCK) == 0);
+  assert(send(sv[1], expected, sizeof(expected), 0) == (ssize_t)sizeof(expected));
+  assert(folder_link_transfer_all(sv[0], got, sizeof(got), false, 500));
+  assert(fcntl(sv[0], F_GETFL, 0) == orig_flags);
+  close(sv[0]);
+  close(sv[1]);
 
   puts("folder_link_io: ok");
   return 0;

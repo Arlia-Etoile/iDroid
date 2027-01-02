@@ -21,6 +21,7 @@
     <string name="welcome_more">Sistem lainnya</string>
     <string name="welcome_download">Unduhan %1$s</string>
     <string name="welcome_installed">terinstal</string>
+    <string name="welcome_heavy">Mungkin lambat dan tersendat di ponsel ini</string>
 
     <string name="device_title">Memeriksa perangkat ini</string>
     <string name="device_body">iOS berjalan langsung di prosesor dan GPU perangkat ini.</string>
@@ -329,6 +330,8 @@
     <string name="about_releases">Semua rilis</string>
     <string name="about_firmware">Firmware iOS adalah perangkat lunak milik Apple yang diunduh dari server Apple dan digunakan sesuai lisensi Apple; iDroid tidak menyertakan bagian apa pun darinya. iDroid tidak berafiliasi dengan Apple maupun Google.</string>
     <string name="about_trademark">Nama iDroid dan logonya adalah milik proyek ini: lisensi kode tidak memberikan hak atas keduanya (lihat TRADEMARKS.md di kode sumber).</string>
+    <string name="about_friends">Proyek terkait</string>
+    <string name="about_pocketnt">Jalankan program Windows di Android</string>
     <string name="licenses_body">iDroid adalah perangkat lunak bebas: Anda dapat menyebarluaskan dan mengubahnya sesuai GNU General Public License versi 3 atau (sesuai pilihan Anda) versi yang lebih baru. Perangkat lunak ini disediakan tanpa jaminan apa pun.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Pemberitahuan komponen</string>

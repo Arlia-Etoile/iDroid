@@ -37,6 +37,19 @@ namespace idroid::proc {
 bool g_packages_enabled = false;
 bool g_tweaks_enabled = false;
 bool safe_mode_active() { return false; }
+static bool g_stub_panel_vis = true;
+static uint32_t g_stub_panel_gen = 1;
+bool panel_visible(uint32_t* generation) {
+  if (generation) *generation = g_stub_panel_gen;
+  return g_stub_panel_vis;
+}
+bool wait_panel_visible(uint32_t seen_generation, int, bool* visible, uint32_t* generation,
+                        std::atomic<uint32_t>**, bool (*)(void*), void*) {
+  if (g_stub_panel_gen == seen_generation) return false;
+  if (visible) *visible = g_stub_panel_vis;
+  if (generation) *generation = g_stub_panel_gen;
+  return true;
+}
 static Cred caller{};
 static Info target{};
 static char executable[path::kMax];
@@ -77,6 +90,9 @@ static Identity g_test_identity{};
 const Identity& get() { return g_test_identity; }
 bool phone() { return true; }
 bool ios() { return true; }
+static bool g_test_older = false;
+bool older() { return g_test_older; }
+const char* os_release() { return "27.2.0"; }
 bool watch() { return false; }
 bool tv() { return false; }
 bool homeview() { return false; }
@@ -106,6 +122,7 @@ bool sensor_interval_of(Sensor, uint32_t*) { return false; }
 void sensor_interval(Sensor, uint32_t) {}
 }
 namespace trap {
+Sys resolve6(const uint64_t*) { return Sys::ok(6); }
 Sys resolve4(const uint64_t*) { return Sys::fail(darwin::ENOSYS_); }
 Sys dns4(const uint64_t*) { return Sys::fail(darwin::ENOSYS_); }
 Sys net_mib(const int*, unsigned, uint64_t, uint64_t) { return Sys::fail(darwin::ENOENT_); }
@@ -487,6 +504,52 @@ static void test_hw_packages() {
   idroid::vm::g_guest_hi = old_hi;
 }
 
+// Darwin getdomainname(3) uses the numeric MIB even when no NIS domain is set.
+static void test_nis_domain() {
+  using namespace idroid::trap;
+  const uint64_t old_hi = idroid::vm::g_guest_hi;
+  idroid::vm::g_guest_hi = UINT64_MAX;
+  constexpr char name[] = "kern.nisdomainname";
+  const int mib[] = {1, 22};
+  const Entry* e = by_oid(mib, 2);
+  check(e && e == by_name(name, sizeof name - 1), "NIS domain resolves by name and MIB");
+  uint64_t len = 0;
+  check(e && !read_value(*e, 0, reinterpret_cast<uint64_t>(&len)).err && len == 1,
+        "empty NIS domain needs one byte");
+  char buf[2] = {'x', 'y'};
+  len = sizeof buf;
+  check(e && !read_value(*e, reinterpret_cast<uint64_t>(buf), reinterpret_cast<uint64_t>(&len)).err &&
+            len == 1 && buf[0] == 0 && buf[1] == 'y',
+        "empty NIS domain writes just the terminator");
+  Ctx ctx{};
+  char value[] = "example";
+  uint64_t args[] = {reinterpret_cast<uint64_t>(mib), 2, 0, 0, reinterpret_cast<uint64_t>(value), sizeof value};
+  check(sysctl(ctx, args).err == d::EPERM_, "NIS domain rejects numeric writes");
+  args[0] = reinterpret_cast<uint64_t>(name);
+  args[1] = sizeof name - 1;
+  check(sysctlbyname(ctx, args).err == d::EPERM_, "NIS domain rejects named writes");
+  idroid::vm::g_guest_hi = old_hi;
+}
+
+static void test_resolve6() {
+  using namespace idroid;
+  const uint64_t old_hi = vm::g_guest_hi;
+  vm::g_guest_hi = UINT64_MAX;
+  trap::Ctx ctx{};
+  char key[] = "net.idroid.resolve6";
+  int mib[] = {0, 3}, oid = 0;
+  uint64_t len = sizeof oid;
+  uint64_t lookup[6] = {reinterpret_cast<uint64_t>(mib), 2, reinterpret_cast<uint64_t>(&oid),
+                        reinterpret_cast<uint64_t>(&len), reinterpret_cast<uint64_t>(key), sizeof key - 1};
+  check(!trap::sysctl(ctx, lookup).err && oid == trap::kResolve6Oid && len == sizeof oid,
+        "net.idroid.resolve6 has a dedicated OID");
+  uint64_t by_name[6] = {reinterpret_cast<uint64_t>(key), sizeof key - 1};
+  uint64_t by_oid[6] = {reinterpret_cast<uint64_t>(&oid), 1};
+  check(trap::sysctlbyname(ctx, by_name).v0 == 6 && trap::sysctl(ctx, by_oid).v0 == 6,
+        "both net.idroid.resolve6 paths dispatch to the IPv6 resolver");
+  vm::g_guest_hi = old_hi;
+}
+
 static void test_grade_cputype() {
   using namespace idroid;
   const uint64_t old_hi = vm::g_guest_hi;
@@ -544,6 +607,20 @@ static void test_grade_cputype() {
                     reinterpret_cast<uint64_t>(pair), sizeof pair);
       check(!r.err && len == sizeof grade && grade == tc.want, tag("expected grade"));
     }
+
+    // An older iOS is answered too, and has no arm64e_x1.
+    identity::g_test_identity.cpu_subtype = 2;
+    identity::g_test_older = true;
+    for (int32_t subtype : {2, 12}) {
+      int32_t slice[2] = {0x0100000C, subtype};
+      int32_t answer = -1;
+      uint64_t size = sizeof answer;
+      auto q = call(by_name, reinterpret_cast<uint64_t>(&answer), reinterpret_cast<uint64_t>(&size),
+                    reinterpret_cast<uint64_t>(slice), sizeof slice);
+      check(!q.err && answer == (subtype == 2 ? 2 : 0), tag("older iOS's grade"));
+    }
+    identity::g_test_older = false;
+    identity::g_test_identity.cpu_subtype = 12;
 
     int32_t pair[2] = {0x0100000C, 12};
     int32_t grade = -1;
@@ -681,6 +758,7 @@ int main() {
   test_hw_optional_features();
   test_read_only_system_volume();
   test_hw_packages();
+  test_nis_domain();
   test_dyn_table_full_and_null_deref();
   auto make_copy_in = [](GuestMem* m) {
     return [m](void* dst, uint64_t src, size_t n) -> bool {
@@ -776,7 +854,55 @@ int main() {
   check_guest_copy();
   check_procargs();
   check_name_and_format();
+  test_resolve6();
   test_grade_cputype();
+
+  // 7. kern.idroid.panel_visible and kern.idroid.panel_visible.wait sysctls.
+  {
+    const uint64_t old_hi = idroid::vm::g_guest_hi;
+    idroid::vm::g_guest_hi = UINT64_MAX;
+    idroid::trap::Ctx ctx{};
+    const char kVisName[] = "kern.idroid.panel_visible";
+    const char kWaitName[] = "kern.idroid.panel_visible.wait";
+    idroid::proc::g_stub_panel_vis = true;
+    idroid::proc::g_stub_panel_gen = 3;
+
+    uint32_t v = 0;
+    uint64_t len = sizeof v;
+    uint64_t a[6] = {reinterpret_cast<uint64_t>(kVisName), sizeof(kVisName) - 1,
+                     reinterpret_cast<uint64_t>(&v), reinterpret_cast<uint64_t>(&len), 0, 0};
+    auto r = idroid::trap::sysctlbyname(ctx, a);
+    check(r.err == 0 && len == sizeof v && v == 1, "kern.idroid.panel_visible reads 1 when visible");
+
+    // Read-only: write returns EPERM.
+    uint32_t wv = 0;
+    a[4] = reinterpret_cast<uint64_t>(&wv);
+    a[5] = sizeof wv;
+    check(idroid::trap::sysctlbyname(ctx, a).err == d::EPERM_, "kern.idroid.panel_visible rejects writes");
+
+    // Blocking wait returns generation+visible when seen != current, and EAGAIN when unchanged.
+    struct { uint32_t gen, vis; } st{};
+    uint64_t slen = sizeof st;
+    uint32_t req[2] = {0, 0};
+    uint64_t wa[6] = {reinterpret_cast<uint64_t>(kWaitName), sizeof(kWaitName) - 1,
+                      reinterpret_cast<uint64_t>(&st), reinterpret_cast<uint64_t>(&slen),
+                      reinterpret_cast<uint64_t>(req), sizeof req};
+    idroid::proc::g_stub_panel_vis = false;
+    auto wr = idroid::trap::sysctlbyname(ctx, wa);
+    check(wr.err == 0 && slen == sizeof st && st.gen == 3 && st.vis == 0,
+          "kern.idroid.panel_visible.wait returns updated state");
+
+    req[0] = 3;
+    check(idroid::trap::sysctlbyname(ctx, wa).err == d::EAGAIN_,
+          "kern.idroid.panel_visible.wait returns EAGAIN when generation matches");
+
+    // Invalid negative timeout < -1 returns EINVAL.
+    req[1] = static_cast<uint32_t>(-2);
+    check(idroid::trap::sysctlbyname(ctx, wa).err == d::EINVAL_,
+          "kern.idroid.panel_visible.wait rejects invalid timeout");
+    idroid::vm::g_guest_hi = old_hi;
+  }
+
   if (failures) return 1;
   printf("all sysctltest checks passed\n");
   return 0;

@@ -59,6 +59,7 @@ bool mac() { return false; }
 bool ios() { return g_ios; }
 bool tv() { return false; }
 bool watch() { return false; }
+bool older() { return true; }
 }  // namespace identity
 }  // namespace idroid
 
@@ -438,6 +439,43 @@ int main() {
         "B_record_system_event rejects oversized event string");
   check(call(B_os_fault_with_payload, 10, 20, 0, 0, 0, &r) && r.err == 0,
         "B_os_fault_with_payload returns ok with null reason");
+
+  // B_persona on an iOS before 27 (identity::older): the personal persona is not there until
+  // usermanagerd, which looks for it first, registers it under a name of its own.
+  constexpr uint64_t kAlloc = 1, kInfo = 5, kFind = 7;
+  auto persona_named = [&](const char* name) {
+    uint8_t info[348] = {};
+    uint32_t id = 1000, got = 0;
+    return call(B_persona, kInfo, 0, addr_of(info), addr_of(&id), 0, &r) && r.err == 0 &&
+           (memcpy(&got, info + 4, 4), got == 1000) && !strcmp(reinterpret_cast<char*>(info + 88), name);
+  };
+  auto persona_register = [&](const char* name) {
+    uint8_t info[348] = {};
+    const uint32_t version = 2, uid = 501;
+    const int32_t type = 5;
+    uint32_t id = 1000;
+    memcpy(info, &version, 4);
+    memcpy(info + 4, &id, 4);
+    memcpy(info + 8, &type, 4);
+    snprintf(reinterpret_cast<char*>(info + 88), 256, "%s", name);
+    memcpy(info + 344, &uid, 4);
+    id = 0;
+    return call(B_persona, kAlloc, 0, addr_of(info), addr_of(&id), 0, &r) && r.err == 0 && id == 1000;
+  };
+  uint32_t personal = 1000;
+  check(call(B_persona, kInfo, 0, 0, addr_of(&personal), 0, &r) && r.err == d::ESRCH_,
+        "no personal persona before usermanagerd registers it");
+  check(persona_register("01234567-89AB-CDEF-0123-456789ABCDEF"), "usermanagerd registers it");
+  check(persona_named("01234567-89AB-CDEF-0123-456789ABCDEF"), "and it has usermanagerd's name then");
+  uint8_t by_id[348] = {};
+  const uint32_t find_version = 2, find_id = 1000;
+  uint32_t ids[4] = {};
+  uint64_t count = 4;
+  memcpy(by_id, &find_version, 4);
+  memcpy(by_id + 4, &find_id, 4);
+  check(call(B_persona, kFind, 0, addr_of(by_id), addr_of(ids), addr_of(&count), &r) && r.err == 0 &&
+            count == 1 && ids[0] == 1000,
+        "in one record");
 
   if (failures) {
     fprintf(stderr, "%d failure(s) out of %d checks\n", failures, checks);

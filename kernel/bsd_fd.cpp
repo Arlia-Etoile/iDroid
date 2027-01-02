@@ -53,7 +53,9 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
   size_t used = 0;
   while (true) {
     off_t pos = lseek(fd, 0, SEEK_CUR);
-    long n = syscall(SYS_getdents64, fd, buf, sizeof buf < cap ? sizeof buf : cap);
+    long n;
+    do n = syscall(SYS_getdents64, fd, buf, sizeof buf < cap ? sizeof buf : cap);
+    while (n < 0 && errno == EINTR);
     if (n < 0) {
       *err = d::err(errno);
       return -1;

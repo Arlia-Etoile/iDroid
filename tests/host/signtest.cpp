@@ -344,7 +344,7 @@ static void test_signature_inside_commands() {
   uint8_t *xml = nullptr, *der = nullptr, *out = nullptr;
   size_t out_len = 0;
   struct AdhocSignInfo info = {"com.example.app", "IDROIDAPPS", nullptr, 0, nullptr, 0, false};
-  check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &info.ents_xml_len, &der, &info.ents_der_len),
+  check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", false, &xml, &info.ents_xml_len, &der, &info.ents_der_len),
         "entitlements for the signature inside the commands");
   info.ents_xml = xml;
   info.ents_der = der;
@@ -404,7 +404,7 @@ int main() {
     size_t xml_len = 0, der_len = 0;
     AdhocPlistVal *from_xml = nullptr, *from_der = nullptr;
     check(adhoc_app_entitlements_with_group("IDROIDAPPS", "dev.demo.widget", "group.dev.demo", nullptr,
-                                           &xml, &xml_len, &der, &der_len) &&
+                                           false, &xml, &xml_len, &der, &der_len) &&
               adhoc_plist_parse_xml(xml, xml_len, &from_xml) &&
               adhoc_plist_parse_der(der, der_len, &from_der) &&
               adhoc_plist_equal(from_xml, from_der),
@@ -419,7 +419,7 @@ int main() {
   {
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
-    check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &xml_len, &der, &der_len),
+    check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", false, &xml, &xml_len, &der, &der_len),
           "build app entitlements");
     // What macOS codesign(1) writes as the DER entitlements for the same plist.
     check(to_hex(der, der_len) ==
@@ -436,7 +436,7 @@ int main() {
           "XML entitlements name the access group and application identifier");
     uint8_t *x2 = nullptr, *d2 = nullptr;
     size_t x2_len = 0, d2_len = 0;
-    check(adhoc_app_entitlements("T", "a<b&c", &x2, &x2_len, &d2, &d2_len) &&
+    check(adhoc_app_entitlements("T", "a<b&c", false, &x2, &x2_len, &d2, &d2_len) &&
               std::string(reinterpret_cast<const char*>(x2), x2_len).find("T.a&lt;b&amp;c") != std::string::npos,
           "XML entitlements escape markup");
     free(x2);
@@ -502,7 +502,7 @@ int main() {
   {
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
-    check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", &xml, &xml_len, &der, &der_len),
+    check(adhoc_app_entitlements("IDROIDAPPS", "com.example.app", false, &xml, &xml_len, &der, &der_len),
           "2c: build app entitlements");
     struct AdhocSignInfo app_info = {
         "com.example.app", "IDROIDAPPS", xml, xml_len, der, der_len, false};
@@ -720,7 +720,7 @@ int main() {
     //   (c) Commented-out <!-- <key>application-identifier</key> --> -> NOT mistaken; re-signed!
     uint8_t *orig_xml = nullptr, *orig_der = nullptr;
     size_t orig_xml_len = 0, orig_der_len = 0;
-    check(adhoc_app_entitlements("ORIGTEAM1", "com.example.app", &orig_xml, &orig_xml_len, &orig_der,
+    check(adhoc_app_entitlements("ORIGTEAM1", "com.example.app", false, &orig_xml, &orig_xml_len, &orig_der,
                                  &orig_der_len),
           "2c: build original XML keychain entitlements");
     std::string p4 = std::string(dir) + "/HasXmlKeychain";
@@ -1141,7 +1141,7 @@ int main() {
     uint8_t *xml = nullptr, *der = nullptr;
     size_t xml_len = 0, der_len = 0;
     check(adhoc_app_entitlements_full("IDROIDAPPS", "mobile.byteplayer", nullptr, nullptr, 0, true,
-                                      &xml, &xml_len, &der, &der_len),
+                                      false, &xml, &xml_len, &der, &der_len),
           "7: build CloudKit app entitlements");
     AdhocPlistVal *from_xml = nullptr, *from_der = nullptr;
     check(adhoc_plist_parse_xml(xml, xml_len, &from_xml) &&

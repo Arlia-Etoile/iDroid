@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdint>
+#include <ctime>
 #include <string_view>
 
 namespace idroid::download {
@@ -45,10 +47,22 @@ inline int lock_writer(int fd, const char* path) {
 // the lock is immediately available: the old lstat could predate that close.
 // Bound the wait for a stalled producer. A timeout must not publish a prefix.
 inline int snapshot(int fd, struct stat& st) {
-  for (int tries = 0; flock(fd, LOCK_SH | LOCK_NB) != 0; ++tries) {
+  constexpr int64_t kWaitNs = 1'000'000'000LL;
+  constexpr int64_t kPollNs = 5'000'000LL;
+  int64_t deadline_ns = -1;
+  for (;;) {
+    if (flock(fd, LOCK_SH | LOCK_NB) == 0) break;
+    if (errno == EINTR) continue;
     if (errno != EWOULDBLOCK) return errno;
-    if (tries == 200) return ETIMEDOUT;
-    usleep(5000);
+    struct timespec now{};
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return errno;
+    const int64_t now_ns = static_cast<int64_t>(now.tv_sec) * 1'000'000'000LL + now.tv_nsec;
+    if (deadline_ns < 0) deadline_ns = now_ns + kWaitNs;
+    const int64_t left_ns = deadline_ns - now_ns;
+    if (left_ns <= 0) return ETIMEDOUT;
+    const int64_t step_ns = left_ns < kPollNs ? left_ns : kPollNs;
+    const struct timespec delay{0, static_cast<long>(step_ns)};
+    nanosleep(&delay, nullptr);
   }
   return fstat(fd, &st) == 0 ? 0 : errno;
 }

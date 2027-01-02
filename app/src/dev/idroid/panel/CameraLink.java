@@ -541,7 +541,7 @@ final class CameraLink implements Closeable {
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) { disconnect(client.socket); return; }
         try {
-            boolean preferWide = !client.front && Device.current(activity) == Device.PHONE
+            boolean preferWide = !client.front && Device.current(activity).iphone()
                     && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
             Request request = client.front ? Request.FRONT : client.wide ? Request.WIDE
                     : preferWide ? Request.PREFER_WIDE : Request.BACK;
@@ -839,7 +839,7 @@ final class CameraLink implements Closeable {
         JSONObject lenses = new JSONObject();
         if (manager == null) return lenses;
         CameraSelection<Source> cameras = sources(context, manager, Request.INVENTORY, null);
-        boolean preferWide = Device.current(context) == Device.PHONE
+        boolean preferWide = Device.current(context).iphone()
                 && context.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
         Source backFpsSource = CameraSelection.rearCapabilitySource(preferWide, cameras.back, cameras.wide);
         if (cameras.front != null) lenses.put("Front Camera", lens(context, cameras.front, cameras.front));
@@ -1318,7 +1318,7 @@ final class CameraLink implements Closeable {
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) return 1.0f;
         try {
-            boolean preferWide = Device.current(activity) == Device.PHONE
+            boolean preferWide = Device.current(activity).iphone()
                     && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
             Request req = (owner != null && !owner.front && owner.wide) ? Request.WIDE
                     : preferWide ? Request.PREFER_WIDE : Request.BACK;

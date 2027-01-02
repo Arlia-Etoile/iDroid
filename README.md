@@ -46,7 +46,8 @@ Apple's other systems are built on the same kernel, so iDroid runs them too: see
 
 | System | Device | Status | Download | Free storage |
 | --- | --- | --- | --- | --- |
-| **iOS 27.2.1** | iPhone 14 | Default, the most complete | 11 GB | 50 GB |
+| **iOS 27.2.1** | iPhone 14 | Default on faster phones, the most complete | 11 GB | 50 GB |
+| **iOS 18.6.2** | iPhone 14 | Default on slower phones, without some features (below) | 9 GB | 39 GB |
 | **iPadOS 27.2.1** | iPad mini (6th generation) | Supported | 10.5 GB | 50 GB |
 | **macOS 27.2.1** | MacBook Air (M1) | Experimental | 14 GB | 65 GB |
 | **watchOS 27.2** | Apple Watch Series 9 | Experimental | 5 GB | 24 GB |
@@ -58,6 +59,12 @@ Choose one on the welcome screen, and add others later in **Settings → Device*
 downloads and prepares each of them on the phone. They are installed side by side, each with
 its own apps and data, and one runs at a time. In the experimental ones, some system services
 and apps do not work yet.
+
+iOS 18.6.2 is a second iPhone beside the first. Its visual effects are simpler, so the welcome
+screen selects it on a phone with 6 GB of memory or less, a 720p screen or a slower processor;
+iOS 27.2.1 is under **More systems** there. Bluetooth, CarPlay, the Apple Watch link,
+AirDrop to Quick Share, the Dynamic Island and other screen sizes than the iPhone 14's are made
+for iOS 27.2.1 and not offered there.
 
 ## What it can do
 
@@ -117,7 +124,7 @@ The in-app setup guide checks your device automatically. See
 | Requirement | Details |
 | --- | --- |
 | **Processor** | arm64 with LSE atomics |
-| **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
+| **Kernel** | Linux 4.14+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
 | **Memory** | 6 GB RAM minimum (8 GB recommended). Devices with 4 GB or less are not supported. |
 | **Free storage** | 50 GB free for iOS (less when using a local IPSW file), 24 to 65 GB for [the other systems](#supported-systems) |
 | **GPU** | Android 11 or later and a supported GPU ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#gpu)). Other devices are not supported: iOS starts there only once you choose CPU rendering, which is slow. |
@@ -146,7 +153,7 @@ The in-app setup guide checks your device automatically. See
 
 ### Getting back to Android
 
-Leave iDroid the way you leave any app, with the Android home gesture or the recents button, then long press the iDroid icon on your home screen, open Settings, and scroll to the bottom of the first page. **Shut down all instances** stops the running systems, the GPU host and the background service, then closes the app, and you are back on Android. Apps and data stay where they are.
+Leave iDroid the way you leave any app, with the Android home gesture or the recents button, then long press the iDroid icon on your home screen, open Settings, and scroll to the bottom of the first page. **Shut down all instances** stops the running systems, the GPU host and the background service, then closes the app, and you are back on Android. Apps and data stay where they are. **Shut down** in iDroid's notification, once you expand it, is a shortcut to it. On Android 13 and later it is not there while Android shows media controls for iOS (**Play in the background**).
 
 The Android back button will not do it. On iPhone it sends the iOS home command, which keeps you inside.
 
@@ -170,9 +177,16 @@ can follow iOS only when Android exposes them as individually controllable light
 Connect a mouse to Android before or while iOS is running. iOS receives up to eight
 independent mice with relative movement, horizontal and vertical scrolling and up to
 eight buttons when Android delivers the extra buttons as distinct keys. Apps can
-use `GCMouse` directly. iDroid does not draw a cursor or turn clicks into touches.
+use `GCMouse` directly. iDroid does not draw a cursor, and outside a desktop window
+(below) it does not turn clicks into touches.
 If a typing keyboard also advertises a mouse, its pointer appears only after actual
 movement, a mouse button press or scrolling. Typing alone does not capture the pointer.
+
+In a desktop window (Samsung DeX, or Android's desktop on a monitor) the iPhone's and
+iPad's mouse is not captured, so it moves on across the desktop like any other window's
+and reaches the window's caption. Over iOS, a click or a drag is a touch where Android's
+cursor is, and Android's arrow is shown over iOS; iOS's own pointer and the wheel are not
+used there yet.
 
 For the iPhone system pointer, enable **Settings → Accessibility → Touch → AssistiveTouch**
 in iOS. **Pointer Style** controls automatic hiding. **Always Show Menu** controls the

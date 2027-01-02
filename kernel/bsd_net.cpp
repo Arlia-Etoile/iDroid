@@ -65,7 +65,187 @@
 #include "trap.h"
 #include "vm.h"
 
-namespace idroid { extern char g_exe_path[1024]; }
+namespace idroid {
+extern char g_exe_path[1024];
+
+static constexpr size_t kMaxLanListenPorts = 32;
+static uint16_t g_lan_listen_ports[kMaxLanListenPorts];
+static size_t g_lan_listen_port_count = 0;
+
+void clear_lan_listen_ports() {
+  g_lan_listen_port_count = 0;
+}
+
+bool lan_listen_port_allowed(uint16_t port) {
+  if (port == 0) return false;
+  for (size_t i = 0; i < g_lan_listen_port_count; ++i) {
+    if (g_lan_listen_ports[i] == port) return true;
+  }
+  return false;
+}
+
+void add_lan_listen_ports(const char* spec) {
+  if (!spec) return;
+  const char* p = spec;
+  while (*p) {
+    while (*p == ',' || *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (!*p) break;
+    uint32_t port = 0;
+    bool digits = false;
+    bool valid = true;
+    while (*p && *p != ',' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
+      if (*p < '0' || *p > '9') {
+        valid = false;
+      } else {
+        digits = true;
+        port = port * 10 + static_cast<uint32_t>(*p - '0');
+        if (port > 65535) valid = false;
+      }
+      ++p;
+    }
+    if (valid && digits && port >= 1 && port <= 65535 &&
+        !lan_listen_port_allowed(static_cast<uint16_t>(port)) &&
+        g_lan_listen_port_count < kMaxLanListenPorts) {
+      g_lan_listen_ports[g_lan_listen_port_count++] = static_cast<uint16_t>(port);
+    }
+  }
+}
+
+static bool is_local_network_v4(uint32_t ip_host) {
+  const uint32_t a = ip_host >> 24;
+  const uint32_t b = (ip_host >> 16) & 0xffu;
+  return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) ||
+         (a == 192 && b == 168) || (a == 169 && b == 254);
+}
+
+static bool is_non_lan_iface(const char* name) {
+  if (!name || !*name) return true;
+  static constexpr const char* kExcluded[] = {
+      "rmnet", "ccmni", "wwan", "pdp", "tun", "tap", "ppp", "wg", "tailscale", "utun",
+      "dummy", "ifb", "lo",
+  };
+  for (const char* p : kExcluded) {
+    if (strncmp(name, p, strlen(p)) == 0) return true;
+  }
+  return false;
+}
+
+static bool is_v4_or_mapped(const sockaddr_storage& ss, uint32_t* out_host) {
+  if (ss.ss_family == AF_INET) {
+    *out_host = ntohl(reinterpret_cast<const sockaddr_in&>(ss).sin_addr.s_addr);
+    return true;
+  }
+  if (ss.ss_family == AF_INET6) {
+    const in6_addr& a6 = reinterpret_cast<const sockaddr_in6&>(ss).sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(&a6)) {
+      *out_host = (uint32_t(a6.s6_addr[12]) << 24) | (uint32_t(a6.s6_addr[13]) << 16) |
+                  (uint32_t(a6.s6_addr[14]) << 8) | uint32_t(a6.s6_addr[15]);
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool is_local_network_v6(const in6_addr& a6) {
+  return IN6_IS_ADDR_LINKLOCAL(&a6) || (a6.s6_addr[0] & 0xfe) == 0xfc;  // fe80::/10 or ULA fc00::/7
+}
+
+static bool is_loopback_addr(const sockaddr_storage& ss) {
+  uint32_t ip4 = 0;
+  if (is_v4_or_mapped(ss, &ip4)) return (ip4 >> 24) == 127;
+  if (ss.ss_family == AF_INET6) {
+    return IN6_IS_ADDR_LOOPBACK(&reinterpret_cast<const sockaddr_in6&>(ss).sin6_addr);
+  }
+  return true;  // not an Internet socket
+}
+
+// Check that `peer` belongs to an active non-cellular, non-VPN interface's on-link prefix
+// matching `local`. Fails closed if membership cannot be established.
+bool peer_on_interface_subnet(const sockaddr_storage& local, const sockaddr_storage& peer,
+                              const ifaddrs* list) {
+  if (is_loopback_addr(peer)) return true;
+  if (!list) return false;
+  uint32_t local4 = 0, peer4 = 0;
+  const bool local_is_v4 = is_v4_or_mapped(local, &local4);
+  const bool peer_is_v4 = is_v4_or_mapped(peer, &peer4);
+  if (local_is_v4 != peer_is_v4) return false;
+
+  if (local_is_v4) {
+    if (!is_local_network_v4(local4) || !is_local_network_v4(peer4)) return false;
+    for (const ifaddrs* it = list; it; it = it->ifa_next) {
+      if (!it->ifa_name || !it->ifa_addr || !it->ifa_netmask) continue;
+      if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT))) continue;
+      if (is_non_lan_iface(it->ifa_name)) continue;
+      if (it->ifa_addr->sa_family != AF_INET || it->ifa_netmask->sa_family != AF_INET) continue;
+      const uint32_t if_ip = ntohl(reinterpret_cast<const sockaddr_in*>(it->ifa_addr)->sin_addr.s_addr);
+      const uint32_t mask = ntohl(reinterpret_cast<const sockaddr_in*>(it->ifa_netmask)->sin_addr.s_addr);
+      if (if_ip != local4 || mask == 0 || mask == 0xffffffffu) continue;
+      if ((peer4 & mask) == (local4 & mask)) return true;
+    }
+    return false;
+  }
+
+  if (local.ss_family != AF_INET6 || peer.ss_family != AF_INET6) return false;
+  const auto& l6 = reinterpret_cast<const sockaddr_in6&>(local);
+  const auto& p6 = reinterpret_cast<const sockaddr_in6&>(peer);
+  if (!is_local_network_v6(l6.sin6_addr) || !is_local_network_v6(p6.sin6_addr)) return false;
+  const bool is_ll = IN6_IS_ADDR_LINKLOCAL(&l6.sin6_addr) && IN6_IS_ADDR_LINKLOCAL(&p6.sin6_addr);
+  if (is_ll && l6.sin6_scope_id && p6.sin6_scope_id && l6.sin6_scope_id != p6.sin6_scope_id) {
+    return false;
+  }
+  for (const ifaddrs* it = list; it; it = it->ifa_next) {
+    if (!it->ifa_name || !it->ifa_addr || !it->ifa_netmask) continue;
+    if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT))) continue;
+    if (is_non_lan_iface(it->ifa_name)) continue;
+    if (it->ifa_addr->sa_family != AF_INET6 || it->ifa_netmask->sa_family != AF_INET6) continue;
+    const auto& if6 = reinterpret_cast<const sockaddr_in6*>(it->ifa_addr)->sin6_addr;
+    const auto& m6 = reinterpret_cast<const sockaddr_in6*>(it->ifa_netmask)->sin6_addr;
+    if (memcmp(&if6, &l6.sin6_addr, 16) != 0) continue;
+    bool any_zero = false, any_one = false, match = true;
+    for (int i = 0; i < 16; ++i) {
+      if (m6.s6_addr[i] != 0xff) any_zero = true;
+      if (m6.s6_addr[i] != 0x00) any_one = true;
+      if ((p6.sin6_addr.s6_addr[i] & m6.s6_addr[i]) != (l6.sin6_addr.s6_addr[i] & m6.s6_addr[i])) {
+        match = false;
+        break;
+      }
+    }
+    if (any_zero && any_one && match) return true;
+  }
+  return false;
+}
+
+bool is_same_lan_peer(const sockaddr_storage& local, const sockaddr_storage& peer) {
+  if (is_loopback_addr(peer)) return true;
+  ifaddrs* list = nullptr;
+  if (getifaddrs(&list) != 0 || !list) return false;
+  const bool ok = peer_on_interface_subnet(local, peer, list);
+  freeifaddrs(list);
+  return ok;
+}
+
+static bool listener_lan_allowed(int fd) {
+  if (g_lan_listen_port_count == 0) return false;
+  int domain = 0;
+  socklen_t dlen = sizeof domain;
+  if (getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen) != 0 ||
+      (domain != AF_INET && domain != AF_INET6))
+    return false;
+  int type = 0;
+  socklen_t tlen = sizeof type;
+  if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tlen) != 0 || type != SOCK_STREAM)
+    return false;
+  sockaddr_storage local{};
+  socklen_t llen = sizeof local;
+  if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &llen) != 0) return false;
+  uint16_t port = 0;
+  if (local.ss_family == AF_INET)
+    port = ntohs(reinterpret_cast<const sockaddr_in&>(local).sin_port);
+  else if (local.ss_family == AF_INET6)
+    port = ntohs(reinterpret_cast<const sockaddr_in6&>(local).sin6_port);
+  return lan_listen_port_allowed(port);
+}
+}
 
 namespace idroid::trap {
 bool net_route_fd(int fd);
@@ -3760,11 +3940,12 @@ bool loopback(const sockaddr_storage& ss) {
   return true;  // not an Internet socket: nothing arrives from outside
 }
 
-// Except for a session-bound AirPlay callback, take only local connections. The firmware's launchd
-// listens for lockdownd (62078) and remote pairing on every interface; on the Android device
-// that would put them on its Wi-Fi. Bound to the loopback interface where the host allows it
-// (unprivileged since Linux 5.7), so that nothing from outside is even queued; accept_socket
-// turns away what arrives where it does not.
+// Except for a session-bound AirPlay callback or a TCP port explicitly allowlisted via
+// --lan-listen-ports, take only local connections. The firmware's launchd listens for
+// lockdownd (62078) and remote pairing on every interface; on the Android device that would
+// put them on its Wi-Fi. Unlisted listeners are bound to the loopback interface where the
+// host allows it (unprivileged since Linux 5.7), so nothing from outside is even queued;
+// accept_socket enforces the same allowlist and local-network peer filter.
 Sys listen_socket(int fd, int backlog) {
   int domain = 0;
   socklen_t len = sizeof domain;
@@ -3785,7 +3966,8 @@ Sys listen_socket(int fd, int backlog) {
       if (carplay_callback(fd, link, local.storage, nullptr)) return host(listen(fd, backlog));
     }
   }
-  if (!getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) && (domain == AF_INET || domain == AF_INET6) &&
+  if (!listener_lan_allowed(fd) && !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) &&
+      (domain == AF_INET || domain == AF_INET6) &&
       setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, "lo", 3) != 0)
     ILOG(kMissing, "listen fd %d: not bound to the loopback interface (%s)", fd, strerror(errno));
   return host(listen(fd, backlog));
@@ -3816,10 +3998,14 @@ Sys accept_socket(int fd, uint64_t dst, uint64_t len) {
   auto meta = socket_meta(fd, false);
   auto accepted = meta_install_fresh(conn, peer.storage.ss_family == AF_INET || peer.storage.ss_family == AF_INET6);
   if (accepted) accepted->connect_attempted.store(true, std::memory_order_release);
-  if ((meta && meta->carplay_callback.load()) || (!local && !loopback(peer.storage))) {
-    Address here;
+  Address here;
+  const bool have_here = !getsockname(conn, here.ptr(), &here.len);
+  const bool lan_ok = !(meta && meta->carplay_callback.load()) &&
+                      listener_lan_allowed(fd) && have_here &&
+                      is_same_lan_peer(here.storage, peer.storage);
+  if ((meta && meta->carplay_callback.load()) || (!lan_ok && !local && !loopback(peer.storage))) {
     const auto link = wifi::carplay_link();
-    if (!accepted || getsockname(conn, here.ptr(), &here.len) ||
+    if (!accepted || !have_here ||
         !carplay_callback(fd, link, here.storage, &peer.storage) ||
         !wifi::watch_carplay_socket(conn, link)) {
       meta_close(conn);
@@ -5783,21 +5969,17 @@ bool dns_recv_exact(int fd, void* dst_buf, size_t want, int64_t deadline, bool* 
 }
 }  // namespace
 
-// Minimal RFC 1035 IPv4 A-record fallback for an unreachable Android resolver socket
+// Minimal A and AAAA fallback (RFC 1035 and RFC 3596) for an unreachable Android resolver socket
 // or a plain Linux host without that socket and without static glibc NSS.
-void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
+void resolve_linux_dns(int family, const char* name, size_t name_len, uint8_t* out, size_t cap, size_t* len) {
+  const uint8_t qtype = family == AF_INET6 ? 28 : 1;
+  const size_t width = family == AF_INET6 ? sizeof(in6_addr) : sizeof(in_addr);
   // A fully qualified name can have a final dot after its 253 characters.
   if (name_len && name[name_len - 1] == '.') --name_len;
-  if (cap < 4 || name_len == 0 || name_len > 253) return;
+  if (cap < width || name_len == 0 || name_len > 253) return;
   char host[256];
   memcpy(host, name, name_len);
   host[name_len] = 0;
-  in_addr literal{};
-  if (inet_pton(AF_INET, host, &literal) == 1) {
-    memcpy(out, &literal, 4);
-    *len = 4;
-    return;
-  }
 
   struct Nameserver {
     sockaddr_storage addr{};
@@ -5891,7 +6073,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
     p = dot + 1;
   }
   pkt[qlen++] = 0;
-  pkt[qlen++] = 0; pkt[qlen++] = 1;  // QTYPE = A
+  pkt[qlen++] = 0; pkt[qlen++] = qtype;
   pkt[qlen++] = 0; pkt[qlen++] = 1;  // QCLASS = IN
 
   auto skip_name = [](const uint8_t* buf, size_t blen, size_t off) -> size_t {
@@ -5962,7 +6144,7 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
     uint16_t an = static_cast<uint16_t>((resp[6] << 8) | resp[7]);
     if (qd != 1 || !question_matches(resp, rlen)) continue;
     size_t off = qlen;
-    for (uint16_t i = 0; i < an && off < rlen && *len + 4 <= cap; ++i) {
+    for (uint16_t i = 0; i < an && off < rlen && *len + width <= cap; ++i) {
       off = skip_name(resp, rlen, off);
       if (off + 10 > rlen) break;
       uint16_t rtype = static_cast<uint16_t>((resp[off] << 8) | resp[off + 1]);
@@ -5970,9 +6152,10 @@ void resolve4_linux_dns(const char* name, size_t name_len, uint8_t* out, size_t 
       uint16_t rdlen = static_cast<uint16_t>((resp[off + 8] << 8) | resp[off + 9]);
       off += 10;
       if (off + rdlen > rlen) break;
-      if (rtype == 1 && rclass == 1 && rdlen == 4) {
-        memcpy(out + *len, resp + off, 4);
-        *len += 4;
+      if (rtype == qtype && rclass == 1 && rdlen == width &&
+          !(family == AF_INET6 && is_ipv6_link_scoped(resp + off))) {
+        memcpy(out + *len, resp + off, width);
+        *len += width;
       }
       off += rdlen;
     }
@@ -6302,9 +6485,9 @@ Sys dns4(const uint64_t* a) {
 
 // Parse a connected Android dnsproxyd stream after sending a getaddrinfo query.
 // Presence, flags, family, type, protocol, address length, and canon_len are big-endian;
-// the sockaddr payload itself is native. Drains ai_canonname and non-IPv4 records cleanly.
+// the sockaddr payload itself is native. Drain ai_canonname and records of the other family.
 bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* stage,
-                            size_t stage_cap, size_t* out_len) {
+                            size_t stage_cap, size_t* out_len, int family) {
   // Android asks the local network (mDNS) only for names that end in ".local" (setMdnsFlag in its
   // DnsResolver), so not for a Bonjour host's, which has the root's dot: "box.local.". A longer
   // one, "www.corp.local.", keeps its dot: that is a company's DNS server's as a rule.
@@ -6312,7 +6495,7 @@ bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* 
   const std::string_view asked(name, name_len);
   if (asked.ends_with(kLocal) && asked.find('.') == name_len - kLocal.size()) --name_len;
   char query[320];
-  int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", static_cast<int>(name_len), name) + 1;
+  int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 %d 1 6 0", static_cast<int>(name_len), name, family) + 1;
   if (n <= 0 || static_cast<size_t>(n) > sizeof query) return false;
   const int64_t now = dns_monotonic_us();
   if (now < 0) return false;
@@ -6351,7 +6534,15 @@ bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* 
     if (!recv_exact(&canon_be, sizeof canon_be)) break;
     uint32_t canon_len = ntohl(canon_be);
     if (canon_len > 1024 || (canon_len && !discard_exact(canon_len))) break;
-    if (addr_len >= sizeof(sockaddr_in) && sa.ss_family == AF_INET && *out_len + 4 <= stage_cap) {
+    if (sa.ss_family != family) continue;
+    if (family == AF_INET6 && addr_len >= sizeof(sockaddr_in6) && *out_len + 16 <= stage_cap) {
+      // resolve6 returns bare addresses. A link-local answer needs an interface
+      // index, which neither this ABI nor an AAAA record can carry.
+      const auto& addr = reinterpret_cast<const sockaddr_in6*>(&sa)->sin6_addr;
+      if (is_ipv6_link_scoped(addr.s6_addr)) continue;
+      memcpy(stage + *out_len, &addr, sizeof addr);
+      *out_len += sizeof addr;
+    } else if (family == AF_INET && addr_len >= sizeof(sockaddr_in) && *out_len + 4 <= stage_cap) {
       memcpy(stage + *out_len, &reinterpret_cast<const sockaddr_in*>(&sa)->sin_addr, 4);
       *out_len += 4;
     }
@@ -6360,9 +6551,9 @@ bool query_dnsproxyd_stream(int fd, const char* name, size_t name_len, uint8_t* 
 }
 
 // The static NDK resolver cannot query this phone's DNS. Use Android's resolver
-// socket for AF_INET / SOCK_STREAM results, with the app's default network,
+// socket for SOCK_STREAM addresses of the requested family, with the app's default network,
 // falling back to /etc/resolv.conf UDP DNS queries on standard Linux hosts.
-Sys resolve4(const uint64_t* a) {
+static Sys resolve_address(const uint64_t* a, int family) {
   if (!a[5] || a[5] > 254) return Sys::fail(d::EINVAL_);
   char name[256] = {};
   size_t cap = 0;
@@ -6376,21 +6567,27 @@ Sys resolve4(const uint64_t* a) {
   if (!cap) return Sys::ok();
   if (!vm::range_in_guest(a[2], cap)) return Sys::fail(d::EFAULT_);
 
-  // Short-circuit IPv4 literals (with or without trailing root dot) without opening sockets.
+  // Short-circuit address literals (with or without trailing root dot) without opening sockets.
   char trimmed[256] = {};
   size_t tlen = a[5];
   if (tlen && name[tlen - 1] == '.') --tlen;
   if (tlen > 0 && tlen < sizeof trimmed) {
     memcpy(trimmed, name, tlen);
-    in_addr literal{};
-    if (inet_pton(AF_INET, trimmed, &literal) == 1) {
-      if (cap >= 4) {
-        out_len = 4;
-        if (!copy_out(a[2], &literal, 4) || !copy_out(a[3], &out_len, sizeof out_len))
+    uint8_t literal[sizeof(in6_addr)];
+    if (inet_pton(family, trimmed, literal) == 1) {
+      if (family == AF_INET6 && is_ipv6_link_scoped(literal)) return Sys::ok();
+      const size_t width = family == AF_INET6 ? sizeof(in6_addr) : sizeof(in_addr);
+      if (cap >= width) {
+        out_len = width;
+        if (!copy_out(a[2], literal, width) || !copy_out(a[3], &out_len, sizeof out_len))
           return Sys::fail(d::EFAULT_);
       }
       return Sys::ok();
     }
+    // DNS-SD requests both families. Do not send a numeric address to DNS
+    // just because the other family was requested.
+    if (inet_pton(family == AF_INET6 ? AF_INET : AF_INET6, trimmed, literal) == 1)
+      return Sys::ok();
   }
 
   uint8_t stage[256] = {};
@@ -6408,20 +6605,23 @@ Sys resolve4(const uint64_t* a) {
     threads::BlockingGuard bg;
     if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
       used_android_dns = true;
-      query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len);
+      query_dnsproxyd_stream(fd, name, a[5], stage, stage_cap, &out_len, family);
     }
     close(fd);
     // Only an unreachable resolver socket falls back: a connected dnsproxyd that
     // answers nothing (a negative answer, or strict Private DNS refusing plain
     // queries) is Android's answer to respect, not a cue to retry over UDP.
     if (!used_android_dns) {
-      resolve4_linux_dns(name, a[5], stage, stage_cap, &out_len);
+      resolve_linux_dns(family, name, a[5], stage, stage_cap, &out_len);
     }
   }
   if (out_len && !copy_out(a[2], stage, out_len)) return Sys::fail(d::EFAULT_);
   if (!copy_out(a[3], &out_len, sizeof out_len)) return Sys::fail(d::EFAULT_);
   return Sys::ok();
 }
+
+Sys resolve4(const uint64_t* a) { return resolve_address(a, AF_INET); }
+Sys resolve6(const uint64_t* a) { return resolve_address(a, AF_INET6); }
 
 bool net_call(int n, const uint64_t* a, Sys* out) {
   if (n >= B___nexus_open && n <= B___channel_set_opt)

@@ -15,6 +15,7 @@ STUBS = {
         public java.io.File filesDir = new java.io.File(".");
         public final android.os.BatteryManager bm = new android.os.BatteryManager();
         public android.content.Intent stickyBattery;
+        public int unregisters;
         public Context getApplicationContext() { return this; }
         public java.io.File getFilesDir() { return filesDir; }
         public android.content.Intent registerReceiver(BroadcastReceiver r, IntentFilter f) {
@@ -22,6 +23,9 @@ STUBS = {
         }
         public android.content.Intent registerReceiver(BroadcastReceiver r, IntentFilter f, int flags) {
             return r == null ? stickyBattery : null;
+        }
+        public void unregisterReceiver(BroadcastReceiver r) {
+            unregisters++;
         }
         public <T> T getSystemService(Class<T> type) {
             return type == android.os.BatteryManager.class ? type.cast(bm) : null;
@@ -194,6 +198,7 @@ public class BatteryLinkReplay {
         BatteryLink.post(app, locationRecord(31.2));
         app.stickyBattery = null;
         BatteryLink.start(app);
+        check(app.unregisters == 0, "successful startup must not unregister receiver");
         Thread.sleep(150);
         check(LocalSocket.connectAttempts == 0,
                 "filtered location record on Watch must not connect battery.sock (attempts="

@@ -20,6 +20,7 @@
     <string name="welcome_choose">Vyberte, co chcete spustit. Ostatní systémy lze přidat později v Nastavení.</string>
     <string name="welcome_download">%1$s ke stažení</string>
     <string name="welcome_installed">nainstalováno</string>
+    <string name="welcome_heavy">Na tomto telefonu může být pomalý a zasekávat se</string>
 
     <string name="device_title">Toto zařízení</string>
     <string name="device_body">iOS běží přímo na procesoru tohoto zařízení. Vyžaduje:</string>
@@ -309,6 +310,8 @@
     <string name="about_releases">Všechna vydání</string>
     <string name="about_firmware">Firmware iOS je software společnosti Apple stažený ze serverů Apple a používaný pod licencí Apple; iDroid žádný neobsahuje. iDroid není spojen se společností Apple ani Google.</string>
     <string name="about_trademark">Název iDroid a jeho obrázek patří projektu: licence kódu k nim neuděluje žádná práva (TRADEMARKS.md ve zdrojovém kódu).</string>
+    <string name="about_friends">Související projekty</string>
+    <string name="about_pocketnt">Spouštění programů pro Windows na Androidu</string>
     <string name="licenses_body">iDroid je svobodný software: můžete jej šířit a upravovat pod licencí GNU General Public License verze 3 nebo (podle vašeho uvážení) jakékoli novější verze. Poskytuje se bez jakékoli záruky.</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">Upozornění k součástem</string>

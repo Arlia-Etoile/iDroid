@@ -38,6 +38,8 @@ unsigned display_scale();
 
 // Read once a process, from the root set at start.
 const Identity& get();
+// kern.osrelease: the release that kern_version names.
+const char* os_release();
 // Whether the root is a phone's (the firmware iDroid was made for), a watch's, an Apple TV's, or a Mac's.
 bool phone();
 bool watch();
@@ -48,5 +50,8 @@ bool mac();
 // Whether the root's system is iOS, a phone's or an iPad's (iPadOS): what the two have in
 // common and a watch's has not (launchd's personas).
 bool ios();
+// Whether that iOS is of an earlier generation than the one iDroid was made for: its cache
+// has a patch list of its own in fwprep, as a watch's has.
+bool older();
 
 }  // namespace idroid::identity

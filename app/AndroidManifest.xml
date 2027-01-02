@@ -107,12 +107,12 @@
             android:theme="@style/Theme.Idroid"
             android:taskAffinity="dev.idroid.panel.settings"
             android:windowSoftInputMode="adjustResize"
-            android:screenOrientation="portrait" />
+            android:screenOrientation="unspecified" />
         <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"
-            android:screenOrientation="portrait" />
+            android:screenOrientation="unspecified" />
         <provider
             android:name=".WatchSettings"
             android:authorities="dev.idroid.panel.watchsettings"

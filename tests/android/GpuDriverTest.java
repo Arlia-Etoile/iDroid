@@ -674,6 +674,17 @@ public class GpuDriverTest {
                 throw new AssertionError("watch does not read identity panel");
             if (Gpu.needsIdentityPanel(Device.MAC, null))
                 throw new AssertionError("mac does not read identity panel");
+            int[] macFallback = new int[]{2560, 1674, 480};
+            java.util.function.Supplier<int[]> unexpectedFallback = () -> {
+                throw new AssertionError("fallback geometry must not run when effective spec is valid");
+            };
+            if (!"3840x2512".equals(Gpu.macHostMode("3840x2512@480", unexpectedFallback)))
+                throw new AssertionError("macHostMode must follow effective --panel override");
+            if (!"1920x1080".equals(Gpu.macHostMode("1920x1080", unexpectedFallback)))
+                throw new AssertionError("macHostMode must accept panel spec without PPI");
+            if (!"2560x1674".equals(Gpu.macHostMode(null, () -> macFallback))
+                    || !"2560x1674".equals(Gpu.macHostMode("invalid", () -> macFallback)))
+                throw new AssertionError("macHostMode must fall back to macPanelGeometry when spec is invalid");
             if (Gpu.RefreshMode.resolve(null, false, Device.TV, false) != Gpu.RefreshMode.HZ60)
                 throw new AssertionError("tvOS internal unset refresh mode must default to 60 Hz");
             if (Gpu.RefreshMode.resolve("AUTO", false, Device.TV, false) != Gpu.RefreshMode.AUTO)

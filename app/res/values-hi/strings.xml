@@ -20,6 +20,7 @@
     <string name="welcome_choose">चुनें कि क्या चलाना है। अन्य को बाद में सेटिंग्स में जोड़ा जा सकता है।</string>
     <string name="welcome_download">डाउनलोड के लिए %1$s</string>
     <string name="welcome_installed">इंस्टॉल किया गया</string>
+    <string name="welcome_heavy">इस फ़ोन पर धीमा चल सकता है और अटक सकता है</string>
 
     <string name="device_title">यह डिवाइस</string>
     <string name="device_body">iOS सीधे इस डिवाइस के प्रोसेसर पर चलता है। इसके लिए आवश्यक है:</string>
@@ -309,6 +310,8 @@
     <string name="about_releases">सभी रिलीज़</string>
     <string name="about_firmware">iOS फ़र्मवेयर Apple का सॉफ़्टवेयर है, जिसे Apple के सर्वर से डाउनलोड किया जाता है और Apple के लाइसेंस के तहत उपयोग किया जाता है; iDroid में इसका कुछ भी शामिल नहीं है। iDroid Apple या Google से संबद्ध नहीं है।</string>
     <string name="about_trademark">iDroid नाम और इसकी तस्वीर इस प्रोजेक्ट की हैं: कोड का लाइसेंस उन पर कोई अधिकार नहीं देता (स्रोत में TRADEMARKS.md)।</string>
+    <string name="about_friends">संबंधित प्रोजेक्ट</string>
+    <string name="about_pocketnt">Android पर Windows प्रोग्राम चलाएं</string>
     <string name="licenses_body">iDroid मुफ़्त सॉफ़्टवेयर है: आप इसे GNU General Public License, संस्करण 3 या (आपके विकल्प पर) किसी भी बाद के संस्करण के तहत साझा और बदल सकते हैं। यह बिना किसी वारंटी के आता है।</string>
     <string name="licenses_gpl">GNU General Public License</string>
     <string name="licenses_notices">भागों की सूचनाएं</string>

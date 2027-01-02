@@ -21,17 +21,22 @@ import android.os.Looper;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.system.StructStat;
 import android.util.Log;
 
-import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.function.LongSupplier;
 
 /**
  * An explicitly selected, bonded accessory can hand off from RFCOMM to a
@@ -732,6 +737,85 @@ final class CarPlay {
         bound = null;
     }
 
+    private static final int BIND_TIMEOUT_MS = 500;
+
+    interface BindTimeoutSetter {
+        void set(int timeoutMs) throws IOException;
+    }
+
+    interface BindPollWait {
+        void await(int timeoutMs) throws IOException;
+    }
+
+    static int remainingBindTimeoutMs(long nowNs, long deadlineNs) {
+        long leftNs = deadlineNs - nowNs;
+        if (leftNs <= 0L) return 0;
+        if (leftNs > Long.MAX_VALUE - 999_999L) return Integer.MAX_VALUE;
+        long ms = (leftNs + 999_999L) / 1_000_000L;
+        return ms > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) ms;
+    }
+
+    private static SocketTimeoutException bindTimeout(String message, IOException cause) {
+        SocketTimeoutException e = new SocketTimeoutException(message);
+        if (cause != null) e.initCause(cause);
+        return e;
+    }
+
+    static void readBindFully(InputStream in, byte[] dst, long deadlineNs,
+            BindTimeoutSetter setTimeout, BindPollWait awaitReadable, LongSupplier clockNs)
+            throws IOException {
+        int off = 0;
+        while (off < dst.length) {
+            int left = remainingBindTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw bindTimeout("Timed out reading CarPlay bind request", null);
+            awaitReadable.await(left);
+            left = remainingBindTimeoutMs(clockNs.getAsLong(), deadlineNs);
+            if (left <= 0) throw bindTimeout("Timed out reading CarPlay bind request", null);
+            setTimeout.set(left);
+            int n;
+            try {
+                n = in.read(dst, off, dst.length - off);
+            } catch (IOException e) {
+                if (!(e instanceof SocketTimeoutException)
+                        && remainingBindTimeoutMs(clockNs.getAsLong(), deadlineNs) <= 0) {
+                    throw bindTimeout("Timed out reading CarPlay bind request", e);
+                }
+                throw e;
+            }
+            if (n < 0) throw new EOFException("Unexpected EOF reading CarPlay bind request");
+            off += n;
+        }
+    }
+
+    static boolean writeBindReply(OutputStream out, int replyByte, long deadlineNs,
+            BindTimeoutSetter setTimeout, BindPollWait awaitWritable, LongSupplier clockNs)
+            throws IOException {
+        int left = remainingBindTimeoutMs(clockNs.getAsLong(), deadlineNs);
+        if (left <= 0) return false;
+        awaitWritable.await(left);
+        left = remainingBindTimeoutMs(clockNs.getAsLong(), deadlineNs);
+        if (left <= 0) return false;
+        setTimeout.set(left);
+        out.write(replyByte);
+        return true;
+    }
+
+    private static void pollBindEvents(StructPollfd[] fds, short events, long deadlineNs)
+            throws IOException {
+        fds[0].events = events;
+        while (true) {
+            int left = remainingBindTimeoutMs(System.nanoTime(), deadlineNs);
+            if (left <= 0) throw bindTimeout("Timed out waiting on CarPlay bind socket", null);
+            fds[0].revents = 0;
+            try {
+                if (Os.poll(fds, left) > 0) return;
+            } catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) continue;
+                throw new IOException(e);
+            }
+        }
+    }
+
     private void serve(LocalSocket socket, LocalServerSocket listener) {
         try {
             while (current == this && server == listener) {
@@ -739,14 +823,30 @@ final class CarPlay {
                 try { client = listener.accept(); } catch (IOException closed) { return; }
                 try (LocalSocket owned = client) {
                     if (owned.getPeerCredentials().getUid() != android.os.Process.myUid()) continue;
-                    owned.setSoTimeout(500);
-                    DataInputStream input = new DataInputStream(new LocalSocketInput(owned.getInputStream()));
-                    int op = input.read();
+                    // Match kernel/wifi.cpp's single 500 ms monotonic deadline across op,
+                    // session id, and reply so a stalled peer cannot hold this accept loop.
+                    final long deadlineNs = System.nanoTime() + BIND_TIMEOUT_MS * 1_000_000L;
+                    final StructPollfd pollfd = new StructPollfd();
+                    pollfd.fd = owned.getFileDescriptor();
+                    final StructPollfd[] poll = new StructPollfd[]{pollfd};
+                    final BindPollWait awaitReadable =
+                            ignored -> pollBindEvents(poll, (short) OsConstants.POLLIN, deadlineNs);
+                    final BindPollWait awaitWritable =
+                            ignored -> pollBindEvents(poll, (short) OsConstants.POLLOUT, deadlineNs);
+                    InputStream input = new LocalSocketInput(owned.getInputStream());
+                    byte[] opBuf = new byte[1];
+                    readBindFully(input, opBuf, deadlineNs, owned::setSoTimeout, awaitReadable, System::nanoTime);
+                    int op = opBuf[0] & 0xff;
                     FileDescriptor[] fds = owned.getAncillaryFileDescriptors();
                     boolean ok = false;
                     try {
                         if (op == 'B' && fds != null && fds.length == 1) {
-                            int id = Integer.reverseBytes(input.readInt());
+                            byte[] idBuf = new byte[4];
+                            readBindFully(input, idBuf, deadlineNs, owned::setSoTimeout, awaitReadable, System::nanoTime);
+                            int id = (idBuf[0] & 0xff)
+                                    | ((idBuf[1] & 0xff) << 8)
+                                    | ((idBuf[2] & 0xff) << 16)
+                                    | ((idBuf[3] & 0xff) << 24);
                             Link selected = route();
                             if (current == this && selected != null && selected.session == id
                                     && OsConstants.S_ISSOCK(Os.fstat(fds[0]).st_mode)) {
@@ -763,7 +863,8 @@ final class CarPlay {
                             if (fd != null) try { Os.close(fd); } catch (ErrnoException ignored) { }
                         }
                     }
-                    owned.getOutputStream().write(ok ? '1' : '0');
+                    writeBindReply(owned.getOutputStream(), ok ? '1' : '0', deadlineNs,
+                            owned::setSoTimeout, awaitWritable, System::nanoTime);
                 } catch (IOException | RuntimeException ignored) { }
             }
         } finally {

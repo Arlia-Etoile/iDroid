@@ -63,6 +63,8 @@ seconds = (b - a) / rate
 # Whole periods between rising zero crossings; one that is not a 440 Hz period is a break
 # in the sound (but for the first and last 50 ms, where the phone fades it in and out).
 rising = [i for i in range(a + 1, b) if left[i - 1] < 0 <= left[i]]
+if len(rising) < 2:
+    sys.exit("FAILED  tone: too few rising zero crossings")
 pitch = (len(rising) - 1) * rate / (rising[-1] - rising[0])
 edge = rate // 20
 breaks = sum(1 for p, q in zip(rising, rising[1:])

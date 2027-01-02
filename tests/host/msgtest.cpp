@@ -5969,6 +5969,45 @@ int main(int argc, char** argv) {
 
   calendar_notifications();
 
+  // mk_timer leeway coalescing: an early timer with leeway covering a stricter later timer
+  // wakes together with the later timer instead of waking early.
+  {
+    const uint32_t t1 = ipc::mk_timer_create();
+    const uint32_t t2 = ipc::mk_timer_create();
+    check(t1 != 0 && t2 != 0, "mk_timer_create for leeway coalescing");
+    const uint64_t ticks_per_ms = commpage::kFrequency / 1000;
+    const uint64_t base = 10000 * ticks_per_ms;
+    g_test_abs_time.store(base, std::memory_order_release);
+    check(ipc::mk_timer_arm(t1, base + 40 * ticks_per_ms, 80 * ticks_per_ms) == 0 &&
+              ipc::mk_timer_arm(t2, base + 90 * ticks_per_ms, 0) == 0,
+          "mk_timer_arm with leeway succeeds");
+    // Advance fake clock past t1's early deadline (40 ms) *before* an uncoalesced 40 ms
+    // sleep would end, then hold past 40 ms (65 ms total real wait < 90 ms): an implementation
+    // that ignored leeway would wake at 40 ms and fire t1 here, whereas coalescing stays asleep
+    // until t2's 90 ms strict ceiling.
+    usleep(10000);
+    g_test_abs_time.store(base + 50 * ticks_per_ms, std::memory_order_release);
+    usleep(55000);
+    uint8_t msg[64] = {};
+    uint32_t osz = 0;
+    const bool early_t1 =
+        ipc::receive_into(t1, 0, reinterpret_cast<uint64_t>(msg), sizeof msg, &osz) == 0;
+    // Now advance fake clock past t2's 90 ms deadline and let the single 90 ms sleep complete.
+    g_test_abs_time.store(base + 95 * ticks_per_ms, std::memory_order_release);
+    int waited_ms = 0;
+    while (waited_ms < 500) {
+      if (ipc::receive_into(t1, 0, reinterpret_cast<uint64_t>(msg), sizeof msg, &osz) == 0) break;
+      usleep(5000);
+      waited_ms += 5;
+    }
+    const bool t2_ready =
+        ipc::receive_into(t2, 0, reinterpret_cast<uint64_t>(msg), sizeof msg, &osz) == 0;
+    check(!early_t1 && waited_ms < 500 && t2_ready,
+          "mk_timer leeway coalesces overlapping timers into one wake");
+    ipc::mk_timer_destroy(t1);
+    ipc::mk_timer_destroy(t2);
+  }
+
   if (failures) {
     fprintf(stderr, "msgtest: %d failed\n", failures);
     return 1;

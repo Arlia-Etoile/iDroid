@@ -49,7 +49,7 @@ public final class DownloadService extends Service {
         cleanupRequestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
         try {
             if (c.startService(new Intent(c, DownloadService.class).setAction(CLEAN)
-                    .putExtra("model", device.model)) != null) return;
+                    .putExtra("model", device.key())) != null) return;
         } catch (RuntimeException e) {
             Log.w("iDroid", "Could not request unfinished install cleanup", e);
         }
@@ -124,44 +124,60 @@ public final class DownloadService extends Service {
                 intent != null && intent.getBooleanExtra(ANY_NETWORK, false));
         running = d;
         cancelled = false;
-        wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iDroid:download");
-        wake.acquire();
-        wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
-        if (local == null && !cleanup) wifi.acquire();
-        new Thread(() -> {
-            try {
-                if (cleanup) {
-                    int notice = clearStaging(intent.getStringExtra("model"));
-                    main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
-                } else if (local != null) {
-                    installing = new FirmwareInstall(this, local);
-                    if (!cancelled && !Kernel.hasFirmware(this)) installing.run();
-                } else {
-                    if (!FirmwareDownload.downloaded(this)) d.run();
-                    else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
-                    if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
-                        installing = new FirmwareInstall(this);
-                        if (!cancelled) installing.run();
-                    }
-                }
-            } finally {
-                main.post(() -> {
-                    main.removeCallbacks(update);
-                    running = null;
-                    installing = null;
-                    localRun = false;
-                    cleaning = false;
-                    if (wake.isHeld()) wake.release();
-                    if (wifi.isHeld()) wifi.release();
-                    stopForeground(STOP_FOREGROUND_REMOVE);
-                    // Refused the foreground, the progress was a plain notification: remove it too.
-                    getSystemService(NotificationManager.class).cancel(NOTIFICATION);
-                    stopSelf();
-                });
+        try {
+            PowerManager pm = getSystemService(PowerManager.class);
+            if (pm != null) {
+                wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iDroid:download");
+                wake.acquire();
             }
-        }, "firmware download").start();
+            WifiManager wm = getSystemService(WifiManager.class);
+            if (wm != null) {
+                wifi = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
+                if (local == null && !cleanup) wifi.acquire();
+            }
+            new Thread(() -> {
+                try {
+                    if (cleanup) {
+                        int notice = clearStaging(intent.getStringExtra("model"));
+                        main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
+                    } else if (local != null) {
+                        installing = new FirmwareInstall(this, local);
+                        if (!cancelled && !Kernel.hasFirmware(this)) installing.run();
+                    } else {
+                        if (!FirmwareDownload.downloaded(this)) d.run();
+                        else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
+                        if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
+                            installing = new FirmwareInstall(this);
+                            if (!cancelled) installing.run();
+                        }
+                    }
+                } finally {
+                    main.post(this::finishRun);
+                }
+            }, "firmware download").start();
+        } catch (RuntimeException | Error e) {
+            finishRun();
+            throw e;
+        }
         if (!cleanup) main.postDelayed(update, 1000);
         return START_NOT_STICKY;
+    }
+
+    private void finishRun() {
+        main.removeCallbacks(update);
+        running = null;
+        installing = null;
+        localRun = false;
+        cleaning = false;
+        if (wake != null && wake.isHeld()) wake.release();
+        wake = null;
+        if (wifi != null && wifi.isHeld()) wifi.release();
+        wifi = null;
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        // Refused the foreground, the progress was a plain notification: remove it too.
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm != null) nm.cancel(NOTIFICATION);
+        stopSelf();
     }
 
     // Android 15+ limits background dataSync time. End the service promptly;
@@ -182,7 +198,7 @@ public final class DownloadService extends Service {
     private int clearStaging(String model) {
         synchronized (Kernel.class) {
             Device device = Device.current(this);
-            if (!device.model.equals(model) || Kernel.hasFirmware(this)) return R.string.staging_changed;
+            if (!device.key().equals(model) || Kernel.hasFirmware(this)) return R.string.staging_changed;
             try {
                 FirmwareStaging.clear(device.home(this));
                 return R.string.staging_cleared;

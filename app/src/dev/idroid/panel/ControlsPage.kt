@@ -13,10 +13,10 @@ import dev.idroid.panel.ui.SwitchItem
 /** Getting around in the system: its buttons, Android's edges beside it, and what fingers and keys do. */
 internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_cat_controls
-    override val available get() = device == Device.PHONE || device == Device.PAD || device == Device.MAC
+    override val available get() = device.iphone() || device == Device.PAD || device == Device.MAC
 
     override fun sections(): List<Section> = when (device) {
-        Device.PHONE -> phone()
+        Device.PHONE, Device.PHONE_18 -> phone()
         Device.PAD -> listOf(alone(
             switch(R.string.settings_pad_zoom, PanelView.PAD_ZOOM, unset = true, keywords = "pinch 缩放 手势"),
             if (panel.getBoolean(PanelView.PAD_ZOOM, true)) R.string.settings_pad_zoom_on else R.string.settings_pad_zoom_off,
@@ -78,7 +78,7 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
             header = text(R.string.settings_advanced),
             footer = text(R.string.nav_home_cores_detail),
         ))
-        if (Device.WATCH.installed(a)) {
+        if (device == Device.PHONE && Device.WATCH.installed(a)) {
             if (pip) add(alone(
                 switch(R.string.companion_auto_float, WatchActivity.AUTO_FLOAT), R.string.companion_auto_float_detail,
             ))

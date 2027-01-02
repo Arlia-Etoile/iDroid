@@ -163,6 +163,7 @@ EXPECTED_HOST_ORDER = [
     "keventactivetest",
     "keventvnodetest",
     "fseventsidtest",
+    "attributeeventtest",
     "vmfixedclaimtest",
     "qosnicetest",
     "pthreadcanceltest",
@@ -181,6 +182,7 @@ EXPECTED_HOST_ORDER = [
 
 def write_executable(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)  # (another name of the same file keeps what it has)
     path.write_text(content, encoding="utf-8")
     path.chmod(0o755)
 
@@ -211,15 +213,24 @@ class HostWrapperTest(unittest.TestCase):
         write_executable(root / "tests" / "host" / "triagelogtest.sh", "#!/bin/sh\nexit 0\n")
 
         log_path = root / "exec.log"
+        # One file for all that do the same, by hard links: macOS checks each new executable
+        # when it is first run, a quarter of a second for each.
+        made: dict[str, Path] = {}
         for name in EXPECTED_HOST_ORDER:
-            lines = ["#!/bin/sh", f'printf "%s\\n" "{name}" >> "{log_path}"']
+            lines = ["#!/bin/sh", f'printf "%s\\n" "${{0##*/}}" >> "{log_path}"']
             if name in failing:
                 lines.append("exit 1")
             else:
                 if name in printers:
                     lines.append("printf 'done\\n'")
                 lines.append("exit 0")
-            write_executable(root / "build" / "host" / name, "\n".join(lines) + "\n")
+            content = "\n".join(lines) + "\n"
+            path = root / "build" / "host" / name
+            if content in made:
+                os.link(made[content], path)
+            else:
+                write_executable(path, content)
+                made[content] = path
 
         return root, log_path
 
@@ -251,8 +262,9 @@ class HostWrapperTest(unittest.TestCase):
                     res = self.run_guest_wrapper(root, "--no-host", "foundation")
                     passed = output == "done" and status == 0
                     self.assertEqual(res.returncode, 0 if passed else 1, res.stdout)
+                    # A failing guest test now prints what it produced before the FAILED line.
                     self.assertEqual(res.stdout.strip(),
-                                     "ok      foundation" if passed else "FAILED  foundation")
+                                     "ok      foundation" if passed else f"{output}\nFAILED  foundation")
 
     def test_host_execution_order_and_success(self):
         root, log_path = self.make_workspace()

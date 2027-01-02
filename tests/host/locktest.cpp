@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <thread>
 
 #include <sys/mman.h>
 
@@ -989,6 +990,25 @@ int main() {
         printf("swap_pressure_policy(calm): FAILED\n");
         failures++;
       }
+      // Pre-boot host ZRAM baseline: 12 GB RAM + 12 GB ZRAM with 5.2 GB already in ZRAM before
+      // iDroid started and ~6.4 GB total used (~50% SwapFree headroom, 23% MemAvailable) must not
+      // trigger daemon shedding in foreground or background. Once physical ZRAM drops below 25%
+      // free, raw swap pressure still engages to protect against Android LMK.
+      {
+        constexpr long kBaseline = 5227712;
+        const auto fg_host_zram =
+            proc::swap_pressure_policy(11274928, 2572144, 12582908, 6175000, 0, false, 145, kBaseline);
+        const auto bg_host_zram = proc::swap_pressure_policy(11274928, 2572144, 12582908, 6175000,
+                                                             60 * kSec, false, 145, kBaseline);
+        const auto low_zram_free =
+            proc::swap_pressure_policy(11274928, 2572144, 12582908, 2500000, 0, false, 145, kBaseline);
+        if (fg_host_zram.shed_idle_daemons || fg_host_zram.elevated_pressure ||
+            bg_host_zram.shed_idle_daemons ||
+            !low_zram_free.shed_idle_daemons || !low_zram_free.elevated_pressure) {
+          printf("swap_pressure_policy(host ZRAM baseline): FAILED\n");
+          failures++;
+        }
+      }
       // Small swap: tighten the idle window before the general swap policy can run.
       auto tight = [](long free, long avail, int live, bool mac = false, int64_t hidden = 0) {
         return proc::swap_pressure_policy(7504588, avail, 3752288, free, hidden, mac, live);
@@ -1094,7 +1114,7 @@ int main() {
       }
       if (!proc::is_protected_daemon("/usr/libexec/idroid-location") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-cellular") ||
-          !proc::is_protected_daemon("/usr/libexec/idroid-anisette") ||
+          !proc::is_protected_daemon("/usr/libexec/idroid-anisetted") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-nacd")) {
         printf("is_protected_daemon(idroid bridges): FAILED\n");
         failures++;
@@ -2024,6 +2044,73 @@ int main() {
 
   // 8. idroid::Lock preserves host errno across uncontended and contended/interrupted waits.
   test_kernel_lock_errno(failures);
+
+  // 9. proc::panel_visible / set_panel_visible / wait_panel_visible futex wakeups.
+  {
+    fflush(stdout);
+    pid_t pv = fork();
+    if (pv == 0) {
+      shm::reset_after_fork();
+      proc::init_first(1);
+      uint32_t gen0 = 0;
+      if (!proc::panel_visible(&gen0) || gen0 != 1u) _exit(1);
+
+      // Duplicate visible=true is a no-op (no generation bump).
+      proc::set_panel_visible(true);
+      uint32_t gen_dup = 0;
+      if (!proc::panel_visible(&gen_dup) || gen_dup != gen0) _exit(2);
+
+      // Blocked waiter must wake promptly (< 500 ms against 2000 ms timeout) on hide.
+      auto elapsed_ms = [](const timespec& a, const timespec& b) {
+        return (b.tv_sec - a.tv_sec) * 1000LL + (b.tv_nsec - a.tv_nsec) / 1000000LL;
+      };
+      std::atomic<bool> ready{false};
+      bool got_vis = true;
+      uint32_t got_gen = 0;
+      bool wait_ok = false;
+      long long hide_ms = 0;
+      std::thread w1([&] {
+        ready.store(true, std::memory_order_release);
+        timespec t0{}, t1{};
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        wait_ok = proc::wait_panel_visible(gen0, 2000, &got_vis, &got_gen);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        hide_ms = elapsed_ms(t0, t1);
+      });
+      while (!ready.load(std::memory_order_acquire)) usleep(1000);
+      usleep(30000);
+      proc::set_panel_visible(false);
+      w1.join();
+      if (!wait_ok || got_vis || got_gen != gen0 + 1 || hide_ms >= 500) _exit(3);
+
+      // Blocked waiter must wake promptly (< 500 ms against 2000 ms timeout) on show.
+      ready.store(false, std::memory_order_relaxed);
+      uint32_t gen2 = 0;
+      bool vis2 = false;
+      bool wait2_ok = false;
+      long long show_ms = 0;
+      std::thread w2([&] {
+        ready.store(true, std::memory_order_release);
+        timespec t0{}, t1{};
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        wait2_ok = proc::wait_panel_visible(got_gen, 2000, &vis2, &gen2);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        show_ms = elapsed_ms(t0, t1);
+      });
+      while (!ready.load(std::memory_order_acquire)) usleep(1000);
+      usleep(30000);
+      proc::set_panel_visible(true);
+      w2.join();
+      if (!wait2_ok || !vis2 || gen2 != got_gen + 1 || show_ms >= 500) _exit(4);
+      _exit(0);
+    }
+    int pst = 0;
+    waitpid(pv, &pst, 0);
+    const bool pv_ok = WIFEXITED(pst) && WEXITSTATUS(pst) == 0;
+    printf("panel_visible futex wakeups: %s (code=%d)\n", pv_ok ? "ok" : "FAILED",
+           WIFEXITED(pst) ? WEXITSTATUS(pst) : -1);
+    if (!pv_ok) failures++;
+  }
 
   printf(failures ? "FAILED\n" : "done\n");
   return failures != 0;
