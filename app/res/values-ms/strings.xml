@@ -20,6 +20,7 @@
     <string name="welcome_choose">Pilih apa yang hendak dijalankan. Yang lain boleh ditambah kemudian, dalam Tetapan.</string>
     <string name="welcome_download">%1$s untuk dimuat turun</string>
     <string name="welcome_installed">dipasang</string>
+    <string name="welcome_heavy">Mungkin perlahan dan tersekat-sekat pada telefon ini</string>
 
     <string name="device_title">Peranti ini</string>
     <string name="device_body">iOS berjalan terus pada pemproses peranti ini. Ia memerlukan:</string>

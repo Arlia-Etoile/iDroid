@@ -17,6 +17,7 @@
     <string name="welcome_more">その他のシステム</string>
     <string name="welcome_download">ダウンロード：%1$s</string>
     <string name="welcome_installed">インストール済み</string>
+    <string name="welcome_heavy">このスマートフォンでは動作が重く、カクつくことがあります</string>
     <string name="device_title">この端末を確認中</string>
     <string name="device_body">iOSはこの端末のプロセッサとGPU上で直接動作します。</string>
     <string name="device_cpu">プロセッサ</string>

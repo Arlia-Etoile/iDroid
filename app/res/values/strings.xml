@@ -20,6 +20,7 @@
     <string name="welcome_more">More systems</string>
     <string name="welcome_download">%1$s to download</string>
     <string name="welcome_installed">installed</string>
+    <string name="welcome_heavy">May run slowly and stutter on this phone</string>
 
     <string name="device_title">Checking this device</string>
     <string name="device_body">iOS runs directly on this device\'s processor and GPU.</string>

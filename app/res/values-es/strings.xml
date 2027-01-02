@@ -18,6 +18,7 @@
     <string name="welcome_choose">Elige qué quieres ejecutar. Puedes añadir los demás más adelante, en Ajustes.</string>
     <string name="welcome_download">%1$s por descargar</string>
     <string name="welcome_installed">instalado</string>
+    <string name="welcome_heavy">Puede ir lento y a tirones en este teléfono</string>
 
     <string name="device_title">Este dispositivo</string>
     <string name="device_body">iOS se ejecuta directamente en el procesador de este dispositivo. Necesita:</string>

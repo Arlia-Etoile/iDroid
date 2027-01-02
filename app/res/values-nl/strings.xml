@@ -18,6 +18,7 @@
     <string name="welcome_choose">Kies wat je wilt uitvoeren. De andere kunnen later in Instellingen worden toegevoegd.</string>
     <string name="welcome_download">%1$s om te downloaden</string>
     <string name="welcome_installed">geïnstalleerd</string>
+    <string name="welcome_heavy">Kan op deze telefoon traag zijn en haperen</string>
 
     <string name="device_title">Dit apparaat</string>
     <string name="device_body">iOS draait rechtstreeks op de processor van dit apparaat. Het heeft nodig:</string>

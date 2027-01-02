@@ -19,6 +19,7 @@
     <string name="welcome_choose">اختر ما تريد تشغيله. يمكن إضافة الأنظمة الأخرى لاحقًا من الإعدادات.</string>
     <string name="welcome_download">%1$s للتنزيل</string>
     <string name="welcome_installed">مثبَّت</string>
+    <string name="welcome_heavy">قد يعمل ببطء ويتقطع على هذا الهاتف</string>
 
     <string name="device_title">هذا الجهاز</string>
     <string name="device_body">يعمل iOS مباشرة على معالج هذا الجهاز. ويحتاج إلى:</string>

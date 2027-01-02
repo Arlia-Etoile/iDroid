@@ -20,6 +20,7 @@
     <string name="welcome_choose">Vyberte, co chcete spustit. Ostatní systémy lze přidat později v Nastavení.</string>
     <string name="welcome_download">%1$s ke stažení</string>
     <string name="welcome_installed">nainstalováno</string>
+    <string name="welcome_heavy">Na tomto telefonu může být pomalý a zasekávat se</string>
 
     <string name="device_title">Toto zařízení</string>
     <string name="device_body">iOS běží přímo na procesoru tohoto zařízení. Vyžaduje:</string>

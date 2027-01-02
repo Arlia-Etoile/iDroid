@@ -21,6 +21,7 @@
     <string name="welcome_more">Sistem lainnya</string>
     <string name="welcome_download">Unduhan %1$s</string>
     <string name="welcome_installed">terinstal</string>
+    <string name="welcome_heavy">Mungkin lambat dan tersendat di ponsel ini</string>
 
     <string name="device_title">Memeriksa perangkat ini</string>
     <string name="device_body">iOS berjalan langsung di prosesor dan GPU perangkat ini.</string>

@@ -19,6 +19,7 @@
     <string name="welcome_choose">Chọn hệ thống muốn chạy. Các hệ thống khác có thể thêm sau trong Cài đặt.</string>
     <string name="welcome_download">%1$s cần tải xuống</string>
     <string name="welcome_installed">đã cài đặt</string>
+    <string name="welcome_heavy">Có thể chạy chậm và giật trên điện thoại này</string>
 
     <string name="device_title">Thiết bị này</string>
     <string name="device_body">iOS chạy trực tiếp trên bộ xử lý của thiết bị này. Yêu cầu:</string>

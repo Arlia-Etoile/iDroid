@@ -19,6 +19,7 @@
     <string name="welcome_more">更多系統</string>
     <string name="welcome_download">需下載 %1$s</string>
     <string name="welcome_installed">已安裝</string>
+    <string name="welcome_heavy">這支手機可能跑不動，會卡頓</string>
 
     <string name="device_title">裝置檢查</string>
     <string name="device_body">iOS 直接在這臺裝置的處理器上執行，需要：</string>

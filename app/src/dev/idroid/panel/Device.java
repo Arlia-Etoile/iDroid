@@ -14,7 +14,7 @@ import java.nio.file.Files;
  * The iPhone uses files/ itself. The iPhone with iOS 18, Apple Watch, iPad, Mac, Apple TV,
  * HomeView and Vision Pro use files/phone18/, files/watch/, files/pad/, files/mac/, files/tv/,
  * files/homeview/ and files/vision/. The welcome screen or Settings selects one device at a
- * time and records its {@link #key} in files/device, absent for the phone.
+ * time and records its {@link #key} in files/device, absent until then: the app is the iPhone.
  */
 enum Device {
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
@@ -252,7 +252,8 @@ enum Device {
     /**
      * The devices in the order the guide and Settings list them: the phone, then the others
      * from the nearest to it to the furthest. The older iOS comes after the devices the guide
-     * shows at first (SetupActivity.FIRST).
+     * shows at first (SetupActivity.FIRST); on a slower phone the guide has the two iPhones change
+     * places.
      */
     static Device[] listed() {
         return new Device[] {PHONE, PAD, MAC, WATCH, PHONE_18, TV, HOMEVIEW, VISION};
@@ -508,6 +509,27 @@ enum Device {
         return new File(c.getFilesDir(), "device");
     }
 
+    /**
+     * Whether the guide offers the older iOS in the place of the newer on this phone: where the
+     * iPhone's picture is the lighter one too ({@link DeviceTier}). iOS 27's glass and its
+     * Notification Center cost such a phone the most.
+     */
+    static boolean olderFirst(Context c) {
+        return DeviceTier.preferLightDisplay(Setup.totalMemory(c), Gpu.defaultDisplayShortSide(c),
+                Gpu.rememberedSmallFloor(c), DeviceTier.isMidLowCpu());
+    }
+
+    /**
+     * Makes the app the system the guide offers first, as it opens. Only before a system was
+     * chosen, downloaded or set up: nobody is moved from the one they have.
+     */
+    static void offer(Context c) {
+        if (choice(c).exists() || Setup.done(c) || DownloadService.running() || DownloadService.cleaning()) return;
+        for (Device d : values()) if (d.installed(c)) return;
+        if (FirmwareDownload.hasDownload(c) || FirmwareStaging.exists(Kernel.home(c))) return;
+        if (olderFirst(c)) select(c, PHONE_18);
+    }
+
     /** The device the app is now. */
     static Device current(Context c) {
         if (WatchActivity.companion) return WATCH;
@@ -531,8 +553,8 @@ enum Device {
     /** Makes the app this device from now on; through Kernel.switchTo, which ends the one that runs. */
     static void select(Context c, Device d) {
         try {
-            if (d == PHONE) Files.deleteIfExists(choice(c).toPath());
-            else Files.write(choice(c).toPath(), d.key().getBytes(StandardCharsets.UTF_8));
+            // The iPhone too: without the file nothing was chosen, and the guide may offer another.
+            Files.write(choice(c).toPath(), d.key().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             android.util.Log.w("iDroid", "cannot keep the choice of device", e);
             return;

@@ -20,6 +20,7 @@
     <string name="welcome_choose">Alege ce să rulezi. Celelalte pot fi adăugate ulterior, în Setări.</string>
     <string name="welcome_download">%1$s de descărcat</string>
     <string name="welcome_installed">instalat</string>
+    <string name="welcome_heavy">Poate fi lent și sacadat pe acest telefon</string>
 
     <string name="device_title">Acest dispozitiv</string>
     <string name="device_body">iOS rulează direct pe procesorul acestui dispozitiv. Are nevoie de:</string>

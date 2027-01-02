@@ -20,6 +20,7 @@
     <string name="welcome_choose">Виберіть, що запускати. Інші системи можна додати пізніше в Налаштуваннях.</string>
     <string name="welcome_download">%1$s для завантаження</string>
     <string name="welcome_installed">установлено</string>
+    <string name="welcome_heavy">На цьому телефоні може працювати повільно й ривками</string>
 
     <string name="device_title">Цей пристрій</string>
     <string name="device_body">iOS працює безпосередньо на процесорі цього пристрою. Потрібно:</string>

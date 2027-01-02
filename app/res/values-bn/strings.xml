@@ -18,6 +18,7 @@
     <string name="welcome_choose">কী চালাবেন তা বেছে নিন। অন্যগুলো পরে সেটিংসে যোগ করা যাবে।</string>
     <string name="welcome_download">ডাউনলোডের জন্য %1$s</string>
     <string name="welcome_installed">ইনস্টল করা আছে</string>
+    <string name="welcome_heavy">এই ফোনে ধীরে চলতে ও আটকে আটকে যেতে পারে</string>
 
     <string name="device_title">এই ডিভাইস</string>
     <string name="device_body">iOS সরাসরি এই ডিভাইসের প্রসেসরে চলে। এর প্রয়োজন:</string>

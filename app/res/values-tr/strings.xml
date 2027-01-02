@@ -19,6 +19,7 @@
     <string name="welcome_choose">Çalıştırılacak sistemi seçin. Diğerleri daha sonra Ayarlar\'dan eklenebilir.</string>
     <string name="welcome_download">%1$s indirilecek</string>
     <string name="welcome_installed">yüklü</string>
+    <string name="welcome_heavy">Bu telefonda yavaş çalışabilir ve takılabilir</string>
 
     <string name="device_title">Bu aygıt</string>
     <string name="device_body">iOS doğrudan bu aygıtın işlemcisi üzerinde çalışır. Gerekenler:</string>

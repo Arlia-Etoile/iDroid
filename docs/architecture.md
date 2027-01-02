@@ -207,6 +207,10 @@ In the app it is a `Device` of its own, `PHONE_18` (`files/phone18/`), beside th
 inside 27's own programs: Bluetooth, CarPlay, the watch's link, AirDrop, the
 Dynamic Island, and screen sizes other than the iPhone 14's.
 
+On a fresh install the setup guide selects it where the iPhone's picture is the lighter one too
+(`DeviceTier`, 2x and 60 Hz): `Device.offer()`. Once a system was chosen, downloaded or set up,
+the guide selects none by itself.
+
 ### A third device: iPad (experimental)
 
 `fwprep install -device iPad14,1` makes a root out of iPadOS 27.2.1 (24B156) for an iPad mini

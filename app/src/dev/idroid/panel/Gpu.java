@@ -925,7 +925,7 @@ final class Gpu {
                 a != null && a.small, midLowCpu);
     }
 
-    private static int defaultDisplayShortSide(Context c) {
+    static int defaultDisplayShortSide(Context c) {
         DisplayManager dm = c.getSystemService(DisplayManager.class);
         Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
         Display.Mode mode = d != null ? d.getMode() : null;

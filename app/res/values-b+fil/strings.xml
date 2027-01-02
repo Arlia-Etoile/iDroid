@@ -18,6 +18,7 @@
     <string name="welcome_choose">Piliin kung ano ang patatakbuhin. Maaaring idagdag ang iba mamaya sa Mga Setting.</string>
     <string name="welcome_download">%1$s ang ida-download</string>
     <string name="welcome_installed">naka-install</string>
+    <string name="welcome_heavy">Maaaring bumagal at mag-stutter sa teleponong ito</string>
 
     <string name="device_title">Ang device na ito</string>
     <string name="device_body">Direktang tumatakbo ang iOS sa processor ng device na ito. Kailangan nito ng:</string>
