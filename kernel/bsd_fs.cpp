@@ -1764,6 +1764,7 @@ struct ContentSnap {
 };
 
 static Lock g_content_lock;
+static std::atomic<bool> g_content_exiting{false};
 static uint64_t g_content_gen = 0;
 static uint64_t g_content_write_seq = 0;
 static std::atomic<uint64_t> g_content_tracked_bits[kContentFdWords];
@@ -1807,7 +1808,7 @@ bool content_file_is_tracked(int fd) { return content_bit_set(fd); }
 void content_file_forget(int fd) {
   if (!content_bit_set(fd)) return;
   Hold hold(g_content_lock);
-  if (g_content_slots[fd].tracked) clear_slot_locked(fd);
+  clear_slot_locked(fd);
 }
 
 void content_file_opened(int fd, bool truncated, const char* host_hint) {
@@ -1878,22 +1879,37 @@ void content_file_duplicated(int from, int to) {
   content_file_received(to);
 }
 
-void content_file_closing(int fd) {
+// Keep the bitmap bit set until the host close has completed. A writer
+// arriving meanwhile must wait on fd_slot before rechecking eligibility.
+static void flush_content_file(int fd, bool closing) {
   if (!content_bit_set(fd)) return;
   bool dirty = false;
   {
     Hold hold(g_content_lock);
     if (!g_content_slots[fd].tracked) return;
     dirty = g_content_slots[fd].dirty != 0;
-    clear_slot_locked(fd);
+    if (closing) g_content_slots[fd] = {};
+    else g_content_slots[fd].dirty = 0;
   }
   if (!dirty || !d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
   EventFile ev(fsevents::kContentModified);
   if (prepare_content_event(fd, &ev)) ev.post();
 }
 
-void* content_file_prepare_close(int fd) {
-  if (!content_bit_set(fd)) return nullptr;
+void content_file_closing(int fd) { flush_content_file(fd, true); }
+
+void content_file_change_done(int fd) {
+  if (!content_bit_set(fd)) return;
+  Hold hold(g_content_lock);
+  // A new open may already have reused the number after the host close.
+  if (!g_content_slots[fd].tracked) set_content_bit(fd, false);
+}
+
+void* content_file_prepare_replace(int fd) {
+  if (!d::g_ios_documents || fd < 0 || fd >= kContentFdBits) return nullptr;
+  // Even an empty or untracked destination may become a provider file.
+  // Publish before the host installs it, not after dup2 returns.
+  set_content_bit(fd, true);
   bool dirty = false;
   {
     Hold hold(g_content_lock);
@@ -1909,35 +1925,48 @@ void* content_file_prepare_close(int fd) {
   return ev;
 }
 
-void content_file_abort_close(void* pending) {
+void content_file_abort_replace(int fd, void* pending) {
+  content_file_change_done(fd);
   delete static_cast<EventFile*>(pending);
 }
 
-void content_file_commit_close(int fd, void* pending) {
-  content_file_forget(fd);
+void content_file_commit_replace(int fd, void* pending) {
+  // Inspect the installed file before dropping the slot lock. This also
+  // removes the temporary bit for a socket, pipe or non-provider file.
+  content_file_received(fd);
   auto* ev = static_cast<EventFile*>(pending);
   if (!ev) return;
   if (d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) ev->post();
   delete ev;
 }
 
+bool content_files_exiting() { return g_content_exiting.load(std::memory_order_acquire); }
+
 void content_files_ending() {
+  // A writer either passes the gate under the slot lock and finishes before
+  // we drain its slot, or sees the closed gate. Keep the drained file tracked
+  // so a late writer cannot bypass the gate before the host exits.
+  g_content_exiting.store(true, std::memory_order_release);
   for (int i = 0; i < kContentFdWords; ++i) {
     uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_acquire);
     while (bits) {
-      content_file_closing(i * 64 + __builtin_ctzll(bits));
+      const int fd = i * 64 + __builtin_ctzll(bits);
+      Hold slot(fd_slot(fd));
+      flush_content_file(fd, false);
       bits &= bits - 1;
     }
   }
 }
 
 void content_files_after_fork() {
+  g_content_exiting.store(false, std::memory_order_relaxed);
   new (&g_content_lock) Lock();
   for (int i = 0; i < kContentFdWords; ++i) {
     uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_relaxed);
     while (bits) {
       const int fd = i * 64 + __builtin_ctzll(bits);
-      g_content_slots[fd].dirty = 0;
+      if (g_content_slots[fd].tracked) g_content_slots[fd].dirty = 0;
+      else set_content_bit(fd, false);
       bits &= bits - 1;
     }
   }

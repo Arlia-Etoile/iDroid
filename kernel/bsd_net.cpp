@@ -2822,7 +2822,6 @@ uint32_t control_to_guest(int fd, msghdr& msg, uint8_t* dst, uint32_t room, bool
       for (size_t i = 0; i < fit; ++i) {
         net_fd_received(fds[i]);
         fsevents::fd_received(fds[i]);
-        if (content_file_received) content_file_received(fds[i]);
         if (received_fds) received_fds->push_back(fds[i]);
       }
       at = std::min(room, darwin_cmsg_align(clen) + at);
@@ -3818,6 +3817,10 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     cleanup_received();
     return Sys::fail(d::EFAULT_);
   }
+  // A failed copyout closes the received fds directly. Do not publish a
+  // tracking bit that an unrelated pipe could inherit on number reuse.
+  if (content_file_received)
+    for (int rfd : received_fds) content_file_received(rfd);
   return Sys::ok(r);
 }
 

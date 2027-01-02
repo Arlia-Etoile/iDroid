@@ -18,6 +18,7 @@
 #include "fsevents.h"
 
 namespace idroid {
+class Lock;
 struct ThreadHost;
 namespace darwin {
 struct stat64_;
@@ -142,6 +143,7 @@ void note_description_lock(int fd);  // before it is taken
 void forget_mapped_files();          // exec: the mappings are gone
 bool may_hold_mapped_lock();
 int close_guest_slot(int fd);
+Lock& fd_slot(int fd);
 int replace_guest_slot(int from, int to, int flags);
 
 // Shared (fsid, inode) -> guest path cache in shm (bsd_fs.cpp), used by fsgetpath /
@@ -281,9 +283,11 @@ void content_file_forget(int fd);
 bool content_file_is_tracked(int fd);
 void content_file_mark_dirty(int fd);
 void content_file_closing(int fd);
-void* content_file_prepare_close(int fd);
-void content_file_commit_close(int fd, void* pending);
-void content_file_abort_close(void* pending);
+void content_file_change_done(int fd);
+void* content_file_prepare_replace(int fd);
+void content_file_commit_replace(int fd, void* pending);
+void content_file_abort_replace(int fd, void* pending);
+bool content_files_exiting();
 void content_files_ending();
 void content_files_after_fork();
 void content_file_duplicated(int from, int to) __attribute__((weak));

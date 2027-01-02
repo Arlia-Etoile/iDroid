@@ -176,6 +176,12 @@ bool path_of_id(int32_t dev, uint64_t ino, char* out, size_t cap) {
   return find_inode_path(dev, ino, out, cap, known ? cached : nullptr);
 }
 
+// Keep validation and hole punching on one description. Closing even a
+// private dup would discard POSIX record locks held by the guest process.
+// Stripe by destination so unrelated close/dup calls can proceed.
+static Lock fd_slots[256];
+Lock& fd_slot(int fd) { return fd_slots[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
+
 namespace {
 
 // Guest path of an open directory fd (for *at calls): the host path minus the root.
@@ -1647,8 +1653,6 @@ int map_reopened(void* arg) {
   return mmap(r.addr, r.len, r.prot, r.flags, fd, r.offset) == MAP_FAILED ? errno : 0;
 }
 
-Lock& fd_slot(int fd);
-
 struct MapFileMeta {
   bool is_reg = false;
   int64_t size = 0;
@@ -1659,6 +1663,10 @@ void* map_file(void* addr, size_t len, int prot, int flags, int fd, off_t off,
   if (fd < 0) return mmap(addr, len, prot, flags, fd, off);
   // Keep the probe, metadata lookup, access check and clone on the same description.
   Hold slot(fd_slot(fd));
+  if ((flags & MAP_SHARED) && (prot & PROT_WRITE) && content_file_is_tracked(fd) && content_files_exiting()) {
+    errno = EBADF;
+    return MAP_FAILED;
+  }
   auto record_meta = [&]() {
     if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) content_file_mark_dirty(fd);
     if (!meta) return;
@@ -1835,12 +1843,14 @@ int fcntl_flags_from_linux(int l) {
 
 void dev_synth_duplicated(int from, int to);
 
-Sys duplicated(int from, int to, bool clofork = false) {
+Sys duplicated(int from, int to, bool clofork = false, bool replaced = false) {
   if (to >= 0) {
     kevent::fd_duplicated(from, to);
     necp_duplicated(from, to, clofork);
     fsevents::fd_duplicated(from, to);
-    if (content_file_duplicated) content_file_duplicated(from, to);
+    // dup2/dup3 have already classified the new file under the destination lock.
+    // A second registration here could erase a write since that lock was released.
+    if (!replaced && content_file_duplicated) content_file_duplicated(from, to);
     dev_synth_duplicated(from, to);
   }
   return host(to);
@@ -1995,12 +2005,6 @@ ssize_t nosigpipe_write(int fd, Write op, SockWrite sock_op, ShortWrite short_wr
   errno = saved;
   return result;
 }
-
-// Keep validation and hole punching on one description. Closing even a
-// private dup would discard POSIX record locks held by the guest process.
-// Stripe by destination so unrelated close/dup calls can proceed.
-Lock fd_slots[256];
-Lock& fd_slot(int fd) { return fd_slots[static_cast<unsigned>(fd) % std::size(fd_slots)]; }
 
 // A descriptor number that a call uses over more than one step (sendfile). A close or dup2
 // onto it marks the watch. The lists go with fd_slots' stripes, under their locks.
@@ -3695,6 +3699,7 @@ int close_guest_slot(int fd) {
   content_file_closing(fd);
   const uint64_t gen = exec_fd_gen(fd);
   int result = change_fd(fd, [&] { return close(fd); });
+  content_file_change_done(fd);
   if (result == 0 && gen) forget_exec_fd(fd, gen);
   return result;
 }
@@ -3703,17 +3708,17 @@ int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   EndedCalls guard(to, from);
   if (guard.no_source()) { errno = EBADF; return -1; }
-  void* pending_close = (from != to && !(flags & ~O_CLOEXEC)) ? content_file_prepare_close(to) : nullptr;
+  void* pending_close = (from != to && !(flags & ~O_CLOEXEC)) ? content_file_prepare_replace(to) : nullptr;
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
     int result = change_fd(to, [&] { return dup2(from, to); });
     if (result >= 0 && from != to) {
-      content_file_commit_close(to, pending_close);
+      content_file_commit_replace(to, pending_close);
       fd_replaced(to);
       guard.replaced();
       if (gen) forget_exec_fd(to, gen);
-    } else if (pending_close) {
-      content_file_abort_close(pending_close);
+    } else if (from != to) {
+      content_file_abort_replace(to, pending_close);
     }
     return result;
   }
@@ -3725,11 +3730,11 @@ int replace_guest_slot(int from, int to, int flags) {
   }
   int result = change_fd(to, [&] { return dup3(from, to, flags); });
   if (result >= 0) {
-    content_file_commit_close(to, pending_close);
+    content_file_commit_replace(to, pending_close);
     fd_replaced(to);
     guard.replaced();
-  } else if (pending_close) {
-    content_file_abort_close(pending_close);
+  } else {
+    content_file_abort_replace(to, pending_close);
   }
   {
     Hold hold(g_pipe_exec_lock);
@@ -4324,6 +4329,7 @@ struct ContentWriteScope {
     else slot.unlock();
   }
   bool holds_slot() const { return held != nullptr; }
+  bool stopped() const { return held && content_files_exiting(); }
   void finish(ssize_t r) {
     if (held && r > 0) content_file_mark_dirty(fd);
   }
@@ -4762,6 +4768,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       }
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));
       ContentWriteScope write_scope(fd);
+      if (write_scope.stopped()) return Sys::fail(d::EBADF_);
       long r = nosigpipe_write(
           fd,
           [&] {
@@ -4802,6 +4809,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_pwrite: case B_pwrite_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
+      if (write_scope.stopped()) return Sys::fail(d::EBADF_);
       ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
@@ -4828,6 +4836,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
+      if (write_scope.stopped()) return Sys::fail(d::EBADF_);
       ssize_t r = positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
@@ -4836,6 +4845,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_guarded_pwrite_np: {
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
+      if (write_scope.stopped()) return Sys::fail(d::EBADF_);
       ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
@@ -4917,6 +4927,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return false;
       };
       ContentWriteScope write_scope(fd);
+      if (write_scope.stopped()) return Sys::fail(d::EBADF_);
       long r = nosigpipe_write(
           fd,
           [&] {
@@ -5066,7 +5077,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         net_fd_closed(to);
         lo = net_lo_closing(to);
       }
-      Sys r = duplicated(from, replace_guest_slot(from, to, 0));
+      Sys r = duplicated(from, replace_guest_slot(from, to, 0), false, true);
       net_lo_closed(lo);
       return r;
     }
@@ -5083,7 +5094,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         lo = net_lo_closing(to);
       }
       Sys r = duplicated(from, replace_guest_slot(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0),
-                         flags & d::O_CLOFORK_);
+                         flags & d::O_CLOFORK_, true);
       net_lo_closed(lo);
       return r;
     }

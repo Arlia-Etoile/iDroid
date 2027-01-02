@@ -10,7 +10,6 @@
 #include <unistd.h>
 #include <atomic>
 #include <cstring>
-#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,11 +27,65 @@ static const char* replacement = nullptr;
 static int ftrunc_write_fd = -1;
 static uint64_t ftrunc_write_payload = 0;
 static int dup_close_src_fd = -1;
-static int write_race_fd = -1;
+static thread_local int write_race_fd = -1;
+static thread_local bool after_write;
 static uint64_t write_race_path_guest = 0;
-static std::atomic<int> write_race_reopened{-1};
-static std::atomic<bool> write_race_rival_started{false};
-static std::unique_ptr<std::thread> write_race_rival;
+// Stop at the host boundary, with the guest slot still owned by the changer.
+// The rival must not take the bitmap shortcut while the slot is in transition.
+static thread_local int closing_fd = -1, replacing_fd = -1, exiting_fd = -1;
+static uint64_t rival_payload;
+static std::thread rival;
+static std::atomic<bool> rival_started, rival_done;
+static long long rival_result;
+
+template<class F>
+static void start_rival(F work) {
+  rival_started = rival_done = false;
+  rival = std::thread([work] {
+    rival_started = true;
+    work();
+    rival_done = true;
+  });
+  while (!rival_started) sched_yield();
+  // Give the old, unlocked path a chance to complete. Never wait indefinitely
+  // here: the caller still owns the lock the rival needs.
+  for (int i = 0; i < 20 && !rival_done; ++i) usleep(1000);
+  expect("rival waits for the slot", rival_done, 0);
+}
+
+static void race_writer(int fd) {
+  expect("changing slot stays visible to writers", trap::content_file_is_tracked(fd), 1);
+  start_rival([fd] { rival_result = result(call(B_write, fd, rival_payload, 4)); });
+}
+
+extern "C" int __real_close(int);
+extern "C" int __wrap_close(int fd) {
+  if (fd >= 0 && fd == closing_fd) {
+    closing_fd = -1;
+    race_writer(fd);
+  }
+  return __real_close(fd);
+}
+
+extern "C" int __real_dup2(int, int);
+extern "C" int __wrap_dup2(int from, int to) {
+  int rc = __real_dup2(from, to);
+  if (rc >= 0 && to == replacing_fd) {
+    replacing_fd = -1;
+    race_writer(to);
+  }
+  return rc;
+}
+
+extern "C" int __real_dup3(int, int, int);
+extern "C" int __wrap_dup3(int from, int to, int flags) {
+  int rc = __real_dup3(from, to, flags);
+  if (rc >= 0 && to == replacing_fd) {
+    replacing_fd = -1;
+    race_writer(to);
+  }
+  return rc;
+}
 
 extern "C" int __real_ftruncate(int, off_t);
 extern "C" int __wrap_ftruncate(int fd, off_t length) {
@@ -63,21 +116,22 @@ extern "C" int __wrap_truncate(const char* path, off_t length) {
 
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buf, size_t count) {
-  if (write_race_fd >= 0 && fd == write_race_fd) {
-    const int target = write_race_fd;
+  auto replace = [fd] {
     write_race_fd = -1;
-    write_race_rival_started.store(false, std::memory_order_release);
-    write_race_rival = std::make_unique<std::thread>([target] {
-      write_race_rival_started.store(true, std::memory_order_release);
-      expect("rival close blocks until write finishes", call(B_close, target).err, 0);
-      Sys rep = call(B_open, write_race_path_guest, darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
-      expect("rival open replacement fd", rep.err, 0);
-      write_race_reopened.store(static_cast<int>(rep.v0), std::memory_order_release);
+    start_rival([fd] {
+      Sys closed = call(B_close, fd);
+      if (closed.err) rival_result = -closed.err;
+      else rival_result = result(call(B_open, write_race_path_guest, darwin::O_CREAT_ | darwin::O_RDWR_, 0600));
     });
-    while (!write_race_rival_started.load(std::memory_order_acquire)) sched_yield();
-    usleep(5000);
+  };
+  if (fd >= 0 && fd == write_race_fd && !after_write) replace();
+  ssize_t rc = __real_write(fd, buf, count);
+  if (rc > 0 && fd == write_race_fd && after_write) replace();
+  if (rc > 0 && fd == exiting_fd) {
+    exiting_fd = -1;
+    start_rival([] { trap::content_files_ending(); });
   }
-  return __real_write(fd, buf, count);
+  return rc;
 }
 
 extern "C" int __real_dup(int);
@@ -152,27 +206,39 @@ static int send_and_recv_fd(int fd_to_send) {
     close(sv[1]);
     return -1;
   }
-  char rbuf = 0;
-  iovec riov{&rbuf, 1};
-  union {
-    cmsghdr hdr;
-    char buf[CMSG_SPACE(sizeof(int))];
-  } rctrl{};
-  msghdr rmsg{};
-  rmsg.msg_iov = &riov;
-  rmsg.msg_iovlen = 1;
-  rmsg.msg_control = rctrl.buf;
-  rmsg.msg_controllen = sizeof rctrl.buf;
+  // Exercise the guest copyout, including a fault in the final header
+  // after the control data has been written and the descriptor allocated.
+  uint64_t page = guest_pages(16384);
+  struct Header {
+    uint64_t name;
+    uint32_t name_len;
+    uint64_t iov;
+    int32_t count;
+    uint64_t control;
+    uint32_t control_len, flags;
+  };
+  auto* h = reinterpret_cast<Header*>(page);
+  auto* iov_out = reinterpret_cast<iovec*>(page + 128);
+  *iov_out = {reinterpret_cast<void*>(page + 256), 1};
+  *h = {0, 0, page + 128, 1, page + 512, 16, 0};
+  uint64_t header = guest_pages(16384);
+  memcpy(reinterpret_cast<void*>(header), h, sizeof *h);
+  if (mprotect(reinterpret_cast<void*>(header), 16384, PROT_READ)) return -1;
+  expect("fault on recvmsg header", call(B_recvmsg, sv[1], header).err, darwin::EFAULT_);
+  int failed = -1;
+  memcpy(&failed, reinterpret_cast<void*>(h->control + 12), sizeof failed);
+  if (failed <= 0) return -1;
+  int pipes[2];
+  if (pipe(pipes)) return -1;
+  expect("pipe reuses rolled back fd", pipes[0], failed);
+  expect("pipe is not tracked", trap::content_file_is_tracked(failed), 0);
+  close(pipes[0]);
+  close(pipes[1]);
+
+  if (sendmsg(sv[0], &msg, 0) != 1 || result(call(B_recvmsg, sv[1], page)) != 1) return -1;
   int got = -1;
-  if (recvmsg(sv[1], &rmsg, 0) == 1) {
-    for (cmsghdr* rc = CMSG_FIRSTHDR(&rmsg); rc; rc = CMSG_NXTHDR(&rmsg, rc)) {
-      if (rc->cmsg_level == SOL_SOCKET && rc->cmsg_type == SCM_RIGHTS &&
-          rc->cmsg_len >= CMSG_LEN(sizeof(int))) {
-        memcpy(&got, CMSG_DATA(rc), sizeof(int));
-        break;
-      }
-    }
-  }
+  memcpy(&got, reinterpret_cast<void*>(h->control + 12), sizeof got);
+  expect("successful recvmsg tracked", trap::content_file_is_tracked(got), 1);
   close(sv[0]);
   close(sv[1]);
   return got;
@@ -215,7 +281,6 @@ int main() {
   int recv_fd = send_and_recv_fd(recv_src);
   close(recv_src);
   if (recv_fd < 0) return 1;
-  trap::content_file_received(recv_fd);
 
   int error = 0;
   int8_t mask[fsevents::kTypes]{};
@@ -339,21 +404,21 @@ int main() {
     expect("O_TRUNC existing emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 4. Controlled concurrent close+reopen race during write():
+  // 4. Race close+reopen both immediately before and immediately after host write:
   // fd_slot(fd) holds the close until write+mark_dirty finish, so edited race1 emits
   // and untouched replacement race2 reopened on the same fd stays silent.
-  {
+  for (bool after : {false, true}) {
+    after_write = after;
     const char* r1_guest = "/private/var/mobile/Library/CloudStorage/race1";
     const char* r2_guest = "/private/var/mobile/Library/CloudStorage/race2";
     Sys f1 = call(B_open, put(0, r1_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
     expect("open race1", f1.err, 0);
     write_race_path_guest = put(512, r2_guest);
-    write_race_reopened.store(-1, std::memory_order_release);
     write_race_fd = static_cast<int>(f1.v0);
     expect("write serialized with rival close+reopen", result(call(B_write, f1.v0, payload, 4)), 4);
-    if (write_race_rival && write_race_rival->joinable()) write_race_rival->join();
-    write_race_rival.reset();
-    const int rep_fd = write_race_reopened.load(std::memory_order_acquire);
+    if (!rival.joinable()) return 1;
+    rival.join();
+    const int rep_fd = static_cast<int>(rival_result);
     expect("replacement reused exact fd", rep_fd, static_cast<int>(f1.v0));
     ParsedEvent ev{};
     expect("original edited file emitted despite race", next_single_event(&ev), 1);
@@ -364,6 +429,37 @@ int main() {
     expect("race event inode matches race1", ev.ino, st1.st_ino);
     expect("close untouched replacement", call(B_close, rep_fd).err, 0);
     expect("untouched replacement stays silent", pending(), 0);
+  }
+
+  // The reverse ordering: close has started, or dup has installed a
+  // provider over an untracked file but has not returned to the guest.
+  {
+    rival_payload = payload;
+    Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_);
+    expect("open for close first", rw.err, 0);
+    closing_fd = rw.v0;
+    expect("close first", call(B_close, rw.v0).err, 0);
+    if (!rival.joinable()) return 1;
+    rival.join();
+    expect("writer sees closed descriptor", rival_result, -darwin::EBADF_);
+    expect("no event on clean close", pending(), 0);
+
+    for (int op : {B_dup2, B_dup3}) {
+      Sys src = call(B_open, put(0, cs_guest), darwin::O_RDWR_);
+      Sys dst = call(B_open, put(0, "/private/var/tmp/dst"), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+      if (src.err || dst.err) return 1;
+      expect("failed replacement over ordinary file", call(op, -1, dst.v0, darwin::O_CLOEXEC_).err, darwin::EBADF_);
+      expect("ordinary file remains untracked", trap::content_file_is_tracked(dst.v0), 0);
+      replacing_fd = dst.v0;
+      expect("replace first", call(op, src.v0, dst.v0, darwin::O_CLOEXEC_).err, 0);
+      if (!rival.joinable()) return 1;
+      rival.join();
+      expect("writer edits replacement", rival_result, 4);
+      expect("close new destination", call(B_close, dst.v0).err, 0);
+      expect("close unedited source", call(B_close, src.v0).err, 0);
+      ParsedEvent ev{};
+      expect("one event for replaced destination", next_single_event(&ev) && ev.path == cs_guest, 1);
+    }
   }
 
   // 5. Unlinked file and replaced file do not emit false events on close.
@@ -582,8 +678,14 @@ int main() {
       shm::clear_tid_cache();
       shm::reset_after_fork();
       trap::reset_sync_after_fork(false);
-      call(B_write, rw.v0, payload, 4);
+      g_failures = 0;
+      exiting_fd = rw.v0;
+      if (result(call(B_write, rw.v0, payload, 4)) != 4 || !rival.joinable()) _exit(1);
+      rival.join();
+      if (call(B_write, rw.v0, payload, 4).err != darwin::EBADF_) _exit(2);
+      if (!call(B_mmap, 0, 4096, PROT_READ | PROT_WRITE, darwin::MAP_SHARED_, rw.v0, 0).err) _exit(4);
       trap::content_files_ending();
+      if (g_failures) _exit(3);
       _exit(0);
     }
     while (waitpid(c2, &st, 0) < 0 && errno == EINTR) {}

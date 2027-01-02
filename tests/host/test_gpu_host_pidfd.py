@@ -121,9 +121,10 @@ bool is_internal_exec_fd(int fd) {
 void net_fd_closed(int) {}
 void net_fd_received(int) {}
 void content_file_closing(int) {}
-void* content_file_prepare_close(int) { return nullptr; }
-void content_file_commit_close(int, void*) {}
-void content_file_abort_close(void*) {}
+void content_file_change_done(int) {}
+void* content_file_prepare_replace(int) { return nullptr; }
+void content_file_commit_replace(int, void*) {}
+void content_file_abort_replace(int, void*) {}
 extern void content_file_duplicated(int, int) __attribute__((weak));
 extern void content_file_received(int) __attribute__((weak));
 void necp_duplicated(int, int) {}

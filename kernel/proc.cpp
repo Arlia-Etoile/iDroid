@@ -3935,7 +3935,6 @@ static int spawn_dup2(int fd, int target, bool setexec) {
     trap::net_fd_closed(target);
     trap::necp_duplicated(fd, target);
     fsevents::fd_duplicated(fd, target);
-    if (trap::content_file_duplicated) trap::content_file_duplicated(fd, target);
   }
   return 0;
 }
