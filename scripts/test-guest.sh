@@ -40,6 +40,7 @@ for t in $TESTS; do
      printf '%s\n' "$guest_out" | grep -q '^done$'; then
     echo "ok      $t"
   else
+    printf '%s\n' "$guest_out"
     echo "FAILED  $t"
     failed=1
   fi

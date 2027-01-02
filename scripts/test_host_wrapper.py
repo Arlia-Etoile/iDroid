@@ -258,8 +258,9 @@ class HostWrapperTest(unittest.TestCase):
                     res = self.run_guest_wrapper(root, "--no-host", "foundation")
                     passed = output == "done" and status == 0
                     self.assertEqual(res.returncode, 0 if passed else 1, res.stdout)
+                    # A failing guest test now prints what it produced before the FAILED line.
                     self.assertEqual(res.stdout.strip(),
-                                     "ok      foundation" if passed else "FAILED  foundation")
+                                     "ok      foundation" if passed else f"{output}\nFAILED  foundation")
 
     def test_host_execution_order_and_success(self):
         root, log_path = self.make_workspace()
