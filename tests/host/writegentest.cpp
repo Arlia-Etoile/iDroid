@@ -242,13 +242,19 @@ int main() {
   make_signed_macho(std::string(root) + "/usr/libexec/plain", "com.apple.plain",
                     "<plist><dict><key>com.apple.other</key><true/></dict></plist>");
 
-  // Only the iOS Data volume reports the capability.
+  // Only the opt-in FileProvider Data volume advertises VOL_CAP_FMT_WRITE_GENERATION_COUNT.
   uint32_t valid = 0;
   darwin::g_ios_write_gen = false;
+  darwin::g_ios_fpfs = false;
   check(!(vol_fmt_caps("/private/var", &valid) & 0x100000u) && (valid & 0x100000u), "off: omits WRITE_GENERATION_COUNT");
   darwin::g_ios_write_gen = true;
-  check((vol_fmt_caps("/private/var", &valid) & 0x100000u) && (valid & 0x100000u), "on: /private/var advertises cap");
-  check(!(vol_fmt_caps("/") & 0x100000u), "on: / omits WRITE_GENERATION_COUNT");
+  check(!(vol_fmt_caps("/private/var", &valid) & 0x100000u) && (valid & 0x100000u),
+        "default iOS without fpfs switch omits WRITE_GENERATION_COUNT");
+  darwin::g_ios_fpfs = true;
+  check((vol_fmt_caps("/private/var", &valid) & 0x100000u) && (valid & 0x100000u),
+        "fpfs on: /private/var advertises cap");
+  check(!(vol_fmt_caps("/") & 0x100000u), "fpfs on: / omits WRITE_GENERATION_COUNT");
+  darwin::g_ios_fpfs = false;
 
   // 2. Fast path for non-entitled callers vs entitled flush (using helper's own fd).
   const char* gfile = "/private/var/wg/doc";
@@ -592,7 +598,13 @@ int main() {
     uint32_t before = reset();
     int rw = open(hfile.c_str(), O_RDWR);
     check(pwrite(rw, "EDIT", 4, 0) == 4, "post-close edit"); close(rw);
-    check(!restore() && query_gen(-1, gfile) != before, use_sal ? "sal closed edit advances" : "utimes closed edit advances");
+    g_sync_calls = 0;
+    check(!restore() && g_sync_calls == 0, use_sal ? "sal closed edit skips flush" : "utimes closed edit skips flush");
+    rw = open(hfile.c_str(), O_RDWR);
+    check(pwrite(rw, "ED2!", 4, 0) == 4, "second post-close edit"); close(rw);
+    g_sync_calls = 0; g_setxattr_calls = 0;
+    check(!restore() && g_sync_calls == 0 && g_setxattr_calls == 0 && query_gen(-1, gfile) != before,
+          use_sal ? "sal repeated edit skips flush and setxattr" : "utimes repeated edit skips flush and setxattr");
 
     // The writer opens only after the helper reaches utimensat.
     before = reset();

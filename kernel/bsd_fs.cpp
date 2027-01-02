@@ -1358,14 +1358,16 @@ static int set_times_counted(const char* proc, const timespec* ts, const struct 
 
 // Finish writeback before taking either the attribute stripe or the lease.
 // A count first created during this step cannot be treated as settled.
+// Skip writeback when the stored record already disagrees or is unverified/unsettled,
+// since the count cannot be preserved and write+utimes stays off the helper path.
 static bool pre_flush_mtime(int held, const char* proc, const timespec* ts, const struct stat& st) {
   if (!d::g_ios_write_gen || (ts && ts[1].tv_nsec == UTIME_OMIT) || !S_ISREG(st.st_mode)) return false;
   WriteGenRecord r;
-  return !read_write_generation(proc, &r) && r.count && clean_pages(held);
+  return !read_write_generation(proc, &r) && r.count && same_contents(r, st) && clean_pages(held);
 }
 
-// Under AttrHold. Only an unchanged regular file with a read lease can keep
-// its count. The helper has its own descriptor table to preserve POSIX locks.
+// Under AttrHold. Only an unchanged regular file with a verified count and a read lease
+// can keep its count. The helper has its own descriptor table to preserve POSIX locks.
 static int update_mtime_under_hold(int held, const char* proc, const timespec* ts, const struct stat& hint,
                                    bool flushed) {
   auto plain = [&] { return utimensat(AT_FDCWD, proc, ts, 0) ? d::err(errno) : 0; };
@@ -1374,7 +1376,12 @@ static int update_mtime_under_hold(int held, const char* proc, const timespec* t
   WriteGenRecord r;
   if (int e = read_write_generation(proc, &r)) return has_no_write_generation(proc) ? plain() : e;
   if (!r.count) return plain();
-  if (S_ISDIR(hint.st_mode) || !flushed) return set_times_counted(proc, ts, hint, r, false);
+  if (r.nanos == UINT32_MAX) {
+    if (d::g_ios_fpfs) stage_purge(hint);
+    return plain();
+  }
+  if (S_ISDIR(hint.st_mode) || !flushed || !same_contents(r, hint))
+    return set_times_counted(proc, ts, hint, r, false);
   struct Request {
     int held;
     const char* proc;
@@ -1823,8 +1830,11 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
                                       (d::g_ios_documents && !strcmp(mnt.on, "/private/var")))
                                          ? 0x80000u
                                          : 0u;
-          // iOS Data advertises VOL_CAP_FMT_WRITE_GENERATION_COUNT (0x100000).
-          const uint32_t write_gen = (d::g_ios_write_gen && !strcmp(mnt.on, "/private/var")) ? 0x100000u : 0u;
+          // Advertise VOL_CAP_FMT_WRITE_GENERATION_COUNT (0x100000) only behind g_ios_fpfs:
+          // iOS starts the FileProvider domain as soon as it sees this bit, while placeholder
+          // fills and eviction stay behind the opt-in switch.
+          const uint32_t write_gen =
+              (d::g_ios_write_gen && d::g_ios_fpfs && !strcmp(mnt.on, "/private/var")) ? 0x100000u : 0u;
           const uint32_t fmt_caps = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | sensitive | 0x200 | 0x400 | 0x800 |
                                     0x2000 | (path_from_id ? 0x4000u : 0u) | 0x20000 | documents | write_gen |
                                     (joined ? 0x01000000u /*VOL_CAP_FMT_VOL_GROUPS*/ : 0u) |
