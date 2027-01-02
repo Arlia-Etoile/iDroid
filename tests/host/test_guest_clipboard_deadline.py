@@ -63,7 +63,7 @@ STUBS = {
     """,
     "android.system.OsConstants": """
         public static final int O_RDONLY = 0, O_WRONLY = 1, O_NONBLOCK = 2, O_NOFOLLOW = 4, O_CLOEXEC = 8;
-        public static final int ENXIO = 6, ENOENT = 2, EAGAIN = 11;
+        public static final int EINTR = 4, ENXIO = 6, ENOENT = 2, EAGAIN = 11;
         public static boolean S_ISFIFO(int mode) { return false; }
     """,
     "android.system.StructStat": "public int st_mode;",

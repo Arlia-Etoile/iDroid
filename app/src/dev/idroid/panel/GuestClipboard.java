@@ -260,8 +260,23 @@ final class GuestClipboard {
 
     private static void wake(File inbox, byte command) throws ErrnoException, IOException {
         FileDescriptor fd = pipe(inbox, ".wake", OsConstants.O_WRONLY);
-        try { Os.write(fd, new byte[]{command}, 0, 1); }
+        try { writeAll(fd, new byte[]{command}); }
         finally { Os.close(fd); }
+    }
+
+    private static boolean writeAll(FileDescriptor fd, byte[] data)
+            throws ErrnoException, java.io.InterruptedIOException {
+        int off = 0;
+        while (off < data.length) {
+            try {
+                int n = Os.write(fd, data, off, data.length - off);
+                if (n <= 0) return false;
+                off += n;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
+            }
+        }
+        return true;
     }
 
     private static FileDescriptor pipe(File dir, String name, int mode) throws ErrnoException, IOException {
@@ -282,7 +297,7 @@ final class GuestClipboard {
         try {
             FileDescriptor output = pipe(dir, "idroid-clip-in", OsConstants.O_WRONLY);
             try {
-                if (Os.write(output, packet, 0, packet.length) != packet.length) return 0;
+                if (!writeAll(output, packet)) return 0;
             } finally { Os.close(output); }
             long deadline = SystemClock.elapsedRealtime() + 15000;
             while (SystemClock.elapsedRealtime() < deadline) {
@@ -291,7 +306,9 @@ final class GuestClipboard {
                     int n = Os.read(input, reply, 0, reply.length);
                     if (n >= HEADER && ByteBuffer.wrap(reply).getLong(1) == token)
                         return reply[0] == 1 ? n : reply[0] == 2 ? -1 : reply[0] == 3 ? -2 : 0;
-                } catch (ErrnoException e) { if (e.errno != OsConstants.EAGAIN) throw e; }
+                } catch (ErrnoException e) {
+                    if (e.errno != OsConstants.EAGAIN && e.errno != OsConstants.EINTR) throw e;
+                }
             }
             return 0;
         } finally { Os.close(input); }
