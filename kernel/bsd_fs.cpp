@@ -3525,7 +3525,13 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
       if ((e = at(isat ? static_cast<int64_t>(a[0]) : d::AT_FDCWD_, a[isat ? 1 : 0], false, hp))) { *out = Sys::fail(e); return true; }
       if (sandbox::host_path_denied(hp, true)) { *out = Sys::fail(d::EPERM_); return true; }
       VolumePlaces places(hp);  // checked and made with no attach placing a volume between
-      if (d::is_read_only_host_path(hp)) { *out = Sys::fail(d::EROFS_); return true; }
+      if (d::is_read_only_host_path(hp)) {
+        // XNU's mkdir1at reports an existing entry before checking permission to create.
+        // Count the final symlink itself, even if its target is missing.
+        struct stat st;
+        *out = Sys::fail(lstat(hp, &st) == 0 ? d::EEXIST_ : d::EROFS_);
+        return true;
+      }
       uint32_t want = static_cast<uint32_t>(a[isat ? 2 : n == B_mkdir_extended ? 3 : 1]) & 07777;
       if (mkdir(hp, want | 0700) != 0) { *out = Sys::fail(d::err(errno)); return true; }
       if (acl_len) {

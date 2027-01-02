@@ -57,6 +57,7 @@
 #define BSD_fchmodat 467
 #define BSD_fchownat 468
 #define BSD_symlinkat 474
+#define BSD_mkdirat 475
 #define BSD_getattrlistat 476
 
 #pragma clang diagnostic push
@@ -365,6 +366,12 @@ static void check_xattr(void* bad, void* ro) {
 }
 
 static void check_path_faults(void* bad) {
+  errno = 0;
+  assert(bsd(BSD_mkdirat, AT_FDCWD, (long)bad, 0755, 0, 0, 0) == -1 && errno == EFAULT);
+  // A valid path on the read-only system volume only needs write access for a new name.
+  assert(bsd(BSD_mkdirat, AT_FDCWD, (long)"/usr/lib", 0755, 0, 0, 0) == -1 && errno == EEXIST);
+  assert(bsd(BSD_mkdirat, AT_FDCWD, (long)"/usr/lib/idroid-fsfault-nosub", 0755, 0, 0, 0) == -1 &&
+         errno == EROFS);
   errno = 0;
   assert(bsd(BSD_chmod, (long)bad, 0600, 0, 0, 0, 0) == -1 && errno == EFAULT);
   errno = 0;
