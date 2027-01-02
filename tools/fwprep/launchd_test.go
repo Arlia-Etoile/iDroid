@@ -178,8 +178,9 @@ func TestDNSJob(t *testing.T) {
 // v40 kept com.apple.icloud.fmflocatord. v41 still disabled fitcore (Fitness stayed black).
 // v43 disabled callservicesd, including its CallKit services (#2609).
 // v45 still stripped the tasks for Health's first cloud restore (#5875).
+// v46 kept the FastPass pair but pruned its processing task.
 func TestJobRepruneOldRoot(t *testing.T) {
-	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", "p1-2-v43\n", "p1-2-v43-noapp\n", "p1-2-v45\n", "p1-2-v45-noapp\n", ""} {
+	for _, stamp := range []string{"p1-2-v3\n", "p1-2-v7\n", "p1-2-v10\n", "p1-2-v11\n", "p1-2-v12\n", "p1-2-v13\n", "p1-2-v14\n", "p1-2-v15\n", "p1-2-v16\n", "p1-2-v17\n", "p1-2-v18\n", "p1-2-v19\n", "p1-2-v20\n", "p1-2-v21\n", "p1-2-v22\n", "p1-2-v23\n", "p1-2-v24\n", "p1-2-v25\n", "p1-2-v26\n", "p1-2-v27\n", "p1-2-v29\n", "p1-2-v30\n", "p1-2-v36\n", "p1-2-v36-noapp\n", "p1-2-v37\n", "p1-2-v38\n", "p1-2-v39\n", "p1-2-v39-noapp\n", "p1-2-v40\n", "p1-2-v41\n", "p1-2-v41-noapp\n", "p1-2-v43\n", "p1-2-v43-noapp\n", "p1-2-v45\n", "p1-2-v45-noapp\n", "p1-2-v46\n", "p1-2-v46-noapp\n", ""} {
 		name := strings.TrimSpace(stamp)
 		if name == "" {
 			name = "unstamped"
@@ -367,7 +368,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	firmwareHealth := maps.Clone(healthJob)
 	firmwareHealth["RunAtLoad"], firmwareHealth["KeepAlive"] = true, true
 	activities := healthRestoreTasks()
-	activities["com.apple.healthd.sync.cloud.periodic"] = map[string]any{"RepeatingTask": map[string]any{}}
+	activities["com.apple.healthd.sync.cloud.periodic"] = healthSyncJob()
 	activities["com.apple.healthd.sync.cloud.restore"] = map[string]any{"NonRepeatingTask": map[string]any{}}
 	firmwareHealth["LaunchEvents"] = map[string]any{"com.apple.alarm": true, "com.apple.bg.system.task": activities}
 	original[jobKey(health)] = firmwareHealth
@@ -489,9 +490,11 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	if got := jobs[jobKey("com.apple.osanalytics.osanalyticshelper")]; !reflect.DeepEqual(got, osanalytics) {
 		t.Errorf("osanalyticshelper job = %#v, want original events and Mach services", got)
 	}
-	healthJob["LaunchEvents"] = map[string]any{"com.apple.bg.system.task": healthRestoreTasks()}
+	wantHealth := healthRestoreTasks()
+	wantHealth["com.apple.healthd.sync.cloud.periodic"] = healthSyncJob()
+	healthJob["LaunchEvents"] = map[string]any{"com.apple.bg.system.task": wantHealth}
 	if got := jobs[jobKey(health)]; !reflect.DeepEqual(got, healthJob) {
-		t.Errorf("healthd job = %#v, want its Mach service and only the two restore tasks", got)
+		t.Errorf("healthd job = %#v, want its Mach service, two restore tasks and linked processing task", got)
 	}
 	for _, label := range onDemand {
 		want := map[string]any{"Label": label, "MachServices": map[string]any{serviceName(label): true}}
@@ -1464,11 +1467,59 @@ func healthRestoreTasks() map[string]any {
 			"PostInstall":      true,
 		},
 		"com.apple.healthd.sync.cloud.initial-restore.fastpass": map[string]any{
-			"NonRepeatingTask":                       map[string]any{"FastPassTask": map[string]any{"ProcessingTaskIdentifiers": []any{"example"}}},
+			"NonRepeatingTask":                       map[string]any{"FastPassTask": map[string]any{"ProcessingTaskIdentifiers": []any{"com.apple.healthd.sync.cloud.periodic"}}},
 			"Dependencies":                           []any{map[string]any{"DependencyIdentifier": update}},
 			"RequiresInexpensiveNetworkConnectivity": true,
 			"RequiresProtectionClass":                "B",
 		},
+	}
+}
+
+func TestHealthRestoreProcessingTask(t *testing.T) {
+	const id = "com.apple.healthd.sync.cloud.periodic"
+	const initial = "com.apple.healthd.sync.cloud.initial-restore.fastpass"
+	const family = "com.apple.bg.system.task"
+	for _, tc := range []struct {
+		name string
+		refs any
+		task any
+		keep bool
+	}{
+		{"referenced", []any{"other", id}, healthSyncJob(), true},
+		{"other", []any{"other"}, healthSyncJob(), false},
+		{"bad references", id, healthSyncJob(), false},
+		{"missing", []any{id}, nil, false},
+		{"not repeating", []any{id}, map[string]any{"NonRepeatingTask": map[string]any{}}, false},
+		{"bad shape", []any{id}, "unexpected", false},
+		{"no interval", []any{id}, map[string]any{"RepeatingTask": map[string]any{}}, false},
+		{"ambiguous", []any{id}, map[string]any{"RepeatingTask": map[string]any{"Interval": uint64(14400)}, "NonRepeatingTask": map[string]any{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tasks := healthRestoreTasks()
+			tasks[initial].(map[string]any)["NonRepeatingTask"].(map[string]any)["FastPassTask"] = map[string]any{"ProcessingTaskIdentifiers": tc.refs}
+			want := maps.Clone(tasks)
+			if tc.task != nil {
+				tasks[id] = tc.task
+			}
+			tasks["other"] = healthSyncJob()
+			if tc.keep {
+				want[id] = healthSyncJob()
+			}
+			job := map[string]any{"LaunchEvents": map[string]any{family: tasks}}
+			keepHealthRestoreTasks(job)
+			if !reflect.DeepEqual(job["LaunchEvents"], map[string]any{family: want}) {
+				t.Errorf("unexpected Health events: %#v", job["LaunchEvents"])
+			}
+		})
+	}
+}
+
+func healthSyncJob() map[string]any {
+	return map[string]any{
+		"RepeatingTask":               map[string]any{"Interval": uint64(14400)},
+		"RequiresNetworkConnectivity": true,
+		"RequiresProtectionClass":     "B",
+		"GroupConcurrencyLimit":       uint64(1),
 	}
 }
 
