@@ -1745,44 +1745,29 @@ static bool is_provider_path(const char* guest) {
 
 // Per-process tracking for regular files opened writable inside iOS FileProvider
 // folders (Library/Mobile Documents and Library/CloudStorage). Non-provider fds
-// take only one atomic bitmap read; tracked slots carry a monotonic generation
-// and in-flight writer count so concurrent close/dup2/reopen cannot drop a
-// completed edit or attribute it to a replacement descriptor.
+// take only one atomic bitmap read; callers serialize regular-file writes,
+// writable shared mmaps, close, and dup2/dup3 with fd_slot(fd) so a concurrent
+// close/reopen cannot attribute an edit to another descriptor.
 static constexpr int kContentFdBits = 32768;  // fileport::kOpenFiles
 static constexpr int kContentFdWords = kContentFdBits / 64;
-static constexpr size_t kContentAuxCap = 64;
 
 struct ContentSlot {
   uint64_t gen;
-  uint32_t writers;
+  uint64_t write_seq;
   uint8_t tracked;
   uint8_t dirty;
 };
 
-struct RetiredContentWrite {
+struct ContentSnap {
   uint64_t gen = 0;
-  uint32_t writers = 0;
-  bool dirty = false;
-  bool used = false;
-  EventFile event;
-  RetiredContentWrite() : event(fsevents::kContentModified) {}
-};
-
-struct PendingContentClose {
-  uint64_t handle = 0;
-  uint64_t gen = 0;
-  bool used = false;
-  bool has_event = false;
-  EventFile event;
-  PendingContentClose() : event(fsevents::kContentModified) {}
+  uint64_t write_seq = 0;
 };
 
 static Lock g_content_lock;
 static uint64_t g_content_gen = 0;
+static uint64_t g_content_write_seq = 0;
 static std::atomic<uint64_t> g_content_tracked_bits[kContentFdWords];
 static ContentSlot g_content_slots[kContentFdBits];
-static RetiredContentWrite g_retired_writes[kContentAuxCap];
-static PendingContentClose g_pending_closes[kContentAuxCap];
 
 static bool content_bit_set(int fd) {
   if (fd < 0 || fd >= kContentFdBits) return false;
@@ -1812,25 +1797,12 @@ static bool prepare_content_event(int fd, EventFile* out) {
   return true;
 }
 
-static void retire_content_slot_locked(uint64_t gen, uint32_t writers, bool dirty,
-                                       const EventFile& ev, bool has_ev) {
-  if (!writers || !has_ev) return;
-  for (auto& r : g_retired_writes) {
-    if (!r.used) {
-      r.used = true;
-      r.gen = gen;
-      r.writers = writers;
-      r.dirty = dirty;
-      r.event = ev;
-      return;
-    }
-  }
-}
-
 static void clear_slot_locked(int fd) {
   g_content_slots[fd] = {};
   set_content_bit(fd, false);
 }
+
+bool content_file_is_tracked(int fd) { return content_bit_set(fd); }
 
 void content_file_forget(int fd) {
   if (!content_bit_set(fd)) return;
@@ -1858,72 +1830,33 @@ void content_file_opened(int fd, bool truncated, const char* host_hint) {
     return;
   }
   Hold hold(g_content_lock);
-  g_content_slots[fd] = ContentSlot{++g_content_gen, 0, 1, static_cast<uint8_t>(truncated ? 1 : 0)};
+  const uint64_t seq = truncated ? ++g_content_write_seq : 0;
+  g_content_slots[fd] = ContentSlot{++g_content_gen, seq, 1, static_cast<uint8_t>(truncated ? 1 : 0)};
   set_content_bit(fd, true);
 }
 
-uint64_t content_file_begin_write(int fd) {
-  if (!content_bit_set(fd)) return 0;
+void content_file_mark_dirty(int fd) {
+  if (!content_bit_set(fd)) return;
   Hold hold(g_content_lock);
   ContentSlot& slot = g_content_slots[fd];
-  if (!slot.tracked) return 0;
-  ++slot.writers;
-  return slot.gen;
+  if (!slot.tracked) return;
+  slot.dirty = 1;
+  slot.write_seq = ++g_content_write_seq;
 }
 
-void content_file_end_write(int fd, uint64_t token, bool wrote) {
-  if (!token) return;
-  EventFile to_post(fsevents::kContentModified);
-  bool post_now = false;
-  {
-    Hold hold(g_content_lock);
-    if (fd >= 0 && fd < kContentFdBits && g_content_slots[fd].tracked && g_content_slots[fd].gen == token) {
-      ContentSlot& slot = g_content_slots[fd];
-      if (wrote) slot.dirty = 1;
-      if (slot.writers) --slot.writers;
-      return;
-    }
-    for (auto& r : g_retired_writes) {
-      if (!r.used || r.gen != token) continue;
-      if (wrote) r.dirty = true;
-      if (r.writers) --r.writers;
-      if (!r.writers) {
-        if (r.dirty) {
-          to_post = r.event;
-          post_now = true;
-        }
-        r.used = false;
-      }
-      break;
-    }
-  }
-  if (post_now && d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) to_post.post();
-}
-
-static uint64_t content_file_token(int fd) {
-  if (!content_bit_set(fd)) return 0;
+static ContentSnap content_file_snapshot(int fd) {
+  if (!content_bit_set(fd)) return {};
   Hold hold(g_content_lock);
-  return g_content_slots[fd].tracked ? g_content_slots[fd].gen : 0;
+  const ContentSlot& slot = g_content_slots[fd];
+  if (!slot.tracked) return {};
+  return ContentSnap{slot.gen, slot.write_seq};
 }
 
-static void content_file_clear_dirty(int fd, uint64_t token) {
-  if (!token || !content_bit_set(fd)) return;
+static void content_file_clear_dirty(int fd, ContentSnap snap) {
+  if (!snap.gen || !content_bit_set(fd)) return;
   Hold hold(g_content_lock);
-  if (g_content_slots[fd].tracked && g_content_slots[fd].gen == token) g_content_slots[fd].dirty = 0;
-}
-
-void content_file_duplicated(int from, int to) {
-  if (from < 0 || to < 0 || from == to || to >= kContentFdBits) return;
-  const bool src_maybe = content_bit_set(from);
-  if (!src_maybe && !content_bit_set(to)) return;
-  Hold hold(g_content_lock);
-  const bool tracked = from < kContentFdBits && g_content_slots[from].tracked != 0;
-  if (tracked) {
-    g_content_slots[to] = ContentSlot{++g_content_gen, 0, 1, 0};
-    set_content_bit(to, true);
-  } else if (g_content_slots[to].tracked) {
-    clear_slot_locked(to);
-  }
+  ContentSlot& slot = g_content_slots[fd];
+  if (slot.tracked && slot.gen == snap.gen && slot.write_seq == snap.write_seq) slot.dirty = 0;
 }
 
 void content_file_received(int fd) {
@@ -1938,104 +1871,54 @@ void content_file_received(int fd) {
     content_file_forget(fd);
 }
 
+// Inspect the newly duplicated descriptor directly so a concurrent close or
+// reuse of `from` immediately after host duplication cannot drop tracking.
+void content_file_duplicated(int from, int to) {
+  if (from < 0 || to < 0 || from == to || to >= kContentFdBits) return;
+  content_file_received(to);
+}
+
 void content_file_closing(int fd) {
   if (!content_bit_set(fd)) return;
-  EventFile ev(fsevents::kContentModified);
-  bool prepared = false;
-  bool post_now = false;
-  for (int pass = 0; pass < 2; ++pass) {
-    uint64_t gen = 0;
-    bool need_ev = false;
-    {
-      Hold hold(g_content_lock);
-      ContentSlot& slot = g_content_slots[fd];
-      if (!slot.tracked) return;
-      gen = slot.gen;
-      need_ev = (slot.dirty || slot.writers) && d::g_ios_documents &&
-                fsevents::wanted(fsevents::kContentModified);
-      if (!need_ev || prepared) {
-        if (slot.writers) retire_content_slot_locked(gen, slot.writers, slot.dirty != 0, ev, prepared);
-        else if (slot.dirty && prepared) post_now = true;
-        clear_slot_locked(fd);
-        break;
-      }
-    }
-    prepared = prepare_content_event(fd, &ev);
-    if (!prepared) {
-      Hold hold(g_content_lock);
-      if (g_content_slots[fd].tracked && g_content_slots[fd].gen == gen) clear_slot_locked(fd);
-      return;
-    }
-  }
-  if (post_now) ev.post();
-}
-
-uint64_t content_file_prepare_close(int fd) {
-  if (!content_bit_set(fd)) return 0;
-  uint64_t gen = 0;
+  bool dirty = false;
   {
     Hold hold(g_content_lock);
-    if (!g_content_slots[fd].tracked) return 0;
-    gen = g_content_slots[fd].gen;
+    if (!g_content_slots[fd].tracked) return;
+    dirty = g_content_slots[fd].dirty != 0;
+    clear_slot_locked(fd);
   }
+  if (!dirty || !d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
   EventFile ev(fsevents::kContentModified);
-  const bool has_ev = d::g_ios_documents && fsevents::wanted(fsevents::kContentModified) &&
-                      prepare_content_event(fd, &ev);
-  Hold hold(g_content_lock);
-  if (!g_content_slots[fd].tracked || g_content_slots[fd].gen != gen) return 0;
-  const uint64_t handle = ++g_content_gen;
-  for (auto& p : g_pending_closes) {
-    if (!p.used) {
-      p.used = true;
-      p.handle = handle;
-      p.gen = gen;
-      p.has_event = has_ev;
-      if (has_ev) p.event = ev;
-      return handle;
-    }
-  }
-  return 0;
+  if (prepare_content_event(fd, &ev)) ev.post();
 }
 
-void content_file_abort_close(uint64_t handle) {
-  if (!handle) return;
-  Hold hold(g_content_lock);
-  for (auto& p : g_pending_closes) {
-    if (p.used && p.handle == handle) {
-      p.used = false;
-      return;
-    }
-  }
-}
-
-void content_file_commit_close(int fd, uint64_t handle) {
-  if (!handle) return;
-  EventFile ev(fsevents::kContentModified);
-  bool post_now = false;
+void* content_file_prepare_close(int fd) {
+  if (!content_bit_set(fd)) return nullptr;
+  bool dirty = false;
   {
     Hold hold(g_content_lock);
-    uint64_t gen = 0;
-    bool has_ev = false;
-    bool found = false;
-    for (auto& p : g_pending_closes) {
-      if (p.used && p.handle == handle) {
-        gen = p.gen;
-        has_ev = p.has_event;
-        if (has_ev) ev = p.event;
-        p.used = false;
-        found = true;
-        break;
-      }
-    }
-    if (!found) return;
-    if (fd >= 0 && fd < kContentFdBits && g_content_slots[fd].tracked && g_content_slots[fd].gen == gen) {
-      ContentSlot& slot = g_content_slots[fd];
-      if (slot.writers) retire_content_slot_locked(gen, slot.writers, slot.dirty != 0, ev, has_ev);
-      else if (slot.dirty && has_ev) post_now = true;
-      clear_slot_locked(fd);
-    }
+    if (!g_content_slots[fd].tracked) return nullptr;
+    dirty = g_content_slots[fd].dirty != 0;
   }
-  if (post_now && d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) ev.post();
+  if (!dirty || !d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return nullptr;
+  auto* ev = new EventFile(fsevents::kContentModified);
+  if (!prepare_content_event(fd, ev)) {
+    delete ev;
+    return nullptr;
+  }
+  return ev;
+}
+
+void content_file_abort_close(void* pending) {
+  delete static_cast<EventFile*>(pending);
+}
+
+void content_file_commit_close(int fd, void* pending) {
+  content_file_forget(fd);
+  auto* ev = static_cast<EventFile*>(pending);
+  if (!ev) return;
+  if (d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) ev->post();
+  delete ev;
 }
 
 void content_files_ending() {
@@ -2046,24 +1929,6 @@ void content_files_ending() {
       bits &= bits - 1;
     }
   }
-  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
-  for (;;) {
-    EventFile ev(fsevents::kContentModified);
-    bool found = false;
-    {
-      Hold hold(g_content_lock);
-      for (auto& r : g_retired_writes) {
-        if (r.used && r.dirty) {
-          ev = r.event;
-          r.used = false;
-          found = true;
-          break;
-        }
-      }
-    }
-    if (!found) break;
-    ev.post();
-  }
 }
 
 void content_files_after_fork() {
@@ -2073,12 +1938,9 @@ void content_files_after_fork() {
     while (bits) {
       const int fd = i * 64 + __builtin_ctzll(bits);
       g_content_slots[fd].dirty = 0;
-      g_content_slots[fd].writers = 0;
       bits &= bits - 1;
     }
   }
-  for (auto& r : g_retired_writes) r.used = false;
-  for (auto& p : g_pending_closes) p.used = false;
 }
 
 // A name or guest fd may denote a different inode by the time the
@@ -4243,11 +4105,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::ok();
         return true;
       }
-      const uint64_t tok = content_file_token(fd);
+      const ContentSnap snap = content_file_snapshot(fd);
       AttributeEvent modified(fsevents::kContentModified);
       modified.remember(fd, nullptr);
       *out = host(ftruncate(fd, static_cast<off_t>(a[1])));
-      if (!out->err && modified.post(fd, nullptr) && tok) content_file_clear_dirty(fd, tok);
+      if (!out->err && modified.post(fd, nullptr) && snap.gen) content_file_clear_dirty(fd, snap);
       return true;
     }
     case B_fsync: case B_fsync_nocancel: case B_fdatasync:

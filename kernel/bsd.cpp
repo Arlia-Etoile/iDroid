@@ -1660,6 +1660,7 @@ void* map_file(void* addr, size_t len, int prot, int flags, int fd, off_t off,
   // Keep the probe, metadata lookup, access check and clone on the same description.
   Hold slot(fd_slot(fd));
   auto record_meta = [&]() {
+    if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) content_file_mark_dirty(fd);
     if (!meta) return;
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
@@ -1759,15 +1760,6 @@ Sys do_mmap(const uint64_t* a) {
   const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
   const bool need_meta =
       !anon && !shared && off >= 0 && (code || host_page < vm::kPage || readahead::launch_file_prefetch_enabled());
-  struct ContentWriteGuard {
-    int fd;
-    uint64_t tok;
-    bool written = false;
-    explicit ContentWriteGuard(int f) : fd(f), tok(f >= 0 ? content_file_begin_write(f) : 0) {}
-    void mark() { written = true; }
-    ~ContentWriteGuard() { if (tok) content_file_end_write(fd, tok, written); }
-  };
-  ContentWriteGuard write_guard((!anon && shared && (prot & PROT_WRITE)) ? fd : -1);
   MapFileMeta meta{};
   void* r = map_file(reinterpret_cast<void*>(addr), len, code ? prot | PROT_WRITE : prot, lflags,
                      anon ? -1 : fd, anon ? 0 : off, need_meta ? &meta : nullptr);
@@ -1829,7 +1821,6 @@ Sys do_mmap(const uint64_t* a) {
   // Fresh private anonymous memory is what mach_vm_region asks of next (Metal's no-copy buffers
   // over pages just mapped): the note answers it without reading the host's map again.
   if (anon && !shared && prot == (PROT_READ | PROT_WRITE)) memobj::note_region(addr, len);
-  write_guard.mark();
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
@@ -3712,7 +3703,7 @@ int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   EndedCalls guard(to, from);
   if (guard.no_source()) { errno = EBADF; return -1; }
-  const uint64_t pending_close = (from != to && !(flags & ~O_CLOEXEC)) ? content_file_prepare_close(to) : 0;
+  void* pending_close = (from != to && !(flags & ~O_CLOEXEC)) ? content_file_prepare_close(to) : nullptr;
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
     int result = change_fd(to, [&] { return dup2(from, to); });
@@ -4260,7 +4251,8 @@ static bool is_loopback_darwin_addr(uint64_t addr, uint64_t len) {
 // Darwin backpatches a file even when opened for append. Linux pwrite and
 // pwritev append instead. Never clear O_APPEND on a shared description, even
 // briefly: a concurrent write through a dup must still go to EOF.
-static ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offset) {
+static ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offset,
+                                 bool slot_held = false) {
   // pwritev2 assigns a special meaning to -1 (use and advance the cursor).
   if (offset < 0) return pwritev(fd, vec, count, offset);
   constexpr int no_append = 0x20;  // RWF_NOAPPEND, Linux uapi linux/fs.h
@@ -4270,7 +4262,11 @@ static ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offs
   // Older Android kernels lack RWF_NOAPPEND. Only reopen writable regular
   // files, in a private fd table so closing the temporary descriptor cannot
   // release the guest's POSIX locks. Like map_reopened, keep the source stable.
-  Hold slot(fd_slot(fd));
+  struct OptionalSlot {
+    Lock* lock;
+    explicit OptionalSlot(Lock* l) : lock(l) { if (lock) lock->lock(); }
+    ~OptionalSlot() { if (lock) lock->unlock(); }
+  } slot(slot_held ? nullptr : &fd_slot(fd));
   int flags = fcntl(fd, F_GETFL);
   struct stat st;
   if (flags < 0 || !(flags & O_APPEND) || (flags & O_ACCMODE) == O_RDONLY ||
@@ -4304,22 +4300,36 @@ static ssize_t positioned_writev(int fd, const iovec* vec, int count, off_t offs
   return request.result;
 }
 
-static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
+static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset,
+                                bool slot_held = false) {
   const iovec vec{buf, len};
-  return positioned_writev(fd, &vec, 1, offset);
+  return positioned_writev(fd, &vec, 1, offset, slot_held);
 }
 
 // Count successful guest file I/O (virtual disk) and IPv4/IPv6 socket transfers,
 // excluding pipes, Mach traffic and host-side bookkeeping. TCP packet counts are
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
+// Serialize tracked regular-file writes with close/dup2 on fd_slot(fd) so a
+// concurrent descriptor reuse cannot edit or attribute another file. Re-check
+// tracking after locking so an unrelated socket or pipe never holds the slot.
 struct ContentWriteScope {
   int fd;
-  uint64_t tok;
-  bool written = false;
-  explicit ContentWriteScope(int f) : fd(f), tok(content_file_begin_write(f)) {}
-  void finish(ssize_t r) { if (r > 0) written = true; }
-  ~ContentWriteScope() { if (tok) content_file_end_write(fd, tok, written); }
+  Lock* held = nullptr;
+  explicit ContentWriteScope(int f) : fd(f) {
+    if (!content_file_is_tracked(f)) return;
+    Lock& slot = fd_slot(f);
+    slot.lock();
+    if (content_file_is_tracked(f)) held = &slot;
+    else slot.unlock();
+  }
+  bool holds_slot() const { return held != nullptr; }
+  void finish(ssize_t r) {
+    if (held && r > 0) content_file_mark_dirty(fd);
+  }
+  ~ContentWriteScope() {
+    if (held) held->unlock();
+  }
 };
 
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
@@ -4792,7 +4802,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_pwrite: case B_pwrite_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
-      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]));
+      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
     }
@@ -4818,7 +4828,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
-      ssize_t r = positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+      ssize_t r = positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
     }
@@ -4826,7 +4836,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_guarded_pwrite_np: {
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
       ContentWriteScope write_scope(static_cast<int>(a[0]));
-      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]));
+      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]), write_scope.holds_slot());
       write_scope.finish(r);
       return transfer(a[0], true, host(r));
     }

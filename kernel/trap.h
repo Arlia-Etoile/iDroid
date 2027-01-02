@@ -278,12 +278,12 @@ void document_event(const char* host, int fd, uint64_t from, uint64_t to, uint32
 // In-place content changes under iOS FileProvider folders (bsd_fs.cpp).
 void content_file_opened(int fd, bool truncated, const char* host_hint = nullptr);
 void content_file_forget(int fd);
-uint64_t content_file_begin_write(int fd);
-void content_file_end_write(int fd, uint64_t token, bool wrote);
+bool content_file_is_tracked(int fd);
+void content_file_mark_dirty(int fd);
 void content_file_closing(int fd);
-uint64_t content_file_prepare_close(int fd);
-void content_file_commit_close(int fd, uint64_t handle);
-void content_file_abort_close(uint64_t handle);
+void* content_file_prepare_close(int fd);
+void content_file_commit_close(int fd, void* pending);
+void content_file_abort_close(void* pending);
 void content_files_ending();
 void content_files_after_fork();
 void content_file_duplicated(int from, int to) __attribute__((weak));

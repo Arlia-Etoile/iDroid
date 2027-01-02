@@ -8,7 +8,9 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <atomic>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -23,9 +25,14 @@ using trap::Sys;
 static int reuse = -1;
 static int slot = -1, source = -1;
 static const char* replacement = nullptr;
+static int ftrunc_write_fd = -1;
+static uint64_t ftrunc_write_payload = 0;
+static int dup_close_src_fd = -1;
 static int write_race_fd = -1;
 static uint64_t write_race_path_guest = 0;
-static int write_race_reopened = -1;
+static std::atomic<int> write_race_reopened{-1};
+static std::atomic<bool> write_race_rival_started{false};
+static std::unique_ptr<std::thread> write_race_rival;
 
 extern "C" int __real_ftruncate(int, off_t);
 extern "C" int __wrap_ftruncate(int fd, off_t length) {
@@ -37,6 +44,11 @@ extern "C" int __wrap_ftruncate(int fd, off_t length) {
       expect("guest cannot close event pin", call(B_close, slot).err, darwin::EBADF_);
     });
     rival.join();
+  }
+  if (!rc && ftrunc_write_fd >= 0 && fd == ftrunc_write_fd) {
+    const int wfd = ftrunc_write_fd;
+    ftrunc_write_fd = -1;
+    expect("concurrent write during ftruncate", result(call(B_write, wfd, ftrunc_write_payload, 4)), 4);
   }
   if (!rc && reuse >= 0) expect("reuse descriptor", dup2(reuse, fd), fd);
   return rc;
@@ -51,16 +63,31 @@ extern "C" int __wrap_truncate(const char* path, off_t length) {
 
 extern "C" ssize_t __real_write(int, const void*, size_t);
 extern "C" ssize_t __wrap_write(int fd, const void* buf, size_t count) {
-  ssize_t rc = __real_write(fd, buf, count);
-  if (rc > 0 && write_race_fd >= 0 && fd == write_race_fd) {
+  if (write_race_fd >= 0 && fd == write_race_fd) {
     const int target = write_race_fd;
     write_race_fd = -1;
-    expect("race close original fd", call(B_close, target).err, 0);
-    Sys rep = call(B_open, write_race_path_guest, darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
-    expect("race open replacement fd", rep.err, 0);
-    write_race_reopened = static_cast<int>(rep.v0);
+    write_race_rival_started.store(false, std::memory_order_release);
+    write_race_rival = std::make_unique<std::thread>([target] {
+      write_race_rival_started.store(true, std::memory_order_release);
+      expect("rival close blocks until write finishes", call(B_close, target).err, 0);
+      Sys rep = call(B_open, write_race_path_guest, darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+      expect("rival open replacement fd", rep.err, 0);
+      write_race_reopened.store(static_cast<int>(rep.v0), std::memory_order_release);
+    });
+    while (!write_race_rival_started.load(std::memory_order_acquire)) sched_yield();
+    usleep(5000);
   }
-  return rc;
+  return __real_write(fd, buf, count);
+}
+
+extern "C" int __real_dup(int);
+extern "C" int __wrap_dup(int oldfd) {
+  int newfd = __real_dup(oldfd);
+  if (newfd >= 0 && dup_close_src_fd >= 0 && oldfd == dup_close_src_fd) {
+    dup_close_src_fd = -1;
+    expect("close source immediately after host dup", call(B_close, oldfd).err, 0);
+  }
+  return newfd;
 }
 
 struct ParsedEvent {
@@ -173,10 +200,7 @@ int main() {
   auto put = [&](size_t off, const char* s) { return put_text(buf + off, s); };
   const uint64_t payload = put(1024, "abcd");
 
-  // Open provider files BEFORE any watcher attaches:
-  // (a) host-opened fd for pre-watcher ftruncate,
-  // (b) guest B_open fd for write + close AFTER watcher attaches,
-  // (c) SCM_RIGHTS-received fd before watcher attaches.
+  // Open/receive provider files BEFORE any watcher attaches.
   const std::string pre_host = root + "/private/var/mobile/Library/CloudStorage/pre";
   int pre_fd = open(pre_host.c_str(), O_CREAT | O_RDWR, 0600);
   if (pre_fd < 0 || write(pre_fd, "hello", 5) != 5) return 1;
@@ -203,7 +227,6 @@ int main() {
     pollfd p{watcher, POLLIN, 0};
     return poll(&p, 1, 0);
   };
-  // Reads all currently buffered records and requires exact framing through 0xb33f.
   auto read_events = [&](std::vector<ParsedEvent>* out) -> bool {
     out->clear();
     if (pending() <= 0) return false;
@@ -293,7 +316,6 @@ int main() {
     ParsedEvent ev{};
     expect("pwrite emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
-    // writev
     iovec vec[2]{{reinterpret_cast<void*>(payload), 2}, {reinterpret_cast<void*>(payload + 2), 2}};
     memcpy(reinterpret_cast<void*>(buf + 2048), vec, sizeof vec);
     Sys wv = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
@@ -303,7 +325,6 @@ int main() {
     ev = {};
     expect("writev emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
-    // pwritev
     Sys pwv = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for pwritev", pwv.err, 0);
     expect("pwritev", result(call(B_pwritev, pwv.v0, buf + 2048, 2, 0)), 4);
@@ -318,18 +339,22 @@ int main() {
     expect("O_TRUNC existing emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 4. Controlled fd reuse race between completed write() and dirty marking:
-  // Original file must still emit; untouched replacement reopened on the same fd must stay silent.
+  // 4. Controlled concurrent close+reopen race during write():
+  // fd_slot(fd) holds the close until write+mark_dirty finish, so edited race1 emits
+  // and untouched replacement race2 reopened on the same fd stays silent.
   {
     const char* r1_guest = "/private/var/mobile/Library/CloudStorage/race1";
     const char* r2_guest = "/private/var/mobile/Library/CloudStorage/race2";
     Sys f1 = call(B_open, put(0, r1_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
     expect("open race1", f1.err, 0);
     write_race_path_guest = put(512, r2_guest);
-    write_race_reopened = -1;
+    write_race_reopened.store(-1, std::memory_order_release);
     write_race_fd = static_cast<int>(f1.v0);
-    expect("write with close+reopen race", result(call(B_write, f1.v0, payload, 4)), 4);
-    expect("replacement reused exact fd", write_race_reopened, static_cast<int>(f1.v0));
+    expect("write serialized with rival close+reopen", result(call(B_write, f1.v0, payload, 4)), 4);
+    if (write_race_rival && write_race_rival->joinable()) write_race_rival->join();
+    write_race_rival.reset();
+    const int rep_fd = write_race_reopened.load(std::memory_order_acquire);
+    expect("replacement reused exact fd", rep_fd, static_cast<int>(f1.v0));
     ParsedEvent ev{};
     expect("original edited file emitted despite race", next_single_event(&ev), 1);
     expect("race event type", ev.type, fsevents::kContentModified);
@@ -337,7 +362,7 @@ int main() {
     struct stat st1{};
     expect("stat race1", lstat((root + r1_guest).c_str(), &st1), 0);
     expect("race event inode matches race1", ev.ino, st1.st_ino);
-    expect("close untouched replacement", call(B_close, write_race_reopened).err, 0);
+    expect("close untouched replacement", call(B_close, rep_fd).err, 0);
     expect("untouched replacement stays silent", pending(), 0);
   }
 
@@ -364,7 +389,7 @@ int main() {
     expect("replaced file stays silent", pending(), 0);
   }
 
-  // 6. dup, dup2, and failed dup2 from closed source.
+  // 6. dup (including source closed immediately after host dup), dup2, and failed dup2.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for dup", rw.err, 0);
@@ -376,6 +401,18 @@ int main() {
     expect("close written dup", call(B_close, cp.v0).err, 0);
     ParsedEvent ev{};
     expect("closing written dup emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
+
+    // Source closed immediately after host dup() returns before content_file_duplicated runs.
+    Sys rw_src = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for dup-close-src", rw_src.err, 0);
+    dup_close_src_fd = static_cast<int>(rw_src.v0);
+    Sys cp_live = call(B_dup, rw_src.v0);
+    expect("dup with immediate source close", cp_live.err, 0);
+    expect("dup-close-src hook fired", dup_close_src_fd, -1);
+    expect("write dup after source closed", result(call(B_write, cp_live.v0, payload, 4)), 4);
+    expect("close dup after source closed", call(B_close, cp_live.v0).err, 0);
+    ev = {};
+    expect("dup with closed source still emits", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
     // Failed dup2(closed_fd, dirty_fd) must preserve destination tracking and pending dirty state.
     Sys rw_bad = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
@@ -428,7 +465,7 @@ int main() {
     expect("openbyid_np event path", ev.path == sym_guest, 1);
   }
 
-  // 8. MAP_SHARED | PROT_WRITE marks fd dirty for close.
+  // 8. MAP_SHARED | PROT_WRITE marks fd dirty inside map_file's fd_slot guard.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for mmap", rw.err, 0);
@@ -440,7 +477,7 @@ int main() {
     expect("shared writable mmap emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 9. truncate & ftruncate immediate delivery + full-fd-table preservation + rename/dup2 race protection.
+  // 9. truncate & ftruncate: immediate delivery, newer-write preservation, full-fd-table preservation, race protection.
   {
     expect("ftruncate pre-opened fd", call(B_ftruncate, pre_fd, 2).err, 0);
     ParsedEvent ev{};
@@ -449,6 +486,20 @@ int main() {
     expect("ftruncate event path", ev.path == "/private/var/mobile/Library/CloudStorage/pre", 1);
     expect("close pre-opened fd silent", call(B_close, pre_fd).err, 0);
     expect("no duplicate on close after ftruncate", pending(), 0);
+
+    // Newer write completing during ftruncate must NOT be cleared by ftruncate's clear_dirty.
+    Sys fnewer = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for ftruncate+newer write", fnewer.err, 0);
+    ftrunc_write_payload = payload;
+    ftrunc_write_fd = static_cast<int>(fnewer.v0);
+    expect("ftruncate with concurrent newer write", call(B_ftruncate, fnewer.v0, 2).err, 0);
+    expect("ftruncate concurrent write hook fired", ftrunc_write_fd, -1);
+    ev = {};
+    expect("ftruncate emits its own event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("close after newer write", call(B_close, fnewer.v0).err, 0);
+    ev = {};
+    expect("newer write survived ftruncate clear and emitted on close",
+           next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
     // Full descriptor table during ftruncate: hold_file fails, so pending write must survive until close.
     Sys ffull = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
@@ -525,7 +576,6 @@ int main() {
     expect("child1 exited 0", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
     expect("child1 closing inherited dirty fd is silent", pending(), 0);
 
-    // Process exit without explicit close delivers via content_files_ending().
     pid_t c2 = fork();
     if (c2 < 0) return 1;
     if (!c2) {
