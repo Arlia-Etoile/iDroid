@@ -226,10 +226,12 @@ extension GuestAPI {
             } catch {
                 failure = error
             }
-            let start = Date()
+            let start = DispatchTime.now().uptimeNanoseconds
             polling: while true {
                 let registered = try systemAppState(id)["registered"] as? Bool == true
-                switch GuestAppUnregistration.next(registered: registered, attempt: attempt, waited: Date().timeIntervalSince(start)) {
+                let now = DispatchTime.now().uptimeNanoseconds
+                let waited = now >= start ? Double(now - start) / 1_000_000_000.0 : 0
+                switch GuestAppUnregistration.next(registered: registered, attempt: attempt, waited: waited) {
                 case .done:
                     if failure != nil || attempt > 1 {
                         // Gone, though not when IcliKit looked, or gone
