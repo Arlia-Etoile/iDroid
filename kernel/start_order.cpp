@@ -9,9 +9,7 @@
 namespace idroid::start_order {
 namespace {
 
-std::atomic<Part> g_part{Part::kUsual};
 std::atomic<pid_t> g_waiter{0};  // the process that end_main runs in
-cpu_set_t g_few;                 // what this process is confined to; set before g_confined
 // Whether a thread may still be confined. It outlives g_part until every thread was released: a
 // fork during the release takes the confinement along.
 std::atomic<bool> g_confined{false};

@@ -26,6 +26,7 @@
 #include "proc.h"
 #include "pthread_cancel.h"
 #include "shm.h"
+#include "start_order.h"
 #include "threads.h"
 #include "vm.h"
 #include "gen/mig_names.inc"
@@ -389,6 +390,7 @@ thread_local GoneHandles* g_gone_handles = nullptr;
 struct IpcHold {
   WakeBatch batch;
   GoneHandles handles;
+  const bool extra_cpus = start_order::enter_ipc();
   IpcHold() {
     g->lock.lock();
     g_wakes = &batch;
@@ -400,6 +402,7 @@ struct IpcHold {
     g_gone_handles = nullptr;
     g->lock.unlock();
     batch.flush();
+    if (extra_cpus) start_order::leave_ipc();
     handles.flush();
   }
   IpcHold(const IpcHold&) = delete;

@@ -6,6 +6,7 @@
 #include <sys/wait.h>
 
 #include "../../kernel/diskimage.h"
+#include "../../kernel/ipc.h"
 #include "../../kernel/signals.h"
 #include "../../kernel/start_order.h"
 #include "syscalls.h"
@@ -16,10 +17,11 @@ static std::atomic<bool> waiting, expire, paused, resume, restored;
 static uint64_t program;
 static int image;
 
-// A four-CPU host, independent of the test machine's topology and cpuset. Only the
-// exec thread's mask changes. The other threads have all four CPUs.
-enum : unsigned { kFew = 3, kFast = 12, kAll = 15 };
+// A six-CPU host, independent of the test machine's topology and cpuset. Only the
+// exec thread's mask changes. The other threads have all six CPUs.
+enum : unsigned { kFew = 3, kEfficiency = 15, kFast = 48, kAll = 63 };
 static std::atomic<unsigned> mask{kAll};
+static bool ran_on_efficiency;
 
 extern "C" int __real_nanosleep(const timespec*, timespec*);
 static void await(const std::atomic<bool>& flag) {
@@ -31,7 +33,7 @@ extern "C" int __wrap_sched_getaffinity(pid_t tid, size_t, cpu_set_t* out) {
   if (!tid) tid = gettid();
   const unsigned bits = tid == caller ? mask.load() : kAll;
   CPU_ZERO(out);
-  for (int c = 0; c < 4; ++c)
+  for (int c = 0; c < 6; ++c)
     if (bits & (1u << c)) CPU_SET(c, out);
   if (tid == caller && gettid() != caller && bits == kFew && expire) {
     paused = true;
@@ -44,8 +46,9 @@ extern "C" int __wrap_sched_setaffinity(pid_t tid, size_t, const cpu_set_t* set)
   if (!tid) tid = gettid();
   if (tid != caller) return 0;
   unsigned bits = 0;
-  for (int c = 0; c < 4; ++c)
+  for (int c = 0; c < 6; ++c)
     if (CPU_ISSET(c, set)) bits |= 1u << c;
+  if (gettid() == caller && bits == kEfficiency) ran_on_efficiency = true;
   mask = bits;
   if (gettid() != caller && paused) restored = true;
   return 0;
@@ -91,6 +94,12 @@ static void test_expiry() {
 [[noreturn]] static void run_image() {
   start_order::begin("/usr/libexec/searchd");
   expect("the old image is confined", mask, kFew);
+  ran_on_efficiency = false;
+  const uint32_t timer = ipc::mk_timer_create();
+  expect("timer created", timer != 0, 1);
+  expect("IPC got the other efficiency CPUs", ran_on_efficiency, 1);
+  expect("the caller got its two CPUs back", mask, kFew);
+  expect("timer destroyed", ipc::mk_timer_destroy(timer), 0);
   if (image == 2) {
     test_expiry();
     exit(finish());
@@ -112,6 +121,7 @@ extern "C" bool __wrap__ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequest
 int main() {
   alarm(30);
   start("startorder");
+  ipc::init(getpid());
   install_signal_handlers();
   thread_prepare();
   program = guest_pages(16384);
@@ -129,12 +139,13 @@ int main() {
   caller = gettid();
   auto& t = cpu_topo::g_info;
   t = {};
-  t.total = 4;
-  t.e_cpus = t.p_cpus = 2;
+  t.total = 6;
+  t.e_cpus = 4;
+  t.p_cpus = 2;
   t.heterogeneous = true;
-  for (int c = 0; c < 4; ++c) {
+  for (int c = 0; c < 6; ++c) {
     CPU_SET(c, &t.all_mask);
-    CPU_SET(c, c < 2 ? &t.e_mask : &t.p_mask);
+    CPU_SET(c, c < 4 ? &t.e_mask : &t.p_mask);
   }
   cpu_topo::g_initialized = true;
   began = start_order::coarse_ms();

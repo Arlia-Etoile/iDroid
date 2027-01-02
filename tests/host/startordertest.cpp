@@ -63,6 +63,49 @@ static bool mask_is(std::initializer_list<int> want) {
   return CPU_EQUAL(&g_mask, &w);
 }
 
+// Finish confinement in the middle of restoring the smaller mask.
+static int expire_on_set(pid_t tid, size_t size, const cpu_set_t* want) {
+  start_order::g_part = Part::kLast;
+  return fake_set(tid, size, want);
+}
+
+static void ipc_test() {
+  cpu_topo::g_info = phone();
+  cpu_topo::g_initialized = true;
+  const auto& topo = cpu_topo::g_info;
+  g_cpuset = topo.all_mask;
+  g_mask = start_order::g_few = cpus({0, 1});
+  g_sets = 0;
+  for (Part part : {Part::kUsual, Part::kFirst, Part::kLast}) {
+    start_order::g_part = part;
+    check(!start_order::enter_ipc(kFake) && !g_sets, "no change outside the two-CPU phase");
+  }
+  start_order::g_part = Part::kLater;
+  check(start_order::enter_ipc(kFake) && mask_is({0, 1, 2, 3}), "IPC can use all efficiency CPUs");
+  start_order::leave_ipc(kFake);
+  check(mask_is({0, 1}), "background work still runs on two CPUs");
+  check(start_order::enter_ipc(kFake), "next IPC call");
+  start_order::leave_ipc({fake_get, expire_on_set});
+  check(mask_is({0, 1, 2, 3}), "expiry raced the restore");
+  start_order::g_part = Part::kLater;
+  g_mask = start_order::g_few;
+  check(start_order::enter_ipc(kFake), "release while in IPC");
+  start_order::g_part = Part::kUsual;
+  start_order::leave_ipc(kFake);
+  check(CPU_EQUAL(&g_mask, &topo.all_mask), "the thread gets all CPUs back");
+  start_order::g_part = Part::kLater;
+  g_mask = topo.p_mask;
+  check(!start_order::enter_ipc(kFake) && CPU_EQUAL(&g_mask, &topo.p_mask), "explicit placement stays");
+  g_cpuset = cpus({0, 1, 2});
+  g_mask = start_order::g_few;
+  check(start_order::enter_ipc(kFake) && mask_is({0, 1, 2}), "IPC respects the Android cpuset");
+  start_order::leave_ipc(kFake);
+  check(mask_is({0, 1}), "back from the allowed efficiency CPUs");
+  cpu_topo::g_info.e_mask = g_mask;
+  check(!start_order::enter_ipc(kFake), "nothing to do with just two efficiency CPUs");
+  start_order::g_part = Part::kUsual;
+}
+
 int main() {
   check(start_order::part_of("/usr/sbin/notifyd") == Part::kFirst, "a server SpringBoard waits for goes first");
   check(start_order::part_of("/usr/libexec/localizationswitcherd") == Part::kFirst,
@@ -134,6 +177,7 @@ int main() {
   one.e_mask = cpus({0});
   check(!start_order::confine(one, &few, kFake) && CPU_COUNT(&g_mask) == 9, "a single efficiency CPU: nothing changes");
 
+  ipc_test();
   printf(failures ? "%d failed\n" : "all ok\n", failures);
   return failures != 0;
 }

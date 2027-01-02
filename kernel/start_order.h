@@ -135,6 +135,35 @@ inline bool release_thread(const cpu_topo::Info& topo, const cpu_set_t& few, pid
   return move_thread(few, topo.all_mask, tid, sys);
 }
 
+// begin() publishes the two CPUs and the initialized topology with kLater.
+inline std::atomic<Part> g_part{Part::kUsual};
+inline cpu_set_t g_few;
+
+// A daemon on the two busy CPUs can be descheduled holding the IPC lock. That
+// stops every client, including SpringBoard, until it gets another turn. Let
+// this thread run on the other efficiency CPUs while entering and holding the
+// lock. Leave a thread with its own choice of CPUs alone.
+inline bool enter_ipc(const Affinity& sys = {}) {
+  if (g_part.load(std::memory_order_acquire) != Part::kLater) return false;
+  const auto& efficiency = cpu_topo::g_info.e_mask;
+  if (CPU_EQUAL(&g_few, &efficiency)) return false;
+  cpu_set_t now;
+  if (sys.get(0, sizeof now, &now) || !CPU_EQUAL(&now, &g_few)) return false;
+  return sys.set(0, sizeof efficiency, &efficiency) == 0;
+}
+
+inline void leave_ipc(const Affinity& sys = {}) {
+  const auto& topo = cpu_topo::g_info;
+  if (g_part.load(std::memory_order_acquire) == Part::kLater)
+    move_thread(topo.e_mask, g_few, 0, sys);
+
+  // Expiry can pass this thread between the load and the affinity change.
+  // Do not put it back on two CPUs after the expiry thread has moved on.
+  const Part part = g_part.load(std::memory_order_acquire);
+  if (part == Part::kLast) move_thread(g_few, topo.e_mask, 0, sys);
+  if (g_part.load(std::memory_order_acquire) == Part::kUsual) release_thread(topo, topo.e_mask, 0, sys);
+}
+
 // Every thread of the process. A confined one may start another meanwhile: again until none is.
 inline void move_all(const cpu_set_t& few, const cpu_set_t& to) {
   if (CPU_EQUAL(&few, &to)) return;
