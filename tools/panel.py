@@ -41,13 +41,20 @@ GAMEPAD_COLOR, GAMEPAD_ENABLE = 0x43474449, 0x45474449
 AUDIO = 0x55414449
 
 
-def recv_exact(s, n):
+def recv_exact(s, n, *, deadline=None):
     buf = bytearray()
     while len(buf) < n:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout
+            s.settimeout(remaining)
         chunk = s.recv(min(1 << 20, n - len(buf)))
         if not chunk:
             raise EOFError("panel link closed")
         buf += chunk
+    if deadline is not None and time.monotonic() >= deadline:
+        raise socket.timeout
     return bytes(buf)
 
 
@@ -231,7 +238,12 @@ def listen(path, seconds):
 def _listen(s, path, seconds):
     import wave
 
-    magic, rate, channels, bits = struct.unpack("<4I", recv_exact(s, 16))
+    # The driver sends its format on open. Allow startup time separately from the recording.
+    try:
+        header = recv_exact(s, 16, deadline=time.monotonic() + 5)
+    except socket.timeout:
+        sys.exit("timed out waiting for the audio format")
+    magic, rate, channels, bits = struct.unpack("<4I", header)
     if magic != AUDIO or bits not in (16, 32) or rate == 0 or channels == 0:
         sys.exit("not the audio link")
     frame = channels * bits // 8

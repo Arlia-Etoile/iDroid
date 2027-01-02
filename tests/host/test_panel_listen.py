@@ -9,7 +9,7 @@ import unittest
 import wave
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import panel
@@ -32,6 +32,47 @@ class PanelListenTest(unittest.TestCase):
                 self.assertEqual(clip.getsampwidth(), 2)
                 self.assertEqual(clip.getnframes(), 20)
                 return clip.readframes(20), output.getvalue()
+
+    def test_header_fragments_share_one_timeout(self):
+        client = Mock(spec=socket.socket)
+        with patch.object(panel.socket, "create_connection", return_value=client), \
+                patch.object(panel.time, "monotonic", return_value=100) as clock, \
+                patch.object(wave, "open") as output:
+            def recv(size):
+                if size == 16:
+                    clock.return_value += 2
+                    return b"ID"
+                raise socket.timeout
+
+            client.recv.side_effect = recv
+            with self.assertRaisesRegex(SystemExit, "timed out waiting for the audio format"):
+                panel.main(["listen", "out.wav", "0.02"])
+            self.assertEqual(client.settimeout.call_args_list, [call(5), call(3)])
+            client.close.assert_called_once()
+            output.assert_not_called()
+
+    def test_header_returned_at_deadline_is_too_late(self):
+        client = Mock(spec=socket.socket)
+        client.recv.return_value = struct.pack("<4I", panel.AUDIO, 1000, 1, 16)
+        with patch.object(panel.time, "monotonic", side_effect=[100, 100, 105]):
+            with self.assertRaisesRegex(SystemExit, "timed out waiting for the audio format"):
+                panel._listen(client, "out.wav", 0.02)
+
+    def test_header_wait_does_not_shorten_capture(self):
+        header = struct.pack("<4I", panel.AUDIO, 1000, 1, 16)
+        client = Mock(spec=socket.socket)
+        with patch.object(panel.socket, "create_connection", return_value=client), \
+                patch.object(panel.time, "monotonic", return_value=100) as clock, \
+                patch.object(wave, "open") as output, redirect_stdout(io.StringIO()):
+            def recv(size):
+                if size == 16:
+                    clock.return_value += 1
+                    return header
+                return b"\x01\x02" * 20
+
+            client.recv.side_effect = recv
+            panel.main(["listen", "out.wav", "0.02"])
+            output.return_value.__enter__.return_value.writeframes.assert_called_once_with(b"\x01\x02" * 20)
 
     def test_final_chunk_straddles_end(self):
         samples = bytes(range(60))

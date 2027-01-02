@@ -125,18 +125,11 @@ class OutputDirectoryTest(unittest.TestCase):
     def test_listen_rejects_zero_rate_or_channels(self):
         import struct
 
-        class FakeSock:
-            def __init__(self, data):
-                self.data = bytearray(data)
-
-            def recv(self, n):
-                out = bytes(self.data[:n])
-                del self.data[:n]
-                return out
-
         for rate, channels in ((0, 2), (48000, 0)):
+            sock = Mock()
+            sock.recv.return_value = struct.pack("<4I", panel.AUDIO, rate, channels, 16)
             with self.assertRaises(SystemExit):
-                panel._listen(FakeSock(struct.pack("<4I", panel.AUDIO, rate, channels, 16)), "out.wav", 0.1)
+                panel._listen(sock, "out.wav", 0.1)
 
 
 class ShotTest(unittest.TestCase):
