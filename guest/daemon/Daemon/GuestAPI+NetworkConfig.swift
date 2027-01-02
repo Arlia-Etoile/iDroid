@@ -201,7 +201,7 @@ extension GuestAPI {
         firstOnly: Bool,
         timeout: Double
     ) throws -> [String: Any] {
-        let started = Date()
+        let startNs = DispatchTime.now().uptimeNanoseconds
         let result = ResolutionResult()
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -228,7 +228,10 @@ extension GuestAPI {
             finished.signal()
         }
 
-        let elapsed = { Int(Date().timeIntervalSince(started) * 1000) }
+        let elapsed = {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            return Int((nowNs >= startNs ? nowNs - startNs : 0) / 1_000_000)
+        }
         guard finished.wait(timeout: .now() + max(timeout, 0.1)) == .success, let resolved = result.get() else {
             return ["host": host, "status": "timeout", "elapsed_ms": elapsed()]
         }
