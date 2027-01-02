@@ -70,7 +70,7 @@ static int g_hint_refused;
 static int64_t g_hint_target_ns = 8333333LL;
 static int64_t g_hint_applied_ns;
 static _Atomic float g_display_rate = 120.0f;
-static float g_rate = 120.0f;
+static struct { float target_hz; } g_rate_vote = {120.0f};
 static int g_has_surface = 1;
 
 static int64_t display_refresh_period_ns(float hz) {
@@ -93,7 +93,7 @@ static void reset_state(void) {
   g_hint_refused = 0;
   g_hint_target_ns = 8333333LL;
   g_hint_applied_ns = 0;
-  g_rate = 120.0f;
+  g_rate_vote.target_hz = 120.0f;
   g_has_surface = 1;
 }
 

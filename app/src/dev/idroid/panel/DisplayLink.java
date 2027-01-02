@@ -146,9 +146,14 @@ final class DisplayLink {
 
     static native boolean commitNativeTx(long nativeCtx, SurfaceControl.Transaction tx);
 
-    /** How many pictures a second the layer gets at most: what it asks the screen to refresh at. */
-    static synchronized void frameRate(PanelView view, float hz) {
-        if (view == owner) setFrameRate(hz);
+    /** How many pictures a second the layer gets at most, and whether seamless LTPO idle drop is allowed. */
+    static synchronized void frameRate(PanelView view, float hz, boolean seamless) {
+        if (LOADED && view == owner) setFrameRate(hz, seamless);
+    }
+
+    /** Wakes or extends the active refresh-rate hold on user input (lock-free fast path in native). */
+    static void activity(PanelView view) {
+        if (LOADED && view == owner) noteActivity();
     }
 
     static synchronized void press(PanelView view, int guestHz) {
@@ -180,7 +185,9 @@ final class DisplayLink {
 
     private static native void setSurface(Surface surface, SurfaceControl parent, boolean companion);
 
-    private static native void setFrameRate(float hz);
+    private static native void setFrameRate(float hz, boolean seamless);
+
+    private static native void noteActivity();
 
     private static native void setAlpha(float alpha);
 
