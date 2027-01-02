@@ -2243,6 +2243,30 @@ static int adaptable_api(uint32_t api) {
     return api >= VK_API_VERSION_1_1 && api < VK_API_VERSION_1_3;
 }
 
+// The adapter this physical device is, named in the probe log: a device the runtime then
+// refuses cannot otherwise be told from one below the floor, and a report carries no other
+// place where the GPU is named (#5847).
+static void say_adapter(const Physical* p, const VkPhysicalDeviceProperties* props) {
+    char name[VK_MAX_DRIVER_NAME_SIZE] = "";
+    char info[VK_MAX_DRIVER_INFO_SIZE] = "";
+    // VK_KHR_driver_properties is core in 1.2; below that the extension may not be enabled.
+    if (p->api >= VK_API_VERSION_1_2 && p->instance->GetPhysicalDeviceProperties2) {
+        VkPhysicalDeviceDriverProperties drv = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+        };
+        VkPhysicalDeviceProperties2 props2 = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &drv,
+        };
+        p->instance->GetPhysicalDeviceProperties2(p->handle, &props2);
+        snprintf(name, sizeof name, "%s", drv.driverName);
+        snprintf(info, sizeof info, "%s", drv.driverInfo);
+    }
+    if (name[0]) say("adapter %s (%s %s)", props->deviceName, name, info);
+    else say("adapter %s (Vulkan %u.%u, driver 0x%x)", props->deviceName,
+             VK_API_VERSION_MAJOR(p->api), VK_API_VERSION_MINOR(p->api), props->driverVersion);
+}
+
 static Physical* learn_physical(Instance* in, VkPhysicalDevice pd) {
     Physical* p = map_get(&physicals, H(pd));
     if (p) return p;
@@ -2257,6 +2281,7 @@ static Physical* learn_physical(Instance* in, VkPhysicalDevice pd) {
     in->EnumerateDeviceExtensionProperties(pd, NULL, &p->next, p->exts);
     p->adapted = enabled() && adaptable_api(p->api);
     if (p->adapted) __atomic_store_n(&in->has_adapted, 1, __ATOMIC_RELEASE);
+    say_adapter(p, &props);
     const int maleoon = enabled() && verified_maleoon_driver(&props);
     if ((p->adapted && verified_arm_int64_driver(&props)) || maleoon) {
         VkPhysicalDeviceFeatures f;

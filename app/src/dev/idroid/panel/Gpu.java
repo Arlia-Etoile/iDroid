@@ -424,6 +424,7 @@ final class Gpu {
                 boolean up = listens(p, log, from, socket);
                 if (!up && p.isAlive()) timedOut = true;
                 boolean ended = end(p);
+                record(log, a, ended, p);
                 if (up) {
                     remember(c, home, a, policy.driver, !timedOut);
                     return a.effectiveProbe(policy.device, policy.appsOnly, log, from);
@@ -437,6 +438,21 @@ final class Gpu {
             return Probe.FAILED;
         }
         return allRefused ? Probe.REFUSED : Probe.FAILED;
+    }
+
+    /**
+     * One line per probe attempt in the log a report carries: the driver it used and how it
+     * ended, so that a host which found no device can be told from one that crashed or one
+     * the runtime floor refused. Writes nothing else, and changes no decision.
+     */
+    private static void record(File log, Attempt a, boolean ended, Process p) {
+        String how = ended ? "exit status " + p.exitValue() : "still running when the check moved on";
+        String line = "gpu-probe: " + a.name() + " with " + a.driver.id + ": " + how + "\n";
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(log, true)) {
+            out.write(line.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.io.IOException ignored) {
+            // A log line must never fail the check.
+        }
     }
 
     private static final String FLOOR = "the device is below the runtime floor: it lacks";
