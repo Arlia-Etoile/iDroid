@@ -96,6 +96,85 @@ public class Probe {
         check(!pid.isEmpty(), "timeout probe did not record child pid");
         int rc = new ProcessBuilder("/bin/sh", "-c", "kill -0 " + pid + " 2>/dev/null").start().waitFor();
         check(rc != 0, "timed-out child still alive: pid=" + pid);
+
+        // Interrupting the caller during readFired must still wait out the reap window
+        // and restore the caller's interrupt flag before returning.
+        File intPidFile = File.createTempFile("watch-timer-int-pid", ".txt");
+        intPidFile.deleteOnExit();
+        String intTrap = "echo $$ > '" + intPidFile.getAbsolutePath() + "'; trap '' TERM; exec sleep 10";
+        Thread caller = Thread.currentThread();
+        Thread interrupter = new Thread(() -> {
+            try {
+                for (int i = 0; i < 40 && intPidFile.length() == 0; i++) Thread.sleep(25);
+                Thread.sleep(50);
+                caller.interrupt();
+            } catch (InterruptedException ignored) {}
+        });
+        interrupter.start();
+        check(WatchTimerWake.readFired(new String[]{"/bin/sh", "-c", intTrap}, f, 5000) == null,
+                "expected null when interrupted");
+        check(Thread.interrupted(), "caller interrupt status must be preserved");
+        interrupter.join(1000);
+        String intPid = new String(Files.readAllBytes(intPidFile.toPath()), "UTF-8").trim();
+        check(!intPid.isEmpty(), "interrupt probe did not record child pid");
+        int intRc = new ProcessBuilder("/bin/sh", "-c", "kill -0 " + intPid + " 2>/dev/null").start().waitFor();
+        check(intRc != 0, "interrupted child still alive: pid=" + intPid);
+
+        // awaitExit must retry across repeated interrupts and keep waiting until exit or deadline.
+        final int[] calls = {0};
+        Process flaky = new StubProcess() {
+            @Override public boolean waitFor(long timeout, java.util.concurrent.TimeUnit unit)
+                    throws InterruptedException {
+                calls[0]++;
+                if (calls[0] < 3) throw new InterruptedException("injected");
+                return true;
+            }
+        };
+        boolean[] intFlag = {false};
+        WatchTimerWake.awaitExit(flaky, 300, intFlag);
+        check(calls[0] == 3, "expected 3 waitFor attempts, got " + calls[0]);
+        check(intFlag[0], "expected interrupt flag to be recorded");
+
+        // awaitExit must stop once the bounded window expires even under continuous interrupts.
+        final int[] loopCalls = {0};
+        Process stubborn = new StubProcess() {
+            @Override public boolean waitFor(long timeout, java.util.concurrent.TimeUnit unit)
+                    throws InterruptedException {
+                loopCalls[0]++;
+                Thread.sleep(25);
+                throw new InterruptedException("continuous");
+            }
+        };
+        boolean[] loopFlag = {false};
+        long wStart = System.nanoTime();
+        WatchTimerWake.awaitExit(stubborn, 120, loopFlag);
+        long wMs = (System.nanoTime() - wStart) / 1_000_000L;
+        check(loopCalls[0] >= 2, "expected multiple bounded waits, got " + loopCalls[0]);
+        check(wMs >= 100 && wMs < 2000, "unexpected bounded reap elapsed: " + wMs + "ms");
+        check(loopFlag[0], "expected interrupt flag to be recorded on bounded timeout");
+
+        // awaitExit must capture an already-set interrupt flag on entry and still wait.
+        final boolean[] clearedOnEntry = {false};
+        Process preInt = new StubProcess() {
+            @Override public boolean waitFor(long timeout, java.util.concurrent.TimeUnit unit) {
+                clearedOnEntry[0] = !Thread.currentThread().isInterrupted();
+                return true;
+            }
+        };
+        boolean[] preFlag = {false};
+        Thread.currentThread().interrupt();
+        WatchTimerWake.awaitExit(preInt, 200, preFlag);
+        check(clearedOnEntry[0], "expected interrupt flag cleared before waitFor");
+        check(preFlag[0], "expected pre-existing interrupt flag to be recorded");
+    }
+
+    static class StubProcess extends Process {
+        @Override public java.io.OutputStream getOutputStream() { return null; }
+        @Override public java.io.InputStream getInputStream() { return null; }
+        @Override public java.io.InputStream getErrorStream() { return null; }
+        @Override public int waitFor() { return 0; }
+        @Override public int exitValue() { return 0; }
+        @Override public void destroy() {}
     }
 }
 """

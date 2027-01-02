@@ -72,6 +72,7 @@ final class WatchTimerWake {
     static Long readFired(String[] cmd, File file, long timeoutMs) {
         if (!file.isFile() || file.length() > 1024 * 1024) return null;
         Process process = null;
+        boolean[] interrupted = {false};
         try {
             process = new ProcessBuilder(cmd)
                     .redirectInput(file)
@@ -88,23 +89,38 @@ final class WatchTimerWake {
             // A preferences replacement can race the read.
             return null;
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            interrupted[0] = true;
             return null;
         } finally {
-            if (process != null) {
-                closeQuietly(process.getInputStream());
-                closeQuietly(process.getOutputStream());
-                closeQuietly(process.getErrorStream());
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                    try {
-                        process.waitFor(REAP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
+            try {
+                if (process != null) {
+                    closeQuietly(process.getInputStream());
+                    closeQuietly(process.getOutputStream());
+                    closeQuietly(process.getErrorStream());
+                    if (process.isAlive()) {
+                        process.destroyForcibly();
+                        awaitExit(process, REAP_TIMEOUT_MS, interrupted);
+                    } else {
+                        process.destroy();
                     }
-                } else {
-                    process.destroy();
                 }
+            } finally {
+                if (interrupted[0]) Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    static void awaitExit(Process process, long timeoutMs, boolean[] interrupted) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+        while (true) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0L) return;
+            if (Thread.interrupted()) interrupted[0] = true;
+            try {
+                process.waitFor(left, TimeUnit.NANOSECONDS);
+                return;
+            } catch (InterruptedException e) {
+                interrupted[0] = true;
             }
         }
     }
