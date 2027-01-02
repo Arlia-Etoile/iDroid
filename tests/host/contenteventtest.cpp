@@ -2,12 +2,16 @@
 // Verify FSE_CONTENT_MODIFIED delivery for iOS FileProvider folders.
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "../../kernel/log.h"
 #include "../../kernel/open_guard.h"
@@ -19,6 +23,9 @@ using trap::Sys;
 static int reuse = -1;
 static int slot = -1, source = -1;
 static const char* replacement = nullptr;
+static int write_race_fd = -1;
+static uint64_t write_race_path_guest = 0;
+static int write_race_reopened = -1;
 
 extern "C" int __real_ftruncate(int, off_t);
 extern "C" int __wrap_ftruncate(int fd, off_t length) {
@@ -42,6 +49,20 @@ extern "C" int __wrap_truncate(const char* path, off_t length) {
   return rc;
 }
 
+extern "C" ssize_t __real_write(int, const void*, size_t);
+extern "C" ssize_t __wrap_write(int fd, const void* buf, size_t count) {
+  ssize_t rc = __real_write(fd, buf, count);
+  if (rc > 0 && write_race_fd >= 0 && fd == write_race_fd) {
+    const int target = write_race_fd;
+    write_race_fd = -1;
+    expect("race close original fd", call(B_close, target).err, 0);
+    Sys rep = call(B_open, write_race_path_guest, darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+    expect("race open replacement fd", rep.err, 0);
+    write_race_reopened = static_cast<int>(rep.v0);
+  }
+  return rc;
+}
+
 struct ParsedEvent {
   int32_t type = -1;
   int32_t pid = 0;
@@ -49,8 +70,11 @@ struct ParsedEvent {
   std::string path;
 };
 
-static bool parse_event(const uint8_t* p, size_t n, ParsedEvent* out) {
-  if (n < 12) return false;
+// Parse one complete FSEvents record through FSE_ARG_DONE (0xb33f) and return
+// the exact byte length consumed, or 0 if truncated/malformed.
+static size_t parse_event(const uint8_t* p, size_t n, ParsedEvent* out) {
+  if (n < 10) return 0;
+  *out = {};
   int32_t type = 0, pid = 0;
   memcpy(&type, p, 4);
   memcpy(&pid, p + 4, 4);
@@ -61,12 +85,12 @@ static bool parse_event(const uint8_t* p, size_t n, ParsedEvent* out) {
     uint16_t tag = 0;
     memcpy(&tag, p + off, 2);
     off += 2;
-    if (tag == 0x000b) return true;  // FSE_ARG_DONE
-    if (off + 2 > n) return false;
+    if (tag == 0xb33f) return off;  // FSE_ARG_DONE
+    if (off + 2 > n) return 0;
     uint16_t len = 0;
     memcpy(&len, p + off, 2);
     off += 2;
-    if (off + len > n) return false;
+    if (off + len > n) return 0;
     if (tag == 0x0002 && len > 0) {  // FSE_ARG_STRING
       out->path.assign(reinterpret_cast<const char*>(p + off), strnlen(reinterpret_cast<const char*>(p + off), len));
     } else if (tag == 0x0007 && len == 8) {  // FSE_ARG_INO
@@ -74,7 +98,57 @@ static bool parse_event(const uint8_t* p, size_t n, ParsedEvent* out) {
     }
     off += len;
   }
-  return false;
+  return 0;
+}
+
+static int send_and_recv_fd(int fd_to_send) {
+  int sv[2]{-1, -1};
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return -1;
+  char dummy = 'x';
+  iovec iov{&dummy, 1};
+  union {
+    cmsghdr hdr;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } ctrl{};
+  msghdr msg{};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = ctrl.buf;
+  msg.msg_controllen = sizeof ctrl.buf;
+  cmsghdr* c = CMSG_FIRSTHDR(&msg);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  c->cmsg_len = CMSG_LEN(sizeof(int));
+  memcpy(CMSG_DATA(c), &fd_to_send, sizeof(int));
+  if (sendmsg(sv[0], &msg, 0) != 1) {
+    close(sv[0]);
+    close(sv[1]);
+    return -1;
+  }
+  char rbuf = 0;
+  iovec riov{&rbuf, 1};
+  union {
+    cmsghdr hdr;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } rctrl{};
+  msghdr rmsg{};
+  rmsg.msg_iov = &riov;
+  rmsg.msg_iovlen = 1;
+  rmsg.msg_control = rctrl.buf;
+  rmsg.msg_controllen = sizeof rctrl.buf;
+  int got = -1;
+  if (recvmsg(sv[1], &rmsg, 0) == 1) {
+    for (cmsghdr* rc = CMSG_FIRSTHDR(&rmsg); rc; rc = CMSG_NXTHDR(&rmsg, rc)) {
+      if (rc->cmsg_level == SOL_SOCKET && rc->cmsg_type == SCM_RIGHTS &&
+          rc->cmsg_len >= CMSG_LEN(sizeof(int))) {
+        memcpy(&got, CMSG_DATA(rc), sizeof(int));
+        break;
+      }
+    }
+  }
+  close(sv[0]);
+  close(sv[1]);
+  return got;
 }
 
 int main() {
@@ -97,11 +171,27 @@ int main() {
 
   const uint64_t buf = guest_pages(8192);
   auto put = [&](size_t off, const char* s) { return put_text(buf + off, s); };
+  const uint64_t payload = put(1024, "abcd");
 
-  // Pre-open a file before the watcher attaches to verify ftruncate still reports it.
+  // Open provider files BEFORE any watcher attaches:
+  // (a) host-opened fd for pre-watcher ftruncate,
+  // (b) guest B_open fd for write + close AFTER watcher attaches,
+  // (c) SCM_RIGHTS-received fd before watcher attaches.
   const std::string pre_host = root + "/private/var/mobile/Library/CloudStorage/pre";
   int pre_fd = open(pre_host.c_str(), O_CREAT | O_RDWR, 0600);
   if (pre_fd < 0 || write(pre_fd, "hello", 5) != 5) return 1;
+
+  const char* early_guest = "/private/var/mobile/Library/CloudStorage/early";
+  Sys early_open = call(B_open, put(0, early_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+  expect("open before watcher clone", early_open.err, 0);
+
+  const char* recv_guest = "/private/var/mobile/Library/CloudStorage/recv";
+  int recv_src = open((root + recv_guest).c_str(), O_CREAT | O_RDWR, 0600);
+  if (recv_src < 0) return 1;
+  int recv_fd = send_and_recv_fd(recv_src);
+  close(recv_src);
+  if (recv_fd < 0) return 1;
+  trap::content_file_received(recv_fd);
 
   int error = 0;
   int8_t mask[fsevents::kTypes]{};
@@ -113,18 +203,51 @@ int main() {
     pollfd p{watcher, POLLIN, 0};
     return poll(&p, 1, 0);
   };
-  auto next_event = [&](ParsedEvent* out) -> bool {
+  // Reads all currently buffered records and requires exact framing through 0xb33f.
+  auto read_events = [&](std::vector<ParsedEvent>* out) -> bool {
+    out->clear();
     if (pending() <= 0) return false;
     Sys r = call(B_read, watcher, buf + 4096, 4096);
     if (r.err || r.v0 == 0) return false;
-    return parse_event(reinterpret_cast<const uint8_t*>(buf + 4096), r.v0, out);
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(buf + 4096);
+    size_t pos = 0;
+    while (pos < r.v0) {
+      ParsedEvent ev{};
+      size_t used = parse_event(p + pos, r.v0 - pos, &ev);
+      if (!used) return false;
+      out->push_back(ev);
+      pos += used;
+    }
+    return !out->empty();
   };
+  auto next_single_event = [&](ParsedEvent* out) -> bool {
+    std::vector<ParsedEvent> evs;
+    if (!read_events(&evs) || evs.size() != 1) return false;
+    *out = evs[0];
+    return pending() == 0;
+  };
+
+  // 0. Files opened or received BEFORE watcher clone emit when written & closed after clone.
+  {
+    expect("write pre-watcher B_open fd", result(call(B_write, early_open.v0, payload, 4)), 4);
+    expect("close pre-watcher B_open fd", call(B_close, early_open.v0).err, 0);
+    ParsedEvent ev{};
+    expect("pre-watcher open write+close emits single event", next_single_event(&ev), 1);
+    expect("pre-watcher open type", ev.type, fsevents::kContentModified);
+    expect("pre-watcher open path", ev.path == early_guest, 1);
+
+    expect("write pre-watcher received fd", result(call(B_write, recv_fd, payload, 4)), 4);
+    expect("close pre-watcher received fd", call(B_close, recv_fd).err, 0);
+    ev = {};
+    expect("pre-watcher received write+close emits single event", next_single_event(&ev), 1);
+    expect("pre-watcher received type", ev.type, fsevents::kContentModified);
+    expect("pre-watcher received path", ev.path == recv_guest, 1);
+  }
 
   // 1. Write + close under CloudStorage and Mobile Documents.
   const char* cs_guest = "/private/var/mobile/Library/CloudStorage/a";
   const char* md_guest = "/private/var/mobile/Library/Mobile Documents/doc";
   const char* out_guest = "/private/var/tmp/plain";
-  const uint64_t payload = put(1024, "abcd");
 
   for (const char* gp : {cs_guest, md_guest}) {
     Sys of = call(B_open, put(0, gp), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
@@ -133,7 +256,7 @@ int main() {
     expect("silent before close", pending(), 0);
     expect("close provider file", call(B_close, of.v0).err, 0);
     ParsedEvent ev{};
-    expect("content modified delivered on close", next_event(&ev), 1);
+    expect("content modified delivered on close", next_single_event(&ev), 1);
     expect("event type is FSE_CONTENT_MODIFIED", ev.type, fsevents::kContentModified);
     expect("event path matches", ev.path == gp, 1);
     struct stat st{};
@@ -161,23 +284,64 @@ int main() {
     expect("unwritten rw open stays silent", pending(), 0);
   }
 
-  // 3. pwrite + close, O_TRUNC on existing file + close without write.
+  // 3. pwrite, writev, pwritev, O_TRUNC on existing file.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for pwrite", rw.err, 0);
     expect("pwrite", result(call(B_pwrite, rw.v0, payload, 4, 0)), 4);
     expect("close pwrite", call(B_close, rw.v0).err, 0);
     ParsedEvent ev{};
-    expect("pwrite emits on close", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("pwrite emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
+
+    // writev
+    iovec vec[2]{{reinterpret_cast<void*>(payload), 2}, {reinterpret_cast<void*>(payload + 2), 2}};
+    memcpy(reinterpret_cast<void*>(buf + 2048), vec, sizeof vec);
+    Sys wv = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for writev", wv.err, 0);
+    expect("writev", result(call(B_writev, wv.v0, buf + 2048, 2)), 4);
+    expect("close writev", call(B_close, wv.v0).err, 0);
+    ev = {};
+    expect("writev emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
+
+    // pwritev
+    Sys pwv = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for pwritev", pwv.err, 0);
+    expect("pwritev", result(call(B_pwritev, pwv.v0, buf + 2048, 2, 0)), 4);
+    expect("close pwritev", call(B_close, pwv.v0).err, 0);
+    ev = {};
+    expect("pwritev emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
     Sys tr = call(B_open, put(0, cs_guest), darwin::O_WRONLY_ | darwin::O_TRUNC_, 0);
     expect("open O_TRUNC", tr.err, 0);
     expect("close O_TRUNC", call(B_close, tr.v0).err, 0);
     ev = {};
-    expect("O_TRUNC existing emits on close", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("O_TRUNC existing emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 4. Unlinked file and replaced file do not emit false events on close.
+  // 4. Controlled fd reuse race between completed write() and dirty marking:
+  // Original file must still emit; untouched replacement reopened on the same fd must stay silent.
+  {
+    const char* r1_guest = "/private/var/mobile/Library/CloudStorage/race1";
+    const char* r2_guest = "/private/var/mobile/Library/CloudStorage/race2";
+    Sys f1 = call(B_open, put(0, r1_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+    expect("open race1", f1.err, 0);
+    write_race_path_guest = put(512, r2_guest);
+    write_race_reopened = -1;
+    write_race_fd = static_cast<int>(f1.v0);
+    expect("write with close+reopen race", result(call(B_write, f1.v0, payload, 4)), 4);
+    expect("replacement reused exact fd", write_race_reopened, static_cast<int>(f1.v0));
+    ParsedEvent ev{};
+    expect("original edited file emitted despite race", next_single_event(&ev), 1);
+    expect("race event type", ev.type, fsevents::kContentModified);
+    expect("race event path is race1", ev.path == r1_guest, 1);
+    struct stat st1{};
+    expect("stat race1", lstat((root + r1_guest).c_str(), &st1), 0);
+    expect("race event inode matches race1", ev.ino, st1.st_ino);
+    expect("close untouched replacement", call(B_close, write_race_reopened).err, 0);
+    expect("untouched replacement stays silent", pending(), 0);
+  }
+
+  // 5. Unlinked file and replaced file do not emit false events on close.
   {
     const char* gone_guest = "/private/var/mobile/Library/CloudStorage/gone";
     Sys rw = call(B_open, put(0, gone_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
@@ -200,7 +364,7 @@ int main() {
     expect("replaced file stays silent", pending(), 0);
   }
 
-  // 5. dup and dup2 transfer/close semantics.
+  // 6. dup, dup2, and failed dup2 from closed source.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for dup", rw.err, 0);
@@ -211,8 +375,24 @@ int main() {
     expect("closing unwritten original silent", pending(), 0);
     expect("close written dup", call(B_close, cp.v0).err, 0);
     ParsedEvent ev{};
-    expect("closing written dup emits", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("closing written dup emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
+    // Failed dup2(closed_fd, dirty_fd) must preserve destination tracking and pending dirty state.
+    Sys rw_bad = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for failed dup2", rw_bad.err, 0);
+    expect("write before failed dup2", result(call(B_write, rw_bad.v0, payload, 4)), 4);
+    Sys bad_src = call(B_open, put(0, out_guest), darwin::O_RDONLY_, 0);
+    expect("open temp src", bad_src.err, 0);
+    const int closed_src = static_cast<int>(bad_src.v0);
+    expect("close temp src", call(B_close, closed_src).err, 0);
+    expect("dup2 from closed src fails EBADF", call(B_dup2, closed_src, rw_bad.v0).err, darwin::EBADF_);
+    expect("failed dup2 emits nothing", pending(), 0);
+    expect("write after failed dup2", result(call(B_write, rw_bad.v0, payload, 4)), 4);
+    expect("close after failed dup2", call(B_close, rw_bad.v0).err, 0);
+    ev = {};
+    expect("close after failed dup2 emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
+
+    // Succeeding dup2 over dirty slot emits once and transfers non-tracked source.
     Sys rw2 = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for dup2", rw2.err, 0);
     expect("write before dup2", result(call(B_write, rw2.v0, payload, 4)), 4);
@@ -220,13 +400,35 @@ int main() {
     expect("open other", other.err, 0);
     expect("dup2 over dirty slot", call(B_dup2, other.v0, rw2.v0).err, 0);
     ev = {};
-    expect("dup2 over dirty slot emits", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("dup2 over dirty slot emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
     call(B_close, rw2.v0);
     call(B_close, other.v0);
     expect("no extra event after dup2 close", pending(), 0);
   }
 
-  // 6. MAP_SHARED | PROT_WRITE marks fd dirty for close.
+  // 7. openbyid_np with O_SYMLINK | O_RDWR on a regular provider file.
+  {
+    const char* sym_guest = "/private/var/mobile/Library/CloudStorage/byid";
+    Sys mkf = call(B_open, put(0, sym_guest), darwin::O_CREAT_ | darwin::O_RDWR_, 0600);
+    expect("create byid file", mkf.err, 0);
+    expect("close byid creator", call(B_close, mkf.v0).err, 0);
+    struct stat st{};
+    expect("stat byid", lstat((root + sym_guest).c_str(), &st), 0);
+    const int32_t fsid[2]{trap::volume_dev((root + sym_guest).c_str()), 0};
+    const uint64_t objid = st.st_ino;
+    memcpy(reinterpret_cast<void*>(buf + 256), fsid, sizeof fsid);
+    memcpy(reinterpret_cast<void*>(buf + 272), &objid, sizeof objid);
+    Sys byid = call(B_openbyid_np, buf + 256, buf + 272, darwin::O_SYMLINK_ | darwin::O_RDWR_);
+    expect("openbyid_np O_SYMLINK|O_RDWR", byid.err, 0);
+    expect("write openbyid_np fd", result(call(B_write, byid.v0, payload, 4)), 4);
+    expect("close openbyid_np fd", call(B_close, byid.v0).err, 0);
+    ParsedEvent ev{};
+    expect("openbyid_np O_SYMLINK|O_RDWR emits single event", next_single_event(&ev), 1);
+    expect("openbyid_np event type", ev.type, fsevents::kContentModified);
+    expect("openbyid_np event path", ev.path == sym_guest, 1);
+  }
+
+  // 8. MAP_SHARED | PROT_WRITE marks fd dirty for close.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open for mmap", rw.err, 0);
@@ -235,18 +437,44 @@ int main() {
     expect("munmap", call(B_munmap, m.v0, 4096).err, 0);
     expect("close mmap fd", call(B_close, rw.v0).err, 0);
     ParsedEvent ev{};
-    expect("shared writable mmap emits on close", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("shared writable mmap emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 7. truncate & ftruncate immediate delivery + concurrent rename/dup2 race protection.
+  // 9. truncate & ftruncate immediate delivery + full-fd-table preservation + rename/dup2 race protection.
   {
     expect("ftruncate pre-opened fd", call(B_ftruncate, pre_fd, 2).err, 0);
     ParsedEvent ev{};
-    expect("ftruncate emits immediately", next_event(&ev), 1);
+    expect("ftruncate emits immediately", next_single_event(&ev), 1);
     expect("ftruncate event type", ev.type, fsevents::kContentModified);
     expect("ftruncate event path", ev.path == "/private/var/mobile/Library/CloudStorage/pre", 1);
     expect("close pre-opened fd silent", call(B_close, pre_fd).err, 0);
     expect("no duplicate on close after ftruncate", pending(), 0);
+
+    // Full descriptor table during ftruncate: hold_file fails, so pending write must survive until close.
+    Sys ffull = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
+    expect("open for full-table ftruncate", ffull.err, 0);
+    expect("write before full-table ftruncate", result(call(B_write, ffull.v0, payload, 4)), 4);
+    rlimit saved_rl{};
+    expect("getrlimit NOFILE", getrlimit(RLIMIT_NOFILE, &saved_rl), 0);
+    std::vector<int> fillers;
+    rlimit tight = saved_rl;
+    const rlim_t cap = std::max<rlim_t>(static_cast<rlim_t>(ffull.v0) + 16, 64);
+    if (cap < tight.rlim_cur) {
+      tight.rlim_cur = cap;
+      expect("lower RLIMIT_NOFILE", setrlimit(RLIMIT_NOFILE, &tight), 0);
+    }
+    for (;;) {
+      int d = dup(0);
+      if (d < 0) break;
+      fillers.push_back(d);
+    }
+    expect("ftruncate succeeds with full fd table", call(B_ftruncate, ffull.v0, 2).err, 0);
+    expect("ftruncate with full table did not emit", pending(), 0);
+    for (int d : fillers) close(d);
+    expect("restore RLIMIT_NOFILE", setrlimit(RLIMIT_NOFILE, &saved_rl), 0);
+    expect("close after full-table ftruncate", call(B_close, ffull.v0).err, 0);
+    ev = {};
+    expect("preserved dirty bit emits on close", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
     const std::string b_host = root + "/private/var/mobile/Library/CloudStorage/b";
     int bfd = open(b_host.c_str(), O_CREAT | O_RDWR, 0600);
@@ -270,7 +498,7 @@ int main() {
     // Plain truncate succeeds and emits.
     expect("truncate replacement", call(B_truncate, put(0, cs_guest), 0).err, 0);
     ev = {};
-    expect("truncate emits immediately", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("truncate emits immediately", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
 
     // Outside provider dir truncate stays silent.
     expect("truncate outside dir", call(B_truncate, put(0, out_guest), 0).err, 0);
@@ -278,7 +506,7 @@ int main() {
     close(bfd);
   }
 
-  // 8. fork child does not duplicate parent's dirty bit, but emits its own writes.
+  // 10. fork child does not duplicate parent's dirty bit, emits its own writes, and delivers on process exit.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open before fork", rw.err, 0);
@@ -297,6 +525,7 @@ int main() {
     expect("child1 exited 0", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
     expect("child1 closing inherited dirty fd is silent", pending(), 0);
 
+    // Process exit without explicit close delivers via content_files_ending().
     pid_t c2 = fork();
     if (c2 < 0) return 1;
     if (!c2) {
@@ -304,19 +533,19 @@ int main() {
       shm::reset_after_fork();
       trap::reset_sync_after_fork(false);
       call(B_write, rw.v0, payload, 4);
-      call(B_close, rw.v0);
+      trap::content_files_ending();
       _exit(0);
     }
     while (waitpid(c2, &st, 0) < 0 && errno == EINTR) {}
     expect("child2 exited 0", WIFEXITED(st) && WEXITSTATUS(st) == 0, 1);
     ParsedEvent ev{};
-    expect("child2 write+close emits", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("child2 exit delivery emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
     expect("parent close emits", call(B_close, rw.v0).err, 0);
     ev = {};
-    expect("parent close emits once", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("parent close emits single event", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
   }
 
-  // 9. Pre-chroot descriptor still resolves and guards its ftruncate pin.
+  // 11. Pre-chroot descriptor still resolves and guards its ftruncate pin.
   {
     Sys rw = call(B_open, put(0, cs_guest), darwin::O_RDWR_, 0);
     expect("open pre-chroot", rw.err, 0);
@@ -330,15 +559,15 @@ int main() {
     expect("event pin closed", fcntl(slot, F_GETFD), -1);
     expect("no pending pin", trap::g_pending_opens.empty(), 1);
     ParsedEvent ev{};
-    expect("pre-chroot ftruncate delivered", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("pre-chroot ftruncate delivered", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
     expect("write pre-chroot fd", result(call(B_write, rw.v0, payload, 4)), 4);
     expect("close pre-chroot fd", call(B_close, rw.v0).err, 0);
     ev = {};
-    expect("pre-chroot close delivered", next_event(&ev) && ev.type == fsevents::kContentModified, 1);
+    expect("pre-chroot close delivered", next_single_event(&ev) && ev.type == fsevents::kContentModified, 1);
     close(source);
   }
 
-  // 10. g_ios_documents=false disables content modified events.
+  // 12. g_ios_documents=false disables content modified events.
   darwin::g_ios_documents = false;
   expect("truncate with g_ios_documents=false", call(B_truncate, put(0, "/a"), 0).err, 0);
   expect("g_ios_documents=false silent", pending(), 0);

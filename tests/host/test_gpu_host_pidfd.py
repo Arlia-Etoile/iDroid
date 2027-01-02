@@ -120,6 +120,12 @@ bool is_internal_exec_fd(int fd) {
 }
 void net_fd_closed(int) {}
 void net_fd_received(int) {}
+void content_file_closing(int) {}
+uint64_t content_file_prepare_close(int) { return 0; }
+void content_file_commit_close(int, uint64_t) {}
+void content_file_abort_close(uint64_t) {}
+extern void content_file_duplicated(int, int) __attribute__((weak));
+extern void content_file_received(int) __attribute__((weak));
 void necp_duplicated(int, int) {}
 void note_exec_pipe(int) {}
 uint64_t exec_fd_gen(int) { return 0; }

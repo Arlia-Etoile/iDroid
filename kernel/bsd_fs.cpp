@@ -1744,63 +1744,190 @@ static bool is_provider_path(const char* guest) {
 }
 
 // Per-process tracking for regular files opened writable inside iOS FileProvider
-// folders. Writes flip only an atomic bit; close/exit posts FSE_CONTENT_MODIFIED
-// after verifying the descriptor's inode still matches its current name.
+// folders (Library/Mobile Documents and Library/CloudStorage). Non-provider fds
+// take only one atomic bitmap read; tracked slots carry a monotonic generation
+// and in-flight writer count so concurrent close/dup2/reopen cannot drop a
+// completed edit or attribute it to a replacement descriptor.
 static constexpr int kContentFdBits = 32768;  // fileport::kOpenFiles
 static constexpr int kContentFdWords = kContentFdBits / 64;
-static std::atomic<uint64_t> g_provider_write_fds[kContentFdWords];
-static std::atomic<uint64_t> g_content_dirty_fds[kContentFdWords];
+static constexpr size_t kContentAuxCap = 64;
 
-static void clear_content_bit(std::atomic<uint64_t>* bits, int fd) {
+struct ContentSlot {
+  uint64_t gen;
+  uint32_t writers;
+  uint8_t tracked;
+  uint8_t dirty;
+};
+
+struct RetiredContentWrite {
+  uint64_t gen = 0;
+  uint32_t writers = 0;
+  bool dirty = false;
+  bool used = false;
+  EventFile event;
+  RetiredContentWrite() : event(fsevents::kContentModified) {}
+};
+
+struct PendingContentClose {
+  uint64_t handle = 0;
+  uint64_t gen = 0;
+  bool used = false;
+  bool has_event = false;
+  EventFile event;
+  PendingContentClose() : event(fsevents::kContentModified) {}
+};
+
+static Lock g_content_lock;
+static uint64_t g_content_gen = 0;
+static std::atomic<uint64_t> g_content_tracked_bits[kContentFdWords];
+static ContentSlot g_content_slots[kContentFdBits];
+static RetiredContentWrite g_retired_writes[kContentAuxCap];
+static PendingContentClose g_pending_closes[kContentAuxCap];
+
+static bool content_bit_set(int fd) {
+  if (fd < 0 || fd >= kContentFdBits) return false;
+  return (g_content_tracked_bits[fd / 64].load(std::memory_order_acquire) & (1ull << (fd % 64))) != 0;
+}
+
+static void set_content_bit(int fd, bool on) {
   const uint64_t mask = 1ull << (fd % 64);
-  if (bits[fd / 64].load(std::memory_order_relaxed) & mask)
-    bits[fd / 64].fetch_and(~mask, std::memory_order_relaxed);
+  if (on) {
+    g_content_tracked_bits[fd / 64].fetch_or(mask, std::memory_order_release);
+  } else if (g_content_tracked_bits[fd / 64].load(std::memory_order_relaxed) & mask) {
+    g_content_tracked_bits[fd / 64].fetch_and(~mask, std::memory_order_release);
+  }
+}
+
+static bool prepare_content_event(int fd, EventFile* out) {
+  struct stat pinned{}, named{};
+  char guest[path::kMax], host[path::kMax];
+  if (fstat(fd, &pinned) || !S_ISREG(pinned.st_mode) || !pinned.st_nlink ||
+      fd_guest_path(fd, guest) || !is_provider_path(guest) || path::resolve_real(guest, false, host))
+    return false;
+  EventFile changed(fsevents::kContentModified, host);
+  if (!changed.file.info || lstat(host, &named) || named.st_dev != pinned.st_dev ||
+      named.st_ino != pinned.st_ino || changed.file.ino != pinned.st_ino)
+    return false;
+  *out = changed;
+  return true;
+}
+
+static void retire_content_slot_locked(uint64_t gen, uint32_t writers, bool dirty,
+                                       const EventFile& ev, bool has_ev) {
+  if (!writers || !has_ev) return;
+  for (auto& r : g_retired_writes) {
+    if (!r.used) {
+      r.used = true;
+      r.gen = gen;
+      r.writers = writers;
+      r.dirty = dirty;
+      r.event = ev;
+      return;
+    }
+  }
+}
+
+static void clear_slot_locked(int fd) {
+  g_content_slots[fd] = {};
+  set_content_bit(fd, false);
 }
 
 void content_file_forget(int fd) {
-  if (fd < 0 || fd >= kContentFdBits) return;
-  clear_content_bit(g_provider_write_fds, fd);
-  clear_content_bit(g_content_dirty_fds, fd);
+  if (!content_bit_set(fd)) return;
+  Hold hold(g_content_lock);
+  if (g_content_slots[fd].tracked) clear_slot_locked(fd);
 }
 
-void content_file_opened(int fd, bool truncated) {
+void content_file_opened(int fd, bool truncated, const char* host_hint) {
   if (fd < 0 || fd >= kContentFdBits) return;
-  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) {
+  if (!d::g_ios_documents) {
     content_file_forget(fd);
     return;
+  }
+  char guest[path::kMax];
+  if (host_hint) {
+    if (!path::strip_root(host_hint, guest) || !is_provider_path(guest)) {
+      content_file_forget(fd);
+      return;
+    }
   }
   struct stat st{};
-  char guest[path::kMax];
-  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || fd_guest_path(fd, guest) || !is_provider_path(guest)) {
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) ||
+      (!host_hint && (fd_guest_path(fd, guest) || !is_provider_path(guest)))) {
     content_file_forget(fd);
     return;
   }
-  const uint64_t mask = 1ull << (fd % 64);
-  g_provider_write_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
-  if (truncated) g_content_dirty_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
-  else clear_content_bit(g_content_dirty_fds, fd);
+  Hold hold(g_content_lock);
+  g_content_slots[fd] = ContentSlot{++g_content_gen, 0, 1, static_cast<uint8_t>(truncated ? 1 : 0)};
+  set_content_bit(fd, true);
 }
 
-void content_file_written(int fd) {
-  if (fd < 0 || fd >= kContentFdBits) return;
-  const uint64_t mask = 1ull << (fd % 64);
-  if (g_provider_write_fds[fd / 64].load(std::memory_order_relaxed) & mask)
-    g_content_dirty_fds[fd / 64].fetch_or(mask, std::memory_order_relaxed);
+uint64_t content_file_begin_write(int fd) {
+  if (!content_bit_set(fd)) return 0;
+  Hold hold(g_content_lock);
+  ContentSlot& slot = g_content_slots[fd];
+  if (!slot.tracked) return 0;
+  ++slot.writers;
+  return slot.gen;
+}
+
+void content_file_end_write(int fd, uint64_t token, bool wrote) {
+  if (!token) return;
+  EventFile to_post(fsevents::kContentModified);
+  bool post_now = false;
+  {
+    Hold hold(g_content_lock);
+    if (fd >= 0 && fd < kContentFdBits && g_content_slots[fd].tracked && g_content_slots[fd].gen == token) {
+      ContentSlot& slot = g_content_slots[fd];
+      if (wrote) slot.dirty = 1;
+      if (slot.writers) --slot.writers;
+      return;
+    }
+    for (auto& r : g_retired_writes) {
+      if (!r.used || r.gen != token) continue;
+      if (wrote) r.dirty = true;
+      if (r.writers) --r.writers;
+      if (!r.writers) {
+        if (r.dirty) {
+          to_post = r.event;
+          post_now = true;
+        }
+        r.used = false;
+      }
+      break;
+    }
+  }
+  if (post_now && d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) to_post.post();
+}
+
+static uint64_t content_file_token(int fd) {
+  if (!content_bit_set(fd)) return 0;
+  Hold hold(g_content_lock);
+  return g_content_slots[fd].tracked ? g_content_slots[fd].gen : 0;
+}
+
+static void content_file_clear_dirty(int fd, uint64_t token) {
+  if (!token || !content_bit_set(fd)) return;
+  Hold hold(g_content_lock);
+  if (g_content_slots[fd].tracked && g_content_slots[fd].gen == token) g_content_slots[fd].dirty = 0;
 }
 
 void content_file_duplicated(int from, int to) {
   if (from < 0 || to < 0 || from == to || to >= kContentFdBits) return;
-  const bool tracked = from < kContentFdBits &&
-                       ((g_provider_write_fds[from / 64].load(std::memory_order_relaxed) >> (from % 64)) & 1u);
-  const uint64_t mask = 1ull << (to % 64);
-  if (tracked) g_provider_write_fds[to / 64].fetch_or(mask, std::memory_order_relaxed);
-  else clear_content_bit(g_provider_write_fds, to);
-  clear_content_bit(g_content_dirty_fds, to);
+  const bool src_maybe = content_bit_set(from);
+  if (!src_maybe && !content_bit_set(to)) return;
+  Hold hold(g_content_lock);
+  const bool tracked = from < kContentFdBits && g_content_slots[from].tracked != 0;
+  if (tracked) {
+    g_content_slots[to] = ContentSlot{++g_content_gen, 0, 1, 0};
+    set_content_bit(to, true);
+  } else if (g_content_slots[to].tracked) {
+    clear_slot_locked(to);
+  }
 }
 
 void content_file_received(int fd) {
-  if (!d::g_ios_documents || fd < 0 || fd >= kContentFdBits) return;
-  if (!fsevents::wanted(fsevents::kContentModified)) {
+  if (!d::g_ios_documents || fd < 0 || fd >= kContentFdBits) {
     content_file_forget(fd);
     return;
   }
@@ -1812,37 +1939,146 @@ void content_file_received(int fd) {
 }
 
 void content_file_closing(int fd) {
-  if (fd < 0 || fd >= kContentFdBits) return;
-  const uint64_t mask = 1ull << (fd % 64);
-  clear_content_bit(g_provider_write_fds, fd);
-  if (!(g_content_dirty_fds[fd / 64].load(std::memory_order_relaxed) & mask)) return;
-  if (!(g_content_dirty_fds[fd / 64].fetch_and(~mask, std::memory_order_relaxed) & mask)) return;
-  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
-  struct stat pinned{}, named{};
-  char guest[path::kMax], host[path::kMax];
-  if (fstat(fd, &pinned) || !S_ISREG(pinned.st_mode) || !pinned.st_nlink ||
-      fd_guest_path(fd, guest) || !is_provider_path(guest) || path::resolve_real(guest, false, host))
-    return;
-  EventFile changed(fsevents::kContentModified, host);
-  if (!changed.file.info || lstat(host, &named) || named.st_dev != pinned.st_dev ||
-      named.st_ino != pinned.st_ino || changed.file.ino != pinned.st_ino)
-    return;
-  changed.post();
+  if (!content_bit_set(fd)) return;
+  EventFile ev(fsevents::kContentModified);
+  bool prepared = false;
+  bool post_now = false;
+  for (int pass = 0; pass < 2; ++pass) {
+    uint64_t gen = 0;
+    bool need_ev = false;
+    {
+      Hold hold(g_content_lock);
+      ContentSlot& slot = g_content_slots[fd];
+      if (!slot.tracked) return;
+      gen = slot.gen;
+      need_ev = (slot.dirty || slot.writers) && d::g_ios_documents &&
+                fsevents::wanted(fsevents::kContentModified);
+      if (!need_ev || prepared) {
+        if (slot.writers) retire_content_slot_locked(gen, slot.writers, slot.dirty != 0, ev, prepared);
+        else if (slot.dirty && prepared) post_now = true;
+        clear_slot_locked(fd);
+        break;
+      }
+    }
+    prepared = prepare_content_event(fd, &ev);
+    if (!prepared) {
+      Hold hold(g_content_lock);
+      if (g_content_slots[fd].tracked && g_content_slots[fd].gen == gen) clear_slot_locked(fd);
+      return;
+    }
+  }
+  if (post_now) ev.post();
+}
+
+uint64_t content_file_prepare_close(int fd) {
+  if (!content_bit_set(fd)) return 0;
+  uint64_t gen = 0;
+  {
+    Hold hold(g_content_lock);
+    if (!g_content_slots[fd].tracked) return 0;
+    gen = g_content_slots[fd].gen;
+  }
+  EventFile ev(fsevents::kContentModified);
+  const bool has_ev = d::g_ios_documents && fsevents::wanted(fsevents::kContentModified) &&
+                      prepare_content_event(fd, &ev);
+  Hold hold(g_content_lock);
+  if (!g_content_slots[fd].tracked || g_content_slots[fd].gen != gen) return 0;
+  const uint64_t handle = ++g_content_gen;
+  for (auto& p : g_pending_closes) {
+    if (!p.used) {
+      p.used = true;
+      p.handle = handle;
+      p.gen = gen;
+      p.has_event = has_ev;
+      if (has_ev) p.event = ev;
+      return handle;
+    }
+  }
+  return 0;
+}
+
+void content_file_abort_close(uint64_t handle) {
+  if (!handle) return;
+  Hold hold(g_content_lock);
+  for (auto& p : g_pending_closes) {
+    if (p.used && p.handle == handle) {
+      p.used = false;
+      return;
+    }
+  }
+}
+
+void content_file_commit_close(int fd, uint64_t handle) {
+  if (!handle) return;
+  EventFile ev(fsevents::kContentModified);
+  bool post_now = false;
+  {
+    Hold hold(g_content_lock);
+    uint64_t gen = 0;
+    bool has_ev = false;
+    bool found = false;
+    for (auto& p : g_pending_closes) {
+      if (p.used && p.handle == handle) {
+        gen = p.gen;
+        has_ev = p.has_event;
+        if (has_ev) ev = p.event;
+        p.used = false;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return;
+    if (fd >= 0 && fd < kContentFdBits && g_content_slots[fd].tracked && g_content_slots[fd].gen == gen) {
+      ContentSlot& slot = g_content_slots[fd];
+      if (slot.writers) retire_content_slot_locked(gen, slot.writers, slot.dirty != 0, ev, has_ev);
+      else if (slot.dirty && has_ev) post_now = true;
+      clear_slot_locked(fd);
+    }
+  }
+  if (post_now && d::g_ios_documents && fsevents::wanted(fsevents::kContentModified)) ev.post();
 }
 
 void content_files_ending() {
   for (int i = 0; i < kContentFdWords; ++i) {
-    uint64_t bits = g_content_dirty_fds[i].load(std::memory_order_relaxed);
+    uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_acquire);
     while (bits) {
       content_file_closing(i * 64 + __builtin_ctzll(bits));
       bits &= bits - 1;
     }
   }
+  if (!d::g_ios_documents || !fsevents::wanted(fsevents::kContentModified)) return;
+  for (;;) {
+    EventFile ev(fsevents::kContentModified);
+    bool found = false;
+    {
+      Hold hold(g_content_lock);
+      for (auto& r : g_retired_writes) {
+        if (r.used && r.dirty) {
+          ev = r.event;
+          r.used = false;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) break;
+    ev.post();
+  }
 }
 
 void content_files_after_fork() {
-  for (auto& w : g_content_dirty_fds)
-    if (w.load(std::memory_order_relaxed)) w.store(0, std::memory_order_relaxed);
+  new (&g_content_lock) Lock();
+  for (int i = 0; i < kContentFdWords; ++i) {
+    uint64_t bits = g_content_tracked_bits[i].load(std::memory_order_relaxed);
+    while (bits) {
+      const int fd = i * 64 + __builtin_ctzll(bits);
+      g_content_slots[fd].dirty = 0;
+      g_content_slots[fd].writers = 0;
+      bits &= bits - 1;
+    }
+  }
+  for (auto& r : g_retired_writes) r.used = false;
+  for (auto& p : g_pending_closes) p.used = false;
 }
 
 // A name or guest fd may denote a different inode by the time the
@@ -1868,20 +2104,21 @@ struct AttributeEvent {
     pin = host ? open(host, O_PATH | O_NOFOLLOW | O_CLOEXEC) : hold_file(fd);
     if (pin >= 0) g_pending_opens.push_back(pin);
   }
-  void post(int fd, const char* host) const {
-    if (pin < 0) return;
+  bool post(int fd, const char* host) const {
+    if (pin < 0) return false;
     char guest[path::kMax], resolved[path::kMax];
-    if (fd >= 0 ? fd_guest_path(fd, guest) != 0 : !path::strip_root(host, guest)) return;
-    if (!is_provider_path(guest)) return;
+    if (fd >= 0 ? fd_guest_path(fd, guest) != 0 : !path::strip_root(host, guest)) return false;
+    if (!is_provider_path(guest)) return false;
     if (fd >= 0) {
-      if (path::resolve_real(guest, false, resolved)) return;
+      if (path::resolve_real(guest, false, resolved)) return false;
       host = resolved;
     }
     EventFile event(type, host);
     struct stat pinned{}, named{};
     if (fstat(pin, &pinned) || lstat(host, &named) || named.st_dev != pinned.st_dev ||
-        named.st_ino != pinned.st_ino || event.file.ino != pinned.st_ino) return;
+        named.st_ino != pinned.st_ino || event.file.ino != pinned.st_ino) return false;
     event.post();
+    return event.known && event.file.info;
   }
 };
 
@@ -4006,13 +4243,11 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         *out = Sys::ok();
         return true;
       }
+      const uint64_t tok = content_file_token(fd);
       AttributeEvent modified(fsevents::kContentModified);
       modified.remember(fd, nullptr);
       *out = host(ftruncate(fd, static_cast<off_t>(a[1])));
-      if (!out->err) {
-        if (fd >= 0 && fd < kContentFdBits) clear_content_bit(g_content_dirty_fds, fd);
-        modified.post(fd, nullptr);
-      }
+      if (!out->err && modified.post(fd, nullptr) && tok) content_file_clear_dirty(fd, tok);
       return true;
     }
     case B_fsync: case B_fsync_nocancel: case B_fdatasync:

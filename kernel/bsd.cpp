@@ -1435,7 +1435,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   if (fd >= 0 && narrow && creating) d::set_guest_mode(nullptr, fd, want);
   if (fd >= 0 && creating) d::set_owner(host_path, fd, proc::cred().euid, proc::cred().egid, true, true);
   if (fd >= 0) {
-    if (!(lflags & O_PATH) && needs_write(lflags)) content_file_opened(fd, (lflags & O_TRUNC) && !creating);
+    if (!(lflags & O_PATH) && needs_write(lflags)) content_file_opened(fd, (lflags & O_TRUNC) && !creating, host_path);
     else content_file_forget(fd);
   }
   if (fd >= 0 && creating) event_created(host_path);
@@ -1759,6 +1759,15 @@ Sys do_mmap(const uint64_t* a) {
   const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
   const bool need_meta =
       !anon && !shared && off >= 0 && (code || host_page < vm::kPage || readahead::launch_file_prefetch_enabled());
+  struct ContentWriteGuard {
+    int fd;
+    uint64_t tok;
+    bool written = false;
+    explicit ContentWriteGuard(int f) : fd(f), tok(f >= 0 ? content_file_begin_write(f) : 0) {}
+    void mark() { written = true; }
+    ~ContentWriteGuard() { if (tok) content_file_end_write(fd, tok, written); }
+  };
+  ContentWriteGuard write_guard((!anon && shared && (prot & PROT_WRITE)) ? fd : -1);
   MapFileMeta meta{};
   void* r = map_file(reinterpret_cast<void*>(addr), len, code ? prot | PROT_WRITE : prot, lflags,
                      anon ? -1 : fd, anon ? 0 : off, need_meta ? &meta : nullptr);
@@ -1820,7 +1829,7 @@ Sys do_mmap(const uint64_t* a) {
   // Fresh private anonymous memory is what mach_vm_region asks of next (Metal's no-copy buffers
   // over pages just mapped): the note answers it without reading the host's map again.
   if (anon && !shared && prot == (PROT_READ | PROT_WRITE)) memobj::note_region(addr, len);
-  if (!anon && shared && (prot & PROT_WRITE)) content_file_written(fd);
+  write_guard.mark();
   ILOG(kVm, "mmap %#llx+%#llx prot %d flags %#x fd %d off %#llx", (unsigned long long)addr,
        (unsigned long long)len, prot, flags, fd, (unsigned long long)off);
   return Sys::ok(addr);
@@ -3703,14 +3712,17 @@ int replace_guest_slot(int from, int to, int flags) {
   if (gpu::is_host_pidfd(from) || gpu::is_host_pidfd(to)) { errno = EBADF; return -1; }
   EndedCalls guard(to, from);
   if (guard.no_source()) { errno = EBADF; return -1; }
-  if (from != to && !(flags & ~O_CLOEXEC)) content_file_closing(to);
+  const uint64_t pending_close = (from != to && !(flags & ~O_CLOEXEC)) ? content_file_prepare_close(to) : 0;
   if (!flags) {
     const uint64_t gen = from != to ? exec_fd_gen(to) : 0;
     int result = change_fd(to, [&] { return dup2(from, to); });
     if (result >= 0 && from != to) {
+      content_file_commit_close(to, pending_close);
       fd_replaced(to);
       guard.replaced();
       if (gen) forget_exec_fd(to, gen);
+    } else if (pending_close) {
+      content_file_abort_close(pending_close);
     }
     return result;
   }
@@ -3722,8 +3734,11 @@ int replace_guest_slot(int from, int to, int flags) {
   }
   int result = change_fd(to, [&] { return dup3(from, to, flags); });
   if (result >= 0) {
+    content_file_commit_close(to, pending_close);
     fd_replaced(to);
     guard.replaced();
+  } else if (pending_close) {
+    content_file_abort_close(pending_close);
   }
   {
     Hold hold(g_pipe_exec_lock);
@@ -4298,8 +4313,16 @@ static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
 // excluding pipes, Mach traffic and host-side bookkeeping. TCP packet counts are
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
+struct ContentWriteScope {
+  int fd;
+  uint64_t tok;
+  bool written = false;
+  explicit ContentWriteScope(int f) : fd(f), tok(content_file_begin_write(f)) {}
+  void finish(ssize_t r) { if (r > 0) written = true; }
+  ~ContentWriteScope() { if (tok) content_file_end_write(fd, tok, written); }
+};
+
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
-  if (write && !result.err && result.v0) content_file_written(fd);
   if (result.err || !result.v0 || !identity::mac()) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
@@ -4728,6 +4751,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return net_dgram_write(fd, &iov, 1);
       }
       if (net_tcp_unconnected(fd)) return Sys::fail(d::err(ENOTCONN));
+      ContentWriteScope write_scope(fd);
       long r = nosigpipe_write(
           fd,
           [&] {
@@ -4751,6 +4775,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (copy_in(t, args[0], m))
           logf("[pid %d fd %d] %.*s", proc::self_pid(), fd, static_cast<int>(m), t);
       }
+      write_scope.finish(r);
       return transfer(fd, true, host(r));
     }
     case B_pread: case B_pread_nocancel: {
@@ -4764,9 +4789,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         r = pread(static_cast<int>(a[0]), buf, a[2], static_cast<off_t>(a[3]));
       return transfer(a[0], false, host(r));
     }
-    case B_pwrite: case B_pwrite_nocancel:
+    case B_pwrite: case B_pwrite_nocancel: {
       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
-      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]))));
+      ContentWriteScope write_scope(static_cast<int>(a[0]));
+      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[1], a[2]), a[2], static_cast<off_t>(a[3]));
+      write_scope.finish(r);
+      return transfer(a[0], true, host(r));
+    }
     case B_preadv: case B_preadv_nocancel: {
       int cnt = static_cast<int>(a[2]);
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
@@ -4788,12 +4817,19 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (cnt <= 0 || cnt > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
-      return transfer(a[0], true, host(positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]))));
+      ContentWriteScope write_scope(static_cast<int>(a[0]));
+      ssize_t r = positioned_writev(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+      write_scope.finish(r);
+      return transfer(a[0], true, host(r));
     }
     // Guarded variants (fd, guard*, ...): the guard only makes misuse of the fd fatal.
-    case B_guarded_pwrite_np:
+    case B_guarded_pwrite_np: {
       if (a[3] && !vm::range_in_guest(a[2], a[3])) return Sys::fail(d::EFAULT_);
-      return transfer(a[0], true, host(positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]))));
+      ContentWriteScope write_scope(static_cast<int>(a[0]));
+      ssize_t r = positioned_write(static_cast<int>(a[0]), io_buf(a[2], a[3]), a[3], static_cast<off_t>(a[4]));
+      write_scope.finish(r);
+      return transfer(a[0], true, host(r));
+    }
     case B_readv: case B_readv_nocancel: {
       const int fd = static_cast<int>(a[0]);
       int cnt = static_cast<int>(a[2]);
@@ -4870,26 +4906,27 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         }
         return false;
       };
-      return transfer(
-          fd, true,
-          host(nosigpipe_write(
-              fd,
-              [&] {
-                return pthread_cancel::use_cancel_syscall()
-                           ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
-                                 SYS_writev, fd, reinterpret_cast<long>(iovs), count))
-                           : writev(fd, iovs, count);
-              },
-              [&] {
-                msghdr msg{};
-                msg.msg_iov = iovs;
-                msg.msg_iovlen = static_cast<size_t>(count);
-                return pthread_cancel::use_cancel_syscall()
-                           ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
-                                 SYS_sendmsg, fd, reinterpret_cast<long>(&msg), MSG_NOSIGNAL))
-                           : sendmsg(fd, &msg, MSG_NOSIGNAL);
-              },
-              short_write)));
+      ContentWriteScope write_scope(fd);
+      long r = nosigpipe_write(
+          fd,
+          [&] {
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_writev, fd, reinterpret_cast<long>(iovs), count))
+                       : writev(fd, iovs, count);
+          },
+          [&] {
+            msghdr msg{};
+            msg.msg_iov = iovs;
+            msg.msg_iovlen = static_cast<size_t>(count);
+            return pthread_cancel::use_cancel_syscall()
+                       ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+                             SYS_sendmsg, fd, reinterpret_cast<long>(&msg), MSG_NOSIGNAL))
+                       : sendmsg(fd, &msg, MSG_NOSIGNAL);
+          },
+          short_write);
+      write_scope.finish(r);
+      return transfer(fd, true, host(r));
     }
     case B_sendfile: {
       off_t sent = 0;
@@ -6408,6 +6445,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const char* root = volume_root_path(fsid, ino);
       if (ino == 2 && !root) return Sys::fail(d::ENOENT_);
       char guest[path::kMax], local[path::kMax];
+      int opened_flags = 0;
       auto try_open = [&](const char* guest, int* err_out, bool* stale_out,
                           bool* walked_link_out) -> int {
         *stale_out = false;
@@ -6475,6 +6513,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
           *stale_out = true;
           return -1;
         }
+        opened_flags = flags;
         return fd;
       };
       InFlightCloexecOpen in_flight((lflags & O_CLOEXEC) != 0);
@@ -6524,7 +6563,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return Sys::fail(d::err(e2));
       }
       if (destructive & O_APPEND) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_APPEND);
-      if (!(lflags & O_PATH) && needs_write(lflags)) content_file_opened(fd, (destructive & O_TRUNC) != 0);
+      if (!(opened_flags & O_PATH) && needs_write(opened_flags)) content_file_opened(fd, (destructive & O_TRUNC) != 0);
       else content_file_forget(fd);
       if (lflags & O_CLOEXEC) record_exec_cloexec(fd);
       return Sys::ok(static_cast<uint64_t>(fd));
