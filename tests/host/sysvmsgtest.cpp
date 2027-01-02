@@ -155,6 +155,32 @@ void test_get_and_permissions() {
   check(!sm::control(id, Stat, ptr(&group_st)).err, "group member can IPC_STAT");
   check(sm::control(id, Remove, 0).err == d::EPERM_, "non-owner denied IPC_RMID");
 
+  // Supplementary group membership grants group bits just like sysv_sem and sysv_shm.
+  reset_identity(2000, 2000, 103);
+  g_cred.ngroups = 1;
+  g_cred.groups[0] = 1000;
+  check(sm::get(0x2001, 0400).v0 == static_cast<uint64_t>(id),
+        "supplementary group member can open read-only");
+  check(sm::get(0x2001, 0600).err == d::EACCES_,
+        "supplementary group member denied write access");
+  check(!sm::control(id, Stat, ptr(&group_st)).err,
+        "supplementary group member can IPC_STAT");
+  Msg supp_msg{};
+  reset_identity(1000, 1000, 101);
+  supp_msg.type = 7;
+  strcpy(supp_msg.text, "hi");
+  check(!sm::send(id, ptr(&supp_msg), 2, 0).err, "owner sends message for supplementary group test");
+  reset_identity(2000, 2000, 103);
+  g_cred.ngroups = 1;
+  g_cred.groups[0] = 1000;
+  Msg supp_out{};
+  check(sm::receive(id, ptr(&supp_out), sizeof supp_out.text, 0, kNowait).v0 == 2 &&
+            memcmp(supp_out.text, "hi", 2) == 0,
+        "supplementary group member can msgrcv");
+  check(sm::send(id, ptr(&supp_msg), 2, kNowait).err == d::EACCES_,
+        "supplementary group member denied msgsnd without group write");
+  g_cred.ngroups = 0;
+
   reset_identity(0, 0, 1);
   Info st{};
   check(!sm::control(id, Stat, ptr(&st)).err && st.mode == 0640,
