@@ -468,7 +468,10 @@ static int stream_copy(CFTypeRef o, CFStringRef k, CFAllocatorRef a,
   (void)a;
   *out = NULL;
   struct StreamState *state = CMBaseObjectGetDerivedStorage(o);
-  const int minFrameRate = 15;
+  // Apple's video formats advertise 1-30 or 1-60. A 15 floor leaves a video call that asks
+  // for a 10 fps maximum frame duration outside the range, and AVFoundation throws from
+  // setActiveVideoMaxFrameDuration: the throw ends the app (#6424, WhatsApp video call).
+  const int minFrameRate = 1;
   const int defaultMaxFrameRate = 30;
   const int supportedMaxFrameRate = state->maxFrameRate >= 60 ? 60 : 30;
   if (supports_zoom(state)) {
