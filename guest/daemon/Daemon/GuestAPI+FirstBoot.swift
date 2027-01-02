@@ -31,27 +31,28 @@ extension GuestAPI {
         let poll = min(max(number(params, "poll_ms", default: 5000), 1000), 30000) / 1000
         let stablePolls = Int(min(max(number(params, "stable_polls", default: 3), 2), 20))
 
-        let start = Date()
+        let start = ProcessInfo.processInfo.systemUptime
         var samples: [GuestFirstBootSettle.Sample] = []
         var verdict: GuestFirstBootSettle.Verdict
         while true {
-            samples.append(firstBootSample(time: Date().timeIntervalSince(start)))
+            samples.append(firstBootSample(time: max(0, ProcessInfo.processInfo.systemUptime - start)))
             verdict = GuestFirstBootSettle.evaluate(samples, stablePolls: stablePolls)
-            if verdict.settled || Date().timeIntervalSince(start) + poll > timeout {
+            if verdict.settled || max(0, ProcessInfo.processInfo.systemUptime - start) + poll > timeout {
                 break
             }
             Thread.sleep(forTimeInterval: poll)
         }
 
+        let elapsed = max(0, ProcessInfo.processInfo.systemUptime - start)
         let latest = samples[samples.count - 1]
         return [
             "settled": verdict.settled,
-            "elapsed_ms": (Date().timeIntervalSince(start) * 1000).rounded(),
+            "elapsed_ms": (elapsed * 1000).rounded(),
             "polls": samples.count,
             "timeout_ms": timeout * 1000,
             "poll_ms": poll * 1000,
             // The names in seconds before the millisecond ones, for older clients.
-            "elapsed_s": (Date().timeIntervalSince(start) * 10).rounded() / 10,
+            "elapsed_s": (elapsed * 10).rounded() / 10,
             "timeout_s": timeout,
             "poll_s": poll,
             "stable_polls": stablePolls,
